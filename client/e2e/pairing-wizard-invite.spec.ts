@@ -56,6 +56,9 @@ test("a desktop creates a named workspace and its first phone invites and approv
     await fixture.mutate(1, { operation: "routes", networkId: "", routes: [{ ...existingRoute, url: coordinator.url }] });
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+    const overview = page.getByRole("dialog", { name: "设备与网络", exact: true });
+    await expect(overview.getByRole("button", { name: "加入已有工作室", exact: true })).toBeVisible();
+    await expect(overview.getByRole("button", { name: "添加设备", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "创建工作室", exact: true }).click();
     const creation = page.getByRole("dialog", { name: "创建工作室", exact: true });
     await creation.getByLabel("工作室名称", { exact: true }).fill("家庭工作室");

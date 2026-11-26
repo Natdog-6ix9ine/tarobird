@@ -5732,5 +5732,6 @@
   "请先准备本机连接，然后生成邀请二维码。": "Prepare this computer's connection to generate an invitation QR code.",
   "工作室尚无可用入口，请在协调主机上准备连接。": "No workspace address is available yet. Prepare the connection on the coordinating host.",
   "设备成员与连接状态": "Members and connection status",
-  "查看状态或修复连接": "Check status or repair the connection"
+  "查看状态或修复连接": "Check status or repair the connection",
+  "加入已有工作室": "Join an existing workspace"
 }

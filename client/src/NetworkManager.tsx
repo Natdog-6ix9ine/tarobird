@@ -179,6 +179,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const authorityNoticeId = useId();
   const ready = standalone.filter(entry => canManage(entry) && connectionOf(entry)?.state.network?.sync === "standalone");
   const workspaceController = ready.find(entry => entry.host.publicKey === localHostKey && connectionOf(entry)?.state.workspaceInvitationsAvailable);
+  const needsWorkspace = !network && !!workspaceController;
   const workspaceCreation = workspaceController?.host.publicKey === createHost;
   const source = joining && entries.find(entry => entry.host.publicKey === joining.sourceKey);
   const joinAuthority = joining && entries.find(entry => entry.host.publicKey === joining.authorityKey);
@@ -406,7 +407,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   // the local host to join that host's network; it still needs confirmation.
   // Same rule HostApp uses before offering a join after pairing.
   const localJoins = !!localEntry && canOfferDesktopJoin(connectionOf(localEntry)?.state.network, localHostKey, "");
-  const otherHost = !localEntry ? { title: t("此设备连接另一台主机"), detail: t("扫描那台主机的连接码，只为此设备添加连接，不改变组网。") }
+  const otherHost = needsWorkspace ? { title: t("加入已有工作室") }
+    : !localEntry ? { title: t("此设备连接另一台主机"), detail: t("扫描那台主机的连接码，只为此设备添加连接，不改变组网。") }
     : localJoins ? { title: t("本机加入另一个网络"), detail: t("扫描对方主机的连接码。连接后会申请让本机及其 Bot 加入对方网络，确认后才会加入。") }
     : { title: t("连接另一台主机"), detail: t("只为本机添加连接。本机已在「{0}」中，不会因此改变组网。", localNetwork?.name ?? t("我的网络")) };
   // Detail actions. A reachable host leaves on its own, which checks that its
@@ -446,7 +448,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   </button>;
 
   return <CreationDialog mobilePage title={t("设备与网络")} close={close} busy={busy || preparingLocal} closeLabel={t("关闭设备与网络")} showHost={false} className="network-manager">
-    {!!entries.length && <section className="network-device-entry" aria-label={t("添加与管理设备")}>
+    {!!entries.length && !needsWorkspace && <section className="network-device-entry" aria-label={t("添加与管理设备")}>
       <button type="button" className="primary network-invite-button" aria-label={t("添加设备")} disabled={busy || preparingLocal} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setError(""); if (confirmDevice && approvalKey && !approvalReason) confirmDevice(approvalKey, "invite"); else setAdding(true); }}><span className="network-invite-icon" aria-hidden="true"><QrCode size={22}/></span><span className="network-invite-copy"><strong>{t("添加设备")}</strong><small>{t("手机、平板或电脑 · 显示连接二维码")}</small></span><ChevronRight size={18} aria-hidden="true"/></button>
       {approvalName && network?.v !== 3 && <p className="network-note">{network ? t("通过「{0}」为此网络添加设备。", approvalName) : t("连接主机：{0}", approvalName)}</p>}
       {confirmDevice && approvalKey && <div className="network-device-shortcuts"><button type="button" disabled={busy || !!approvalReason} onClick={() => confirmDevice(approvalKey, "approve")}><ShieldCheck size={16} aria-hidden="true"/>{t("输入配对码确认")}</button><button type="button" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={16} aria-hidden="true"/>{t("管理访问设备")}</button></div>}
@@ -516,8 +518,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       {!!standalone.length && <section className="network-members" aria-label={t("已配对主机")}><header><h3>{t("已配对主机")}</h3></header><div className="network-member-list">{standalone.map(entry => row(connectionOf(entry)?.state.network?.host ?? { publicKey: entry.host.publicKey, name: hostName(entry), routes: [], state: "active", revoked: false }, entry))}</div></section>}
     </>}
     <footer className="network-overview-footer">
-      {network?.v !== 3 && <><button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong><small>{otherHost.detail}</small></span><ChevronRight size={15} aria-hidden="true"/></button>
-      <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button></>}
+      {network?.v !== 3 && <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong>{otherHost.detail && <small>{otherHost.detail}</small>}</span><ChevronRight size={15} aria-hidden="true"/></button>}
+      {network?.v !== 3 && !needsWorkspace && <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>}
       <details className="network-help" key={network ? `${network.authorityKey}:${network.id}` : "standalone"}>
         <summary data-disclosure-icon><Globe size={16} aria-hidden="true"/><span>{t("网络如何工作")}</span><ChevronRight size={15} aria-hidden="true"/></summary>
         <div><p>{t("Bot、对话和文件保存在各自的电脑上，组网不会搬移数据。")}</p>{network && <p>{t("「{0}」是协调主机，负责确认新主机和新设备。添加成员时需保持它在线；已配对设备可直接连接其他在线主机。", authorityName)}</p>}</div>
