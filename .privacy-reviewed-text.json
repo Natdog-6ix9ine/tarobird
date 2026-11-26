@@ -1035,6 +1035,26 @@
     },
     {
       "path": "tests/hub-host-routes.test.ts",
+      "sha256": "ddf062ed76caf209fccbfe72b10d80757807e230252a78f5cc2acf03b734a564",
+      "reviewer": "codex",
+      "note": "Reviewed synthetic CGNAT addresses in isolated Tailscale route fixtures and negative cases; no owner deployment addresses or credentials.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "dacf3f4d33be55bca20361714d8f6e4a056ad3d217dc7ed70fb3d373c3dfc32f"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "2241f04e44531710591553b9c15519acc0d50866bf75daed3d2c041375e33a5d"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "99e68e6fb6f98ae9bbcea0fb5d7c831c326653011c5092cfe5daf4357f555984"
+        }
+      ]
+    },
+    {
+      "path": "tests/hub-host-routes.test.ts",
       "sha256": "292433b7679c16b60f26250ca88aeba0fd6d1abff0b17611a775d4f144e85236",
       "reviewer": "codex",
       "note": "Reviewed synthetic CGNAT addresses in isolated Tailscale route fixtures and negative cases; no owner deployment addresses or credentials.",
