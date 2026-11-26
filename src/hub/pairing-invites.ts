@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { MAX_PAIRING_INVITES, MAX_PAIRING_INVITES_PER_CREATOR, PAIRING_INVITE_TTL_MS, sameWorkspacePairingScope, type PairingInviteStatus, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { HubError } from "./errors.js";
+import { networkCanonical, type SignedNetworkProposal } from "../client-protocol/private-network.js";
 
 /** Failed or rejected admission attempts per invite before it answers 429.
  * Kept per invite (bounded by invite capacity), never in the shared
@@ -30,9 +31,9 @@ export type InviteRecord = {
 
 const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");
 /** All device-supplied fields: a retry may not rename or retarget the request. */
-export function pairingFingerprint(input: { deviceId: string; name: string; platform: string; publicKey: string; requestId: string; workspace?: WorkspacePairingScope }): string {
+export function pairingFingerprint(input: { deviceId: string; name: string; platform: string; publicKey: string; requestId: string; workspace?: WorkspacePairingScope; sharing?: SignedNetworkProposal }): string {
   const workspace = input.workspace ? [input.workspace.networkId, input.workspace.networkName, input.workspace.authorityKey] : [];
-  return createHash("sha256").update(JSON.stringify(["tarocub/pairing-request/v1", input.deviceId, input.name, input.platform, input.publicKey, input.requestId, ...workspace])).digest("hex");
+  return createHash("sha256").update(JSON.stringify(["tarocub/pairing-request/v1", input.deviceId, input.name, input.platform, input.publicKey, input.requestId, ...workspace, ...(input.sharing ? [networkCanonical(input.sharing)] : [])])).digest("hex");
 }
 
 /** In-memory only: a Hub restart invalidates every invite, never a pending

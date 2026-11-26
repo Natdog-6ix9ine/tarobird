@@ -6,9 +6,9 @@ import { useDesktopHostAccess } from "./useDesktopHostAccess.js";
 import { t, useLocale } from "./i18n.js";
 import "./desktop-host.css";
 
-export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", disabled = false, busyChange, compact = false, prepareOnly = false, onReady }: { compact?: boolean; prepareOnly?: boolean; onReady?: (route: Route, unavailableRouteCount?: number) => void; disabled?: boolean; busyChange?: (busy: boolean) => void; hubKey: string; connection?: HubConnection; purpose?: "pairing" | "network" }) {
+export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", disabled = false, busyChange, compact = false, prepareOnly = false, onReady, confirmRestart = false }: { compact?: boolean; prepareOnly?: boolean; onReady?: (route: Route, unavailableRouteCount?: number) => void; disabled?: boolean; busyChange?: (busy: boolean) => void; hubKey: string; connection?: HubConnection; purpose?: "pairing" | "network"; confirmRestart?: boolean }) {
   useLocale();
-  const { method, chooseMethod, routes, selected, setSelected, publishedRoute, publicationFailed, busy, publishingRoute, unavailableRouteCount, error, prepare } = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady });
+  const { method, chooseMethod, routes, selected, setSelected, publishedRoute, publicationFailed, busy, publishingRoute, unavailableRouteCount, error, prepare } = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady, confirmRestart });
   const selectedRoute = routes[selected];
   // The parent replaces this preparation view after publication. Minting a
   // code here would revoke it on that automatic handoff, even after a scan.
@@ -29,7 +29,7 @@ export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", dis
        three loose paragraphs in three text styles. */}
     {(() => {
       const notes = [
-        ...(!compact || !routes.length ? [t("TaroBird 主机服务会短暂重启（不是重启电脑），正在运行的 Bot 任务会被中断，请先等它们结束。只在首次开启或网络变化时发生。")] : []),
+        ...(!confirmRestart && (!compact || !routes.length) ? [t("TaroBird 主机服务会短暂重启（不是重启电脑），正在运行的 Bot 任务会被中断，请先等它们结束。只在首次开启或网络变化时发生。")] : []),
         ...(purpose === "network" ? [t("本机开启加密连接，把地址共享给网络成员；不改防火墙，仍只有授权设备能访问。")] : []),
         ...(!compact ? [t("已配对的管理设备在线时会自动收到新线路；旧地址都连不上时，再扫码更新。")] : []),
       ];

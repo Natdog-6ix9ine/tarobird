@@ -9,9 +9,10 @@ import { HubServer } from "../../../src/hub/server.js";
 import { deviceProof, hashSecret } from "../../../src/hub/auth.js";
 import { deviceActionProofText } from "../../../src/client-protocol/device-actions.js";
 import { networkCanonical, networkCommandSchema, type NetworkCommandInput } from "../../../src/client-protocol/private-network.js";
+import { workspacePairingLink } from "../../../src/client-protocol/pairing-invites.js";
 import { createServer } from "./vite.js";
 
-export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"]) {
+export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"], options?: { workspace?: string; restartRequired?: boolean }) {
   const root = await mkdtemp(path.join(tmpdir(), "tarobot-novice-"));
   const address = Object.values(networkInterfaces()).flat().find(value => value?.family === "IPv4" && !value.internal)!.address;
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.key", "-out", "tls.crt", "-days", "1", "-subj", "/CN=Disposable onboarding audit", "-addext", `subjectAltName=IP:${address}`, "-addext", "basicConstraints=critical,CA:TRUE"], { cwd: root, stdio: "ignore" });
@@ -39,6 +40,7 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
           if (args.action === "start") { started = true; await local.profile.update({ name: args.device.hostName, revision: (await local.profile.read()).revision }); }
           if (args.action === "pair") { const { keyRef: _keyRef, ...device } = args.device; const pair = await local.auth.pair(device, "127.0.0.1").catch(error => { if (String(error).includes("device_already_registered")) return undefined; throw error; }); if (pair) await local.auth.approveLocalDesktop(pair.code); }
           result = { available: true, running: started, ...(started ? { url: origin.slice(0, -1), publicKey: local.auth.publicKey } : {}), hostName: (await local.profile.read()).name,
+            ...(options?.restartRequired && args.device?.confirmListenerRestart === false ? { restartRequired: true } : {}),
             ...(["network", "tailscale"].includes(args.action) ? { routes: [{ name: "Direct", url: local.url, certificateAuthority }] } : {}) };
         } else if (command === "device_create") {
           const key = generateKeyPairSync("ed25519"), deviceId = `device_${randomBytes(16).toString("hex")}`, publicKey = key.publicKey.export({ format: "der", type: "spki" }).toString("base64");
@@ -83,7 +85,22 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
       const { token } = await hub.auth.authenticate(socket, sign(null, deviceProof(deviceId, challenge.nonce, clientNonce), key.privateKey).toString("base64")); actors.push({ token, privateKey: key.privateKey });
     }
     await mutate(0, { operation: "routes", networkId: "", routes: [{ name: "Direct", url: hubs[0]!.url, certificateAuthority }] });
-    await mutate(0, { operation: "create", name: "家里的网络" });
-    return { origin, phoneOrigin, hubs, mutate, close: async () => { for (const client of ws.clients) client.terminate(); ws.close(); await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); } };
+    await mutate(0, options?.workspace ? { operation: "create-workspace", name: options.workspace } : { operation: "create", name: "家里的网络" });
+    const workspaceInvite = async () => {
+      const hub = hubs[0]!, actor = actors[0]!, manifest = (await hub.network.view()).membership!.manifest;
+      const workspace = { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey };
+      const issued = await hub.auth.issuePairingInvite(await hub.auth.authorize(actor.token), { workspace, requestId: randomBytes(32).toString("base64url") });
+      return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: hub.auth.publicKey, workspace, routes: manifest.hosts[0]!.routes }, issued.invite);
+    };
+    const approveWorkspace = async (code: string) => {
+      const hub = hubs[0]!, actor = actors[0]!, session = await hub.auth.authorize(actor.token);
+      const review = await hub.auth.reviewWorkspacePairing(code, session);
+      const statement = await hub.auth.prepareDeviceAction({ operation: "approve", target: code }, actor.token, session);
+      await hub.auth.approve(code, "owner", "owner", session, {
+        nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), actor.privateKey).toString("base64"),
+      }, review.targetDigest);
+      return review;
+    };
+    return { origin, phoneOrigin, hubs, mutate, workspaceInvite, approveWorkspace, close: async () => { for (const client of ws.clients) client.terminate(); ws.close(); await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); } };
   } catch (error) { await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); throw error; }
 }

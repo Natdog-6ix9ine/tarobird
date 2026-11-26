@@ -2,6 +2,7 @@ import { ZodError } from "zod";
 import { defaultNetworkName } from "./network-name.js";
 import { platformName } from "./SettingsParts.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
+import { WorkspaceSharingSettings } from "./WorkspaceSharingSettings.js";
 import { HostAddressSyncHelp } from "./HostAddressSyncHelp.js";
 import { ConnectionPanel } from "./ConnectionPanel.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
@@ -121,6 +122,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [create, setCreate] = useState(false), [createHost, setCreateHost] = useState("");
   const [networkName, setNetworkName] = useState(t("我的网络"));
+  const [shareAtCreation, setShareAtCreation] = useState(true);
   const [joining, setJoining] = useState<NetworkJoinAttempt>();
   const attempt = useRef<NetworkJoinAttempt | undefined>(undefined);
   const [consent, setConsent] = useState(false);
@@ -169,7 +171,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     if (current.id === destination.id && current.authorityKey === destination.authorityKey) return false;
     return current.authorityKey === entry.host.publicKey && current.hosts.filter(host => !host.revoked && (host.state === "active" || host.expiresAt! > Date.now())).length === 1;
   };
-  const candidates = network ? entries.filter(entry => eligible(entry, network)) : [];
+  const candidates = network && network.v < 3 ? entries.filter(entry => eligible(entry, network)) : [];
   // Standalone hosts that cannot join right now stay visible with a reason.
   // Exception: this desktop's own stopped host has no network view, yet it is a
   // listed member shown above with its start action; it has not "not joined".
@@ -476,6 +478,10 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           <HostAddressSyncHelp/>
         </div>
       </section>
+      {network.v === 3 && localEntry?.connection && authority?.connection && localEntry.connection.state.workspaceSharingAvailable &&
+        <WorkspaceSharingSettings key={`${network.id}:${localHostKey}:${authority.connection.identity.deviceId}`} local={localEntry.connection}
+          coordinator={authority.connection} workspace={{ networkId: network.id, networkName: network.name, authorityKey: network.authorityKey }}
+          host={network.hosts.find(host => host.publicKey === localHostKey)}/>}
       <section className="network-members" aria-label={t("网络成员")}>
         <header><h3>{t("已加入的主机")}</h3></header>
         <div className="network-member-list">{visibleHosts.map(host => row(host, entryOf(host.publicKey)))}</div>
@@ -496,7 +502,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       <section className="network-empty">
         <div className="network-empty-head"><Globe size={20} aria-hidden="true"/><h3 ref={overviewHeading} tabIndex={-1}>{standalone.length ? t("还没有组网") : t("还没有连接主机")}</h3>{!!entries.length && refreshButton}</div>
         <p>{standalone.length ? t("组网后，各主机的 Bot 会出现在同一个列表里；Bot、对话和文件仍保存在原来的电脑上。") : t("先连接一台运行 TaroBird 的电脑，再创建网络。")}</p>
-        {standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => { const preferred = workspaceController ?? (initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!); setCreateHost(preferred.host.publicKey); setNetworkName(defaultNetworkName(hostName(preferred))); setCreate(true); setError(""); }}>{workspaceController ? t("创建工作室") : t("创建网络")}</button>
+        {standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => { const preferred = workspaceController ?? (initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!); setCreateHost(preferred.host.publicKey); setNetworkName(defaultNetworkName(hostName(preferred))); setShareAtCreation(true); setCreate(true); setError(""); }}>{workspaceController ? t("创建工作室") : t("创建网络")}</button>
           : <button type="button" className="primary" disabled={busy} onClick={addHost}><Plus size={16} aria-hidden="true"/>{t("连接主机")}</button>}
         {(standalone.length || entries.length) && !ready.length ? <p className="network-note">{!standalone.length ? t("先添加一台运行 TaroBird 的电脑，再创建网络。") : !standalone.some(entry => entry.connection?.state.status === "online") ? t("暂无已连接的主机，请先恢复连接。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.user && entry.connection.state.user.role !== "owner") ? t("此设备没有网络管理权限，请使用已授权的管理设备创建网络。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.networkAvailable === false) ? t("已连接的主机需要更新后才能创建网络。") : t("正在读取主机状态，请稍后刷新。")}</p> : null}
       </section>
@@ -524,7 +530,9 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       void run(async () => {
         const entry = ready.find(value => value.host.publicKey === createHost), connection = connectionOf(entry);
         if (!entry || !connection || !canManage(entry) || currentNetwork(entry)) throw new Error("network_host_unavailable");
-        const result = await connection.networkCommand({ operation: workspaceCreation ? "create-workspace" : "create", name: networkName.trim() });
+        const name = networkName.trim();
+        const result = await connection.networkCommand(workspaceCreation ? { operation: "create-workspace", name,
+          ...(connection.state.workspaceSharingAvailable ? { shareHost: shareAtCreation } : {}) } : { operation: "create", name });
         const created = result.view.membership?.manifest;
         if (created) setSelectedNetwork(`${created.authorityKey}:${created.id}`);
         setCreate(false);
@@ -533,6 +541,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       });
     }}>
       <label className="network-field">{workspaceCreation ? t("工作室名称") : t("网络名称")}<input value={networkName} maxLength={100} disabled={busy} onChange={event => setNetworkName(event.target.value)}/></label>
+      {workspaceCreation && workspaceController?.connection?.state.workspaceSharingAvailable && <label className="network-consent"><input type="checkbox"
+        checked={shareAtCreation} disabled={busy} onChange={event => setShareAtCreation(event.target.checked)}/><span>{t("共享本机")}</span></label>}
       {!workspaceCreation && <label className="network-field">{t("协调主机")}<select value={createHost} disabled={busy} onChange={event => setCreateHost(event.target.value)}>{ready.map(entry => <option key={entry.host.publicKey} value={entry.host.publicKey}>{hostName(entry)} · {fingerprint(entry.host.publicKey)}</option>)}</select></label>}
       <p className="network-note">{t("请选择经常在线的主机。新增成员和同步新设备时会通过它确认权限。")}</p>{error && <p role="alert" className="error-text">{error}</p>}
       <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setCreate(false); setError(""); }}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !networkName.trim() || !ready.some(entry => entry.host.publicKey === createHost)}>{busy ? t("处理中…") : workspaceCreation ? t("创建工作室") : t("创建网络")}</button></footer>

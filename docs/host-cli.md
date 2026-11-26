@@ -407,6 +407,17 @@ tarobird devices approve 12345678 --review-digest REVIEW_DIGEST
 
 工作室邀请使用协调主机已就绪的局域网、Tailscale 和 HTTPS 中转线路。接收设备会自动验证并选择可用线路。尚无可用线路时，可明确执行 `pair --workspace-invite --lan` 或 `--tailscale` 启用相应线路，或用 `--routes FILE` 提供已配置的 HTTPS 地址。二维码装不下时，复制完整链接并在新设备粘贴。
 
+创建工作室时默认共享协调主机的 Bot。加 `--no-share-host` 只启用工作室协调。另一台电脑可从协调主机交付的邀请文件（`pair --workspace-invite --out invitation.txt`）申请加入工作室：
+
+```sh
+tarobird network connect-workspace --from invitation.txt --yes
+tarobird network connect-workspace --from invitation.txt --yes --share-host
+tarobird network share-workspace --from invitation.txt --yes
+tarobird network activate-workspace --from invitation.txt --yes
+```
+
+首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。已获得设备访问的 CLI 可以另行用 `share-workspace` 提交新的共享申请，再在已授权设备上确认新的八位码。核对通过后用 `activate-workspace` 完成本机加入，直到收到 `active` 回执。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后可使用 `network routes --from routes.json --yes` 管理共享线路。失败时保留设备访问和本机数据。
+
 ```sh
 tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：

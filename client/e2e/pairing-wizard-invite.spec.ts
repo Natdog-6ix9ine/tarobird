@@ -20,7 +20,11 @@ test("a desktop creates a named workspace and its first phone invites and approv
     await page.getByRole("button", { name: "创建工作室", exact: true }).click();
     const creation = page.getByRole("dialog", { name: "创建工作室", exact: true });
     await creation.getByLabel("工作室名称", { exact: true }).fill("家庭工作室");
+    const share = creation.getByRole("checkbox", { name: "共享本机", exact: true });
+    await expect(share).toBeChecked();
+    await share.uncheck();
     await creation.getByRole("button", { name: "创建工作室", exact: true }).click();
+    await expect.poll(async () => (await coordinator.network.view()).host.workspaceSharing).toBe(false);
 
     async function enroll(owner: Page, phone: Page, name: string) {
       const wizard = owner.getByRole("dialog", { name: "添加设备", exact: true });
@@ -58,6 +62,42 @@ test("a desktop creates a named workspace and its first phone invites and approv
     await first!.getByRole("button", { name: "添加设备", exact: true }).click();
     await enroll(first!, second!, "第二台手机");
   } finally { await Promise.all(contexts.map(context => context.close())); await page.close(); await fixture.close(); }
+});
+
+for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode === "share" ? "opt in to sharing after importing a workspace invitation" : "pair as a device after cancelling listener restart"}`, async ({ page }) => {
+  test.setTimeout(100_000);
+  const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭工作室", restartRequired: mode === "cancel" });
+  const [coordinator, newcomer] = fixture.hubs;
+  try {
+    const link = await fixture.workspaceInvite();
+    await page.goto(fixture.origin + "__novice");
+    await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+    await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+    await page.getByLabel("配对信息", { exact: true }).fill(link);
+    await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
+    const share = page.getByRole("checkbox", { name: "共享本机", exact: true });
+    await expect(share).toBeEnabled();
+    await expect(share).not.toBeChecked();
+    await share.check();
+    let confirmations = 0;
+    page.on("dialog", async dialog => { confirmations++; await dialog.dismiss(); });
+    await page.getByRole("button", { name: "准备局域网线路", exact: true }).click();
+    if (mode === "share") {
+      await expect.poll(async () => (await newcomer!.network.view()).host.routes.length).toBe(1);
+      expect(confirmations).toBe(0);
+    } else {
+      await expect.poll(() => confirmations).toBe(1);
+      expect((await newcomer!.network.view()).host.routes).toEqual([]);
+    }
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    const code = await page.getByLabel("配对码", { exact: true }).innerText();
+    const review = await fixture.approveWorkspace(code);
+    expect(review.sharing?.proposal.host.publicKey).toBe(mode === "share" ? newcomer!.auth.publicKey : undefined);
+    await expect(page.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
+    if (mode === "share") await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing).toBe(true);
+    else expect((await newcomer!.network.view()).sync).toBe("standalone");
+    expect((await coordinator!.network.view()).membership!.manifest.devices).toContainEqual(expect.objectContaining({ id: review.deviceId, workspaceInvite: true }));
+  } finally { await page.close(); await fixture.close(); }
 });
 
 for (const ownerWidth of [390, 1360]) test(`invitation survives moving the owner wizard to approval before a new device submits (${ownerWidth}px owner)`, async ({ page, browser }, info) => {

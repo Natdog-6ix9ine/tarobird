@@ -1,12 +1,12 @@
 import { createHash, verify } from "node:crypto";
-import { networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, WORKSPACE_SHARING_CAPABILITY, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema, hostRoutesViewSchema, type HostRoutesView } from "../client-protocol/host-routes.js";
 import { hashSecret, parsePublicKey } from "../hub/auth.js";
 import { HostCliError, LocalHostClient } from "./client.js";
 import { WORKSPACE_INVITATIONS_CAPABILITY } from "../client-protocol/pairing-invites.js";
 
 export type CliNetworkCommand = Exclude<NetworkCommand, { operation: "attest" }>;
-const CLI_OPERATIONS = new Set(["create", "create-workspace", "routes", "propose", "admit", "join", "leave", "remove"]);
+const CLI_OPERATIONS = new Set(["create", "create-workspace", "routes", "propose", "propose-workspace", "admit", "join", "join-workspace", "leave", "remove"]);
 
 /** Signed public transfer documents are verified before being displayed or
  * used. No device or host private key belongs in an offer/proposal/receipt. */
@@ -61,9 +61,11 @@ export class HostNetwork {
     const command = networkCommandSchema.parse(raw);
     if (!CLI_OPERATIONS.has(command.operation)) throw new HostCliError("cli_network_host_controller_only");
     if (command.operation === "create-workspace" && !this.client.supports(WORKSPACE_INVITATIONS_CAPABILITY)) throw new HostCliError("network_host_update_required");
+    if ((command.operation === "propose-workspace" || command.operation === "join-workspace" || command.operation === "create-workspace" && command.shareHost !== undefined)
+      && !this.client.supports(WORKSPACE_SHARING_CAPABILITY)) throw new HostCliError("network_host_update_required");
     if (networkCanonical(raw) !== networkCanonical(command)) throw new HostCliError("network_command_invalid");
     if (command.operation === "admit") verifyCliNetworkProposal(command.proposal);
-    if (command.operation === "join") verifyCliNetworkMembership(command.membership, this.client.publicKey);
+    if (command.operation === "join" || command.operation === "join-workspace") verifyCliNetworkMembership(command.membership, this.client.publicKey);
     const proof = await this.client.deviceAction({ operation: "network", target: hashSecret(networkCanonical(command)) });
     // Mutations are intentionally never retried automatically. The caller
     // retains the signed proposal and its original nonce across lost replies.
@@ -73,11 +75,12 @@ export class HostNetwork {
     if (result.membership) verifyCliNetworkMembership(result.membership);
     if (result.proposal) {
       const proposal = verifyCliNetworkProposal(result.proposal).proposal;
-      if (command.operation !== "propose" || proposal.host.publicKey !== this.client.publicKey
+      if (proposal.host.publicKey !== this.client.publicKey || (command.operation !== "propose" && command.operation !== "propose-workspace")
         || proposal.networkId !== command.networkId || proposal.authorityKey !== command.authorityKey
-        || proposal.seenManifestHash !== command.seenManifestHash) throw new HostCliError("network_proposal_mismatch");
+        || (command.operation === "propose" ? proposal.v !== 1 || proposal.seenManifestHash !== command.seenManifestHash
+          : proposal.v !== 2 || networkCanonical(proposal.workspaceSharing) !== networkCanonical(command.sharing))) throw new HostCliError("network_proposal_mismatch");
     }
-    if (command.operation === "propose" && !result.proposal) throw new HostCliError("network_proposal_missing");
+    if ((command.operation === "propose" || command.operation === "propose-workspace") && !result.proposal) throw new HostCliError("network_proposal_missing");
     if (command.operation === "admit") {
       if (!result.membership) throw new HostCliError("network_membership_missing");
       verifyCliNetworkMembership(result.membership, command.proposal.proposal.host.publicKey, { id: command.proposal.proposal.networkId, authorityKey: this.client.publicKey });

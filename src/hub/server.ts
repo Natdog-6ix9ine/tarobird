@@ -12,7 +12,7 @@ import { readWorkbenchTurnMetadata, type WorkbenchContextReceipt } from "./workb
 import type { WorkbenchContext } from "../client-protocol/workbench.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchRequestSchema, workbenchContextSchema, workbenchPublishedSource, workbenchOpenerOnly } from "../client-protocol/workbench.js";
 import { WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY } from "../client-protocol/workbench-design.js";
-import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_CAPABILITY, WORKSPACE_ROUTES_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
 import { WORKSPACE_PAIRING_ENVELOPE_LIMIT, WORKSPACE_PAIRING_PROOF_PATH, WORKSPACE_PAIRING_SUBMIT_PATH } from "../client-protocol/workspace-pairing-transport.js";
 import { WorkspacePairingTransport } from "./workspace-pairing-transport.js";
 import { ConversationBatchOperations } from './conversation-batch.js';
@@ -61,7 +61,7 @@ import { PrivateNetwork } from "./private-network.js";
 import { certificateAuthorityFromChain, lanInterfaceKey, HostRoutes, type ManagedListener } from "./host-routes.js";
 import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema } from "../client-protocol/host-routes.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
-import { networkCommandSchema } from "../client-protocol/private-network.js";
+import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
 import { permissionPatchSchema, permissionResultSchema } from "../client-protocol/permissions.js";
 import { personaPatchSchema, personaResultSchema } from "../client-protocol/persona.js";
@@ -144,7 +144,15 @@ const BOT_RPC_TIMEOUT_MS = 10_000;
  * successful refresh is not reported as an unconfirmed save. */
 export const BOT_MODEL_SETTINGS_RPC_TIMEOUT_MS = 15_000;
 type SnapshotTransfer = { id: string; sent: number; received: number; bytes: number; pending: { count: number; bytes: number }[]; changed?: () => void };
-type Client = { foreground: boolean; ws: WebSocket; session?: AuthSession; rejected?: "device_revoked" | "session_expired"; capabilities: string[]; cursors: Record<string, number>; syncLineages: Record<string, string>; conversationIds: Set<string>; readySent: boolean; pendingPublications: unknown[]; syncing: boolean; pendingSync: Set<string>; syncingConversations: Set<string>; syncFailures: Set<string>; streams: Map<string, Message>; snapshot?: SnapshotTransfer };
+type Client = { foreground: boolean; ws: WebSocket; session?: AuthSession; workspaceControl?: boolean; rejected?: "device_revoked" | "session_expired"; capabilities: string[]; cursors: Record<string, number>; syncLineages: Record<string, string>; conversationIds: Set<string>; readySent: boolean; pendingPublications: unknown[]; syncing: boolean; pendingSync: Set<string>; syncingConversations: Set<string>; syncFailures: Set<string>; streams: Map<string, Message>; snapshot?: SnapshotTransfer };
+
+const workspaceControlEndpoints = new Set([
+  "GET /api/network", `GET ${WORKSPACE_ACCESS_PATH}`, `GET ${WORKSPACE_ROUTES_PATH}`,
+  `POST ${WORKSPACE_SHARING_REQUEST_PATH}`,
+  "POST /api/network/manage", "POST /api/devices/challenge",
+  "GET /api/devices/pending", `POST ${WORKSPACE_PAIRING_REVIEW_PATH}`, "POST /api/devices/approve",
+  `GET ${PAIRING_INVITES_PATH}`, `POST ${PAIRING_INVITES_PATH}`, `POST ${PAIRING_INVITE_REVOKE_PATH}`,
+]);
 /** Older gateways parse turn metadata strictly and predate design.open: give
  * them the context exactly as an older App would have frozen it. */
 function gatewayWorkbenchMetadata<T extends { workbench?: WorkbenchContext }>(metadata: T, designOpen: boolean): T {
@@ -362,6 +370,7 @@ export class HubServer {
     auth.configureWorkspacePairing({
       access: actor => this.network.workspaceAccessInTransaction(actor),
       approve: review => this.network.approveWorkspaceDeviceInTransaction(review),
+      verifySharing: (workspace, device, requestId, sharing) => this.network.verifyWorkspaceSharingInTransaction(workspace, device, requestId, sharing),
     });
     this.workspacePairingTransport = new WorkspacePairingTransport(auth);
     this.hostRoutes = new HostRoutes({ store, network: this.network, publicKey: auth.publicKey, stateDir: options.stateDir, listeners: () => this.managedListeners() });
@@ -688,7 +697,7 @@ export class HubServer {
   private async sendClient(client: Client, value: unknown): Promise<void> {
     if (client.rejected) throw new HubError(client.rejected, 401);
     if (!client.session || client.ws.readyState !== WebSocket.OPEN) throw new HubError("sync_disconnected", 503);
-    try { await this.auth.validateSession(client.session); }
+    try { await this.requireWorkspaceResources(client.session); }
     catch (error) {
       if (error instanceof HubError && error.status === 401) this.endClientSession(client, error.code === "device_revoked" ? "device_revoked" : "session_expired");
       throw error;
@@ -699,6 +708,7 @@ export class HubServer {
     await this.send(client.ws, value);
   }
   private publishClient(client: Client, value: unknown): void {
+    if (client.workspaceControl) return;
     if (!client.readySent) {
       if (client.rejected || client.ws.readyState !== WebSocket.OPEN) return;
       // Clients ignore application frames before ready. Preserve changes made
@@ -711,6 +721,12 @@ export class HubServer {
     // Broadcast failure belongs to this connection, never to the committed
     // event or to another recipient. Reconnect replays the durable journal.
     void this.sendClient(client, value).catch(() => { if (!client.rejected) client.ws.terminate(); });
+  }
+  private workspaceSession(session: AuthSession) {
+    return this.store.db.serial(async () => this.network.workspaceSessionInTransaction(await this.auth.validateSessionInTransaction(session)));
+  }
+  private async requireWorkspaceResources(session: AuthSession): Promise<void> {
+    if (await this.workspaceSession(session) !== "full") throw new HubError("workspace_host_not_sharing", 403);
   }
   private broadcastTail: Promise<void> = Promise.resolve();
   private broadcast(event: HubEvent): Promise<void> {
@@ -931,7 +947,7 @@ export class HubServer {
       this.trackTask((async () => {
         while (latestCompletion && ws.readyState === WebSocket.OPEN && !client.rejected) {
           const next = latestCompletion; latestCompletion = undefined;
-          try { await this.auth.validateSession(client.session!); await this.clientFrame(client, next); }
+          try { await this.requireWorkspaceResources(client.session!); await this.clientFrame(client, next); }
           catch (error) { await reject(error, undefined, false); }
         }
       })().finally(() => { completing = false; if (latestCompletion && ws.readyState === WebSocket.OPEN && !client.rejected) complete(latestCompletion); }).catch(() => undefined));
@@ -944,7 +960,11 @@ export class HubServer {
         try {
           const probe = parseClientFrame(data.toString());
           if ("frame" in probe && probe.frame.type === "ping") {
-            this.publishClient(client, { v: 1, type: "pong" });
+            if (client.workspaceControl) this.trackTask(this.workspaceSession(client.session).then(scope => {
+              if (scope !== "none") return this.send(ws, { v: 1, type: "pong" });
+              throw new HubError("session_expired", 401);
+            }).catch(error => reject(error)));
+            else this.publishClient(client, { v: 1, type: "pong" });
             return;
           }
           if ("frame" in probe && probe.frame.type === "snapshot.ack") {
@@ -959,7 +979,7 @@ export class HubServer {
             // stalled completion menu). Recheck the same session/membership
             // boundary; only this ephemeral control bypasses ordered requests.
             const frame = probe.frame;
-            this.trackTask(this.auth.validateSession(client.session).then(() => this.clientFrame(client, frame)).catch((error: unknown) => reject(error, undefined, false)));
+            this.trackTask(this.requireWorkspaceResources(client.session).then(() => this.clientFrame(client, frame)).catch((error: unknown) => reject(error, undefined, false)));
             return;
           }
           if (client.readySent && "frame" in probe && probe.frame.type === "command.complete") { complete(probe.frame); return; }
@@ -971,6 +991,7 @@ export class HubServer {
           if("frame" in parsed && parsed.frame.type==="design.share.request") {
             const frame=parsed.frame;
             this.trackTask((async()=>{
+              await this.requireWorkspaceResources(client.session!);
               if(!client.capabilities.includes(DESIGN_SHARE_CLIENT_CAPABILITY))throw new HubError("design_share_capability_required",409);
               await this.sendClient(client,await this.designSharing.handle(this.designSharePeer(client),frame));
             })().catch(error=>reject(error,frame.requestId,false)));return;
@@ -994,7 +1015,19 @@ export class HubServer {
         }
         if (frame.type === "auth") {
           if (!hello || client.session) throw new HubError("unexpected_auth");
-          const session = await this.auth.authenticate(id, frame.signature); client.session = session; clearTimeout(timeout);
+          const session = await this.auth.authenticate(id, frame.signature); clearTimeout(timeout);
+          const scope = await this.workspaceSession(session);
+          if (scope === "none") throw new HubError("workspace_host_not_sharing", 403);
+          if (scope === "control") {
+            if (!client.capabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HubError("workspace_sharing_upgrade_required", 409);
+            client.workspaceControl = true; client.session = session; client.readySent = true; client.syncing = false;
+            await this.send(ws, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(),
+              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
+              workspaceControl: true, user: await this.store.user(session.userId), bots: [], conversations: [], avatars: [] });
+            await this.send(ws, { v: 1, type: "sync.complete" });
+            return;
+          }
+          client.session = session;
           // A short-lived host management client needs the owner APIs, not a
           // copy of every conversation/avatar/history merely to list Bots.
           // Authentication and all subsequent HTTP authorization are unchanged.
@@ -1028,7 +1061,8 @@ export class HubServer {
           return;
         }
         if (!client.session) throw new HubError("authentication_required", 401);
-        await this.auth.validateSession(client.session);
+        if (client.workspaceControl) throw new HubError("workspace_host_not_sharing", 403);
+        await this.requireWorkspaceResources(client.session);
         await this.clientFrame(client, frame);
       }).catch((error: unknown) => reject(error, requestId,
         // Independent catch-up runs beside this queue: an ordinary rejected
@@ -1557,7 +1591,7 @@ export class HubServer {
       if (!Buffer.isBuffer(certificate) || !certificate.length) throw new HubError("tls_identity_unavailable", 503);
       this.json(res, 200, this.auth.tlsIdentity(url.searchParams.get("nonce") ?? "", certificate, source)); return;
     }
-    if (route === "/api/pair" && req.method === "POST") { this.json(res, 201, await this.auth.pairInvited(await this.jsonBody(req, 8192), source)); return; }
+    if (route === "/api/pair" && req.method === "POST") { this.json(res, 201, await this.auth.pairInvited(await this.jsonBody(req, 96 * 1024), source)); return; }
     if (route === WORKSPACE_PAIRING_PROOF_PATH && req.method === "GET") {
       this.json(res, 200, this.workspacePairingTransport.proof(url.searchParams.get("nonce"), source)); return;
     }
@@ -1599,8 +1633,12 @@ export class HubServer {
     const userId = session.userId;
     let ownerRequired = false;
     let messageControllerRequired = false;
+    let workspaceControl = false;
     const validateInQueue = async () => {
-      await this.auth.validateSessionInTransaction(session);
+      const actor = await this.auth.validateSessionInTransaction(session);
+      const scope = await this.network.workspaceSessionInTransaction(actor);
+      if (scope === "none" || scope === "control" && !workspaceControlEndpoints.has(`${req.method} ${route}`)) throw new HubError("workspace_host_not_sharing", 403);
+      workspaceControl = scope === "control";
       if (ownerRequired) await this.store.requireOwner(userId);
       if (messageControllerRequired && !(await this.auth.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("local_controller_required", 403);
     };
@@ -1611,6 +1649,7 @@ export class HubServer {
     const reply = async (status: number, value: unknown) => { await validate(); this.json(res, status, value); };
     this.requestGuards.set(req, validate);
     try {
+      await validate();
       const quotaRoute = route.match(/^\/api\/engine-quotas(?:\/([A-Za-z0-9_-]+))?$/);
       if (quotaRoute && req.method === "GET") {
         await requireOwner();
@@ -1847,6 +1886,10 @@ export class HubServer {
         });
         await reply(200, { routes }); return;
       }
+      if (route === WORKSPACE_SHARING_REQUEST_PATH && req.method === "POST") {
+        await requireOwner();
+        await reply(201, await this.auth.requestWorkspaceSharing(session, await this.jsonBody(req, MAX_NETWORK_BYTES))); return;
+      }
       if (route === HOST_LAN_SELECTION_PATH && req.method === "POST") {
         await requireOwner();
         const input = managedLanSelectionSchema.parse(await this.jsonBody(req));
@@ -1861,8 +1904,9 @@ export class HubServer {
         // Keep the signed command's original representation for the network
         // layer's canonical-input check; do not normalize nested names/routes.
         const input = z.object({ command: z.unknown(), proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req, MAX_NETWORK_BYTES));
-        const result = await this.network.command(input.command, session, input.proof);
         const completed = networkCommandSchema.parse(input.command);
+        if (workspaceControl && completed.operation !== "attest") throw new HubError("local_controller_required", 403);
+        const result = await this.network.command(input.command, session, input.proof);
         // An active departure intentionally revokes the requesting phone too.
         // Only return its already-authorized, root-verified departure receipt;
         // all other operations still recheck the session before their reply.
@@ -2620,6 +2664,7 @@ export class HubServer {
       }
       if (route === "/api/devices/approve" && req.method === "POST") {
         const input = z.object({ code: pairingCodeSchema, proof: deviceActionProofSchema.optional(), targetDigest: pairingTargetDigestSchema.optional() }).strict().parse(await this.jsonBody(req));
+        if (workspaceControl && !input.targetDigest) throw new HubError("workspace_pairing_review_required", 403);
         await reply(200, { deviceId: await this.auth.approve(input.code, userId, undefined, session, input.proof, input.targetDigest) }); return;
       }
       if (route === "/api/devices/revoke" && req.method === "POST") {

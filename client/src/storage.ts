@@ -38,7 +38,8 @@ export type { Route } from "../../src/client-protocol/routes.js";
 // An empty code is a durably saved request awaiting its HTTP receipt. Retain the
 // same device key and request ID across retries/reload; never generate a new key
 // after a possibly accepted request. The short-lived invite is cleared on auth.
-export type PendingPairing = { code: string; expiresAt: number; serverTimeOffset?: number; request?: { invite?: string; requestId: string; workspace?: WorkspacePairingScope } };
+export type PendingPairing = { code: string; expiresAt: number; serverTimeOffset?: number; request?: { invite?: string; requestId: string; workspace?: WorkspacePairingScope;
+  sharing?: import("../../src/client-protocol/private-network.js").SignedNetworkProposal } };
 export type Identity = { deviceId: string; name: string; privateKey?: CryptoKey; keyRef?: string; platform?: "web" | "macos" | "windows" | "ios" | "android"; publicKey: string; hubPublicKey?: string; deployment?: Deployment; routes: Route[]; pendingPairing?: PendingPairing };
 export type LocalReset = { keyRef?: string };
 export type ConversationActivity = { preview: string; previewStatus?: ConversationPreviewStatus | null; at: number; unread: Record<string, number>; lastContentSeq: number; attention?: Record<string, MessageAttention>; replies?: Record<string, BotReply>; workingReplies?: Record<string, number> };

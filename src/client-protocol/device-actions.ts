@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { idSchema } from "./index.js";
+import { idSchema } from "./id.js";
 
 export const deviceActionSchema = z.object({ operation: z.enum(["approve", "revoke", "network", "bot-message-grant", "screen-grant"]), target: z.string() }).strict()
   .refine((value) => value.operation === "approve" ? /^\d{8}$/.test(value.target)

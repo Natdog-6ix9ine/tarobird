@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { runHostCli } from "../src/host-cli/cli.js";
 import { LocalHostClient } from "../src/host-cli/client.js";
 import { HubServer } from "../src/hub/server.js";
 import { startHubControl } from "../src/hub/service.js";
+import { desktopTls } from "../src/hub/desktop-tls.js";
 import { deviceFields, pairingRequestId, testDevice } from "./helpers/pairing-invite.js";
 
 it("creates a workspace and exports and approves its first device invitation through the headless CLI", async () => {
@@ -20,7 +21,8 @@ it("creates a workspace and exports and approves its first device invitation thr
     { enrollController: controller => hub.enrollLocalController(controller) });
   try {
     (await LocalHostClient.connect(directory, { enroll: true })).close();
-    await run("network", "create-workspace", "--name", "Family workshop");
+    await run("network", "create-workspace", "--name", "Family workshop", "--no-share-host");
+    expect(result().view.host).toMatchObject({ workspaceSharing: false, state: "active" });
     const routesFile = path.join(directory, "workspace-routes.json");
     const configured = { name: "VPS", url: "https://relay.example" };
     await writeFile(routesFile, JSON.stringify([configured]));
@@ -65,5 +67,51 @@ it("creates a workspace and exports and approves its first device invitation thr
     await expect(run("pair", "--workspace-invite", "--routes", routesFile)).rejects.toThrow("邀请权限");
   } finally {
     printed.mockRestore(); await closeControl(); await hub.close(); await rm(directory, { recursive: true, force: true });
+  }
+});
+
+const routeAddress = Object.values(os.networkInterfaces()).flat().find(value => value?.family === "IPv4" && !value.internal)?.address;
+it.skipIf(!routeAddress)("uses a single reviewed code to enroll a headless computer and activate its Host sharing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "workspace-cli-sharing-")), printed = vi.spyOn(console, "log").mockImplementation(() => {});
+  const close: (() => Promise<unknown>)[] = [];
+  const result = () => JSON.parse(String(printed.mock.lastCall?.[0]));
+  try {
+    const address = routeAddress!, tls = await desktopTls(root, [address]);
+    async function host(name: string) {
+      const directory = path.join(root, name);
+      const run = (...args: string[]) => runHostCli([...args, "--state-dir", directory, "--json"]);
+      await run("init", "--name", name);
+      const hub = await HubServer.start({ stateDir: directory, host: address, tls: { key: await readFile(tls.key), cert: await readFile(tls.cert) } });
+      close.unshift(() => hub.close());
+      const stopControl = await startHubControl(directory, { running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }, () => {},
+        { enrollController: controller => hub.enrollLocalController(controller) });
+      close.unshift(stopControl);
+      (await LocalHostClient.connect(directory, { enroll: true })).close();
+      const routes = path.join(directory, "routes.json");
+      const route = { name: "VPS", url: hub.url, certificateAuthority: tls.certificateAuthority };
+      await writeFile(routes, JSON.stringify([route]));
+      await run("network", "routes", "--from", routes, "--yes");
+      return { run, hub };
+    }
+    const authority = await host("Coordinator"), member = await host("Workstation");
+    await authority.run("network", "create-workspace", "--name", "Team workshop", "--no-share-host");
+    const invite = path.join(root, "invitation.txt");
+    await authority.run("pair", "--workspace-invite", "--out", invite);
+    await member.run("network", "connect-workspace", "--from", invite, "--yes", "--share-host");
+    const { code, sharing } = result();
+    expect(code).toMatch(/^\d{8}$/);
+    expect(sharing).toBe("awaiting-approval");
+    await authority.run("devices", "review", code);
+    const review = workspacePairingReviewSchema.parse(result());
+    expect(review.sharing?.proposal.host.publicKey).toBe(member.hub.auth.publicKey);
+    await authority.run("devices", "approve", code, "--review-digest", review.targetDigest);
+    await member.run("network", "activate-workspace", "--from", invite, "--yes");
+    expect(result().sharing).toBe("active");
+    await member.run("network", "status");
+    expect(result().host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true });
+  } finally {
+    for (const dispose of close) await dispose();
+    printed.mockRestore();
+    await rm(root, { recursive: true, force: true });
   }
 });

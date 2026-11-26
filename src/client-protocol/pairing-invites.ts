@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { hostNameSchema } from "./host-profile.js";
 import { deploymentMatchesRoutes, deploymentSchema, MAX_LOCAL_ROUTES, routeSchema, workspaceRoutesSchema } from "./routes.js";
+import { signedNetworkProposalSchema } from "./private-network.js";
 
 // Self-contained on purpose: index.ts may import the capability from here, so
 // this module must not import index.ts (an import cycle would leave schemas in
@@ -124,6 +125,7 @@ export const pairRequestSchema = pairingDeviceSchema.extend({
   invite: pairingInviteTokenSchema.optional(),
   requestId: pairingRequestIdSchema.optional(),
   workspace: workspacePairingScopeSchema.optional(),
+  sharing: signedNetworkProposalSchema.optional(),
 }).strict();
 export type PairRequest = z.infer<typeof pairRequestSchema>;
 /** Unchanged response shape. A retry with the identical device fields and
@@ -132,7 +134,9 @@ export const pairingCodeSchema = z.string().regex(/^\d{8}$/);
 export const pairingTargetDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const pairResponseSchema = z.object({ code: pairingCodeSchema, expiresAt: time, hubPublicKey: z.string(), workspace: workspacePairingScopeSchema.optional() }).strict();
 export type PairResponse = z.infer<typeof pairResponseSchema>;
-export const workspacePairingReviewSchema = pairingDeviceSchema.extend({ name: hostNameSchema, expiresAt: time, workspace: workspacePairingScopeSchema, targetDigest: pairingTargetDigestSchema }).strict();
+export const workspacePairingReviewSchema = pairingDeviceSchema.extend({ name: hostNameSchema, expiresAt: time, workspace: workspacePairingScopeSchema, targetDigest: pairingTargetDigestSchema,
+  sharing: signedNetworkProposalSchema.optional(), existingDevice: z.literal(true).optional() }).strict();
+export const workspaceSharingRequestSchema = z.object({ workspace: workspacePairingScopeSchema, sharing: signedNetworkProposalSchema }).strict();
 export type WorkspacePairingReview = z.infer<typeof workspacePairingReviewSchema>;
 
 /** Stable `error` codes of the strict path (HTTP status in brackets).

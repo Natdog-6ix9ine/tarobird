@@ -1,5 +1,5 @@
 import { HostDirectoryError, guardHostDirectory, assertHostStateIntegrity, hostDirectoryState, assertWindowsRuntimeAdmission } from "../host-cli/windows-state-admission.js";
-import { desktopTls, desktopLanAddresses, desktopTailscaleAddresses } from "./desktop-tls.js";
+import { desktopTls, reusableDesktopTls, desktopLanAddresses, desktopTailscaleAddresses } from "./desktop-tls.js";
 import { readHubConfig, type HubConfig } from "./config.js";
 import { isTailscaleAddress } from "./network.js";
 import { desktopNetworkFile } from "./host-routes.js";
@@ -115,7 +115,8 @@ export async function desktopHost(action: string, directory: string, entrypoint:
   }
   const directoryState = await hostDirectoryState(directory);
   const setup = command === "start" ? startSchema.parse(input ?? {}) : undefined;
-  const stopOptions = ["stop", "network", "tailscale"].includes(command) ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional() }).strict().parse(input ?? {}) : {};
+  const stopOptions = ["stop", "network", "tailscale"].includes(command) ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(),
+    confirmListenerRestart: z.boolean().optional() }).strict().parse(input ?? {}) : {};
   if (stopOptions.force && command !== "stop") throw new Error("host_force_only_explicit_stop");
   const enabledFile = path.join(directory, "desktop-enabled.json");
   if (command === "status") return { available: true, ...(directoryState === "missing" ? { directoryState } : {}), ...await inspectHubService(directory), hostName: await existingHostName(directory) };
@@ -235,11 +236,19 @@ export async function desktopHost(action: string, directory: string, entrypoint:
         if (!selected.includes(address)) throw new Error("desktop_host_invalid_network_address");
         selected = [address];
       }
+      let reusable: Awaited<ReturnType<typeof reusableDesktopTls>>;
+      if (stopOptions.confirmListenerRestart === false) {
+        const cert = path.join(directory, "desktop-tls/server.pem"), key = path.join(directory, "desktop-tls/server-key.pem");
+        const untouched = config.tlsListeners.filter(listener => listener.tls.cert !== cert);
+        const port = config.tlsListeners.find(listener => listener.tls.cert === cert)?.port;
+        if (port === undefined || JSON.stringify([...untouched, ...listeners(addresses, port, { cert, key })]) !== JSON.stringify(config.tlsListeners)
+          || !(reusable = await reusableDesktopTls(directory, addresses))) return { available: true, ...await inspectHubService(directory), restartRequired: true as const };
+      }
       const previousConfig = await readFile(path.join(directory, "config.json"));
       const previousListeners = JSON.stringify(config.tlsListeners);
       const previousCertificate = await readFile(path.join(directory, "desktop-tls/server.pem")).catch(() => undefined);
       const previousKey = await readFile(path.join(directory, "desktop-tls/server-key.pem")).catch(() => undefined);
-      const tls = await desktopTls(directory, addresses);
+      const tls = reusable ?? await desktopTls(directory, addresses);
       const owned = config.tlsListeners.find((listener) => listener.tls.cert === tls.cert);
       const port = await networkPort(directory, addresses, owned?.port);
       config.tlsListeners = [...config.tlsListeners.filter((listener) => listener.tls.cert !== tls.cert), ...listeners(addresses, port, tls)];

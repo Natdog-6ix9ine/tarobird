@@ -5,12 +5,17 @@ import { deviceActionProofSchema, deviceActionStatementSchema } from "./device-a
 import { isLoopbackOrUnspecified } from "./loopback-address.js";
 
 export const PRIVATE_NETWORK_CAPABILITY = "private-network.v2";
+export const WORKSPACE_SHARING_CAPABILITY = "workspace-sharing.v1";
 export const MAX_NETWORK_BYTES = 2 * 1024 * 1024;
 const key = z.string().length(60).regex(/^[A-Za-z0-9+/]{59}=$/);
 const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).refine(value => !/[\r\n]/.test(value));
 const nonce = z.string().length(43).regex(/^[A-Za-z0-9_-]{43}$/);
 const signature = z.string().length(88).regex(/^[A-Za-z0-9+/]{86}==$/);
 const deadline = z.number().int().positive().safe();
+const digest = z.string().length(64).regex(/^[a-f0-9]{64}$/);
+const workspaceAdmissionSchema = z.object({ deviceId: id, deviceKey: key, nonce }).strict();
+const workspaceSharingIntentSchema = z.object({ workspaceName: hostNameSchema, deviceId: id, deviceKey: key, requestId: nonce }).strict();
+export const WORKSPACE_SHARING_REQUEST_PATH = "/api/network/workspace/sharing-request";
 export const sharedRoutesSchema = z.array(routeSchema).max(9).superRefine((routes, ctx) => {
   if (routes.length && !routesSchema.safeParse(routes).success) ctx.addIssue({ code: "custom", message: "invalid_network_routes" });
   for (const route of routes) {
@@ -20,7 +25,7 @@ export const sharedRoutesSchema = z.array(routeSchema).max(9).superRefine((route
 });
 export const networkHostDescriptorSchema = z.object({ publicKey: key, name: hostNameSchema, routes: sharedRoutesSchema, protocol: z.literal(2).optional() }).strict();
 export type NetworkHostDescriptor = z.infer<typeof networkHostDescriptorSchema>;
-export const networkHostSchema = networkHostDescriptorSchema.extend({ state: z.enum(["pending", "active"]), revoked: z.boolean(), proposalNonce: nonce.optional(), expiresAt: deadline.optional(), workspaceRoutes: workspaceRoutesSchema.optional() }).strict()
+export const networkHostSchema = networkHostDescriptorSchema.extend({ state: z.enum(["pending", "active"]), revoked: z.boolean(), proposalNonce: nonce.optional(), expiresAt: deadline.optional(), workspaceRoutes: workspaceRoutesSchema.optional(), workspaceSharing: z.boolean().optional(), workspaceAdmission: workspaceAdmissionSchema.optional() }).strict()
   .superRefine((host, ctx) => { if (host.state === "pending" ? !host.proposalNonce || !host.expiresAt : host.proposalNonce !== undefined || host.expiresAt !== undefined) ctx.addIssue({ code: "custom", message: "invalid_network_host_state" }); });
 export type NetworkHost = z.infer<typeof networkHostSchema>;
 export const networkHostRoutes = (host: NetworkHost) => host.workspaceRoutes ?? host.routes;
@@ -54,7 +59,9 @@ export const networkManifestSchema = z.object({ v: z.union([z.literal(1), z.lite
     || !m.hosts.some(h => h.publicKey === m.authorityKey && h.state === "active" && !h.revoked)
     || new Set(active.map(d => d.publicKey)).size !== active.length) invalid();
   if (m.v === 1 && (m.devices.some(d => d.scope !== undefined) || m.hosts.some(h => h.protocol !== undefined))) invalid();
-  if (m.v < 3 && m.hosts.some(h => h.workspaceRoutes !== undefined)) invalid();
+  if (m.v < 3 && m.hosts.some(h => h.workspaceRoutes !== undefined || h.workspaceSharing !== undefined || h.workspaceAdmission)) invalid();
+  for (const host of m.hosts) if (host.workspaceAdmission && (host.publicKey === m.authorityKey || host.state === "pending" && (host.workspaceAdmission.nonce !== host.proposalNonce || host.workspaceSharing !== false)
+    || !m.devices.some(device => device.workspaceInvite && device.id === host.workspaceAdmission!.deviceId && device.publicKey === host.workspaceAdmission!.deviceKey))) invalid();
   if (m.v >= 2 && m.hosts.some(h => !h.revoked && h.state === "active" && h.protocol !== 2)) invalid();
   const scopes = new Map<string, string>();
   for (const d of m.devices) {
@@ -70,19 +77,24 @@ export const networkManifestSchema = z.object({ v: z.union([z.literal(1), z.lite
 export type NetworkManifest = z.infer<typeof networkManifestSchema>;
 export const signedNetworkManifestSchema = z.object({ manifest: networkManifestSchema, signature }).strict();
 export type SignedNetworkManifest = z.infer<typeof signedNetworkManifestSchema>;
-export const networkProposalSchema = z.object({ v: z.literal(1), host: networkHostDescriptorSchema, devices: z.array(networkPublishedEnrollmentSchema).max(256),
-  networkId: id, authorityKey: key, seenManifestHash: z.string().length(64).regex(/^[a-f0-9]{64}$/), nonce, expiresAt: deadline,
-}).strict();
+export const networkProposalSchema = z.discriminatedUnion("v", [
+  z.object({ v: z.literal(1), host: networkHostDescriptorSchema, devices: z.array(networkPublishedEnrollmentSchema).max(256),
+    networkId: id, authorityKey: key, seenManifestHash: digest, nonce, expiresAt: deadline }).strict(),
+  z.object({ v: z.literal(2), host: networkHostDescriptorSchema, networkId: id, authorityKey: key,
+    workspaceSharing: workspaceSharingIntentSchema, nonce, expiresAt: deadline }).strict(),
+]);
 export type NetworkProposal = z.infer<typeof networkProposalSchema>;
 export const signedNetworkProposalSchema = z.object({ proposal: networkProposalSchema, signature }).strict();
 export type SignedNetworkProposal = z.infer<typeof signedNetworkProposalSchema>;
 export const networkCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create"), name: hostNameSchema }).strict(),
-  z.object({ operation: z.literal("create-workspace"), name: hostNameSchema }).strict(),
+  z.object({ operation: z.literal("create-workspace"), name: hostNameSchema, shareHost: z.boolean().optional() }).strict(),
   z.object({ operation: z.literal("routes"), networkId: z.union([id, z.literal("")]), routes: sharedRoutesSchema }).strict(),
   z.object({ operation: z.literal("propose"), networkId: id, authorityKey: key, seenManifestHash: z.string().length(64).regex(/^[a-f0-9]{64}$/) }).strict(),
+  z.object({ operation: z.literal("propose-workspace"), networkId: id, authorityKey: key, sharing: workspaceSharingIntentSchema }).strict(),
   z.object({ operation: z.literal("admit"), proposal: signedNetworkProposalSchema }).strict(),
   z.object({ operation: z.literal("join"), membership: signedNetworkManifestSchema, nonce }).strict(),
+  z.object({ operation: z.literal("join-workspace"), membership: signedNetworkManifestSchema, nonce }).strict(),
   z.object({ operation: z.literal("attest"), networkId: id, device: networkEnrollmentSchema }).strict(),
   z.object({ operation: z.literal("remove"), networkId: id, publicKey: key, expectedState: z.enum(["pending", "active"]) }).strict(),
   z.object({ operation: z.literal("leave"), networkId: z.union([id, z.literal("")]), expectedState: z.enum(["standalone", "pending", "active"]) }).strict(),
@@ -113,5 +125,5 @@ export function networkCanonical(value: unknown): string {
 export const networkGenesisText = (authorityKey: string, genesisNonce: string) => networkCanonical(["tarocub/network/v1", authorityKey, genesisNonce]);
 export const networkMemberText = (hostKey: string, deviceId: string) => networkCanonical(["tarocub/network-member/v1", hostKey, deviceId]);
 export const networkManifestProof = (m: NetworkManifest) => `${m.v >= 3 ? "tarocub/network-manifest/v3" : "tarocub/network-manifest/v1"}\0${networkCanonical(networkManifestSchema.parse(m))}`;
-export const networkProposalProof = (p: NetworkProposal) => `tarocub/network-proposal/v1\0${networkCanonical(networkProposalSchema.parse(p))}`;
+export const networkProposalProof = (p: NetworkProposal) => `tarocub/network-proposal/v${p.v}\0${networkCanonical(networkProposalSchema.parse(p))}`;
 export const networkPeerProof = (p: NetworkPeerRequest) => `tarocub/network-peer/v1\0${networkCanonical(networkPeerRequestSchema.parse(p))}`;

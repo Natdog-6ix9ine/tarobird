@@ -4629,6 +4629,16 @@ action tests plus private-network/native onboarding/host workspace browser tests
 then both root and client production builds. Keep physical-device and VPS gates
 separate from simulated/browser evidence.
 
+Workspace sharing starts with a proposal from a trusted local controller. The
+signed proposal binds the workspace, pending device and admission nonce.
+`src/hub/auth.ts` keeps that proposal in the eight-digit review, and the
+coordinator makes it a pending admission during approval. The joining Host
+publishes sharing after its signed peer commit returns. An unshared coordinator
+serves authenticated workspace controls without a Bot or conversation snapshot.
+The App uses `workspace-sharing.ts` and the CLI uses `workspace-enrollment.ts`.
+Regressions cover the real TLS Hub, CLI and browser entry points in
+`hub-workspace-invitation`, `host-cli-workspace` and `pairing-wizard-invite`.
+
 Shared host names: `connection.ts` publishes acknowledged host-profile revisions
 independently of directory refreshes; `host-registry.ts` caches them against the
 current registration; `host-connections.ts` resolves one name for App views.

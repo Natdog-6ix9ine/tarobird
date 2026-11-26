@@ -616,18 +616,21 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
             <strong>{t("工作室「{0}」", reviewed.workspace.networkName)}</strong>
             <p>{reviewed.name} · {platformName(reviewed.platform)} · ID …{idTail(reviewed.deviceId)}</p>
             <details><summary>{t("身份公钥尾号 {0}", idTail(reviewed.publicKey.replace(/=+$/, "")))}</summary><code>{reviewed.publicKey}</code></details>
+            {reviewed.sharing ? <><p>{t("同时授权主机「{0}」共享其全部 Bot。", reviewed.sharing.proposal.host.name)}</p>
+              <details><summary>{t("主机公钥尾号 {0}", idTail(reviewed.sharing.proposal.host.publicKey.replace(/=+$/, "")))}</summary><code>{reviewed.sharing.proposal.host.publicKey}</code></details></>
+              : <p>{t("此申请仅授权设备访问工作室。")}</p>}
           </section>}
           <form className="pair-approve" onSubmit={(event) => { event.preventDefault(); approve(); }}>
             <input required inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={32} disabled={busy || !online} aria-label={t("新设备配对码")} placeholder={t("输入新设备的 8 位配对码")} pattern="[0-9]{8}" value={code} onChange={(e) => { setPairingReview(undefined); setCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }}/>
             <button type="button" className="secondary" disabled={busy || !online} onClick={(event) => { event.currentTarget.focus(); setScan(true); }}><ScanLine size={16}/>{t("扫描新设备配对码")}</button>
-            <button className="primary" type="submit" disabled={!approving && (busy || !online || state.user?.role !== "owner" || !pairingCode.test(code))} aria-disabled={approving || undefined}>{approving ? t("正在确认…") : reviewed ? t("授权访问工作室") : t("确认配对")}</button>
+            <button className="primary" type="submit" disabled={!approving && (busy || !online || state.user?.role !== "owner" || !pairingCode.test(code))} aria-disabled={approving || undefined}>{approving ? t("正在确认…") : reviewed?.sharing ? t("授权工作室访问和主机共享") : reviewed ? t("授权访问工作室") : t("确认配对")}</button>
           </form>
           {message("pair")}
-          <p className="settings-note muted">{hostName ? t("正在为主机「{0}」授权。新电脑如要带着自己的 Bot 加入网络，连接后还需确认加入；手机确认后即可开始使用。", hostName) : t("正在为当前主机授权。新电脑如要带着自己的 Bot 加入网络，连接后还需确认加入；手机确认后即可开始使用。")}</p>
+          {!reviewed && <p className="settings-note muted">{hostName ? t("正在为主机「{0}」授权。", hostName) : t("正在为当前主机授权。")}</p>}
         </>}
         {step === 2 && <>
           {message("pair")}
-          <p className="pairing-instruction">{t("授权已确认。新手机或平板会自动进入聊天，无需再加入主机；若新电脑还要运行自己的 Bot，请在新电脑上继续确认加入网络。")}</p>
+          <p className="pairing-instruction">{t("授权已确认。新设备可以连接，主机共享状态可在新电脑上查看。")}</p>
           <p className="settings-note muted">{t("之后可在「其他可访问设备」中点「管理」，为它改名或撤销授权。")}</p>
         </>}
       </div>

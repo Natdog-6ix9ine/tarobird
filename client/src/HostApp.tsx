@@ -28,6 +28,7 @@ import { LoaderCircle, Monitor, Plus } from "lucide-react";
 import { HostRegistry, type RuntimeHost } from "./host-registry.js";
 import { HostConnections, networkHostBlocked, type ConnectedHost } from "./host-connections.js";
 import { prepareLocalController, recoverLocalController, startLocalHost, watchLocalHostRecovery, type LocalControllerIssue } from "./local-controller.js";
+import { finishWorkspaceSharing, workspaceDeviceReceipt } from "./workspace-sharing.js";
 import { LocalControllerStartupError, type StartupAttempt } from "./startup-diagnostics.js";
 import { StartupFailure } from "./StartupFailure.js";
 import { cache, ClientCache, defaultPreferences, type Identity, type Preferences, type SidebarLayout, type ConversationActivity } from "./storage.js";
@@ -110,6 +111,7 @@ export type PairingProps = {
   connected: (identity: Identity) => void | Promise<void>;
   pendingConnection?: HubConnection;
   localHostReady?: boolean;
+  localConnection?: HubConnection;
   manage?: () => void;
   save?: (identity: Identity, hostName: string) => Promise<void>;
   beforePair?: (publicKey: string) => Promise<void>;
@@ -405,6 +407,14 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     if (filter && !state.hosts.some((entry) => entry.host.id === filter && !networkHostBlocked(entry, localHostKey))) setFilter("");
   }, [state.hosts, activeId, filter, loading, selectHost, historyHostId, localHostKey]);
   const hiddenPairCompletions = useRef(new Set<string>());
+  const completeWorkspaceHostSharing = async (connection: HubConnection, sharing: NonNullable<Identity["pendingPairing"]>["request"]) => {
+    if (!sharing?.workspace || !sharing.sharing || !isDesktop()) return;
+    const local = pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
+    try {
+      if (local && await finishWorkspaceSharing(local, connection, await workspaceDeviceReceipt(connection, sharing.workspace), sharing.sharing.proposal.nonce)) return;
+    } catch { /* The workspace device has its own approval; the signed Host grant can still be retried. */ }
+    setError(t("设备访问已授权。本机共享尚未完成，请在设备与网络中查看或重试。"));
+  };
   useEffect(() => {
     // Approval can arrive while the user is in a different workspace. Finish
     // durable pairing without stealing focus; the join-intent banner remains.
@@ -412,8 +422,11 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       const connection = entry.connection;
       if (!connection?.identity.pendingPairing || connection.state.status !== "online" || pairingVisible && entry === pendingEntry || hiddenPairCompletions.current.has(entry.host.registrationId)) continue;
       hiddenPairCompletions.current.add(entry.host.registrationId);
-      void connection.cache.savePendingPairing(connection.identity).then(() => {
+      const request = connection.identity.pendingPairing.request;
+      void (request?.workspace ? workspaceDeviceReceipt(connection, request.workspace) : Promise.resolve()).then(() =>
+        connection.cache.savePendingPairing(connection.identity)).then(() => {
         delete connection.identity.pendingPairing; connection.refreshCache();
+        void completeWorkspaceHostSharing(connection, request);
       }).catch(() => setError(t("配对已批准，但本地进度尚未保存，请重新打开 App 重试。"))).finally(() => hiddenPairCompletions.current.delete(entry.host.registrationId));
     }
   }, [state.hosts, pairingVisible, pendingEntry]);
@@ -556,7 +569,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         else await registry.add(identity, name);
       } finally { legacy.close(); }
     });
-    if (isDesktop() && identity.pendingPairing && pool.localHostKey && identity.hubPublicKey !== pool.localHostKey) {
+    if (isDesktop() && identity.pendingPairing && !identity.pendingPairing.request?.workspace && pool.localHostKey && identity.hubPublicKey !== pool.localHostKey) {
       const local = state.hosts.find(entry => entry.host.publicKey === pool.localHostKey);
       if (canOfferDesktopJoin(local?.connection?.state.network, pool.localHostKey, identity.hubPublicKey!) !== false) rememberJoin({ sourceKey: pool.localHostKey, targetKey: identity.hubPublicKey! });
       const target = (await registry.list()).find(item => item.publicKey === identity.hubPublicKey); if (target) selectHost(target.id);
@@ -568,7 +581,8 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     const host = hosts.find((item) => item.deviceId === identity.deviceId && item.publicKey === identity.hubPublicKey);
     if (!host) throw new Error(t("主机连接尚未就绪。其他主机的配对和数据会保留。"));
     const connection = pool.connection(host.id);
-    const workspaceInvitation = identity.pendingPairing?.request?.workspace;
+    const workspaceRequest = identity.pendingPairing?.request;
+    const workspaceInvitation = workspaceRequest?.workspace;
     if (identity.pendingPairing) {
       if (!connection || connection.state.status !== "online") return;
       await connection.cache.savePendingPairing(identity);
@@ -576,6 +590,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       connection.refreshCache();
     }
     selectHost(host.id); connection?.resume(); setPairing(false);
+    if (connection && workspaceRequest?.sharing) void completeWorkspaceHostSharing(connection, workspaceRequest);
     // Pairing proves direct ownership first. Network membership is a separate,
     // visible confirmation; never silently merge two existing networks.
     const local = hosts.find(item => item.publicKey === localHostKey);
@@ -627,7 +642,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         const data = other.host.id === entry.host.id ? current : directories[other.host.id];
         return other.connection && data ? [{ id: other.host.id, name: other.host.name, connection: other.connection, ...data, viewingHistory: viewingHistory(other) }] : [];
       }), mobileInbox, mobileScrollPositions, updateMobileInbox: setMobileInbox, mobileSelect: command, conversationsArchived, manageHosts: openNetwork, manageConnections: openConnections, addHost: () => setPairing(true), multiHost, preferences, updatePreferences: setPreferences, create, selection: (id) => setSelected((old) => old[entry.host.id] === id ? old : { ...old, [entry.host.id]: id }), consumed: (serial) => setCommands((old) => { if (old[entry.host.id]?.serial !== serial) return old; const next = { ...old }; delete next[entry.host.id]; return next; }), shareHosts: hosts.map((other) => ({ hubKey: other.host.publicKey, deviceId: other.host.deviceId, name: other.host.name, open: (conversationId) => command(other.host.id, { kind: "select", conversationId }) })) }}/></section>)}
-    {(pairingVisible || !state.hosts.length) && <Pairing localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} key={pairingEpoch} manage={() => setManaging(true)} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? () => { const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing); if (ready) selectHost(ready.host.id); setPairing(false); } : undefined}/>}
+    {(pairingVisible || !state.hosts.length) && <Pairing localConnection={isDesktop() ? state.hosts.find(entry => entry.host.publicKey === localHostKey)?.connection : undefined} localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} key={pairingEpoch} manage={() => setManaging(true)} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? () => { const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing); if (ready) selectHost(ready.host.id); setPairing(false); } : undefined}/>}
     {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && <main className="pairing-page"><BrandMark/><p>{t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p><button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => setManaging(true)}>{t("设备与网络")}</button><button onClick={() => setPairing(true)}>{t("连接另一台主机")}</button></main>}
     {boardEntryPending && <div className="adhd-entry-notice" role="status"><span>{t("正在保存草稿…")}</span><button onClick={() => setBoardEntryPending(false)}>{t("取消")}</button></div>}
     {boardEntryConfirm && <CreationDialog title={t("有草稿尚未保存")} close={cancelBoardEntry} showHost={false} className="adhd-leave-dialog"><p>{state.hosts.filter(entry => workspaceLocks[entry.host.registrationId]?.dirty).map(entry => entry.host.name).join(" · ")}</p><p>{t("关闭后，未保存的文字或附件修改将丢失。已保存的内容和正在运行的任务会保留。")}</p><footer><button className="primary" onClick={cancelBoardEntry}>{t("继续编辑")}</button><button className="text-danger" disabled={workspaceLocked || state.hosts.some(entry => workspaceLocks[entry.host.registrationId]?.saving)} onClick={() => { setBoardEntryConfirm(false); continueBoardEntry(true); }}>{t("放弃未保存的修改")}</button></footer></CreationDialog>}

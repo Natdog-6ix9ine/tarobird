@@ -8,7 +8,7 @@ import { routesSchema } from "../../src/client-protocol/routes.js";
 import { t } from "./i18n.js";
 
 /** Shared explicit listener preparation for invitations and connection settings. */
-export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = false, busyChange, onReady }: { hubKey: string; connection?: HubConnection; purpose: "pairing" | "network" | "connection"; disabled?: boolean; busyChange?: (busy: boolean) => void; onReady?: (route: Route, unavailableRouteCount?: number) => void }) {
+export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = false, busyChange, onReady, confirmRestart = false }: { hubKey: string; connection?: HubConnection; purpose: "pairing" | "network" | "connection"; disabled?: boolean; busyChange?: (busy: boolean) => void; onReady?: (route: Route, unavailableRouteCount?: number) => void; confirmRestart?: boolean }) {
   const [method, setMethod] = useState<"network" | "tailscale">("network");
   const [routes, setRoutes] = useState<Route[]>([]), [selected, setSelected] = useState(-1);
   const [unavailableRouteCount, setUnavailableRouteCount] = useState(0);
@@ -62,7 +62,7 @@ export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = f
   const announced = useRef("");
   useEffect(() => {
     const route = routes[selected];
-    if (purpose === "pairing" && route && publishedRoute === route.url && announced.current !== route.url) { announced.current = route.url; onReady?.(route, unavailableRouteCount); }
+    if (route && publishedRoute === route.url && announced.current !== route.url) { announced.current = route.url; onReady?.(route, unavailableRouteCount); }
   }, [purpose, routes, selected, publishedRoute, unavailableRouteCount, onReady]);
   const operationBusy = busy || publishingRoute || !!routes[selected] && publishedRoute !== routes[selected]!.url && !error && !!connection;
   useEffect(() => { busyChange?.(operationBusy); return () => busyChange?.(false); }, [operationBusy, busyChange]);
@@ -76,7 +76,15 @@ export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = f
       const local = await invoke<{ running: boolean; publicKey?: string }>("desktop_host", { action: "status" });
       if (current !== operation.current) return;
       if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
-      const result = await invoke<{ running: boolean; publicKey: string; routes: Route[]; unavailableRouteCount?: number }>("desktop_host", { action: method });
+      type Result = { running: boolean; publicKey: string; routes: Route[]; unavailableRouteCount?: number; restartRequired?: boolean };
+      const detect = (confirmListenerRestart?: boolean) => invoke<Result>("desktop_host", { action: method,
+        ...(confirmListenerRestart === undefined ? {} : { device: { confirmListenerRestart } }) });
+      let result = await detect(confirmRestart ? false : undefined);
+      if (current !== operation.current) return;
+      if (confirmRestart && result.restartRequired) {
+        if (!window.confirm(t("共享此线路需要重启本机的 TaroBird 主机服务。请先等正在运行的任务结束。现在重启？"))) return;
+        result = await detect(true);
+      }
       if (current !== operation.current) return;
       if (!result.running || result.publicKey !== hubKey || !result.routes.length) throw new Error("invalid_host");
       const readyRoutes = result.routes.map((route) => routesSchema.parse([route])[0]!);

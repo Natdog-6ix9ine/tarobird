@@ -1452,6 +1452,22 @@
           "fingerprint": "ffe27392eb3e6ac8cca1fed5637a4c727bca806b99147ec8cf5913c3f82efc98"
         }
       ]
+    },
+    {
+      "path": "src/hub/desktop-tls.ts",
+      "sha256": "3cae0586682d4d03e7182fe55a84a85ed0f65c34c825a8484b8f02e7630ac105",
+      "reviewer": "codex",
+      "note": "Reviewed identical standard TLS server-authentication OID fragments after adding the read-only certificate reuse check.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "375add07a88ef6685c09ba16a0aab02f0cac2c271d1a041914ee57975e29c5fd"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "9b0632e21f383c31605a18b1f6a731b78208df822413c7c90eeb838d48c1e71b"
+        }
+      ]
     }
   ]
 }
