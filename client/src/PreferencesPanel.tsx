@@ -20,10 +20,8 @@ import { FontSizeSlider } from "./FontSizeSlider.js";
 import { LayoutDensityPicker } from "./LayoutDensityPicker.js";
 import { useBackAction } from "./back-navigation.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { AudioLines, Bell, Database, FolderOpen, Check, ChevronLeft, ChevronRight, Globe, Link, Monitor, MonitorCog, Plus, QrCode, ScanLine, Settings2, ShieldCheck, Gauge, X } from "lucide-react";
+import { AudioLines, Bell, Database, FolderOpen, Check, ChevronLeft, ChevronRight, Globe, Link, Monitor, Plus, QrCode, ScanLine, Settings2, ShieldCheck, Gauge, X } from "lucide-react";
 import { ConnectionPanel } from "./ConnectionPanel.js";
-import { ScreenControlPanel } from "./ScreenControlPanel.js";
-import { hasScreenViewer } from "./mobile-screen-viewer-transport.js";
 import type { OpenNetwork } from "./network-navigation.js";
 import "./network-settings.css";
 import { CreationDialog } from "./CreationDialog.js";
@@ -120,7 +118,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   // A request for a category this build hides (Model quotas) opens the default one.
   const startSection: Section = startingSettingsSection(initialSection);
   const [section, setSection] = useState<Section>(startSection), [overview, setOverview] = useState(startSection === "general");
-  const [connectionOpen, setConnectionOpen] = useState(false), [screenOpen, setScreenOpen] = useState(false);
+  const [connectionOpen, setConnectionOpen] = useState(false);
   useSceneMotion(dialog, `${overview}:${section}`, phone, overview ? -1 : 1, overview ? ".settings-navigation" : ".settings-content");
   // A category opened directly (Devices from the phone home) is the first phone page:
   // its Back returns to where it was opened, not to categories never shown.
@@ -164,7 +162,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     { id: "general" as const, title: t("通用"), detail: t("语言、外观与个人头像"), icon: Settings2 },
     { id: "engines" as const, title: t("引擎程序"), detail: t("检测 CLI 与手动指定程序路径"), icon: Monitor },
     ...(quotaPage ? [{ id: "quota" as const, title: t("模型额度"), detail: t("原生剩余额度与重置时间"), icon: Gauge }] : []),
-    { id: "network" as const, title: t("网络与连接"), detail: t("连接线路、VPS 与主机组网"), icon: Globe },
+    { id: "network" as const, title: t("网络与连接"), detail: t("设备成员与连接状态"), icon: Globe },
     { id: "workbench" as const, title: t("工作台文件"), detail: t("集中管理白板、笔记与设计"), icon: FolderOpen },
     { id: "backups" as const, title: t("数据与备份"), detail: t("自动备份、保留天数与空间占用"), icon: Database },
     { id: "voice" as const, title: t("语音转写"), detail: t("本地语音与通义长录音转写"), icon: AudioLines },
@@ -439,13 +437,10 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
             <span className="network-settings-status" data-online={online}><i aria-hidden="true"/>{online ? t("已连接") : state.status === "connecting" ? t("连接中…") : t("离线")}</span>
           </div>
           <div className="network-settings-options">
-            <button type="button" className="network-settings-option" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard()}><QrCode size={20}/><span><strong>{t("添加设备")}</strong><small>{t("手机、平板或电脑 · 显示连接二维码")}</small></span><ChevronRight size={17}/></button>
+            {!manageNetwork && <button type="button" className="network-settings-option" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard()}><QrCode size={20}/><span><strong>{t("添加设备")}</strong><small>{t("手机、平板或电脑 · 显示连接二维码")}</small></span><ChevronRight size={17}/></button>}
             <button type="button" className="network-settings-option" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setConnectionOpen(true); }}>
-              <Link size={20} aria-hidden="true"/><span><strong>{t("连接状态与线路")}</strong><small>{desktopLocalHost ? t("本机的局域网、Tailscale 和 VPS 中转") : t("此设备访问当前主机的直连和 VPS 中转")}</small></span><ChevronRight size={17} aria-hidden="true"/>
+              <Link size={20} aria-hidden="true"/><span><strong>{t("连接状态与线路")}</strong><small>{t("查看状态或修复连接")}</small></span><ChevronRight size={17} aria-hidden="true"/>
             </button>
-            {hasScreenViewer() && <button type="button" className="network-settings-option" data-settings-entry="screen" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setScreenOpen(true); }}>
-              <MonitorCog size={20} aria-hidden="true"/><span><strong>{t("屏幕控制设置")}</strong><small>{t("允许远程屏幕、设备授权和查看屏幕")}</small></span><ChevronRight size={17} aria-hidden="true"/>
-            </button>}
             {manageNetwork && <button type="button" className="network-settings-option" onClick={event => { event.currentTarget.focus({ preventScroll: true }); openHosts(); }}>
               <Globe size={20} aria-hidden="true"/><span><strong>{t("设备与网络")}</strong><small>{t("添加手机或电脑、管理设备与主机组网")}</small></span><ChevronRight size={17} aria-hidden="true"/>
             </button>}
@@ -453,7 +448,6 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
               <Monitor size={20} aria-hidden="true"/><span><strong>{t("此设备的连接")}</strong><small>{t("查看已保存的主机、改名或移除本地连接")}</small></span><ChevronRight size={17} aria-hidden="true"/>
             </button>
           </div>
-          <details className="network-settings-help"><summary>{t("第一次连接，应该从哪里开始？")}</summary><p>{t("新手机或电脑：点击「添加设备」展示二维码，让新设备扫码，再输入新设备上的 8 位配对码确认。")}</p><p>{t("外出时需要访问主机：到「连接状态与线路」配置可用的 VPS 中转或 Tailscale。填写地址不会自动部署服务器和隧道。")}</p></details>
         </section>
         <section hidden={section !== "engines"} aria-label={t("引擎程序")}><h3>{t("引擎程序")}</h3><EngineSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "engines" && (!phone || !overview)} onDirty={setEngineDirty} onBusy={setEngineBusy}/></section>
         {quotaPage && <section hidden={section !== "quota"} aria-label={t("模型额度")}><h3>{t("模型额度")}</h3><EngineQuota key={connection.identity.hubPublicKey} connection={connection} active={section === "quota" && (!phone || !overview)}/></section>}
@@ -555,7 +549,6 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         </section>
       </div>
     </div>
-    {screenOpen && <ScreenControlPanel connection={connection} close={() => setScreenOpen(false)} backLabel={t("返回网络与连接")}/>}
     {connectionOpen && <ConnectionPanel connection={connection} close={() => setConnectionOpen(false)} backLabel={t("返回网络与连接")}/>}
     {detailDevice && <CreationDialog mobilePage title={t("管理设备")} close={closeDevice} closeLabel={t("返回设备列表")} busy={busy} back={phone} showHost={false} className="device-detail">
       {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}

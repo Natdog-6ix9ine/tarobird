@@ -10,7 +10,7 @@ import * as desktopTls from "../src/hub/desktop-tls.js";
 import { loadHubTls } from "../src/hub/tls.js";
 import { CAPABILITIES } from "../src/client-protocol/index.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, hostRoutesViewSchema } from "../src/client-protocol/host-routes.js";
-import { routesSchema, type Route } from "../src/client-protocol/routes.js";
+import { automaticWorkspaceRoutes, routesSchema, type Route } from "../src/client-protocol/routes.js";
 import { networkCanonical, networkViewSchema, sharedRoutesSchema } from "../src/client-protocol/private-network.js";
 import { bootstrapTrusted, deviceFields, loginFor, testDevice } from "./helpers/pairing-invite.js";
 import { deviceActionProofText, deviceActionStatementSchema } from "../src/client-protocol/device-actions.js";
@@ -20,6 +20,15 @@ import {
 } from "../src/hub/host-routes.js";
 
 const CA = "A".repeat(120), OTHER_CA = "B".repeat(120);
+it("prefers one verified LAN plus Tailscale without guessing between LAN interfaces", () => {
+  const lan = { name: "Direct", url: "https://lan.example" } satisfies Route;
+  const bridge = { name: "Direct", url: "https://bridge.example" } satisfies Route;
+  const tail = { name: "Tailscale", url: "https://tailscale.example" } satisfies Route;
+  expect(automaticWorkspaceRoutes([tail, lan])).toEqual([lan, tail]);
+  expect(automaticWorkspaceRoutes([lan, bridge, tail])).toEqual([tail]);
+  expect(automaticWorkspaceRoutes([lan, bridge])).toEqual([]);
+  expect(automaticWorkspaceRoutes([lan], 1)).toEqual([]);
+});
 const both = { lan: true, tailscale: true };
 const listener = (host: string, listening = true, authority = CA, port = 8443): ManagedListener => ({ host, port, listening, authority, interfaceKey: host.startsWith("192.168.10.") ? "wifi" : "other-interface" });
 const direct = (url: string, extra: Partial<Route> = {}): Route => ({ name: "Direct", url, certificateAuthority: CA, ...extra });

@@ -8,6 +8,10 @@ A desktop has two roles at once: it runs a named local host and controls the oth
 
 ## Setup and daily use
 
+In a version 3 workspace, **Devices & network** manages membership, invitations, approval codes and sharing this computer. **Connection status & routes** shows reachability and contains advanced address repair. **Screen control settings** has its own entry.
+
+A workspace invitation carries the coordinator's available connection addresses. The receiving device verifies the host and chooses a usable route. If there is no usable address yet, **Prepare connection** detects the local interfaces on the coordinator and asks before any required host-service restart. The host keeps configured relay addresses. If several LAN interfaces remain ambiguous, the owner may specify an address in advanced settings. A relay must already be deployed with a known HTTPS address, which the coordinator verifies before sharing.
+
 1. On a new desktop, name the computer. Starting a local network prepares its host and paired local controller. Choosing an existing network also prepares the local host before opening remote pairing; returning to the start screen retains that identity.
 2. Pair with a network host using connection information copied from an already paired phone or computer, or scan/import its QR code. The paired phone can confirm the new computer’s eight-digit code under **Me → Devices & security → Confirm a new device**, so the operator does not need to return to the host. On another desktop, open **My network** and confirm adding its local host to the network. The confirmation shows the two hosts and the network being joined. A phone does not add a host.
 3. Hosts need shared, reachable HTTPS routes. Explicitly opening LAN/Tailscale pairing publishes the selected connection route after the local host reconnects. LAN invites retain an existing Tailscale route and any VPS routes. Existing direct/Tailscale/VPS routes can be reviewed and shared in My network. Loopback addresses are never advertised. Joining does not silently open listeners or change firewalls.

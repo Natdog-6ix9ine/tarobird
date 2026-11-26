@@ -5721,5 +5721,16 @@
   "正在为主机「{0}」授权。": "You're granting access on host “{0}”.",
   "正在为当前主机授权。": "You're granting access on this host.",
   "授权已确认。新设备可以连接，主机共享状态可在新电脑上查看。": "Access is approved. The new device can connect. Check sharing status on the new computer.",
-  "共享此线路需要重启本机的 TaroBird 主机服务。请先等正在运行的任务结束。现在重启？": "Sharing this route requires restarting the local TaroBird host service. Wait for running tasks to finish. Restart now?"
+  "共享此线路需要重启本机的 TaroBird 主机服务。请先等正在运行的任务结束。现在重启？": "Sharing this route requires restarting the local TaroBird host service. Wait for running tasks to finish. Restart now?",
+  "此设备正在使用本机主机服务。": "This device is using its own host service.",
+  "可用线路由 TaroBird 自动选择。": "TaroBird automatically selects an available connection.",
+  "高级连接与修复": "Advanced connection and repair",
+  "本机地址由系统检测。这里可以检查其他设备访问这台电脑的入口。": "This computer detects its own addresses. Check how other devices reach it here.",
+  "有已部署的 HTTPS 中转时，在这里添加它的地址。验证通过后，新设备可用同一张邀请二维码连接。": "Add the address of an existing HTTPS relay here. Once verified, new devices can use it with the same invitation QR code.",
+  "未找到可用的本机入口。请确认电脑已联网后重试。": "No usable host address was found. Check this computer's network connection and try again.",
+  "准备连接": "Prepare connection",
+  "请先准备本机连接，然后生成邀请二维码。": "Prepare this computer's connection to generate an invitation QR code.",
+  "工作室尚无可用入口，请在协调主机上准备连接。": "No workspace address is available yet. Prepare the connection on the coordinating host.",
+  "设备成员与连接状态": "Members and connection status",
+  "查看状态或修复连接": "Check status or repair the connection"
 }

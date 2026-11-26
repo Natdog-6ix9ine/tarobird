@@ -192,6 +192,7 @@ test("reconnect and route settings retain each verification cause, including aft
     { url: "https://backup.invalid", status: "wrong-hub", failure: "identity-mismatch" },
   ] });
   await expect(page.getByText("主机安全验证不可用", { exact: true })).toBeVisible();
+  await page.getByText("高级连接与修复", { exact: true }).click();
   await expect(page.getByText("主机身份不匹配", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "编辑线路", exact: true }).click();
   await expect(page.getByText("主机安全验证不可用", { exact: true })).toBeVisible();
@@ -588,6 +589,7 @@ test("local route protection stays closed during identity lookup and failure, th
     f.mockIPC((cmd: string) => { if (cmd === "desktop_host") return new Promise((_resolve, reject) => { (window as any).failLocalLookup = () => reject(new Error("host restarting")); }); });
     f.renderProtectedRoutes(new f.HubConnection({ deviceId: "fixture", name: "Fixture", publicKey: "device", hubPublicKey: "local-key", routes: [{ name: "Direct", url: "http://127.0.0.1:8788" }] }));
   });
+  await page.getByText("高级连接与修复", { exact: true }).click();
   await expect(page.getByRole("button", { name: "编辑线路", exact: true })).toHaveCount(0);
   await expect(page.getByText("正在确认本机身份，暂不修改连接线路。", { exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).failLocalLookup());

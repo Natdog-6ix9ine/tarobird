@@ -77,8 +77,8 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
         <ConnectionInviteCode connection={connection} payload={{ v: 2, kind: "connect", hubPublicKey: key, routes: availableRoutes, workspace }}/>
         <p className="settings-note device-invite-note">{t("扫码后仍需核对 8 位配对码并确认，才会授权新设备。")}</p>
       </> : <>
-        <p className="settings-note">{t("工作室尚无可用线路。请在协调主机上启用局域网或 Tailscale，或配置已有的 HTTPS 中转。")}</p>
-        {localHost && <DesktopHostInvite compact prepareOnly confirmRestart connection={connection} hubKey={key} busyChange={setPreparing} onReady={() => setRetry(value => value + 1)}/>}
+        <p className="settings-note">{localHost ? t("请先准备本机连接，然后生成邀请二维码。") : t("工作室尚无可用入口，请在协调主机上准备连接。")}</p>
+        {localHost && <DesktopHostInvite compact prepareOnly confirmRestart automatic connection={connection} hubKey={key} busyChange={setPreparing} onReady={() => setRetry(value => value + 1)}/>}
         <button type="button" className="secondary" onClick={() => setRetry(value => value + 1)}>{t("重新检查连接")}</button>
       </>}
     </section>;

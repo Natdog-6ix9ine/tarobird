@@ -442,13 +442,13 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     return <p className="network-note">{t("需要这台主机或协调主机在线，且此设备有管理权限，才能让它离开网络。")}</p>;
   })();
   const connectionButton = (entry: ConnectedHost) => <button type="button" className="network-option" disabled={busy || preparingLocal || !entry.connection || entry.host.networkBlocked} onClick={() => setConnectionFor(entry.host.publicKey)}>
-    <SlidersHorizontal size={18} aria-hidden="true"/><span><strong>{t("连接状态与线路")}</strong><small>{entry.host.publicKey === localHostKey ? t("本机的局域网、Tailscale 和 VPS 中转") : t("此设备访问这台主机的直连和中转线路")}</small></span><ChevronRight size={15} aria-hidden="true"/>
+    <SlidersHorizontal size={18} aria-hidden="true"/><span>{t("连接状态与线路")}</span><ChevronRight size={15} aria-hidden="true"/>
   </button>;
 
   return <CreationDialog mobilePage title={t("设备与网络")} close={close} busy={busy || preparingLocal} closeLabel={t("关闭设备与网络")} showHost={false} className="network-manager">
     {!!entries.length && <section className="network-device-entry" aria-label={t("添加与管理设备")}>
       <button type="button" className="primary network-invite-button" aria-label={t("添加设备")} disabled={busy || preparingLocal} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setError(""); if (confirmDevice && approvalKey && !approvalReason) confirmDevice(approvalKey, "invite"); else setAdding(true); }}><span className="network-invite-icon" aria-hidden="true"><QrCode size={22}/></span><span className="network-invite-copy"><strong>{t("添加设备")}</strong><small>{t("手机、平板或电脑 · 显示连接二维码")}</small></span><ChevronRight size={18} aria-hidden="true"/></button>
-      {approvalName && <p className="network-note">{network ? t("通过「{0}」为此网络添加设备。", approvalName) : t("连接主机：{0}", approvalName)}</p>}
+      {approvalName && network?.v !== 3 && <p className="network-note">{network ? t("通过「{0}」为此网络添加设备。", approvalName) : t("连接主机：{0}", approvalName)}</p>}
       {confirmDevice && approvalKey && <div className="network-device-shortcuts"><button type="button" disabled={busy || !!approvalReason} onClick={() => confirmDevice(approvalKey, "approve")}><ShieldCheck size={16} aria-hidden="true"/>{t("输入配对码确认")}</button><button type="button" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={16} aria-hidden="true"/>{t("管理访问设备")}</button></div>}
     </section>}
     {joinSuccess && <p role="status" className="settings-feedback">{joinSuccess}</p>}
@@ -474,7 +474,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         {localHostStart && network.authorityKey === localHostKey && !canManage(authority)
           ? <div className="network-local-start"><p className="network-availability" id={authorityNoticeId} role="status">{t("协调主机「{0}」就是这台电脑上的主机，目前已停用，所以暂时无法管理网络。启动后会自动重新连接。", authorityName)}</p><LocalHostStartButton control={localHostStart} className="network-secondary"/><LocalHostStartError control={localHostStart}/></div>
           : authorityNotice && <p className="network-availability" id={authorityNoticeId} role="status">{authorityNotice}</p>}
-        <div className="network-sync-shortcut">
+        {network.v !== 3 && <div className="network-sync-shortcut">
           <button ref={routesOverviewTrigger} type="button" disabled={busy || preparingLocal} onClick={event => {
             event.currentTarget.focus({ preventScroll: true });
             const hosts = visibleHosts.filter(host => host.state === "active");
@@ -482,7 +482,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
             setRoutesFor(visibleHosts.length === 1 && hosts.length === 1 ? hosts[0]!.publicKey : undefined); setRoutesSuccess(undefined); setError("");
           }}><Link size={17} aria-hidden="true"/><span><strong>{t("同步主机地址")}</strong><small>{t("让网络成员获取新地址")}</small></span><ChevronRight size={16} aria-hidden="true"/></button>
           <HostAddressSyncHelp/>
-        </div>
+        </div>}
       </section>
       {network.v === 3 && localEntry?.connection && localEntry.connection.state.workspaceSharingAvailable &&
         (authority?.connection || localEntry.connection.state.network?.membership?.manifest.id === network.id) &&
@@ -493,7 +493,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         <header><h3>{t("已加入的主机")}</h3></header>
         <div className="network-member-list">{visibleHosts.map(host => row(host, entryOf(host.publicKey)))}</div>
       </section>
-      {!!candidates.length && <section className="network-members network-candidates" aria-label={t("可加入的主机")}>
+      {network.v !== 3 && !!candidates.length && <section className="network-members network-candidates" aria-label={t("可加入的主机")}>
         <header><h3>{t("可加入的主机")}</h3></header>
         <div className="network-member-list">{candidates.map(entry => <div className="network-candidate" key={entry.host.publicKey}>
           <span className="network-member-icon"><Monitor size={18} aria-hidden="true"/></span>
@@ -501,7 +501,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           <button type="button" className="network-secondary" disabled={busy || !canManage(authority)} aria-describedby={authorityNotice ? authorityNoticeId : undefined} onClick={() => startJoin(entry)}>{t("加入网络")}</button>
         </div>)}</div>
       </section>}
-      {!!unjoined.length && <section className="network-members" aria-label={t("未加入网络")}>
+      {network.v !== 3 && !!unjoined.length && <section className="network-members" aria-label={t("未加入网络")}>
         <header><h3>{t("未加入网络")}</h3></header>
         <div className="network-member-list">{unjoined.map(entry => row(connectionOf(entry)?.state.network?.host ?? { publicKey: entry.host.publicKey, name: hostName(entry), routes: [], state: "active", revoked: false }, entry, joinReason(entry)))}</div>
       </section>}
@@ -516,8 +516,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       {!!standalone.length && <section className="network-members" aria-label={t("已配对主机")}><header><h3>{t("已配对主机")}</h3></header><div className="network-member-list">{standalone.map(entry => row(connectionOf(entry)?.state.network?.host ?? { publicKey: entry.host.publicKey, name: hostName(entry), routes: [], state: "active", revoked: false }, entry))}</div></section>}
     </>}
     <footer className="network-overview-footer">
-      <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong><small>{otherHost.detail}</small></span><ChevronRight size={15} aria-hidden="true"/></button>
-      <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>
+      {network?.v !== 3 && <><button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong><small>{otherHost.detail}</small></span><ChevronRight size={15} aria-hidden="true"/></button>
+      <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button></>}
       <details className="network-help" key={network ? `${network.authorityKey}:${network.id}` : "standalone"}>
         <summary data-disclosure-icon><Globe size={16} aria-hidden="true"/><span>{t("网络如何工作")}</span><ChevronRight size={15} aria-hidden="true"/></summary>
         <div><p>{t("Bot、对话和文件保存在各自的电脑上，组网不会搬移数据。")}</p>{network && <p>{t("「{0}」是协调主机，负责确认新主机和新设备。添加成员时需保持它在线；已配对设备可直接连接其他在线主机。", authorityName)}</p>}</div>
@@ -599,11 +599,11 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         {rename?.publicKey === details && <form className="network-form network-rename" onSubmit={event => { event.preventDefault(); void run(async () => { const c = connectionOf(detailEntry)!; if (!canManage(detailEntry)) throw new Error("network_host_unavailable"); const name = hostNameSchema.parse(rename.name); const saved = hostProfileSchema.parse(await c.http("/api/host-profile", { method: "PATCH", body: JSON.stringify({ name, revision: rename.revision }) })); setConfirmedNames(old => ({ ...old, [detailEntry.host.publicKey]: saved })); setRename(undefined); await Promise.allSettled([c.refreshNetwork(), changed()]); }); }}><label className="network-field"><span className="network-visually-hidden">{t("主机名称")}</span><input maxLength={100} value={rename.name} disabled={busy} onChange={event => setRename({ ...rename, name: event.target.value })}/></label><p className="network-note">{t("名称会同步到连接这台主机的其他设备。")}</p><button type="submit" className="primary" disabled={busy || !hostNameSchema.safeParse(rename.name).success}>{t("保存名称")}</button></form>}
       </section>}
       <section className="network-detail-section">
-        <h4>{t("连接")}</h4>
         {detailEntry && connectionButton(detailEntry)}
+        {network?.v !== 3 && <>
         <div className="network-detail-row"><span>{t("网络线路")}</span><strong>{(detailEntry ? publicRoutes(detailEntry) : detailHost?.routes ?? []).length ? t("已共享 {0} 条线路", (detailEntry ? publicRoutes(detailEntry) : detailHost!.routes).length) : t("尚未共享线路")}</strong>{detailEntry && <div className="network-sync-actions"><button type="button" className="network-secondary" disabled={busy || !canManage(detailEntry)} onClick={() => { setRoutesFor(details); setError(""); }}><Link size={15} aria-hidden="true"/>{t("同步主机地址")}</button><HostAddressSyncHelp/></div>}</div>
         {!!(detailEntry ? publicRoutes(detailEntry) : detailHost?.routes ?? []).length && <ul className="network-route-list">{(detailEntry ? publicRoutes(detailEntry) : detailHost!.routes).map(route => <li key={route.url}>{route.url}</li>)}</ul>}
-        <p className="network-note">{t("共享只是把地址告诉网络成员，不检测连通，也不部署中转。")}</p>
+        <p className="network-note">{t("共享只是把地址告诉网络成员，不检测连通，也不部署中转。")}</p></>}
       </section>
       {error && <p role="alert" className="error-text">{error}</p>}
       {danger && <section className="network-danger" aria-label={t("危险操作")}><h4>{t("危险操作")}</h4>{danger}</section>}

@@ -4,7 +4,7 @@ import type { ColorPalette } from "../../src/palettes.js";
 
 /** User-facing category navigation, shared by desktop and phone journeys. */
 export async function openSettings(page: Page, section: "general" | "connection" | "devices" | "notifications" = "general") {
-  if (section === "connection") { await openWorkspacePage(page, "连接状态与线路"); await page.getByRole("button", { name: "编辑线路", exact: true }).click(); return; }
+  if (section === "connection") { await openWorkspacePage(page, "连接状态与线路"); await page.getByText("高级连接与修复", { exact: true }).click(); await page.getByRole("button", { name: "编辑线路", exact: true }).click(); return; }
   await openWorkspacePage(page, "设置");
   const names = { general: /^通用/, connection: /^连接/, devices: /^设备与安全/, notifications: /^通知/ };
   await page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: names[section] }).click();

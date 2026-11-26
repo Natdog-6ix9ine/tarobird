@@ -322,7 +322,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
           <label><input type="checkbox" checked={shareHost} disabled={busy || preparingSharing || !shareAvailable} onChange={event => setShareHost(event.target.checked)}/>{t("共享本机")}</label>
           <p className="muted">{t("授权设备可以使用本机的 Bot。")}</p>
           {shareHost && localConnection?.identity.hubPublicKey && !localState?.network?.host.routes.length &&
-            <DesktopHostInvite hubKey={localConnection.identity.hubPublicKey} connection={localConnection} purpose="network" compact confirmRestart busyChange={setPreparingSharing}/>}
+            <DesktopHostInvite hubKey={localConnection.identity.hubPublicKey} connection={localConnection} purpose="network" compact confirmRestart automatic busyChange={setPreparingSharing}/>}
         </div>}
         {!reviewing && routeHint}
         {(manual || expectedKey) && <>

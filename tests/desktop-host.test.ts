@@ -13,6 +13,7 @@ import { loadHubTls } from "../src/hub/tls.js";
 import { HubStore } from "../src/hub/store.js";
 import { HostProfile } from "../src/hub/host-profile.js";
 import { desktopControllerChallengeSchema, desktopControllerProofText } from "../src/hub/local-controller.js";
+import { desktopNetworkFile } from "../src/hub/host-routes.js";
 
 const directories: string[] = [];
 const entry = path.resolve("dist/src/index.js");
@@ -97,6 +98,18 @@ describe("desktop first installation", () => {
       https.get(route.url + "/health", { ca }, (response) => { let body = ""; response.on("data", (part) => body += part); response.on("end", () => resolve(body)); }).on("error", reject);
     });
     expect(JSON.parse(result)).toMatchObject({ ok: true, publicKey: "publicKey" in again ? again.publicKey : undefined });
+  }, 30_000);
+  it.runIf(desktopLanAddresses().length > 0)("detects workspace interfaces under one restart confirmation", async () => {
+    const dir = await directory(); await desktopHost("start", dir, entry);
+    const config = path.join(dir, "config.json"), original = await readFile(config, "utf8");
+    const input = { includeAvailableNetworks: true };
+    expect(await desktopHost("network", dir, entry, { ...input, confirmListenerRestart: false })).toMatchObject({ restartRequired: true });
+    expect(await readFile(config, "utf8")).toBe(original);
+    await expect(stat(desktopNetworkFile(dir, "lan"))).rejects.toMatchObject({ code: "ENOENT" });
+    const ready = await desktopHost("network", dir, entry, { ...input, confirmListenerRestart: true });
+    expect(ready).toMatchObject({ routes: expect.arrayContaining([expect.objectContaining({ name: "Direct" })]) });
+    expect(await readFile(desktopNetworkFile(dir, "lan"), "utf8")).toBe("true\n");
+    expect(await readFile(desktopNetworkFile(dir, "tailscale"), "utf8")).toBe("true\n");
   }, 30_000);
   it.runIf(desktopLanAddresses().length > 0)("does not select a loopback-free port already occupied on the LAN interface", async () => {
     const dir = await directory(); await desktopHost("start", dir, entry);

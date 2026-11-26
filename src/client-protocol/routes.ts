@@ -49,6 +49,13 @@ export function collectWorkspaceRoutes(routes: readonly Route[]): Route[] {
   }
   return eligible;
 }
+
+/** Offer distinct verified paths without assuming a bridge is the user's LAN. */
+export function automaticWorkspaceRoutes(routes: readonly Route[], unavailableRouteCount = 0): Route[] {
+  const lan = routes.filter(route => route.name === "Direct");
+  const tailscale = routes.find(route => route.name === "Tailscale");
+  return [...(lan.length === 1 && !unavailableRouteCount ? lan : []), ...(tailscale ? [tailscale] : [])];
+}
 /** Display order and tie-break only; route type is not evidence of performance. */
 export function orderedRoutes(routes: readonly Route[]): Route[] { return [...routes.filter((r) => r.name !== "VPS"), ...routes.filter((r) => r.name === "VPS")]; }
 /** A client description, not an instruction to provision or migrate the Hub. */

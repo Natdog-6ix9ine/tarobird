@@ -1,20 +1,19 @@
-import { ExplanationList } from "./ExplanationList.js";
 import { deviceOperationError } from "./device-errors.js";
 import { connectionVerificationLabel } from "./connection-verification.js";
 import { orderedRoutes } from "../../src/client-protocol/routes.js";
 import { DeploymentGuide } from "./DeploymentGuide.js";
 import { multipathConfiguration } from "./connection-routes.js";
-import { DirectRouteFields, RelaySetupNote, VpsRouteFields, routeTitle } from "./RouteFields.js";
+import { DirectRouteFields, VpsRouteFields, routeTitle } from "./RouteFields.js";
 import { HostRoutesStatus, hostEntries, useHostRoutesView } from "./HostRoutesStatus.js";
 import { RepairHostRoute } from "./RepairHostRoute.js";
 import { SettingsGroupHeading } from "./SettingsParts.js";
 import { Pencil } from "lucide-react";
 import { t, useLocale } from "./i18n.js";
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { HubConnection } from "./connection.js";
 import type { Route } from "./storage.js";
 
-export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = false, identityPending = false, retryIdentity, configureLocal, localBusy = false }: { localBusy?: boolean; identityPending?: boolean; retryIdentity?: () => void; localHost?: boolean; configureLocal?: () => void; connection: HubConnection; dirtyChange?: (dirty: boolean) => void; busyChange?: (busy: boolean) => void }) {
+export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = false, identityPending = false, retryIdentity, configureLocal, localBusy = false, children }: { localBusy?: boolean; identityPending?: boolean; retryIdentity?: () => void; localHost?: boolean; configureLocal?: () => void; connection: HubConnection; dirtyChange?: (dirty: boolean) => void; busyChange?: (busy: boolean) => void; children?: ReactNode }) {
   useLocale();
   const state = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
   const [editing, setEditing] = useState(false);
@@ -54,22 +53,19 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
   return <div className="routes-settings">
     <div className="connection-summary" data-status={state.status}>
       <span className="connection-dot" aria-hidden="true"/>
-      <div><strong>{online ? t("已连接") : state.status === "connecting" ? t("正在连接…") : t("未连接")}</strong><span>{online && state.route ? <>{t("正在使用「{0}」", title(state.route))}{state.latency !== undefined && t(" · 延迟 {0} ms", state.latency)}</> : state.error ? state.error : t("正在检测已保存线路的可达性与主机身份。")}</span></div>
+      <div><strong>{online ? t("已连接") : state.status === "connecting" ? t("正在连接…") : t("未连接")}</strong><span>{online ? localHost ? t("此设备正在使用本机主机服务。") : t("可用线路由 TaroBird 自动选择。") : state.error || t("正在检测已保存线路的可达性与主机身份。")}</span></div>
       {!online && <button type="button" className="secondary connection-retry" disabled={state.status === "connecting"} onClick={() => connection.resume(true)}>{t("重新连接")}</button>}
     </div>
+    <details className="settings-help connection-advanced">
+    <summary>{t("高级连接与修复")}</summary>
     {online && state.routeSelection && !localHost && <p className="settings-note muted" role="status">{state.routeSelection.reason === "quality" ? t("已在空闲时切换：这条线路近期持续响应更快。") : state.routeSelection.reason === "failover" ? t("原连接中断，已通过另一条线路恢复。") : state.routeSelection.reason === "reconnected" ? t("已恢复原线路连接。") : t("已通过主机与设备身份验证。")}</p>}
     {!editing || localHost || identityPending ? <>
       {!localHost && !identityPending && <RepairHostRoute connection={connection} online={online} busyChange={setRepairBusy}/>}
       <SettingsGroupHeading>{localHost ? t("本机连接") : t("已保存的线路")}</SettingsGroupHeading>
-      {!localHost && <p className="settings-note muted">{t("局域网、Tailscale 与中转可同时保留，自动选择稳定、响应更快的线路。")}</p>}
-      {!localHost && <details className="settings-help"><summary>{t("线路如何切换")}</summary><ExplanationList items={[
-        { label: t("自动选择"), description: t("同时检查多条线路，结合近期稳定性和响应速度选择；消息只通过当前线路发送。") },
-        { label: t("稳定切换"), description: t("更快的线路持续稳定后，在空闲时切换；发送消息、保存设置或传输文件时不会主动切换。") },
-      ]}/></details>}
+      {localHost && <p className="settings-note muted">{t("本机地址由系统检测。这里可以检查其他设备访问这台电脑的入口。")}</p>}
       <HostRoutesStatus connection={connection} view={hostView}/>
       <ol className="saved-routes">{orderedRoutes(connection.identity.routes).map((route, index) => { const routeStatus = routeState(route); return <li key={route.url}><span className="saved-route-index" aria-hidden="true">{index + 1}</span><div><strong>{title(route)}</strong><span>{route.url}</span></div>{routeStatus && <small className="route-state" data-tone={routeStatus.tone}>{routeStatus.label}</small>}</li>; })}{entries.map((entry, index) => <li key={`host-entry-${entry.route.url}`} data-host-entry={entry.mode}><span className="saved-route-index" aria-hidden="true">{connection.identity.routes.length + index + 1}</span><div><strong>{entry.mode === "lan" ? t("局域网") : "Tailscale"}</strong><span>{entry.route.url}</span></div><small className="route-state" data-tone={entry.listening && !entry.confirmationRequired ? "current" : "warn"}>{entry.confirmationRequired ? t("地址需确认") : entry.listening ? t("已就绪") : t("等待网络连接")}</small></li>)}</ol>
       {identityPending ? <p role="status">{t("正在确认本机身份，暂不修改连接线路。")}{retryIdentity && <button type="button" onClick={retryIdentity}>{t("重试")}</button>}</p> : localHost ? <>{configureLocal && <button type="button" className="secondary" disabled={localBusy} onClick={configureLocal}>{t("局域网与 Tailscale")}</button>}</> : <button className="secondary" disabled={repairBusy} onClick={() => { reset(); setEditing(true); setStatus(""); }}>{t("编辑线路")}</button>}
-      {!localHost && <RelaySetupNote/>}
     </> :
       <form noValidate className="routes-editor" onSubmit={(e) => { e.preventDefault(); if (busy || localHost || identityPending) return; setBusy(true); setStatus(""); setError(""); void (async () => {
         if (savedRoutes.current !== JSON.stringify(connection.identity.routes)) throw new Error(t("主机线路刚刚更新。请取消编辑，再重新打开核对后保存。"));
@@ -84,7 +80,8 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
         <div className="route-save-bar"><span>{dirty ? t("有未保存的修改") : t("尚未修改")}</span><button type="button" disabled={busy} onClick={() => { reset(); setEditing(false); setStatus(""); }}>{t("取消")}</button><button className="primary" type="submit" disabled={busy}>{busy ? t("正在保存…") : t("保存线路")}</button></div>
       </form>}
     {status && <p role="status" className="settings-feedback">{status}</p>}
-    {!localHost && <p className="connection-footnote muted">{t("连接状态不代表 Tailscale 内部的直连或中继方式。所有线路都需要主机在线，并通过 TaroBird 身份验证。")}</p>}
+    {children}
+    </details>
   </div>;
 }
 export function DeviceName({ id, name, rename, disabled = false, dirtyChange, label }: { label?: string; disabled?: boolean; id: string; name: string; rename: (id: string, name: string) => Promise<void>; dirtyChange?: (id: string, dirty: boolean) => void }) {

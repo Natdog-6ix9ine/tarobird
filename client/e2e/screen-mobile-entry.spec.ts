@@ -33,11 +33,10 @@ for (const width of [390, 950]) test(`real App mobile entry stays in ordinary me
     await expect(page.getByRole("complementary", { name: "远程屏幕", exact: true })).toBeVisible(); await page.getByRole("button", { name: "断开并关闭屏幕", exact: true }).click();
     if (width <= 760) await page.getByRole("button", { name: "更多聊天操作", exact: true }).filter({ visible: true }).click();
     await page.getByRole("button", { name: "打开连接设置", exact: true }).filter({ visible: true }).click();
-    // The connection page keeps one row to Screen control, now its own page.
     const settings = page.getByRole("dialog", { name: "连接状态与线路", exact: true }); await expect(settings.locator(".screen-settings")).toHaveCount(0);
-    await settings.getByRole("button", { name: /^屏幕控制设置/ }).click();
-    const screen = page.getByRole("dialog", { name: "屏幕控制设置", exact: true }); await expect(screen.locator(".screen-settings")).toBeVisible(); await expect(screen.getByRole("button", { name: "查看屏幕", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape"); await expect(screen).toBeHidden(); await page.keyboard.press("Escape"); await expect(settings).toBeHidden();
+    await expect(settings.getByRole("button", { name: /^屏幕控制设置/ })).toHaveCount(0);
+    const screen = page.getByRole("dialog", { name: "屏幕控制设置", exact: true });
+    await page.keyboard.press("Escape"); await expect(settings).toBeHidden();
     // The chat menu also opens it directly, next to "View screen".
     await page.getByRole("button", { name: "更多聊天操作", exact: true }).filter({ visible: true }).click();
     const direct = page.getByRole("button", { name: "屏幕控制设置", exact: true }).filter({ visible: true }); await expect(direct).toBeVisible(); await expect.poll(async () => (await direct.boundingBox())!.height).toBeGreaterThanOrEqual(44); await direct.click();

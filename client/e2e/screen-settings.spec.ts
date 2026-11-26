@@ -138,15 +138,12 @@ test("the screen control dialog stays movable after its embedded screen viewer c
  await dialog.getByRole("button",{name:"关闭屏幕控制设置",exact:true}).click();await expect(dialog).toHaveCount(0);
 });
 
-test("the connection page keeps one row to Screen control and opens it as a sub-page with the same section",async({page})=>{
+test("connection status keeps screen settings out of diagnostics and repair",async({page})=>{
  await page.goto(url("?connection&remote&ready"));const connection=page.getByRole("dialog",{name:"连接状态与线路",exact:true});await expect(connection).toBeVisible();
  await expect(connection.locator(".screen-settings")).toHaveCount(0);await expect(connection.getByRole("region",{name:"远程屏幕",exact:true})).toHaveCount(0);
- const row=connection.getByRole("button",{name:/^屏幕控制设置/});await expect(row).toHaveCount(1);await row.click();
- const screen=page.getByRole("dialog",{name:"屏幕控制设置",exact:true});await expect(screen).toBeVisible();
- await expect(screen.getByRole("region",{name:"远程屏幕",exact:true})).toBeVisible();await expect(screen.getByRole("button",{name:"查看屏幕",exact:true})).toBeEnabled();
- await screen.getByRole("button",{name:"查看屏幕",exact:true}).click();await expect(page.getByRole("complementary",{name:"远程屏幕",exact:true})).toBeVisible();
- await page.getByRole("button",{name:"断开并关闭屏幕",exact:true}).click();await expect(screen.getByRole("button",{name:"查看屏幕",exact:true})).toBeVisible();
- await screen.getByRole("button",{name:"返回连接状态与线路",exact:true}).click();await expect(screen).toHaveCount(0);await expect(connection).toBeVisible();await expect(row).toBeFocused();
+ await expect(connection.getByRole("button",{name:/^屏幕控制设置/})).toHaveCount(0);
+ await connection.getByText("高级连接与修复",{exact:true}).click();
+ await expect(connection.getByRole("button",{name:/^屏幕控制设置/})).toHaveCount(0);
  expect(await page.evaluate(()=>(window as any).screenSettingsFixture.state.native.filter((c:any)=>/^screen_(service_permission|viewer_open)/.test(c.command)))).toEqual([]);
 });
 

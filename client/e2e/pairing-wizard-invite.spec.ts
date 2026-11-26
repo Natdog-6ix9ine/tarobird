@@ -121,7 +121,8 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
     await share.check();
     let confirmations = 0;
     page.on("dialog", async dialog => { confirmations++; await dialog.dismiss(); });
-    await page.getByRole("button", { name: "准备局域网线路", exact: true }).click();
+    await expect(page.getByRole("group", { name: "选择连接方式" })).toHaveCount(0);
+    await page.getByRole("button", { name: "准备连接", exact: true }).click();
     if (mode === "share") {
       await expect.poll(async () => (await newcomer!.network.view()).host.routes.length).toBe(1);
       expect(confirmations).toBe(0);

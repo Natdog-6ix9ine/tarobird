@@ -56,10 +56,10 @@ test("the workspace menu offers Screen control right after Connection status and
  await entry.click();const dialog=page.getByRole("dialog",{name:"屏幕控制设置",exact:true});
  await expect(dialog.getByRole("region",{name:"远程屏幕",exact:true})).toBeVisible();await expect(dialog.getByRole("button",{name:"查看屏幕",exact:true})).toBeVisible();
  await page.getByRole("button",{name:"关闭屏幕控制设置",exact:true}).click();await expect(dialog).toHaveCount(0);
- // The connection page keeps a row that leads here instead of repeating the section.
+ // Connection diagnostics have no screen controls.
  await openMenu();await menu.getByRole("button",{name:"连接状态与线路",exact:true}).click();
  const connection=page.getByRole("dialog",{name:"连接状态与线路",exact:true});await expect(connection.locator(".screen-settings")).toHaveCount(0);
- await expect(connection.getByRole("button",{name:/^屏幕控制设置/})).toBeVisible();
+ await expect(connection.getByRole("button",{name:/^屏幕控制设置/})).toHaveCount(0);
  expect(await page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>/^(open|configure):/.test(v)))).toEqual([]);
 });
 

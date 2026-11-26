@@ -4,11 +4,11 @@ import { mergeNetworkInviteRoute } from "./network-routes.js";
 import type { HubConnection } from "./connection.js";
 import type { Route } from "./storage.js";
 import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, hostRoutesViewSchema } from "../../src/client-protocol/host-routes.js";
-import { routesSchema } from "../../src/client-protocol/routes.js";
+import { automaticWorkspaceRoutes, routesSchema } from "../../src/client-protocol/routes.js";
 import { t } from "./i18n.js";
 
 /** Shared explicit listener preparation for invitations and connection settings. */
-export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = false, busyChange, onReady, confirmRestart = false }: { hubKey: string; connection?: HubConnection; purpose: "pairing" | "network" | "connection"; disabled?: boolean; busyChange?: (busy: boolean) => void; onReady?: (route: Route, unavailableRouteCount?: number) => void; confirmRestart?: boolean }) {
+export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = false, busyChange, onReady, confirmRestart = false, automatic = false }: { hubKey: string; connection?: HubConnection; purpose: "pairing" | "network" | "connection"; disabled?: boolean; busyChange?: (busy: boolean) => void; onReady?: (route: Route, unavailableRouteCount?: number) => void; confirmRestart?: boolean; automatic?: boolean }) {
   const [method, setMethod] = useState<"network" | "tailscale">("network");
   const [routes, setRoutes] = useState<Route[]>([]), [selected, setSelected] = useState(-1);
   const [unavailableRouteCount, setUnavailableRouteCount] = useState(0);
@@ -78,7 +78,7 @@ export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = f
       if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
       type Result = { running: boolean; publicKey: string; routes: Route[]; unavailableRouteCount?: number; restartRequired?: boolean };
       const detect = (confirmListenerRestart?: boolean) => invoke<Result>("desktop_host", { action: method,
-        ...(confirmListenerRestart === undefined ? {} : { device: { confirmListenerRestart } }) });
+        ...(confirmListenerRestart === undefined && !automatic ? {} : { device: { confirmListenerRestart, ...(automatic ? { includeAvailableNetworks: true } : {}) } }) });
       let result = await detect(confirmRestart ? false : undefined);
       if (current !== operation.current) return;
       if (confirmRestart && result.restartRequired) {
@@ -92,13 +92,16 @@ export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = f
       // OS enumeration order does not identify the phone's network. Opening
       // LAN access is not consent to publish an arbitrary first interface.
       const omitted = Number.isSafeInteger(result.unavailableRouteCount) && result.unavailableRouteCount! > 0 ? result.unavailableRouteCount! : 0;
-      setSelected(method === "network" && (readyRoutes.length > 1 || omitted > 0) ? -1 : 0);
+      if (automatic) {
+        const preferred = automaticWorkspaceRoutes(readyRoutes, omitted)[0];
+        setSelected(preferred ? readyRoutes.indexOf(preferred) : -1);
+      } else setSelected(method === "network" && (readyRoutes.length > 1 || omitted > 0) ? -1 : 0);
       setUnavailableRouteCount(omitted);
     } catch (cause) {
       if (current !== operation.current) return;
       setError(cause instanceof Error && ["not_local_host", "invalid_host"].includes(cause.message)
         ? t("请先启动当前电脑上的主机，并确认正在为这台主机添加设备。")
-        : method === "tailscale" ? t("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。") : t("未能建立局域网连接。请确认电脑已连接 Wi-Fi 或有线网络，然后重试。"));
+        : automatic ? t("未找到可用的本机入口。请确认电脑已联网后重试。") : method === "tailscale" ? t("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。") : t("未能建立局域网连接。请确认电脑已连接 Wi-Fi 或有线网络，然后重试。"));
     } finally { if (current === operation.current) { preparing.current = false; setBusy(false); } }
   }
   function chooseMethod(value: "network" | "tailscale") {

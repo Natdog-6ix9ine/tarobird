@@ -405,7 +405,7 @@ tarobird devices approve 12345678 --review-digest REVIEW_DIGEST
 
 复制 `pair` 输出的 `link`，或去掉 `--json` 显示二维码。新设备输入名称后会显示自己的八位码。核对 `devices review` 返回的设备名称、设备公钥和工作室，再将 `targetDigest` 用于 `--review-digest`。第一台设备获批后，从已获得邀请权限的工作室设备发送后续工作室邀请并确认新设备。
 
-工作室邀请使用协调主机已就绪的局域网、Tailscale 和 HTTPS 中转线路。接收设备会自动验证并选择可用线路。尚无可用线路时，可明确执行 `pair --workspace-invite --lan` 或 `--tailscale` 启用相应线路，或用 `--routes FILE` 提供已配置的 HTTPS 地址。二维码装不下时，复制完整链接并在新设备粘贴。
+工作室邀请使用协调主机已就绪的局域网、Tailscale 和 HTTPS 中转线路。接收设备会自动验证并选择可用线路。没有直连入口时，可在协调主机运行 `pair --workspace-invite --detect-routes`，一次准备本机可用的直连入口。如果需要更新监听，命令会等运行中的任务结束再重启主机服务。有多个无法自动确认的局域网地址时，可用 `--lan --address IP` 明确选择。已部署的中转通过 `--routes FILE` 提供 HTTPS 地址。二维码装不下时，复制完整链接并在新设备粘贴。
 
 创建工作室时默认共享协调主机的 Bot。加 `--no-share-host` 只启用工作室协调。另一台电脑可从协调主机交付的邀请文件（`pair --workspace-invite --out invitation.txt`）申请加入工作室：
 

@@ -115,7 +115,7 @@
     },
     {
       "path": "client/e2e/local-relay.spec.ts",
-      "sha256": "1c0c7642a4be5842ec635deef0adbd94f11646ed9485a17f3d90e7cd80a7aee2",
+      "sha256": "f26af5fdd465996c5176919d754d2e1de0455ff1deea6cf732940b5e7818c446",
       "reviewer": "codex",
       "note": "Reviewed synthetic test identities, addresses and negative-case data; no owner deployment or contact information.",
       "findings": [
@@ -127,7 +127,7 @@
     },
     {
       "path": "client/e2e/multipath-routes.spec.ts",
-      "sha256": "8fad21c6fcbd81eea5797ddb2ac585c9c71a5048c03cc111edc298204eb360c0",
+      "sha256": "218cd3a4654c0e139af4afee8b125137a0f8af737f1140684141464f3884092b",
       "reviewer": "codex",
       "note": "Reviewed synthetic test identities, addresses and negative-case data; no owner deployment or contact information.",
       "findings": [
@@ -1035,7 +1035,7 @@
     },
     {
       "path": "tests/hub-host-routes.test.ts",
-      "sha256": "ddf062ed76caf209fccbfe72b10d80757807e230252a78f5cc2acf03b734a564",
+      "sha256": "292433b7679c16b60f26250ca88aeba0fd6d1abff0b17611a775d4f144e85236",
       "reviewer": "codex",
       "note": "Reviewed synthetic CGNAT addresses in isolated Tailscale route fixtures and negative cases; no owner deployment addresses or credentials.",
       "findings": [

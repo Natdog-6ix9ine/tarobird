@@ -80,7 +80,7 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host }
       : pending || shared ? t("本机共享等待确认完成。") : t("共享后，授权设备可以使用本机的 Bot。")}</p>
     {change && <button type="button" className="network-secondary" disabled={changing !== undefined || !canToggle} onClick={() => void setSharing(change === "resume")}>{t("重试同步")}</button>}
     {!admitted && requested && !routes.length && local.identity.hubPublicKey && <DesktopHostInvite
-      hubKey={local.identity.hubPublicKey} connection={local} purpose="network" compact confirmRestart/>}
+      hubKey={local.identity.hubPublicKey} connection={local} purpose="network" compact confirmRestart automatic/>}
     {code && !admitted && <p role="status">{t("请在已授权设备上确认共享配对码 {0}。", code)}</p>}
     {!admitted && (requested || pending || shared) && <button type="button" className="network-secondary" disabled={busy || !available || !pending && !shared && !routes.length} onClick={() => void confirm()}>
       {busy ? t("处理中…") : code || pending || shared ? t("重新检查连接") : t("申请共享本机")}

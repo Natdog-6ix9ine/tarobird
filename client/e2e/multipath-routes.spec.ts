@@ -5,7 +5,7 @@ import { createServer } from "./fixtures/vite.js";
 let server: ViteDevServer;
 test.beforeAll(async () => { server = await createServer({ server: { host: "127.0.0.1", port: 0 } }); await server.listen(); });
 test.afterAll(async () => { await server?.close(); });
-test.beforeEach(async ({ page }) => { await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/multipath-routes.html"); });
+test.beforeEach(async ({ page }) => { await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/multipath-routes.html"); await page.getByText("高级连接与修复", { exact: true }).click(); });
 
 for (const width of [390, 1360]) test(`LAN, Tailscale and relay survive save/reload without losing trust (${width})`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 920 });
@@ -21,7 +21,7 @@ for (const width of [390, 1360]) test(`LAN, Tailscale and relay survive save/rel
   expect(saved.find((route: any) => route.name === "Direct").certificateAuthority).toBe("A".repeat(120));
   expect(saved.find((route: any) => route.name === "VPS").certificateAuthority).toBe("B".repeat(120));
   expect(saved.find((route: any) => route.name === "Tailscale").certificateAuthority).toBeUndefined();
-  await page.reload(); await expect(page.locator(".saved-routes li")).toHaveCount(3);
+  await page.reload(); await page.getByText("高级连接与修复", { exact: true }).click(); await expect(page.locator(".saved-routes li")).toHaveCount(3);
   await page.getByRole("button", { name: "编辑线路", exact: true }).click(); await expect(vpn).toHaveValue("https://100.80.1.20:8788");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath(`multipath-${width}.png`), fullPage: true });

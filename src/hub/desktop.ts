@@ -116,8 +116,9 @@ export async function desktopHost(action: string, directory: string, entrypoint:
   const directoryState = await hostDirectoryState(directory);
   const setup = command === "start" ? startSchema.parse(input ?? {}) : undefined;
   const stopOptions = ["stop", "network", "tailscale"].includes(command) ? z.object({ drainedStop: drainedStopGuardSchema.optional(), requireDrained: z.boolean().optional(), force: z.boolean().optional(),
-    confirmListenerRestart: z.boolean().optional() }).strict().parse(input ?? {}) : {};
+    confirmListenerRestart: z.boolean().optional(), includeAvailableNetworks: z.boolean().optional() }).strict().parse(input ?? {}) : {};
   if (stopOptions.force && command !== "stop") throw new Error("host_force_only_explicit_stop");
+  if (stopOptions.includeAvailableNetworks && command !== "network") throw new Error("invalid_automatic_network_preparation");
   const enabledFile = path.join(directory, "desktop-enabled.json");
   if (command === "status") return { available: true, ...(directoryState === "missing" ? { directoryState } : {}), ...await inspectHubService(directory), hostName: await existingHostName(directory) };
   // Resume of a host without the enabled flag never starts anything; it reports
@@ -227,9 +228,11 @@ export async function desktopHost(action: string, directory: string, entrypoint:
     return withFileMutex(path.join(directory, "desktop-start"), async () => {
       const config = await readHubConfig(directory);
       const modes = await enabledNetworks(directory, config);
+      const automatic = stopOptions.includeAvailableNetworks;
       modes[command === "tailscale" ? "tailscale" : "lan"] = true;
+      if (automatic) modes.tailscale = true;
       const addresses = networkAddresses(modes);
-      let selected = addresses.filter(host => isTailscaleAddress(host) === (command === "tailscale"));
+      let selected = automatic ? addresses : addresses.filter(host => isTailscaleAddress(host) === (command === "tailscale"));
       if (!selected.length) throw new Error(command === "tailscale" ? "desktop_host_no_tailscale" : "desktop_host_no_lan");
       if (networkHooks?.selectAddress) {
         const address = networkHooks.selectAddress(selected);
@@ -276,7 +279,7 @@ export async function desktopHost(action: string, directory: string, entrypoint:
       await saveNetworks(directory, modes);
       const status = await inspectHubService(directory);
       if (!status.running) throw new Error("desktop_host_not_running");
-      const routes = selected.map((host) => ({ name: command === "tailscale" ? "Tailscale" as const : "Direct" as const, url: `https://${host.includes(":") ? `[${host}]` : host}:${port}`, certificateAuthority: tls.certificateAuthority }));
+      const routes = selected.map((host) => ({ name: isTailscaleAddress(host) ? "Tailscale" as const : "Direct" as const, url: `https://${host.includes(":") ? `[${host}]` : host}:${port}`, certificateAuthority: tls.certificateAuthority }));
       // Optional listeners may fail to bind without stopping the local Host.
       // Verify the real endpoint, including the close-to-bind race and old Hosts,
       // before returning an invite; never silently change a previously saved port.
