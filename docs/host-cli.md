@@ -428,6 +428,8 @@ tarobird network status --json
 
 暂停立即关闭工作室对本机 Bot 的使用，主机保留成员身份和本机数据。协调主机仍能处理邀请。协调主机离线时，`workspaceSharingPending` 显示等待同步的设置，恢复共享须等当前成员身份和签名回执确认。
 
+协调主机可用 `tarobird network remove HOST_PUBLIC_KEY --yes` 移除丢失的主机及其工作室设备授权。找回这台电脑后，获取一个新邀请，使用同一份新邀请文件执行 `connect-workspace --share-host` 和 `activate-workspace`。在协调主机或已获授权的设备上核对并确认新的八位码。恢复后的主机仍使用原来的主机身份与本机数据，之前的工作室授权保持失效。
+
 ```sh
 tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：

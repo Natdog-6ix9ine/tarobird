@@ -43,7 +43,11 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [workspaceRoutes, setWorkspaceRoutes] = useState<Route[]>();
   const [shareHost, setShareHost] = useState(false), [sharingNotice, setSharingNotice] = useState(""), [preparingSharing, setPreparingSharing] = useState(false);
   const localState = useSyncExternalStore(localConnection ? notify => localConnection.subscribe(notify) : noopSubscribe, () => localConnection?.state);
-  const shareAvailable = desktop && !!localConnection && !!localState?.workspaceSharingAvailable && !localState.network?.membership;
+  const localManifest = localState?.network?.membership?.manifest;
+  const sameWorkspace = workspace && localManifest?.v === 3 && localManifest.id === workspace.networkId
+    && localManifest.authorityKey === workspace.authorityKey && workspace.authorityKey !== localConnection?.identity.hubPublicKey;
+  const shareAvailable = desktop && !!localConnection && !!localState?.workspaceSharingAvailable
+    && (!localManifest || !!sameWorkspace && localConnection.workspaceRejoinAvailable);
   const [requestError, setRequestError] = useState<string>();
   const [manualKey, setManualKey] = useState(""); const trustedKey = expectedKey ?? (manualKey.replace(/\s/g, "") || undefined);
   const [deployment, setDeployment] = useState<Deployment>(), [legacyDirect, setLegacyDirect] = useState<Route>();
@@ -123,6 +127,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const workspaceRouteError = (error: unknown) => {
     if (!(error instanceof Error)) return;
     if (error.message === "workspace_routes_upgrade_required") return t("请更新协调主机后再使用工作室邀请。");
+    if (error.message === "workspace_sharing_upgrade_required") return t("请更新协调主机后再申请共享本机。");
     if (error.message === "workspace_route_unavailable") return t("无法连接工作室。请确认协调主机正在运行，并连接邀请所用的网络后重试。");
   };
   const pair = async (event: FormEvent) => {
@@ -154,10 +159,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       if (workspace) {
         key = workspace.authorityKey;
         if (key !== trustedKey || !validHubPublicKey(key)) throw new Error("invalid_hub_key");
-        await raceWorkspaceRoutes(routes, key, attempt.signal);
+        await raceWorkspaceRoutes(routes, key, attempt.signal, shareHost && shareAvailable && !!localConnection?.workspaceRejoinAvailable);
       } else key = await legacyProbe();
       if (attempt.signal.aborted) return;
-      await beforePair?.(key);
+      await beforePair?.(key, workspace);
       if (attempt.signal.aborted) return;
       const device = await createIdentity(name.trim(), routes); device.deployment = routeDeployment; device.hubPublicKey = key; created = device;
       if (attempt.signal.aborted) throw attempt.signal.reason;
@@ -190,7 +195,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       let next: PendingPairing | undefined, failure: unknown;
       if (request.workspace) {
         rememberRouteTrust(identity.routes, identity.hubPublicKey);
-        const winner = await raceWorkspaceRoutes(identity.routes, identity.hubPublicKey, attempt.signal);
+        const proposal = request.sharing?.proposal;
+        const winner = await raceWorkspaceRoutes(identity.routes, identity.hubPublicKey, attempt.signal, proposal?.v === 2 && !!proposal.admissionKey);
         if (attempt.signal.aborted) return;
         next = await requestPair(identity, winner.route, identity.hubPublicKey, request, attempt.signal, winner.encryptionKey);
       } else {

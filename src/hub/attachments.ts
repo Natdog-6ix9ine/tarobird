@@ -9,6 +9,8 @@ import { withFileMutex } from "../state/file-mutex.js";
 /** Attachment ID of a blob, upload chunk or temporary file in the store. */
 export function attachmentFileId(file: string): string | undefined { return /^(att_[A-Za-z0-9_-]+)\.(?:blob|[0-9]+\.chunk)(?:\.tmp)?$/.exec(file)?.[1]; }
 
+type UploadReuse = { canReuse: (attachmentId: string) => Promise<boolean>; register: (attachmentId: string) => Promise<void> };
+
 export class HubAttachments {
   private tails = new Map<string, Promise<unknown>>();
   readonly directory: string;
@@ -24,17 +26,26 @@ export class HubAttachments {
     void result.finally(() => { if (this.tails.get(id) === result) this.tails.delete(id); }).catch(() => undefined);
     return result;
   }
-  async create(userId: string, raw: unknown, validateInTransaction?: () => Promise<void>): Promise<{ id: string; chunkBytes: number }> {
+  async create(userId: string, raw: unknown, validateInTransaction?: () => Promise<void>, reuse?: UploadReuse): Promise<{ id: string; chunkBytes: number }> {
     const input = uploadSchema.parse(raw);
     return this.store.db.transaction(async () => {
       await validateInTransaction?.();
       await this.store.requireMember(userId, input.conversationId);
       this.checkSize(input.size);
       // Repeating upload-init is resumable by (owner, conversation, hash, size).
-      const old = await this.store.db.get<AttachmentRow>("SELECT * FROM attachments a WHERE owner_id=? AND conversation_id=? AND sha256=? AND size=? AND name=? AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)", [userId, input.conversationId, input.sha256, input.size, input.name]);
-      if (old) return { id: old.id, chunkBytes: CHUNK_BYTES };
+      const matches = "SELECT a.id FROM attachments a WHERE owner_id=? AND conversation_id=? AND sha256=? AND size=? AND name=? AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)";
+      const params = [userId, input.conversationId, input.sha256, input.size, input.name];
+      if (reuse) {
+        for (const candidate of await this.store.db.all<{ id: string }>(matches, params)) {
+          if (await reuse.canReuse(candidate.id)) return { id: candidate.id, chunkBytes: CHUNK_BYTES };
+        }
+      } else {
+        const old = await this.store.db.get<{ id: string }>(matches, params);
+        if (old) return { id: old.id, chunkBytes: CHUNK_BYTES };
+      }
       const id = newId("att");
       await this.store.db.run("INSERT INTO attachments VALUES(?,?,?,?,?,?,?,?,0,?)", [id, input.conversationId, userId, input.sha256, input.size, input.mime, input.name, `${id}.blob`, Date.now()]);
+      await reuse?.register(id);
       return { id, chunkBytes: CHUNK_BYTES };
     });
   }

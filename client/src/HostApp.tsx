@@ -33,6 +33,7 @@ import { LocalControllerStartupError, type StartupAttempt } from "./startup-diag
 import { StartupFailure } from "./StartupFailure.js";
 import { cache, ClientCache, defaultPreferences, type Identity, type Preferences, type SidebarLayout, type ConversationActivity } from "./storage.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
+import type { WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
 import type { Bot, HubConnection } from "./connection.js";
 import type { SidebarSlice } from "./ConversationList.js";
 import { AvatarProvider } from "./Avatar.js";
@@ -114,7 +115,7 @@ export type PairingProps = {
   localConnection?: HubConnection;
   manage?: () => void;
   save?: (identity: Identity, hostName: string) => Promise<void>;
-  beforePair?: (publicKey: string) => Promise<void>;
+  beforePair?: (publicKey: string, workspace?: WorkspacePairingScope) => Promise<void>;
   discard?: (identity: Identity) => Promise<void>;
   cancel?: () => void;
 };
@@ -554,6 +555,17 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     })).filter(row => row.globallyPinned);
     return bulkScope(<div className="host-directory-content">{globalRows.length > 0 && <GlobalPinSection>{globalRows.map(row => <div key={row.key}>{render(row.hostId, { kind: "conversation", id: row.conversation.id, ...(layout === "conversations" ? { inbox: row } : {}) }, entries.length > 1)}</div>)}</GlobalPinSection>}<div className="sidebar-directory-groups">{leadingSection}</div>{entries.map(entry => <section key={entry.host.id} data-host-id={entry.host.id} className="host-directory-section" aria-label={t("主机：{0}", entry.host.name)}>{entries.length > 1 && <div className="host-heading-row"><button className="host-heading" aria-label={t("{0}，{1}", entry.host.name, entry.connection?.state.status === "online" ? t("已连接") : t("离线"))} onClick={() => selectHost(entry.host.id)}><Monitor size={13}/><strong>{entry.host.name}</strong><i className={`status-dot ${entry.connection?.state.status === "online" ? "online" : ""}`}/></button></div>}{entry.connection && dataFor(entry.host.id) ? render(entry.host.id) : unavailable(entry)}</section>)}</div>);
   };
+  const canReplaceWorkspacePairing = (existing: RuntimeHost, workspace?: WorkspacePairingScope) => {
+    if (!workspace || existing.state !== "ready" || existing.publicKey !== workspace.authorityKey || existing.publicKey === pool.localHostKey) return false;
+    const previous = pool.connection(existing.id);
+    if (existing.networkId === workspace.networkId && existing.networkAuthority === workspace.authorityKey && (existing.networkBlocked || previous?.isNetworkBlocked)) return true;
+    const local = state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
+    const directory = local?.state.network?.membership?.manifest;
+    return directory?.v === 3 && directory.id === workspace.networkId && directory.authorityKey === workspace.authorityKey
+      && directory.hosts.some(host => host.publicKey === pool.localHostKey && host.revoked)
+      && directory.devices.some(device => device.host === existing.publicKey && device.id === existing.deviceId
+        && device.revoked && (!previous || device.publicKey === previous.identity.publicKey));
+  };
   const savePairing = async (identity: Identity, name: string) => {
     localControllerEpoch.current++;
     setPairing(true); setPairingFocus(identity.deviceId);
@@ -565,8 +577,13 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     await navigator.locks.request("tarocub-first-pairing", async () => {
       const legacy = new ClientCache();
       try {
-        if (!(await registry.list()).length && !await legacy.identity()) { await legacy.initializeIdentity(identity); await registry.importLegacy(name); }
-        else await registry.add(identity, name);
+        const saved = await registry.list();
+        if (!saved.length && !await legacy.identity()) { await legacy.initializeIdentity(identity); await registry.importLegacy(name); }
+        else {
+          const prior = saved.find(host => host.publicKey === identity.hubPublicKey);
+          const replace = prior && canReplaceWorkspacePairing(prior, identity.pendingPairing?.request?.workspace) ? prior.registrationId : undefined;
+          await registry.add(identity, name, undefined, replace);
+        }
       } finally { legacy.close(); }
     });
     if (isDesktop() && identity.pendingPairing && !identity.pendingPairing.request?.workspace && pool.localHostKey && identity.hubPublicKey !== pool.localHostKey) {
@@ -617,7 +634,19 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       })().catch(() => setError(t("本机已准备好，网络尚未创建。请在「设备与网络」中重试。")));
     }
   };
-  const beforePair = async (publicKey: string) => { const existing = (await registry.list()).find(host => host.publicKey === publicKey); if (existing) throw new Error(state.hosts.some(entry => entry.host.id === existing.id && entry.connection?.identity.pendingPairing) ? t("这台主机已有未完成的配对申请。请返回该申请，扫描或粘贴新的连接码。") : existing.networkBlocked ? t("请先在「此设备的连接」移除此旧连接，再重新配对。历史和草稿会在移除前提示。") : t("此主机已经添加。请在「设置 → 网络与连接 → 此设备的连接」中选择对应主机，打开连接设置并更新线路。")); };
+  const beforePair = async (publicKey: string, workspace?: WorkspacePairingScope) => {
+    const existing = (await registry.list()).find(host => host.publicKey === publicKey);
+    if (!existing || canReplaceWorkspacePairing(existing, workspace)) return;
+    if (workspace && pool.localHostKey && pool.localHostKey !== publicKey) {
+      const local = pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
+      await local?.refreshNetwork().catch(() => undefined);
+      if (canReplaceWorkspacePairing(existing, workspace)) return;
+    }
+    throw new Error(state.hosts.some(entry => entry.host.id === existing.id && entry.connection?.identity.pendingPairing)
+      ? t("这台主机已有未完成的配对申请。请返回该申请，扫描或粘贴新的连接码。")
+      : existing.networkBlocked ? t("请先在「此设备的连接」移除此旧连接，再重新配对。历史和草稿会在移除前提示。")
+      : t("此主机已经添加。请在「设置 → 网络与连接 → 此设备的连接」中选择对应主机，打开连接设置并更新线路。"));
+  };
   const joinSource = state.hosts.find(entry => entry.host.publicKey === joinIntent?.sourceKey && entry.host.publicKey === localHostKey);
   const joinTarget = state.hosts.find(entry => entry.host.publicKey === joinIntent?.targetKey && !entry.host.networkBlocked);
   const destination = joinTarget?.connection?.state.network?.membership?.manifest;

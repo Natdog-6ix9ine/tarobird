@@ -4,6 +4,7 @@ export function pairingInviteError(code?: string): string | undefined {
   switch (code?.replace(/^pairing_/, "")) {
     case "workspace_invitation_mismatch": return t("此邀请属于其他工作室。请扫描当前工作室的邀请。");
     case "workspace_invitation_authority_required": return t("请在已获得邀请权限的工作室设备上添加成员。");
+    case "workspace_rejoin_invitation_required": return t("请在已授权设备上生成新的工作室邀请，再重新扫码或粘贴。");
     case "invite_required": return t("首次配对需要有效的限时连接码。请在已配对设备上重新生成，再扫描或粘贴完整连接信息。");
     case "invite_expired":
     case "invite_invalid":

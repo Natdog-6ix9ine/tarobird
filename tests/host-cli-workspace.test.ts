@@ -71,7 +71,7 @@ it("creates a workspace and exports and approves its first device invitation thr
 });
 
 const routeAddress = Object.values(os.networkInterfaces()).flat().find(value => value?.family === "IPv4" && !value.internal)?.address;
-it.skipIf(!routeAddress)("uses a single reviewed code to enroll a headless computer and activate its Host sharing", async () => {
+it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headless computer with a fresh admission", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "workspace-cli-sharing-")), printed = vi.spyOn(console, "log").mockImplementation(() => {});
   const close: (() => Promise<unknown>)[] = [];
   const result = () => JSON.parse(String(printed.mock.lastCall?.[0]));
@@ -109,6 +109,7 @@ it.skipIf(!routeAddress)("uses a single reviewed code to enroll a headless compu
     expect(result().sharing).toBe("active");
     await member.run("network", "status");
     expect(result().host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true });
+    const firstAdmission = result().host.workspaceAdmission.nonce;
 
     await member.run("network", "pause-sharing", "--yes");
     expect(result().view.host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: false });
@@ -119,9 +120,33 @@ it.skipIf(!routeAddress)("uses a single reviewed code to enroll a headless compu
     expect(result().view.host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true });
     await authority.run("network", "resume-sharing", "--yes");
     expect(result().view.host).toMatchObject({ publicKey: authority.hub.auth.publicKey, state: "active", workspaceSharing: true });
+
+    await authority.run("network", "remove", member.hub.auth.publicKey, "--yes");
+    expect(result().membership.manifest.devices).toContainEqual(expect.objectContaining({ id: review.deviceId, revoked: true }));
+    await vi.waitFor(async () => {
+      await member.run("network", "status");
+      expect(result().sync).toBe("removed");
+    }, { timeout: 15_000, interval: 500 });
+    await expect(member.run("network", "resume-sharing", "--yes")).rejects.toThrow();
+
+    const fresh = path.join(root, "fresh-invitation.txt");
+    await authority.run("pair", "--workspace-invite", "--out", fresh);
+    await member.run("network", "connect-workspace", "--from", fresh, "--yes", "--share-host");
+    const freshCode = result().code;
+    expect(freshCode).toMatch(/^\d{8}$/);
+    await authority.run("devices", "review", freshCode);
+    const freshReview = workspacePairingReviewSchema.parse(result());
+    expect(freshReview.deviceId).not.toBe(review.deviceId);
+    expect(freshReview.sharing?.proposal.host.publicKey).toBe(member.hub.auth.publicKey);
+    await authority.run("devices", "approve", freshCode, "--review-digest", freshReview.targetDigest);
+    await member.run("network", "activate-workspace", "--from", fresh, "--yes");
+    expect(result().sharing).toBe("active");
+    await member.run("network", "status");
+    expect(result().host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true, revoked: false });
+    expect(result().host.workspaceAdmission.nonce).not.toBe(firstAdmission);
   } finally {
     for (const dispose of close) await dispose();
     printed.mockRestore();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);

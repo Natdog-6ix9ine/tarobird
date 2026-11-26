@@ -147,7 +147,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const [leaveFailed, setLeaveFailed] = useState<Record<string, boolean>>({});
   const [networkChange, setNetworkChange] = useState<{ sourceKey: string; view: NetworkView }>();
   const [changeConsent, setChangeConsent] = useState(false);
-  const [confirm, setConfirm] = useState<{ operation: "leave" | "remove"; publicKey: string; networkId: string; authorityKey: string; name: string; state: "pending" | "active"; dissolve?: boolean }>();
+  const [confirm, setConfirm] = useState<{ operation: "leave" | "remove"; publicKey: string; networkId: string; authorityKey: string; name: string; state: "pending" | "active"; expectedAdmissionNonce?: string; workspace?: boolean; dissolve?: boolean }>();
   const networkMap = new Map<string, NetworkManifest>();
   for (const entry of entries) {
     const manifest = currentNetwork(entry); if (!manifest) continue;
@@ -431,7 +431,12 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     }
     const rows = <>
       {canSelfAct && dangerRow(t("退出网络"), t("Bot 和对话保留在这台主机上；网络中的其他设备将不能再访问它。"), t("退出网络"), () => confirmLeave(details, detailName, "active"))}
-      {removable && dangerRow(t("移出网络"), t("由协调主机「{0}」直接移出，不等待这台主机确认。", authorityName), t("移出网络"), () => { setConfirm({ operation: "remove", publicKey: details, networkId: network.id, authorityKey: network.authorityKey, name: detailName, state: "active" }); setError(""); })}
+      {removable && dangerRow(t("移出网络"), t("由协调主机「{0}」直接移出，不等待这台主机确认。", authorityName), t("移出网络"), () => {
+        const canRejoin = network.v === 3 && connectionOf(authority)?.workspaceRejoinAvailable;
+        setConfirm({ operation: "remove", publicKey: details, networkId: network.id, authorityKey: network.authorityKey, name: detailName,
+          state: "active", workspace: canRejoin, expectedAdmissionNonce: canRejoin ? detailHost.workspaceAdmission?.nonce : undefined });
+        setError("");
+      })}
     </>;
     if (canSelfAct || removable) return rows;
     return <p className="network-note">{t("需要这台主机或协调主机在线，且此设备有管理权限，才能让它离开网络。")}</p>;
@@ -659,7 +664,9 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           <li>{t("手机和其他网络设备留在原网络，不能再访问这台主机。")}</li>
           <li>{t("这台主机如需手机访问，需要重新扫码配对。")}</li>
         </ul>
-        <p className="network-note">{t("此网络不再接受该主机身份；再次加入需要新的主机身份。")}</p>
+        <p className="network-note">{confirm.workspace && confirm.operation === "remove"
+          ? t("此主机的工作室授权会失效。找回主机后，可扫描新的工作室邀请并确认 8 位码，重新共享这台主机。")
+          : t("此网络不再接受该主机身份；再次加入需要新的主机身份。")}</p>
       </>}
       {!confirm.dissolve && confirm.operation === "leave" && confirm.state === "active" && <p className="network-note">{t("退出需要协调主机在线确认，确认完成前会保留当前网络关系。")}</p>}
       {confirm.operation === "remove" && <p className="network-note">{t("由协调主机直接移出，不等待这台主机确认。离线主机需要重新连接后才能获知成员变更。")}</p>}
@@ -673,7 +680,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           if (localHostKey !== confirm.publicKey || latest?.authorityKey !== confirm.publicKey || latest.hosts.some(host => host.publicKey !== confirm.publicKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > Date.now()))) throw new Error(t("网络成员已变化，请返回查看最新状态后再操作。"));
         }
         try {
-          await connectionOf(owner)!.networkCommand(confirm.operation === "remove" ? { operation: "remove", networkId: confirm.networkId, publicKey: confirm.publicKey, expectedState: confirm.state } : { operation: "leave", networkId: confirm.networkId, expectedState: confirm.state });
+          await connectionOf(owner)!.networkCommand(confirm.operation === "remove" ? { operation: "remove", networkId: confirm.networkId, publicKey: confirm.publicKey, expectedState: confirm.state,
+            ...(confirm.expectedAdmissionNonce ? { expectedAdmissionNonce: confirm.expectedAdmissionNonce } : {}) } : { operation: "leave", networkId: confirm.networkId, expectedState: confirm.state });
         } catch (cause) {
           // A refused self-departure keeps its reason and offers the coordinator
           // path, except where waiting (devices, upgrades) is the actual remedy.

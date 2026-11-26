@@ -641,7 +641,8 @@ export class ClientCache {
         // A restored coordinator may have a larger counter but an older
         // protocol or ownership scope. Explicit review cannot change an
         // existing member's identity; conflicting branches must revoke it.
-        if (a.v === 2 && b.v !== 2 || a.devices.some(old => old.scope
+        if (a.v > b.v || a.retiredAdmissions?.some(old => !b.retiredAdmissions?.some(next => next.host === old.host && next.nonce === old.nonce))
+          || a.devices.some(old => old.scope
           && !b.revokedMembers.includes(old.memberId)
           && b.devices.find(next => next.host === old.host && next.id === old.id)?.scope !== old.scope)) throw new Error("network_directory_stale");
       }

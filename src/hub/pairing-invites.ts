@@ -21,7 +21,7 @@ export type InviteCreator = { deviceId: string; publicKey: string };
 export type InviteBinding = { fingerprint: string; deviceId: string; name: string; platform: string; code: string; expires: Deadline; approved?: Deadline };
 export type InviteRecord = {
   readonly id: string; readonly hash: string; readonly creator: InviteCreator; readonly requestId: string;
-  readonly createdAt: number; readonly expires: Deadline; readonly workspace?: WorkspacePairingScope; closedAt?: number;
+  readonly createdAt: number; readonly expires: Deadline; readonly workspace?: WorkspacePairingScope; readonly workspaceRevision?: number; readonly localAccessEpoch?: string; closedAt?: number;
   /** Set only after the pending request committed. Holds the plaintext code
    * in memory until the request expires so an identical retry gets it again;
    * the database keeps only its hash. */
@@ -87,8 +87,10 @@ export class PairingInviteRegistry {
   /** Capacity counts invites that can still admit or hold an admitted,
    * unapproved request; owner approval frees the slot. Nothing is closed
    * unless the new invite is issued. */
-  issue(creator: InviteCreator, requestId: string, replaces?: string, workspace?: WorkspacePairingScope): { record: InviteRecord; token: string } {
+  issue(creator: InviteCreator, requestId: string, replaces?: string, workspace?: WorkspacePairingScope, workspaceRevision?: number, localAccessEpoch?: string): { record: InviteRecord; token: string } {
     this.prune();
+    // A local Host removal expires invitations from its former admission.
+    for (const record of this.byId.values()) if (record.localAccessEpoch !== localAccessEpoch && !record.waiting) this.drop(record);
     const replaced = replaces === undefined ? undefined : this.byId.get(replaces);
     if (replaces !== undefined && (!replaced || replaced.creator.deviceId !== creator.deviceId || !sameWorkspacePairingScope(replaced.workspace, workspace))) throw new HubError("pairing_invite_not_found", 404);
     const retried = [...this.byId.values()].filter(record => record.creator.deviceId === creator.deviceId && record.requestId === requestId && sameWorkspacePairingScope(record.workspace, workspace) && this.available(record));
@@ -103,7 +105,7 @@ export class PairingInviteRegistry {
     if (replaced && replaced.closedAt === undefined) replaced.closedAt = now;
     const token = randomBytes(32).toString("base64url");
     const record: InviteRecord = { id: randomBytes(16).toString("base64url"), hash: hashToken(token), creator: { ...creator }, requestId,
-      createdAt: now, expires: this.deadline(PAIRING_INVITE_TTL_MS), workspace, claimAttempts: 0, replays: 0, waiting: 0, tail: Promise.resolve() };
+      createdAt: now, expires: this.deadline(PAIRING_INVITE_TTL_MS), workspace, workspaceRevision, localAccessEpoch, claimAttempts: 0, replays: 0, waiting: 0, tail: Promise.resolve() };
     this.byId.set(record.id, record); this.byHash.set(record.hash, record);
     return { record, token };
   }

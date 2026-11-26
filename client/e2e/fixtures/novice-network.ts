@@ -90,7 +90,8 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
       const hub = hubs[0]!, actor = actors[0]!, manifest = (await hub.network.view()).membership!.manifest;
       const workspace = { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey };
       const issued = await hub.auth.issuePairingInvite(await hub.auth.authorize(actor.token), { workspace, requestId: randomBytes(32).toString("base64url") });
-      return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: hub.auth.publicKey, workspace, routes: manifest.hosts[0]!.routes }, issued.invite);
+      const authority = manifest.hosts.find(host => host.publicKey === manifest.authorityKey)!;
+      return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: hub.auth.publicKey, workspace, routes: authority.workspaceRoutes?.length ? authority.workspaceRoutes : authority.routes }, issued.invite);
     };
     const approveWorkspace = async (code: string) => {
       const hub = hubs[0]!, actor = actors[0]!, session = await hub.auth.authorize(actor.token);

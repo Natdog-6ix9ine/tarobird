@@ -47,7 +47,7 @@ import { MAX_WORKSPACE_PAIRING_LINK_LENGTH } from "../client-protocol/pairing-in
 import { formatLocalRoutes } from "./network-local.js";
 import { tailscaleDiagnostic } from "./tailscale-status.js";
 import { isTailscaleAddress } from "../hub/network.js";
-import { networkCanonical, sharedRoutesSchema, type NetworkCommand } from "../client-protocol/private-network.js";
+import { WORKSPACE_REJOIN_CAPABILITY, networkCanonical, sharedRoutesSchema, type NetworkCommand } from "../client-protocol/private-network.js";
 import { collectWorkspaceRoutes, routesSchema, workspaceRoutesSchema, type Route } from "../client-protocol/routes.js";
 import { createBotSchema } from "../client-protocol/bots.js";
 import { piSessionThinkingSchema, type PiSessionChange } from "../client-protocol/pi-session.js";
@@ -998,7 +998,8 @@ ${workspace ? `工作室「${workspace.networkName}」：请先运行 tarobot de
       else if (sub === "remove") {
         const target = view.membership?.manifest.hosts.find(host => host.publicKey === argument && !host.revoked);
         if (!target) throw new Error("没有找到此网络中的目标主机公钥。");
-        action = { operation: "remove", networkId: view.membership!.manifest.id, publicKey: target.publicKey, expectedState: target.state };
+        action = { operation: "remove", networkId: view.membership!.manifest.id, publicKey: target.publicKey, expectedState: target.state,
+          ...(target.workspaceAdmission && management.client.supports(WORKSPACE_REJOIN_CAPABILITY) ? { expectedAdmissionNonce: target.workspaceAdmission.nonce } : {}) };
       } else throw new Error("未知 network 命令。");
       const transfer = await executeNetworkTransfer(directory, action, v.out, () => network.command(action));
       await output(transfer.document);

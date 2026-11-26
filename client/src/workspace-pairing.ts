@@ -14,26 +14,28 @@ const browserCurve = { name: "ECDH", namedCurve: "P-256" } as const;
 
 /** Race only credential-free probes. A route can win only after verifying
  * the expected coordinator identity and the workspace route capability. */
-export async function raceWorkspaceRoutes(routes: readonly Route[], hubKey: string, outer: AbortSignal): Promise<VerifiedWorkspaceRoute> {
+export async function raceWorkspaceRoutes(routes: readonly Route[], hubKey: string, outer: AbortSignal, needsRejoin = false): Promise<VerifiedWorkspaceRoute> {
   const race = new AbortController();
   try {
     return await Promise.any(routes.map(async route => {
       const signal = anySignal([outer, race.signal, timeoutSignal(usesPinnedTransport() ? 6000 : 2500)]);
       const response = await hubFetch(route.url, "/health", hubKey, { signal, cache: "no-store" });
-      const health = await response.json() as { ok?: boolean; publicKey?: string; pairingInvites?: number; workspaceInvitations?: number; workspaceRoutes?: number };
+      const health = await response.json() as { ok?: boolean; publicKey?: string; pairingInvites?: number; workspaceInvitations?: number; workspaceRoutes?: number; workspaceRejoin?: number };
       if (!response.ok || health.ok !== true || typeof health.publicKey !== "string") throw new Error("workspace_route_unavailable");
       if (health.publicKey !== hubKey) throw new Error("tls_identity_mismatch");
       if (health.pairingInvites !== 1 || health.workspaceInvitations !== 1 || health.workspaceRoutes !== 1) throw new Error("workspace_routes_upgrade_required");
       // The native transport proves the certificate on its own connection and
       // pins it again before each request. A browser cannot observe the leaf.
-      if (usesPinnedTransport()) return { route };
-      return { route, encryptionKey: await verifyWorkspaceRouteIdentity(route, hubKey, signal) };
+      const encryptionKey = usesPinnedTransport() ? undefined : await verifyWorkspaceRouteIdentity(route, hubKey, signal);
+      if (needsRejoin && health.workspaceRejoin !== 1) throw new Error("workspace_sharing_upgrade_required");
+      return { route, encryptionKey };
     }));
   } catch (error) {
     if (outer.aborted) throw outer.reason;
     if (!(error instanceof AggregateError)) throw error;
     const failures = error.errors as unknown[];
     if (failures.some(item => item instanceof Error && item.message === "workspace_routes_upgrade_required")) throw new Error("workspace_routes_upgrade_required");
+    if (failures.some(item => item instanceof Error && item.message === "workspace_sharing_upgrade_required")) throw new Error("workspace_sharing_upgrade_required");
     const verification = preferredVerificationFailure(failures.map(connectionVerificationFailure));
     if (verification === "identity-mismatch") throw new Error("tls_identity_mismatch");
     if (verification === "verification-unavailable") throw new Error("hub_tls_identity_required");

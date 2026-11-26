@@ -3,7 +3,7 @@ import { Agent, request } from "node:https";
 import path from "node:path";
 import { z } from "zod";
 import { MAX_WORKSPACE_PAIRING_LINK_LENGTH, pairResponseSchema, pairingInviteTokenSchema, sameWorkspacePairingScope, workspacePairingPayloadSchema } from "../client-protocol/pairing-invites.js";
-import { MAX_NETWORK_BYTES, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, networkViewSchema, signedNetworkProposalSchema, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { MAX_NETWORK_BYTES, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, networkViewSchema, signedNetworkProposalSchema, type SignedNetworkProposal } from "../client-protocol/private-network.js";
 import { orderedRoutes, type Route } from "../client-protocol/routes.js";
 import { hashSecret } from "../hub/auth.js";
 import { certificateAuthority } from "../hub/network-peer.js";
@@ -63,7 +63,9 @@ function workspaceHttp(route: Route, endpoint: string, tls: PeerTls, body?: obje
 export async function workspaceEnrollment(network: HostNetwork, directory: string, rawLink: unknown,
   operation: "connect-workspace" | "share-workspace" | "activate-workspace", options: { shareHost: boolean; name: string }) {
   const { payload, invitation } = workspaceLink(rawLink), workspace = payload.workspace;
-  const file = path.join(directory, "cli", "workspace-devices", `${hashSecret(workspace.networkId)}.json`);
+  // A retry of one invitation keeps its device key. A fresh invitation must
+  // never submit the device or pending approval from an earlier enrollment.
+  const file = path.join(directory, "cli", "workspace-devices", `${hashSecret(JSON.stringify([workspace.networkId, invitation]))}.json`);
   return withFileMutex(file, async () => {
     const store = new JsonStore<z.infer<typeof enrollmentSchema> | null>(file, value => enrollmentSchema.parse(value));
     let device = await store.read(null);
@@ -80,7 +82,7 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
     const routes = await Promise.allSettled(orderedRoutes(payload.routes).map(async route => ({
       route, pin: (await peerPin(workspace.authorityKey, route, (endpoint, tls) => workspaceHttp(route, endpoint, tls))).pin,
     })));
-    const available = routes.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    let available = routes.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
     if (!available.length) throw new HostCliError("workspace_coordinator_unreachable");
     const proposal = async (requestId: string) => {
       const result = await network.command({ operation: "propose-workspace", networkId: workspace.networkId, authorityKey: workspace.authorityKey,
@@ -96,6 +98,14 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
         unavailable = true;
       }
     }
+    if (operation === "connect-workspace" && enrolled.sharing?.proposal.v === 2 && enrolled.sharing.proposal.admissionKey) {
+      const compatible = await Promise.allSettled(available.map(async candidate => {
+        z.object({ workspaceRejoin: z.literal(1) }).parse(await workspaceHttp(candidate.route, "/health", { pin: candidate.pin }));
+        return candidate;
+      }));
+      available = compatible.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+      if (!available.length) throw new HostCliError("workspace_sharing_upgrade_required");
+    }
     let failed: unknown;
     for (const { route, pin } of available) {
       try {
@@ -109,6 +119,8 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
         const agent = new Agent({ ca: certificateAuthority(route), rejectUnauthorized: true, ...peerTlsOptions({ pin }) });
         const ready = await authenticateHost(route.url, enrolled.deviceId, workspace.authorityKey, key, { agent }).finally(() => agent.destroy());
         if (!ready.serverCapabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HostCliError("workspace_sharing_upgrade_required");
+        if (operation === "share-workspace" && network.client.supports(WORKSPACE_REJOIN_CAPABILITY)
+          && !ready.serverCapabilities.includes(WORKSPACE_REJOIN_CAPABILITY)) throw new HostCliError("workspace_sharing_upgrade_required");
         const currentView = networkViewSchema.parse(await workspaceHttp(route, "/api/network", { pin }, undefined, ready.sessionToken));
         const membership = verifyCliNetworkMembership(currentView.membership, workspace.authorityKey,
           { id: workspace.networkId, authorityKey: workspace.authorityKey });

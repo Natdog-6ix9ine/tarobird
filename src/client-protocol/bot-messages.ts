@@ -24,9 +24,10 @@ export const botPassportSchema = z.object({
   source: botSourceSchema, targetBot: z.string().min(1).max(256), conversation: z.string().max(256).optional(),
   method: z.enum(["GET", "POST", "PUT"]), path: z.string().max(512), digest: z.string().regex(/^[a-f0-9]{64}$/),
   expiresAt: z.number().int(), nonce: id,
+  targetAdmission: id.optional(), admissionScope: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(),
 }).strict();
 export type BotPassport = z.infer<typeof botPassportSchema>;
-export const signedBotPassportSchema = z.object({ passport: botPassportSchema, signature: z.string().max(128) }).strict();
+export const signedBotPassportSchema = z.object({ passport: botPassportSchema, signature: z.string().max(128), admissionSignature: z.string().length(88).optional() }).strict();
 export type SignedBotPassport = z.infer<typeof signedBotPassportSchema>;
 export const botPassportProof = (p: BotPassport) => `tarobot/bot-message/passport/v1\0${networkCanonical(p)}`;
 export const botChallengeProof = (key: string, nonce: string) => `tarobot/bot-message/challenge/v1\0${key}\0${nonce}`;

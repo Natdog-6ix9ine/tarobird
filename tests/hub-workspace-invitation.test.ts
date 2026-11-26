@@ -6,10 +6,12 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { deviceActionProofText, deviceActionStatementSchema, type DeviceAction } from "../src/client-protocol/device-actions.js";
-import { networkCanonical, networkManifestProof, WORKSPACE_SHARING_CAPABILITY, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest } from "../src/client-protocol/private-network.js";
+import { networkCanonical, networkManifestProof, WORKSPACE_SHARING_CAPABILITY, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../src/client-protocol/private-network.js";
 import type { PushPayload } from "../src/client-protocol/push.js";
 import { deviceProof, hashSecret } from "../src/hub/auth.js";
 import { desktopTls } from "../src/hub/desktop-tls.js";
+import { BotMessages, messageHostId } from "../src/hub/bot-messages.js";
+import type { SignedBotPassport } from "../src/client-protocol/bot-messages.js";
 import { HubServer } from "../src/hub/server.js";
 import { bootstrapTrusted, deviceFields, loginFor, pairingRequestId, testDevice, type TestDevice } from "./helpers/pairing-invite.js";
 
@@ -34,11 +36,11 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); await hub?.close(); await rm(directory, { recursive: true, force: true }); });
 
-async function http<T = Record<string, unknown>>(route: string, body?: unknown, token?: string, target = hub, method = body === undefined ? "GET" : "POST") {
+async function http<T = Record<string, unknown>>(route: string, body?: unknown, token?: string, target = hub, method = body === undefined ? "GET" : "POST", headers?: Record<string, string>) {
   return new Promise<{ status: number; body: T }>((resolve, reject) => {
     const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     const req = request(new URL(route, target.url), { ca, rejectUnauthorized: true, method,
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) } }, response => {
+      headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) } }, response => {
       const chunks: Buffer[] = [];
       response.on("data", chunk => chunks.push(chunk));
       response.on("error", reject);
@@ -48,8 +50,8 @@ async function http<T = Record<string, unknown>>(route: string, body?: unknown, 
   });
 }
 
-function connectWorkspace(device: TestDevice) {
-  const socket = new WebSocket(hub.url.replace(/^https:/, "wss:") + "/ws", { ca });
+function connectWorkspace(device: TestDevice, target = hub) {
+  const socket = new WebSocket(target.url.replace(/^https:/, "wss:") + "/ws", { ca });
   const nonce = pairingRequestId();
   const frames: Record<string, unknown>[] = [];
   const send = (frame: object) => socket.send(JSON.stringify({ v: 1, ...frame }));
@@ -336,4 +338,157 @@ it.each(["with enrollment", "after enrollment"])("approves the exact desktop Hos
   } finally {
     await member.close();
   }
+});
+
+it("retires a removed desktop's grants and accepts one reviewed rejoin while a phone stays enrolled", async () => {
+  const controller = testDevice("remove_controller"), phone = testDevice("unaffected_phone");
+  const oldDevice = testDevice("original_desktop"), recovered = testDevice("recovered_desktop");
+  const memberController = testDevice("recovered_local_controller"), formerClient = testDevice("old_member_session");
+  phone.platform = "ios"; oldDevice.platform = "windows"; recovered.platform = "windows";
+  await hub.enrollLocalController(deviceFields(controller));
+  const { token: local } = await loginFor(hub.auth, controller);
+  const manage = <T = NetworkCommandResult>(actor: TestDevice, token: string, command: object, target = hub) =>
+    proof(actor, token, { operation: "network", target: hashSecret(networkCanonical(command)) }, target)
+      .then(proof => http<T>("/api/network/manage", { command, proof }, token, target));
+  const created = await manage(controller, local, { operation: "create-workspace", name: "Workshop" });
+  const { id: networkId, name: networkName, authorityKey } = created.body.membership!.manifest;
+  const workspace = { networkId, networkName, authorityKey };
+  const issue = async (token: string) => {
+    const reply = await http<{ invite: string }>("/api/devices/invites", { requestId: pairingRequestId(), workspace }, token);
+    expect(reply.status).toBe(201);
+    return reply.body.invite;
+  };
+  async function approve(request: { status: number; body: { code: string } }, actor: TestDevice, token: string) {
+    expect(request.status).toBe(201);
+    const { code } = request.body;
+    const review = await http<{ targetDigest: string }>("/api/devices/pairing-review", { code }, token);
+    expect(review.status).toBe(200);
+    const action = { operation: "approve" as const, target: code };
+    const reply = await http("/api/devices/approve", { code, targetDigest: review.body.targetDigest, proof: await proof(actor, token, action) }, token);
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+  }
+  await approve(await http("/api/pair", { ...deviceFields(phone), requestId: pairingRequestId(), workspace, invite: await issue(local) }), controller, local);
+  const { token: phoneToken } = await loginFor(hub.auth, phone);
+  const tls = await desktopTls(directory, ["127.0.0.1"]);
+  let online = true, loseReceipt = false;
+  let originalPeer: SignedNetworkPeerRequest | undefined;
+  const member = await HubServer.start({ stateDir: path.join(directory, "recovering"), host: "127.0.0.1", tls: { key: await readFile(tls.key), cert: await readFile(tls.cert) },
+    networkExchange: async (_target, request) => {
+      if (!online) throw new Error("test_coordinator_offline");
+      const response = await http<SignedNetworkManifest>("/api/network/peer", request);
+      if (response.status !== 200) throw new Error(JSON.stringify(response.body));
+      if (request.request.commit && !originalPeer) originalPeer = request;
+      if (request.request.commit && loseReceipt) { loseReceipt = false; throw new Error("test_lost_commit_receipt"); }
+      return response.body;
+    },
+  });
+  try {
+    const memberKey = member.auth.publicKey;
+    await member.enrollLocalController(deviceFields(memberController));
+    await bootstrapTrusted(member.auth, deviceFields(formerClient));
+    const { token: memberLocal } = await loginFor(member.auth, memberController);
+    const { token: oldMemberAccess } = await loginFor(member.auth, formerClient);
+    expect((await manage(memberController, memberLocal, { operation: "routes", networkId: "", routes: [{ name: "VPS", url: "https://workstation.example.invalid" }] }, member)).status).toBe(200);
+    const propose = async (device: TestDevice, invite: string) => {
+      const requestId = pairingRequestId();
+      const reply = await manage(memberController, memberLocal, { operation: "propose-workspace", networkId, authorityKey,
+        sharing: { workspaceName: networkName, deviceId: device.deviceId, deviceKey: device.publicKey, requestId },
+      }, member);
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+      return { ...deviceFields(device), requestId, workspace, invite, sharing: reply.body.proposal! };
+    };
+    const getDirectory = (token: string) => http<{ membership: SignedNetworkManifest }>("/api/network", undefined, token);
+    const removal = (expectedAdmissionNonce: string, actor = phone, token = phoneToken) =>
+      manage(actor, token, { operation: "remove", networkId, publicKey: memberKey, expectedState: "active", expectedAdmissionNonce });
+    const accept = (membership: SignedNetworkManifest, nonce: string) => manage(memberController, memberLocal, { operation: "join-workspace", membership, nonce }, member);
+    const firstClaim = await propose(oldDevice, await issue(phoneToken));
+    await approve(await http("/api/pair", firstClaim), phone, phoneToken);
+    const { token: oldDeviceToken } = await loginFor(hub.auth, oldDevice);
+    const first = (await getDirectory(oldDeviceToken)).body.membership;
+    const firstNonce = firstClaim.sharing.proposal.nonce;
+    const firstJoin = await accept(first, firstNonce);
+    expect(firstJoin.status, JSON.stringify(firstJoin.body)).toBe(200);
+    expect((await http("/api/conversations", undefined, oldMemberAccess, member)).status).toBe(200);
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('receiver','Receiver',?)", [hashSecret("receiver_fixture")]);
+    await member.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('sender','Sender',?)", [hashSecret("sender_fixture")]);
+    const target = await hub.store.createConversation("owner", ["receiver"], "Workshop", "removed_generation_fixture");
+    const grantForMember = async () => {
+      const snapshot = (await http<{ revision: string }>("/api/bot-messages/cross-host-grants", undefined, phoneToken)).body;
+      const command = { operation: "cross-host-message-grants", revision: snapshot.revision, sourceHost: messageHostId(memberKey), sourceBot: "sender", changes: [{ targetBot: "receiver", allowed: true }] };
+      const action = { operation: "bot-message-grant" as const, target: hashSecret(networkCanonical(command)) };
+      const reply = await http("/api/bot-messages/cross-host-grants", { command, proof: await proof(phone, phoneToken, action) }, phoneToken);
+      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    };
+    let lastPassport: SignedBotPassport | undefined;
+    let lastBody: unknown;
+    const transmit = (signed: SignedBotPassport, body: unknown) => http<{ result?: Record<string, unknown>; error?: string }>(
+      signed.passport.path, body, undefined, hub, signed.passport.method, { "X-TaroBot-Message-Passport": Buffer.from(JSON.stringify(signed)).toString("base64url") });
+    const messages = new BotMessages(member.store, member.auth, member.network, member.attachments, async (_host, signed, body) => {
+      lastPassport = signed; lastBody = JSON.parse(body.toString());
+      const reply = await transmit(signed, lastBody);
+      if (reply.status !== 200) throw new Error(reply.body.error);
+      return reply.body.result;
+    });
+    const fromMember = (operation: string, requestId: string, data: object) =>
+      messages.local({ operation, requestId, host: messageHostId(authorityKey), bot: "receiver", conversation: target.id, data }, "sender", async () => {}, true);
+    await grantForMember();
+    const upload = { name: "fixture.txt", size: 1, mime: "text/plain", sha256: hashSecret("a") };
+    const oldUpload = await fromMember("upload", "old_upload", upload) as { id: string };
+    const oldSent = await fromMember("send", "old_generation", { text: "Original generation", attachments: [] }) as { messageId: string };
+    const oldPassport = lastPassport!, oldBody = lastBody;
+    const oldInvite = await issue(phoneToken), lostInvite = await issue(oldDeviceToken);
+    const oldLocalInvite = await http<{ invite: string }>("/api/devices/invites", { requestId: pairingRequestId() }, memberLocal, member);
+    expect(oldLocalInvite.status).toBe(201);
+    const oldSocket = connectWorkspace(oldDevice), phoneSocket = connectWorkspace(phone), oldMemberSocket = connectWorkspace(formerClient, member);
+    await Promise.all([oldSocket.ready, phoneSocket.ready, oldMemberSocket.ready]);
+    online = false;
+    const removed = await removal(firstNonce);
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(removed.body.membership!.manifest.hosts).toContainEqual(expect.objectContaining({ publicKey: memberKey, revoked: true }));
+    expect((await getDirectory(oldDeviceToken)).status).toBe(401);
+    await oldSocket.closed;
+    phoneSocket.send({ type: "ping" });
+    await vi.waitFor(() => expect(phoneSocket.frames.some(frame => frame.type === "pong")).toBe(true));
+    expect((await getDirectory(phoneToken)).status).toBe(200);
+    expect((await http("/api/pair", { ...deviceFields(testDevice("old_invite_claim")), requestId: pairingRequestId(), workspace, invite: lostInvite })).status).toBe(403);
+    const staleClaim = await propose(recovered, oldInvite);
+    expect((await http("/api/pair", staleClaim)).status).toBe(403);
+    const secondClaim = { ...staleClaim, invite: await issue(phoneToken) };
+    await approve(await http("/api/pair", secondClaim), phone, phoneToken);
+    const { token: recoveredToken } = await loginFor(hub.auth, recovered);
+    const pending = (await getDirectory(recoveredToken)).body.membership;
+    const secondNonce = secondClaim.sharing.proposal.nonce;
+    expect(secondNonce).not.toBe(firstNonce);
+    expect((await http("/api/network/enroll", pending, undefined, member)).status).toBe(403);
+    online = true; loseReceipt = true;
+    const lost = await accept(pending, secondNonce);
+    expect(lost.status, JSON.stringify(lost.body)).toBe(500);
+    const retried = await accept(pending, secondNonce);
+    expect(retried.status, JSON.stringify(retried.body)).toBe(200);
+    expect(retried.body.view.host).toMatchObject({ publicKey: memberKey, state: "active", revoked: false, workspaceSharing: true,
+      workspaceAdmission: { nonce: secondNonce, deviceId: recovered.deviceId, deviceKey: recovered.publicKey } });
+    await oldMemberSocket.closed;
+    expect((await http("/api/conversations", undefined, oldMemberAccess, member)).status).toBe(401);
+    expect((await http("/api/conversations", undefined, memberLocal, member)).status).toBe(200);
+    expect((await http("/api/pair", { ...deviceFields(testDevice("stale_local_invitation")), requestId: pairingRequestId(), invite: oldLocalInvite.body.invite }, undefined, member)).status).toBe(403);
+    expect((await getDirectory(phoneToken)).status).toBe(200);
+    expect((await getDirectory(oldDeviceToken)).status).toBe(401);
+    expect((await removal(firstNonce)).status).toBe(409);
+    expect((await http("/api/network/enroll", firstJoin.body.membership!, undefined, member)).status).toBe(409);
+    const stalePeer = await http<SignedNetworkManifest>("/api/network/peer", originalPeer);
+    expect(stalePeer.status).toBe(200);
+    expect(stalePeer.body.manifest.hosts).toContainEqual(expect.objectContaining({ publicKey: memberKey, revoked: true,
+      workspaceAdmission: expect.objectContaining({ nonce: firstNonce }) }));
+    expect(stalePeer.body.manifest.revision).toBeLessThan(retried.body.membership!.manifest.revision);
+    await expect(fromMember("list", "after_rejoin", {})).rejects.toThrow("bot_message_not_authorized_or_revoked");
+    await grantForMember();
+    expect((await transmit(oldPassport, oldBody)).status).toBe(403);
+    await expect(fromMember("send", "old_generation", { text: "Original generation", attachments: [] })).rejects.toThrow("bot_message_request_conflict");
+    await expect(fromMember("wait", "wait_old_generation", { messageId: oldSent.messageId })).rejects.toThrow("bot_message_reply_forbidden");
+    const freshUpload = await fromMember("upload", "fresh_upload", upload) as { id: string };
+    expect(freshUpload.id).not.toBe(oldUpload.id);
+    await expect(fromMember("complete", "finish_old_upload", { uploadId: oldUpload.id })).rejects.toThrow("bot_message_upload_forbidden");
+    const fresh = await fromMember("send", "new_generation", { text: "Current generation", attachments: [] }) as { messageId: string };
+    await expect(fromMember("wait", "wait_new_generation", { messageId: fresh.messageId })).resolves.toMatchObject({ messageId: fresh.messageId });
+  } finally { await member.close(); }
 });

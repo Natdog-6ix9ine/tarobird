@@ -1,9 +1,9 @@
-import { verify } from "node:crypto";
+import { randomUUID, verify } from "node:crypto";
 import { lookup } from "node:dns";
 import { request } from "node:https";
 import { botReplyProof, type SignedBotPassport } from "../client-protocol/bot-messages.js";
 import { orderedRoutes, type Route } from "../client-protocol/routes.js";
-import type { NetworkHost } from "../client-protocol/private-network.js";
+import { workspaceAdmissionProof, type NetworkHost } from "../client-protocol/private-network.js";
 import { parsePublicKey } from "./auth.js";
 import { forgetPeerPin, observePeerCertificate, peerPin, peerTlsOptions, TlsPinMismatch, type PeerTls } from "./peer-tls.js";
 import { certificateAuthority, loopback } from "./network-peer.js";
@@ -66,10 +66,20 @@ function exchange(route: Route, path: string, method: string, body?: Buffer, pas
  * a fallback POST. */
 export async function exchangeBotMessage(host: NetworkHost, signed: SignedBotPassport, body: Buffer): Promise<unknown> {
   await pacePeer(host.publicKey);
+  const admission = host.workspaceAdmission;
   for (let attempt = 0; ; attempt++) {
     let chosen: Route | undefined, pin = "", cached = false;
     for (const route of orderedRoutes(host.routes)) {
-      try { ({ pin, cached } = await peerPin(host.publicKey, route, (path, tls) => exchange(route, path, "GET", undefined, undefined, tls))); chosen = route; break; }
+      try {
+        ({ pin, cached } = await peerPin(host.publicKey, route, (path, tls) => exchange(route, path, "GET", undefined, undefined, tls)));
+        if (admission?.admissionKey) {
+          const nonce = randomUUID();
+          const challenge = await exchange(route, `/api/bot-messages/challenge?nonce=${nonce}&admission=${admission.nonce}`, "GET", undefined, undefined, { pin });
+          if (!verify(null, Buffer.from(workspaceAdmissionProof("bot-challenge", { nonce, admission: admission.nonce })),
+            parsePublicKey(admission.admissionKey), Buffer.from(challenge.admissionSignature ?? "", "base64"))) continue;
+        }
+        chosen = route; break;
+      }
       catch { /* Probes contain no messages, credentials or files. */ }
     }
     if (!chosen) throw new HubError("bot_message_peer_unavailable_or_upgrade_required", 503);
@@ -83,6 +93,8 @@ export async function exchangeBotMessage(host: NetworkHost, signed: SignedBotPas
       throw error;
     }
     if (!verify(null, Buffer.from(botReplyProof(signed.passport.nonce, reply.result)), parsePublicKey(host.publicKey), Buffer.from(reply.signature ?? "", "base64"))) throw new HubError("bot_message_reply_signature_invalid", 403);
+    if (admission?.admissionKey && !verify(null, Buffer.from(workspaceAdmissionProof("bot-reply", { nonce: signed.passport.nonce, result: reply.result })),
+      parsePublicKey(admission.admissionKey), Buffer.from(reply.admissionSignature ?? "", "base64"))) throw new HubError("bot_message_reply_signature_invalid", 403);
     return reply.result;
   }
 }

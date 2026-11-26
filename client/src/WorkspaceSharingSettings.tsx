@@ -50,6 +50,7 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host }
         setCode(undefined); setRequested(false); return;
       }
       if (code && attempt.current.expiresAt > now) throw new Error("workspace_confirmation_pending");
+      if (local.workspaceRejoinAvailable && !coordinator.workspaceRejoinAvailable) throw new Error("workspace_sharing_upgrade_required");
       if (attempt.current.expiresAt && attempt.current.expiresAt <= now) attempt.current = { id: randomNonce(), expiresAt: 0 };
       if (expiredOwnPending && current?.state === "pending" && current.proposalNonce === host?.proposalNonce) {
         await local.networkCommand({ operation: "leave", networkId: workspace.networkId, expectedState: "pending" });
@@ -60,7 +61,8 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host }
       attempt.current.expiresAt = receipt.expiresAt; setCode(receipt.code);
     } catch (cause) {
       setError(cause instanceof Error && cause.message === "workspace_confirmation_pending"
-        ? t("请先在已授权设备上确认此配对码。") : t("本机共享尚未完成，请检查连接后重试。设备访问仍然有效。"));
+        ? t("请先在已授权设备上确认此配对码。") : cause instanceof Error && cause.message === "workspace_sharing_upgrade_required"
+          ? t("请更新协调主机后再申请共享本机。") : t("本机共享尚未完成，请检查连接后重试。设备访问仍然有效。"));
     } finally { setBusy(false); }
   };
 

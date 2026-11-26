@@ -109,9 +109,11 @@ export class NetworkSync {
       }
       const m = verifyNetworkMembership(view.membership, entry.host.publicKey).manifest;
       await this.fence(view.membership);
-      if (!m.hosts.some(host => host.publicKey === entry.host.publicKey && !host.revoked && host.state === "active")
+      const own = m.hosts.find(host => host.publicKey === entry.host.publicKey && !host.revoked && host.state === "active");
+      if (!own
         || !m.devices.some(device => device.host === entry.host.publicKey && device.id === connection.identity.deviceId && device.publicKey === connection.identity.publicKey && !device.revoked)) return;
-      await this.registry.networkMetadata(entry.host.id, m.id, m.authorityKey, undefined, undefined, entry.host.registrationId);
+      const admissionNonce = entry.host.publicKey === this.pool.localHostKey ? undefined : own.workspaceAdmission?.nonce;
+      await this.registry.networkMetadata(entry.host.id, m.id, m.authorityKey, undefined, undefined, entry.host.registrationId, admissionNonce);
       if (this.current(connection)) available.push({ connection, membership: view.membership });
     }));
     // Prefer the newest signed directory. An older peer must never re-introduce
@@ -194,7 +196,10 @@ export class NetworkSync {
       if (entry.host.publicKey === this.pool.localHostKey || entry.host.networkId !== m.id || entry.host.networkAuthority !== m.authorityKey) return;
       const destination = m.hosts.find(host => host.publicKey === entry.host.publicKey);
       const device = m.devices.find(device => device.host === entry.host.publicKey && device.id === entry.host.deviceId && (!entry.connection || device.publicKey === entry.connection.identity.publicKey));
-      if (!destination?.revoked && !device?.revoked) return;
+      const nonce = entry.host.networkAdmissionNonce;
+      const retired = nonce && m.retiredAdmissions?.some(item => item.host === entry.host.publicKey && item.nonce === nonce);
+      const removed = destination?.revoked && (!nonce || destination.workspaceAdmission?.nonce === nonce);
+      if (!removed && !retired && !device?.revoked) return;
       entry.connection?.suspendNetwork();
       await this.registry.blockNetworkHost(entry.host.id, m.id, entry.host.registrationId);
       if (entry.connection) await entry.connection.cache.saveNetworkMembership(entry.connection.identity, membership).catch(() => undefined);
@@ -216,20 +221,25 @@ export class NetworkSync {
   }
   private async discover(source: HubConnection, membership: SignedNetworkManifest, host: NetworkHost): Promise<void> {
     const m = membership.manifest, existing = this.pool.state.hosts.find(entry => entry.host.publicKey === host.publicKey);
+    const admissionNonce = host.workspaceAdmission?.nonce;
+    const sameAdmission = (member: NetworkHost) => member.publicKey === host.publicKey && member.workspaceAdmission?.nonce === admissionNonce;
+    const replaceRegistration = existing?.host.networkBlocked && admissionNonce && existing.host.networkId === m.id && existing.host.networkAuthority === m.authorityKey
+      && m.retiredAdmissions?.some(item => item.host === host.publicKey && item.nonce === existing.host.networkAdmissionNonce)
+      ? existing.host.registrationId : undefined;
     const routes = networkHostRoutes(host);
     const routeStamp = networkCanonical(routes);
     const current = () => {
       if (!this.current(source) || source.state.networkChange) return false;
       const views = [source.state.network?.membership, source.networkKnown].filter((view): view is SignedNetworkManifest => !!view);
       return views.length > 0 && views.every(view => view.manifest.id === m.id && view.manifest.authorityKey === m.authorityKey
-        && view.manifest.hosts.some(member => member.publicKey === host.publicKey && canDiscoverHost(member, view.manifest)
+        && view.manifest.hosts.some(member => sameAdmission(member) && canDiscoverHost(member, view.manifest)
           && (m.v < 3 || networkCanonical(networkHostRoutes(member)) === routeStamp)));
     };
-    if (!current() || existing?.host.state === "removing" || existing?.host.networkBlocked) return;
+    if (!current() || existing?.host.state === "removing" || existing?.host.networkBlocked && !replaceRegistration) return;
     // Per-route provenance: user-added or user-edited routes are kept, while
     // unmodified routes follow the signed descriptor. Extra local paths come
     // from the host's own endpoint once connected (syncHostRoutes).
-    if (existing?.connection && existing.host.networkId === m.id && existing.host.state === "ready" && existing.host.publicKey !== this.pool.localHostKey) {
+    if (existing?.connection && !replaceRegistration && existing.host.networkId === m.id && existing.host.state === "ready" && existing.host.publicKey !== this.pool.localHostKey) {
       const target = existing.connection, registrationId = existing.host.registrationId;
       const known = target.networkKnown, change = target.state.networkChange;
       const targetCurrent = () => current() && !target.isClosed && target.networkKnown === known && target.state.networkChange === change
@@ -252,7 +262,7 @@ export class NetworkSync {
           const confirmed = verifyNetworkMembership(raw?.membership, host.publicKey, {id:m.id,authorityKey:m.authorityKey});
           const view = networkViewSchema.parse(raw);
           if (view.host.publicKey !== host.publicKey || view.host.state !== "active" || view.host.revoked
-            || !confirmed.manifest.hosts.some(member => member.publicKey === host.publicKey && canDiscoverHost(member, confirmed.manifest))) continue;
+            || !confirmed.manifest.hosts.some(member => sameAdmission(member) && canDiscoverHost(member, confirmed.manifest))) continue;
           if (!current()) throw new Error("network_enrollment_superseded");
           return;
         } catch { /* Another pinned route can confirm the target's current network. */ }
@@ -261,13 +271,13 @@ export class NetworkSync {
     };
     const candidate = await this.registry.networkCandidate(m.id, m.authorityKey, host, async () => ({
       ...await createIdentity(source.identity.name, routes), hubPublicKey: host.publicKey,
-    }), confirmReplacement);
+    }), confirmReplacement, replaceRegistration);
     if (!candidate || !current()) return;
     let authorization = membership;
     const bound = m.devices.find(device => device.host === host.publicKey && device.id === candidate.identity.deviceId);
     if (bound && (bound.publicKey !== candidate.identity.publicKey || bound.revoked)) throw new Error("network_enrollment_conflict");
     if (!bound) {
-      const result = await source.networkCommand({ operation: "attest", device: {
+      const result = await source.networkCommand({ operation: "attest", ...(admissionNonce && source.workspaceRejoinAvailable ? { expectedAdmissionNonce: admissionNonce } : {}), device: {
         id: candidate.identity.deviceId, host: host.publicKey, publicKey: candidate.identity.publicKey,
         name: candidate.identity.name, platform: candidate.identity.platform ?? "web",
       } });
@@ -276,6 +286,7 @@ export class NetworkSync {
       if (authorization.manifest.id !== m.id || authorization.manifest.authorityKey !== m.authorityKey) throw new Error("network_membership_invalid");
     }
     if (!current()) return;
+    if (!authorization.manifest.hosts.some(member => sameAdmission(member) && canDiscoverHost(member, authorization.manifest))) return;
     const binding = authorization.manifest.devices.find(device => device.host === host.publicKey && device.id === candidate.identity.deviceId && device.publicKey === candidate.identity.publicKey && !device.revoked);
     if (!binding) throw new Error("network_enrollment_missing");
     if (!current()) return;
@@ -287,12 +298,21 @@ export class NetworkSync {
       if (!current()) return;
       try {
         const response = await hubFetch(route.url, "/api/network/enroll", host.publicKey, { method: "POST", body: JSON.stringify(authorization), signal: anySignal([this.controller.signal, timeoutSignal(2500)]) });
-        if (response.ok) { admitted = true; break; }
+        if (!response.ok) continue;
+        if (admissionNonce) {
+          const output = await readNetworkReply(response) as { membership?: unknown } | null;
+          const receipt = verifyNetworkMembership(output?.membership, host.publicKey, { id: m.id, authorityKey: m.authorityKey });
+          if (!receipt.manifest.hosts.some(member => sameAdmission(member) && canDiscoverHost(member, receipt.manifest))
+            || !receipt.manifest.devices.some(device => device.host === host.publicKey && device.id === candidate.identity.deviceId
+              && device.publicKey === candidate.identity.publicKey && !device.revoked)) continue;
+        }
+        admitted = true; break;
       } catch { /* Try the next pinned route. */ }
     }
     if (!admitted || !current()) return;
-    if (!(await this.registry.list()).some(entry => entry.id === candidate.id)) {
-      try { await this.registry.add(candidate.identity, host.name, { networkId: m.id, networkAuthority: m.authorityKey, networkRoutes: routes }); }
+    const registered = (await this.registry.list()).find(entry => entry.id === candidate.id);
+    if (!registered || registered.registrationId === replaceRegistration) {
+      try { await this.registry.add(candidate.identity, host.name, { networkId: m.id, networkAuthority: m.authorityKey, networkRoutes: routes, networkAdmissionNonce: admissionNonce }, replaceRegistration); }
       catch (error) { if (!(await this.registry.list()).some(entry => entry.id === candidate.id && entry.deviceId === candidate.identity.deviceId)) throw error; }
     }
     await this.registry.finishNetworkCandidate(candidate);

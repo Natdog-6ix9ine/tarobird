@@ -4653,6 +4653,20 @@ messages recheck access before delivery. Local controllers and Bots keep their
 access. `hub-workspace-invitation` covers the coordinator and peer transitions
 over TLS, including restart, a delayed resume receipt, sockets and push.
 
+Workspace removal requires the reviewed Host's current admission nonce. It
+retires the Host-bound coordinator device grant and derived bindings and
+publishes the retirement in the signed directory. A fresh workspace invite
+and one reviewed code admit the same Host identity with a new signing key for
+that admission. The receiving Host activates from the coordinator's signed
+commit receipt. The public directory endpoint can propagate revocation while
+local approval and proof of the admission key still govern Host access. Bot
+message passports, grants, receipts and upload permits enforce the same
+admission boundary. The App rediscovery path asks for fresh device bindings,
+and the CLI uses the same enrollment and removal commands. Run
+`hub-workspace-invitation`, `hub-private-network`, `hub-network-http`,
+`hub-network-peer`, the Hub Bot-message suites, `host-cli-workspace` and the
+browser `pairing-wizard-invite` journey.
+
 Shared host names: `connection.ts` publishes acknowledged host-profile revisions
 independently of directory refreshes; `host-registry.ts` caches them against the
 current registration; `host-connections.ts` resolves one name for App views.

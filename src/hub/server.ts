@@ -61,7 +61,7 @@ import { PrivateNetwork } from "./private-network.js";
 import { certificateAuthorityFromChain, lanInterfaceKey, HostRoutes, type ManagedListener } from "./host-routes.js";
 import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema } from "../client-protocol/host-routes.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
-import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH } from "../client-protocol/private-network.js";
+import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
 import { permissionPatchSchema, permissionResultSchema } from "../client-protocol/permissions.js";
 import { personaPatchSchema, personaResultSchema } from "../client-protocol/persona.js";
@@ -370,8 +370,10 @@ export class HubServer {
     });
     auth.configureWorkspacePairing({
       access: actor => this.network.workspaceAccessInTransaction(actor),
-      approve: review => this.network.approveWorkspaceDeviceInTransaction(review),
-      verifySharing: (workspace, device, requestId, sharing) => this.network.verifyWorkspaceSharingInTransaction(workspace, device, requestId, sharing),
+      revision: () => this.network.workspaceRevisionInTransaction(),
+      localInviteEpoch: () => this.network.localInviteEpochInTransaction(),
+      approve: (review, inviteRevision) => this.network.approveWorkspaceDeviceInTransaction(review, inviteRevision),
+      verifySharing: (workspace, device, requestId, sharing, inviteRevision) => this.network.verifyWorkspaceSharingInTransaction(workspace, device, requestId, sharing, inviteRevision),
     });
     this.workspacePairingTransport = new WorkspacePairingTransport(auth);
     this.hostRoutes = new HostRoutes({ store, network: this.network, publicKey: auth.publicKey, stateDir: options.stateDir, listeners: () => this.managedListeners() });
@@ -1042,7 +1044,7 @@ export class HubServer {
             if (!client.capabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HubError("workspace_sharing_upgrade_required", 409);
             client.workspaceControl = true; client.session = session; client.readySent = true; client.syncing = false;
             await this.send(ws, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(),
-              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
+              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
               workspaceControl: true, user: await this.store.user(session.userId), bots: [], conversations: [], avatars: [] });
             await this.send(ws, { v: 1, type: "sync.complete" });
             return;
@@ -1600,7 +1602,7 @@ export class HubServer {
     // Worker-only, one-use browser downloads must never fall back to HTML when
     // a worker has expired or a browser retries the navigation on the network.
     if (route.startsWith("/__tarocub_download/")) { res.writeHead(204, { "Cache-Control": "no-store" }); res.end(); return; }
-    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey, workspaceInvitations: 1, workspaceRoutes: 1 }); return; }
+    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey, workspaceInvitations: 1, workspaceRoutes: 1, workspaceRejoin: 1 }); return; }
     if (route === "/api/tls-identity" && req.method === "GET") {
       // The proof is bound to this listener's actual local leaf certificate,
       // including SNI selection. No forwarded header or client-supplied hash is
@@ -1622,7 +1624,9 @@ export class HubServer {
     if (route === "/api/bot-messages/challenge" && req.method === "GET") {
       this.networkRate(source, "bot-message");
       const nonce = idSchema.parse(url.searchParams.get("nonce"));
-      this.json(res, 200, { publicKey: this.auth.publicKey, signature: this.auth.signBotChallenge(nonce) }); return;
+      const admission = idSchema.optional().parse(url.searchParams.get("admission") ?? undefined);
+      const admissionSignature = await this.store.db.serial(() => this.network.signMessageAdmissionInTransaction("bot-challenge", { nonce, admission }, admission));
+      this.json(res, 200, { publicKey: this.auth.publicKey, signature: this.auth.signBotChallenge(nonce), ...(admissionSignature ? { admissionSignature } : {}) }); return;
     }
     if (req.headers["x-tarobot-message-passport"]) {
       this.networkRate(source, "bot-message");
@@ -1636,8 +1640,12 @@ export class HubServer {
       // control requests bounded without lowering the existing text contract.
       const limit = req.method === "PUT" && /^\/api\/uploads\/[\w-]+\/\d+$/.test(route) ? CHUNK_BYTES : 2 * MAX_FRAME_BYTES;
       const result = await this.botMessages.receive(signed, req.method ?? "", route, await this.body(req, limit), undefined, peerEpoch);
-      await this.store.db.serial(() => this.network.requireMessagePeerInTransaction(signed.passport.sourceKey, peerEpoch));
-      this.json(res, 200, { result, signature: this.auth.signBotReply(signed.passport.nonce, result) }); return;
+      const nonce = signed.passport.nonce;
+      const admissionSignature = await this.store.db.serial(async () => {
+        await this.network.requireMessagePeerInTransaction(signed.passport.sourceKey, peerEpoch);
+        return this.network.signMessageAdmissionInTransaction("bot-reply", { nonce, result }, signed.passport.targetAdmission);
+      });
+      this.json(res, 200, { result, signature: this.auth.signBotReply(nonce, result), ...(admissionSignature ? { admissionSignature } : {}) }); return;
     }
     if (route === "/api/network/peer" && req.method === "POST") {
       this.networkRate(source, "peer");
@@ -1930,8 +1938,8 @@ export class HubServer {
         // layer's canonical-input check; do not normalize nested names/routes.
         const input = z.object({ command: z.unknown(), proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req, MAX_NETWORK_BYTES));
         const completed = networkCommandSchema.parse(input.command);
-        if (workspaceControl && completed.operation !== "attest") throw new HubError("local_controller_required", 403);
-        const result = await this.network.command(input.command, session, input.proof, completed.operation === "attest" ? validateInQueue : validateResourceInQueue);
+        if (workspaceControl && completed.operation !== "attest" && completed.operation !== "remove") throw new HubError("local_controller_required", 403);
+        const result = await this.network.command(input.command, session, input.proof, completed.operation === "attest" || completed.operation === "remove" ? validateInQueue : validateResourceInQueue);
         // An active departure intentionally revokes the requesting phone too.
         // Only return its already-authorized, root-verified departure receipt;
         // all other operations still recheck the session before their reply.
