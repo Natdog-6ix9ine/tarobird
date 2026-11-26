@@ -27,11 +27,11 @@ export const networkEnrollmentSchema = z.object({ id, publicKey: key, host: key,
 export type NetworkEnrollment = z.infer<typeof networkEnrollmentSchema>;
 export const networkPublishedEnrollmentSchema = networkEnrollmentSchema.extend({ scope: z.enum(["host", "network"]).optional() }).strict();
 export type NetworkPublishedEnrollment = z.infer<typeof networkPublishedEnrollmentSchema>;
-export const networkDeviceSchema = networkPublishedEnrollmentSchema.extend({ memberId: id, originHost: key, attestedBy: key, revoked: z.boolean() }).strict();
+export const networkDeviceSchema = networkPublishedEnrollmentSchema.extend({ memberId: id, originHost: key, attestedBy: key, revoked: z.boolean(), workspaceInvite: z.literal(true).optional() }).strict();
 export type NetworkDevice = z.infer<typeof networkDeviceSchema>;
 export const networkDeviceRetiredByHosts = (device: NetworkDevice, removed: ReadonlySet<string>): boolean => removed.has(device.host) || device.scope !== "network" && (removed.has(device.originHost) || removed.has(device.attestedBy));
 export const networkBindingKey = (host: string, deviceId: string) => `${host}\0${deviceId}`;
-export const networkManifestSchema = z.object({ v: z.union([z.literal(1), z.literal(2)]), id, name: hostNameSchema, authorityKey: key, genesisNonce: nonce,
+export const networkManifestSchema = z.object({ v: z.union([z.literal(1), z.literal(2), z.literal(3)]), id, name: hostNameSchema, authorityKey: key, genesisNonce: nonce,
   revision: z.number().int().nonnegative().safe(), hosts: z.array(networkHostSchema).min(1).max(256), devices: z.array(networkDeviceSchema).max(4096),
   pendingProposals: z.array(z.object({ host: key, nonce, expiresAt: deadline }).strict()).max(4096).optional(),
   cancelledProposals: z.array(z.object({ host: key, nonce }).strict()).max(4096).optional(),
@@ -53,9 +53,10 @@ export const networkManifestSchema = z.object({ v: z.union([z.literal(1), z.lite
     || !m.hosts.some(h => h.publicKey === m.authorityKey && h.state === "active" && !h.revoked)
     || new Set(active.map(d => d.publicKey)).size !== active.length) invalid();
   if (m.v === 1 && (m.devices.some(d => d.scope !== undefined) || m.hosts.some(h => h.protocol !== undefined))) invalid();
-  if (m.v === 2 && m.hosts.some(h => !h.revoked && h.state === "active" && h.protocol !== 2)) invalid();
+  if (m.v >= 2 && m.hosts.some(h => !h.revoked && h.state === "active" && h.protocol !== 2)) invalid();
   const scopes = new Map<string, string>();
   for (const d of m.devices) {
+    if (d.workspaceInvite && (m.v < 3 || d.scope !== "network" || d.host !== m.authorityKey || d.originHost !== m.authorityKey || d.attestedBy !== m.authorityKey)) invalid();
     const scope = scopes.get(d.memberId);
     if (scope !== undefined && scope !== (d.scope ?? "legacy")) invalid();
     scopes.set(d.memberId, d.scope ?? "legacy");
@@ -75,6 +76,7 @@ export const signedNetworkProposalSchema = z.object({ proposal: networkProposalS
 export type SignedNetworkProposal = z.infer<typeof signedNetworkProposalSchema>;
 export const networkCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create"), name: hostNameSchema }).strict(),
+  z.object({ operation: z.literal("create-workspace"), name: hostNameSchema }).strict(),
   z.object({ operation: z.literal("routes"), networkId: z.union([id, z.literal("")]), routes: sharedRoutesSchema }).strict(),
   z.object({ operation: z.literal("propose"), networkId: id, authorityKey: key, seenManifestHash: z.string().length(64).regex(/^[a-f0-9]{64}$/) }).strict(),
   z.object({ operation: z.literal("admit"), proposal: signedNetworkProposalSchema }).strict(),
@@ -106,6 +108,6 @@ export function networkCanonical(value: unknown): string {
 }
 export const networkGenesisText = (authorityKey: string, genesisNonce: string) => networkCanonical(["tarocub/network/v1", authorityKey, genesisNonce]);
 export const networkMemberText = (hostKey: string, deviceId: string) => networkCanonical(["tarocub/network-member/v1", hostKey, deviceId]);
-export const networkManifestProof = (m: NetworkManifest) => `tarocub/network-manifest/v1\0${networkCanonical(networkManifestSchema.parse(m))}`;
+export const networkManifestProof = (m: NetworkManifest) => `${m.v >= 3 ? "tarocub/network-manifest/v3" : "tarocub/network-manifest/v1"}\0${networkCanonical(networkManifestSchema.parse(m))}`;
 export const networkProposalProof = (p: NetworkProposal) => `tarocub/network-proposal/v1\0${networkCanonical(networkProposalSchema.parse(p))}`;
 export const networkPeerProof = (p: NetworkPeerRequest) => `tarocub/network-peer/v1\0${networkCanonical(networkPeerRequestSchema.parse(p))}`;

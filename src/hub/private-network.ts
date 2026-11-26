@@ -8,6 +8,7 @@ import {
   type SignedNetworkProposal,
 } from "../client-protocol/private-network.js";
 import { deviceActionProofText, type DeviceActionProof } from "../client-protocol/device-actions.js";
+import { sameWorkspacePairingScope, type WorkspaceAccess, type WorkspacePairingReview } from "../client-protocol/pairing-invites.js";
 import type { Route } from "../client-protocol/routes.js";
 import { hashSecret, HubAuth, parsePublicKey, type AuthSession } from "./auth.js";
 import { HubError, type Device, type HubStore } from "./store.js";
@@ -48,7 +49,7 @@ function originNames(manifest: NetworkManifest): Map<string, NetworkDevice> {
 export function mergeNetworkManifests(a: NetworkManifest, b: NetworkManifest): NetworkManifest {
   if (a.id !== b.id || a.authorityKey !== b.authorityKey || a.genesisNonce !== b.genesisNonce) throw new HubError("network_identity_mismatch", 403);
   const pick = <T>(x: T, y: T): T => structuredClone(networkCanonical(x) < networkCanonical(y) ? x : y);
-  const merged = structuredClone(a); merged.v = a.v === 2 || b.v === 2 ? 2 : 1; merged.revision = Math.max(a.revision, b.revision); merged.name = a.name < b.name ? a.name : b.name;
+  const merged = structuredClone(a); merged.v = a.v > b.v ? a.v : b.v; merged.revision = Math.max(a.revision, b.revision); merged.name = a.name < b.name ? a.name : b.name;
   const hosts = new Map(a.hosts.map(host => [host.publicKey, structuredClone(host)]));
   for (const host of b.hosts) {
     const old = hosts.get(host.publicKey);
@@ -88,7 +89,7 @@ export function mergeNetworkManifests(a: NetworkManifest, b: NetworkManifest): N
     const conflict = old.publicKey !== device.publicKey || old.memberId !== device.memberId || old.originHost !== device.originHost || old.attestedBy !== device.attestedBy;
     if (conflict) { blocked.set(slot, { host: device.host, id: device.id }); conflictMembers.add(old.memberId); conflictMembers.add(device.memberId); blockedKeys.add(hashSecret(old.publicKey)); blockedKeys.add(hashSecret(device.publicKey)); }
     const preferred = pick({ ...old, scope: undefined, revoked: false }, { ...device, scope: undefined, revoked: false });
-    devices.set(slot, { ...preferred, revoked: old.revoked || device.revoked || conflict });
+    devices.set(slot, { ...preferred, ...(!conflict && (old.workspaceInvite || device.workspaceInvite) ? { workspaceInvite: true as const } : {}), revoked: old.revoked || device.revoked || conflict });
   }
   const scopes = new Map<string, Set<"host" | "network">>();
   for (const device of [...a.devices, ...b.devices]) if (device.scope) {
@@ -97,6 +98,7 @@ export function mergeNetworkManifests(a: NetworkManifest, b: NetworkManifest): N
   for (const device of devices.values()) {
     const values = scopes.get(device.memberId);
     if (values?.size) device.scope = values.has("host") ? "host" : "network";
+    if (device.scope !== "network") delete device.workspaceInvite;
     if (values?.size === 2) conflictMembers.add(device.memberId);
   }
   const keys = new Map<string, NetworkDevice[]>();
@@ -147,6 +149,38 @@ export class PrivateNetwork {
     this.checkOpen();
     const { name } = await this.profile.read();
     return this.store.db.serial(async () => { this.checkOpen(); await validate?.(); return this.asView(await this.load(), name); });
+  }
+  /** The existing DB guard serializes grant checks with workspace and device changes. */
+  async workspaceAccessInTransaction(actor: { deviceId: string; publicKey: string }): Promise<WorkspaceAccess> {
+    this.checkOpen();
+    const state = await this.load(), manifest = state.membership?.manifest;
+    if (!manifest) {
+      const local = await this.auth.localDesktopControllersInTransaction();
+      return { canCreate: local.get(actor.deviceId) === actor.publicKey, canInvite: false };
+    }
+    if (manifest.v < 3 || manifest.authorityKey !== this.auth.publicKey || state.retiredNetworks.includes(manifest.id)) return { canCreate: false, canInvite: false };
+    const workspace = { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey };
+    const grants = manifest.devices.filter(device => device.workspaceInvite);
+    if (!grants.length) {
+      const local = await this.auth.localDesktopControllersInTransaction();
+      return { workspace, canCreate: false, canInvite: local.get(actor.deviceId) === actor.publicKey };
+    }
+    const canInvite = grants.some(device => device.id === actor.deviceId && device.publicKey === actor.publicKey && !device.revoked
+      && !manifest.revokedMembers.includes(device.memberId) && !state.revokedMembers.includes(device.memberId));
+    return { workspace, canCreate: false, canInvite };
+  }
+  /** Called after inserting the enrolled device, inside the same approval transaction. */
+  async approveWorkspaceDeviceInTransaction(review: WorkspacePairingReview): Promise<void> {
+    const state = await this.load(), manifest = structuredClone(this.authority(state));
+    const workspace = { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey };
+    if (manifest.v < 3 || !sameWorkspacePairingScope(workspace, review.workspace)) throw new HubError("workspace_invitation_mismatch", 403);
+    const own = manifest.hosts.find(host => host.publicKey === this.auth.publicKey)!;
+    this.publish(manifest, own, [{ id: review.deviceId, name: review.name, platform: review.platform, publicKey: review.publicKey, host: own.publicKey, scope: "network" }]);
+    const binding = manifest.devices.find(device => device.id === review.deviceId && device.host === own.publicKey)!;
+    if (binding.revoked) throw new HubError("workspace_device_revoked", 403);
+    binding.workspaceInvite = true;
+    this.next(state, manifest);
+    await this.save(state);
   }
   /** This host's signed single-direct descriptor routes, for its own views. */
   async sharedRoutes(validate?: () => Promise<unknown>): Promise<Route[]> {
@@ -254,6 +288,8 @@ export class PrivateNetwork {
     const rows = await this.store.db.all<Device>("SELECT d.* FROM devices d JOIN users u ON u.id=d.user_id WHERE u.role='owner' ORDER BY d.id");
     const scopes = await this.auth.originalDeviceScopesInTransaction();
     return rows.filter(device => !device.revoked && !state.imported[device.id] && !state.revokedMembers.includes(networkMemberId(this.auth.publicKey, device.id))
+      && (manifest?.v !== 3 || manifest.authorityKey !== this.auth.publicKey || scopes.get(device.id) === "host"
+        || manifest.devices.some(binding => binding.workspaceInvite && binding.id === device.id && binding.publicKey === device.public_key))
       && !manifest?.devices.some(binding => binding.host === this.auth.publicKey && binding.id === device.id && (binding.memberId !== networkMemberId(this.auth.publicKey, device.id) || binding.revoked)))
       .map(device => networkPublishedEnrollmentSchema.parse({ id: device.id, publicKey: device.public_key, host: this.auth.publicKey, name: device.name, platform: device.platform, ...(scopes.has(device.id) ? { scope: scopes.get(device.id) } : {}) }));
   }
@@ -286,11 +322,11 @@ export class PrivateNetwork {
   private publish(manifest: NetworkManifest, host: NetworkHostDescriptor, devices: NetworkPublishedEnrollment[]): void {
     const target = manifest.hosts.find(item => item.publicKey === host.publicKey);
     if (!target || target.revoked || target.state !== "active") throw new HubError("network_host_removed", 403);
-    Object.assign(target, manifest.v === 2 ? host : { publicKey: host.publicKey, name: host.name, routes: host.routes });
+    Object.assign(target, manifest.v >= 2 ? host : { publicKey: host.publicKey, name: host.name, routes: host.routes });
     if (new Set(devices.map(device => device.id)).size !== devices.length) throw new HubError("network_device_conflict", 409);
     for (const published of devices) {
       const { scope, ...legacy } = published;
-      const device: NetworkPublishedEnrollment = manifest.v === 2 ? published : legacy;
+      const device: NetworkPublishedEnrollment = manifest.v >= 2 ? published : legacy;
       if (device.host !== host.publicKey) throw new HubError("network_device_origin_invalid", 403);
       parsePublicKey(device.publicKey);
       if (manifest.blockedKeys?.includes(hashSecret(device.publicKey))) throw new HubError("network_device_key_blocked", 409);
@@ -371,7 +407,7 @@ export class PrivateNetwork {
   private async importMembership(state: NetworkState, signed: SignedNetworkManifest, revoked: string[]): Promise<void> {
     const prior = state.membership?.manifest, manifest = signed.manifest;
     if (!prior || prior.id !== manifest.id || prior.authorityKey !== manifest.authorityKey) throw new HubError("network_identity_mismatch", 403);
-    if (prior.v === 2 && manifest.v !== 2) throw new HubError("network_revocation_rollback", 409);
+    if (prior.v > manifest.v) throw new HubError("network_revocation_rollback", 409);
     if (manifest.revision < prior.revision) throw new HubError("network_manifest_stale", 409);
     if (manifest.revision === prior.revision && !same(manifest, prior)) throw new HubError("network_manifest_conflict", 409);
     for (const old of prior.hosts) if (!manifest.hosts.some(host => host.publicKey === old.publicKey && (!old.revoked || host.revoked) && (old.state !== "active" || host.state === "active"))) throw new HubError("network_revocation_rollback", 409);
@@ -387,7 +423,7 @@ export class PrivateNetwork {
   }
   private upgradeProtocol(state: NetworkState, manifest: NetworkManifest, peer?: NetworkHostDescriptor): void {
     state.upgradedHosts = [...new Set([...state.upgradedHosts, `${manifest.id}:${this.auth.publicKey}`, ...(peer?.protocol === 2 ? [`${manifest.id}:${peer.publicKey}`] : [])])];
-    if (manifest.v === 2) return;
+    if (manifest.v >= 2) return;
     const confirmed = new Set(state.upgradedHosts);
     if (manifest.hosts.some(host => !host.revoked && host.state === "active" && !confirmed.has(`${manifest.id}:${host.publicKey}`))) return;
     manifest.v = 2;
@@ -449,11 +485,14 @@ export class PrivateNetwork {
       const state = await this.load();
       if (["routes", "attest", "remove", "leave"].includes(command.operation) && "networkId" in command && command.networkId !== (state.membership?.manifest.id ?? "")) throw new HubError("network_identity_mismatch", 403);
       let proposal: SignedNetworkProposal | undefined, departure: SignedNetworkManifest | undefined;
-      if (command.operation === "create") {
+      if (command.operation === "create" || command.operation === "create-workspace") {
+        const workspace = command.operation === "create-workspace";
+        if (workspace && !(await this.auth.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("local_controller_required", 403);
         if (state.membership) throw new HubError("network_already_joined", 409);
         const genesisNonce = randomBytes(32).toString("base64url");
-        const manifest: NetworkManifest = { v: 2, id: networkId(this.auth.publicKey, genesisNonce), name: command.name, authorityKey: this.auth.publicKey, genesisNonce, revision: 0,
-          hosts: [this.host(state, name)], devices: (await this.originals(state)).map(device => ({ ...device, memberId: networkMemberId(this.auth.publicKey, device.id), originHost: this.auth.publicKey, attestedBy: this.auth.publicKey, revoked: false })), revokedMembers: [], blockedBindings: [], blockedKeys: [], pendingProposals: [], cancelledProposals: [] };
+        const originals = (await this.originals(state)).filter(device => !workspace || device.scope === "host");
+        const manifest: NetworkManifest = { v: workspace ? 3 : 2, id: networkId(this.auth.publicKey, genesisNonce), name: command.name, authorityKey: this.auth.publicKey, genesisNonce, revision: 0,
+          hosts: [this.host(state, name)], devices: originals.map(device => ({ ...device, memberId: networkMemberId(this.auth.publicKey, device.id), originHost: this.auth.publicKey, attestedBy: this.auth.publicKey, revoked: false })), revokedMembers: [], blockedBindings: [], blockedKeys: [], pendingProposals: [], cancelledProposals: [] };
         state.membership = this.sign(manifest); state.lastSyncedAt = this.now(); state.waiting = false;
         delete state.proposal; delete state.accepted;
       } else if (command.operation === "routes") {
@@ -462,6 +501,7 @@ export class PrivateNetwork {
         else if (state.membership) state.waiting = true;
       } else if (command.operation === "propose") {
         if (state.imported[session.deviceId]) throw new HubError("network_local_owner_required", 403);
+        if (state.membership?.manifest.v === 3) throw new HubError("workspace_host_admission_required", 403);
         if (command.authorityKey === this.auth.publicKey) throw new HubError("network_invalid_destination", 409);
         if (state.membership && (state.membership.manifest.authorityKey !== this.auth.publicKey || state.membership.manifest.hosts.some(host => host.publicKey !== this.auth.publicKey && !host.revoked && (host.state === "active" || host.expiresAt! > this.now())))) throw new HubError("network_already_joined", 409);
         if (state.retiredNetworks.includes(command.networkId)) throw new HubError("network_retired", 403);
@@ -471,7 +511,8 @@ export class PrivateNetwork {
         proposal = { proposal: unsigned, signature: this.auth.signNetworkProposal(unsigned) }; state.proposal = proposal;
       } else if (command.operation === "admit") {
         const manifest = structuredClone(this.authority(state)), signed = command.proposal, proposed = signed.proposal;
-        if (manifest.v !== 2 || proposed.host.protocol !== 2) throw new HubError("network_upgrade_required", 409);
+        if (manifest.v === 3) throw new HubError("workspace_host_admission_required", 403);
+        if (manifest.v < 2 || proposed.host.protocol !== 2) throw new HubError("network_upgrade_required", 409);
         if (proposed.networkId !== manifest.id || proposed.authorityKey !== this.auth.publicKey || proposed.host.publicKey === this.auth.publicKey) throw new HubError("network_identity_mismatch", 403);
         this.validDeadline(proposed.expiresAt);
         if (!verify(null, Buffer.from(networkProposalProof(proposed)), parsePublicKey(proposed.host.publicKey), Buffer.from(signed.signature, "base64"))) throw new HubError("network_signature_invalid", 403);
@@ -502,6 +543,7 @@ export class PrivateNetwork {
       } else if (command.operation === "join") {
         if (state.imported[session.deviceId]) throw new HubError("network_local_owner_required", 403);
         const signed = this.verifyMembership(command.membership), manifest = signed.manifest;
+        if (manifest.v === 3) throw new HubError("workspace_host_admission_required", 403);
         const proposed = state.proposal?.proposal;
         if (!proposed) {
           if (!state.accepted || state.accepted.nonce !== command.nonce || state.accepted.networkId !== manifest.id || state.accepted.authorityKey !== manifest.authorityKey || state.membership?.manifest.id !== manifest.id) throw new HubError("network_proposal_missing", 409);
@@ -530,13 +572,13 @@ export class PrivateNetwork {
         if (command.publicKey === this.auth.publicKey) throw new HubError("network_cannot_remove_authority", 409);
         const host = manifest.hosts.find(item => item.publicKey === command.publicKey);
         if (!host) throw new HubError("network_host_missing", 404);
-        if (manifest.v !== 2) throw new HubError("network_upgrade_required", 409);
+        if (manifest.v < 2) throw new HubError("network_upgrade_required", 409);
         if (host.state !== command.expectedState) throw new HubError("network_host_state_changed", 409);
         if (host.state === "pending") throw new HubError("network_pending_requires_local_cancel", 409);
         host.revoked = true; this.applyTombstones(state, manifest); this.next(state, manifest); await this.cacheRemoval(state.membership!, host.publicKey); await this.materialize(state, revoked);
       } else {
         const own = state.membership?.manifest.hosts.find(host => host.publicKey === this.auth.publicKey);
-        if (state.membership && state.membership.manifest.v !== 2) throw new HubError("network_upgrade_required", 409);
+        if (state.membership && state.membership.manifest.v < 2) throw new HubError("network_upgrade_required", 409);
         if ((own?.state ?? "standalone") !== command.expectedState) throw new HubError("network_host_state_changed", 409);
         if (own?.state === "pending" && this.pendingExchanges) throw new HubError("network_join_in_progress", 409);
         if (state.imported[session.deviceId]) throw new HubError("network_local_owner_required", 403);
@@ -642,7 +684,7 @@ export class PrivateNetwork {
     // than the peer's branch. Only reveal rows this peer already demonstrably
     // knew, plus their current revocations. Never reveal newly joined members.
     const safe = structuredClone(known.manifest), present = current.manifest;
-    if (present.v === 2) { safe.v = 2; for (const item of safe.hosts) if (!item.revoked && item.state === "active") item.protocol = 2; }
+    if (present.v >= 2) { safe.v = present.v; for (const item of safe.hosts) if (!item.revoked && item.state === "active") item.protocol = 2; }
     const hostMap = new Map(present.hosts.map(item => [item.publicKey, item]));
     const deviceMap = new Map(present.devices.map(item => [networkBindingKey(item.host, item.id), item]));
     const members = new Set(safe.devices.map(item => item.memberId)), keys = new Set(safe.devices.map(item => hashSecret(item.publicKey)));
@@ -696,7 +738,7 @@ export class PrivateNetwork {
         this.next(state, manifest, sameRevisionFork); await this.materialize(state, revoked); await this.save(state);
         return this.removedResponse(state.membership!, issuer.publicKey, known);
       }
-      if (manifest.v === 2 && request.host.protocol !== 2) throw new HubError("network_upgrade_required", 409);
+      if (manifest.v >= 2 && request.host.protocol !== 2) throw new HubError("network_upgrade_required", 409);
       const digest = hashSecret(networkCanonical(signed)), replayKey = networkBindingKey(request.publicKey, request.nonce), prior = state.peers.find(item => item.nonce === replayKey);
       if (prior) {
         if (prior.digest !== digest) throw new HubError("network_request_replayed", 403);
@@ -711,7 +753,7 @@ export class PrivateNetwork {
       }
       this.upgradeProtocol(state, manifest, request.host);
       if (request.retire) {
-        if (manifest.v !== 2 || request.host.protocol !== 2) throw new HubError("network_upgrade_required", 409);
+        if (manifest.v < 2 || request.host.protocol !== 2) throw new HubError("network_upgrade_required", 409);
         if (issuer.publicKey === manifest.authorityKey || issuer.state !== "active") throw new HubError("network_host_state_changed", 409);
         this.publish(manifest, request.host, request.devices);
         this.applyTombstones(state, manifest);

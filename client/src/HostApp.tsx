@@ -568,6 +568,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     const host = hosts.find((item) => item.deviceId === identity.deviceId && item.publicKey === identity.hubPublicKey);
     if (!host) throw new Error(t("主机连接尚未就绪。其他主机的配对和数据会保留。"));
     const connection = pool.connection(host.id);
+    const workspaceInvitation = identity.pendingPairing?.request?.workspace;
     if (identity.pendingPairing) {
       if (!connection || connection.state.status !== "online") return;
       await connection.cache.savePendingPairing(identity);
@@ -578,7 +579,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     // Pairing proves direct ownership first. Network membership is a separate,
     // visible confirmation; never silently merge two existing networks.
     const local = hosts.find(item => item.publicKey === localHostKey);
-    if (local && local.id !== host.id) {
+    if (local && local.id !== host.id && !workspaceInvitation) {
       const offer = canOfferDesktopJoin(pool.connection(local.id)?.state.network, local.publicKey, host.publicKey);
       if (offer !== false) {
         rememberJoin({ sourceKey: local.publicKey, targetKey: host.publicKey });
@@ -593,7 +594,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         const c = pool.connection(host.id); if (!c) return;
         if (c.state.status !== "online") await new Promise<void>(resolve => { const timer = setTimeout(() => { stop(); resolve(); }, 10000); const stop = c.subscribe(() => { if (c.state.status === "online" || c.isClosed) { clearTimeout(timer); stop(); resolve(); } }); });
         const view = await c.refreshNetwork();
-        if (view?.sync === "standalone" && !view.membership) await c.networkCommand({ operation: "create", name: defaultNetworkName(host.name) });
+        if (view?.sync === "standalone" && !view.membership) {
+          if (c.state.workspaceInvitationsAvailable) { setNetworkInitialHostKey(host.publicKey); setManaging(true); }
+          else await c.networkCommand({ operation: "create", name: defaultNetworkName(host.name) });
+        }
         await pool.refreshNetwork();
       })().catch(() => setError(t("本机已准备好，网络尚未创建。请在「设备与网络」中重试。")));
     }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
-import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, pairingInviteIssuedSchema, pairingInviteListSchema, type PairingInviteIssued } from "../../src/client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, pairingInviteIssuedSchema, pairingInviteListSchema, sameWorkspacePairingScope, type PairingInviteIssued } from "../../src/client-protocol/pairing-invites.js";
 import type { HubConnection } from "./connection.js";
 import { randomNonce } from "./identity.js";
 import { timeoutSignal } from "./abort-signals.js";
@@ -13,11 +13,13 @@ type ConnectPayload = Extract<PairingPayload, { kind: "connect" }>;
  * never prepares listeners or changes network settings. No static-QR fallback. */
 export function ConnectionInviteCode({ connection, payload }: { connection?: HubConnection; payload: ConnectPayload }) {
   useLocale();
-  return connection ? <ConnectedInvite key={connection.identity.deviceId + payload.hubPublicKey} connection={connection} payload={payload}/> : <p role="status" className="settings-note">{t("连接主机并取得管理权限后，才能生成限时连接码。")}</p>;
+  return connection ? <ConnectedInvite key={connection.identity.deviceId + payload.hubPublicKey + (payload.v === 2 ? payload.workspace.networkId : "")} connection={connection} payload={payload}/> : <p role="status" className="settings-note">{t("连接主机并取得管理权限后，才能生成限时连接码。")}</p>;
 }
 function ConnectedInvite({ connection, payload }: { connection: HubConnection; payload: ConnectPayload }) {
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
-  const available = state.status === "online" && state.user?.role === "owner" && !!state.pairingInvitesAvailable && connection.identity.hubPublicKey === payload.hubPublicKey;
+  const workspace = payload.v === 2 ? payload.workspace : undefined;
+  const available = state.status === "online" && state.user?.role === "owner" && !!state.pairingInvitesAvailable
+    && (!workspace || !!state.workspaceInvitationsAvailable) && connection.identity.hubPublicKey === payload.hubPublicKey;
   const [issued, setIssued] = useState<PairingInviteIssued & { received: number; mono: number }>();
   const [phase, setPhase] = useState<"available" | "claimed" | "expired">("available");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -29,7 +31,7 @@ function ConnectedInvite({ connection, payload }: { connection: HubConnection; p
     scope.issuing = true; setBusy(true); setError("");
     const started = { received: Date.now(), mono: performance.now() };
     try {
-      const mint = (replaces?: string) => connection.http(PAIRING_INVITES_PATH, { method: "POST", body: JSON.stringify({ requestId: scope.requestId, ...(replaces ? { replaces } : {}) }), signal: timeoutSignal(10_000) });
+      const mint = (replaces?: string) => connection.http(PAIRING_INVITES_PATH, { method: "POST", body: JSON.stringify({ requestId: scope.requestId, ...(replaces ? { replaces } : {}), ...(workspace ? { workspace } : {}) }), signal: timeoutSignal(10_000) });
       let raw;
       try { raw = await mint(scope.id); }
       catch (e) {
@@ -39,6 +41,7 @@ function ConnectedInvite({ connection, payload }: { connection: HubConnection; p
         raw = await mint();
       }
       const next = pairingInviteIssuedSchema.parse(raw);
+      if (!sameWorkspacePairingScope(workspace, next.workspace)) throw new Error("workspace_invitation_mismatch");
       if (!scope.active) { void close(next.id); return; }
       scope.id = next.id; scope.requestId = randomNonce();
       setIssued({ ...next, ...started }); setPhase("available");

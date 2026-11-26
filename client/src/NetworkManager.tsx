@@ -176,6 +176,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const unjoined = network ? standalone.filter(entry => !candidates.includes(entry) && !(localHostStart && entry.host.publicKey === localHostKey && network.hosts.some(host => host.publicKey === entry.host.publicKey && !host.revoked))) : [];
   const authorityNoticeId = useId();
   const ready = standalone.filter(entry => canManage(entry) && connectionOf(entry)?.state.network?.sync === "standalone");
+  const workspaceController = ready.find(entry => entry.host.publicKey === localHostKey && connectionOf(entry)?.state.workspaceInvitationsAvailable);
+  const workspaceCreation = workspaceController?.host.publicKey === createHost;
   const source = joining && entries.find(entry => entry.host.publicKey === joining.sourceKey);
   const joinAuthority = joining && entries.find(entry => entry.host.publicKey === joining.authorityKey);
   const joiningNetwork = networks.find(value => value.id === joining?.networkId && value.authorityKey === joining.authorityKey);
@@ -494,7 +496,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       <section className="network-empty">
         <div className="network-empty-head"><Globe size={20} aria-hidden="true"/><h3 ref={overviewHeading} tabIndex={-1}>{standalone.length ? t("还没有组网") : t("还没有连接主机")}</h3>{!!entries.length && refreshButton}</div>
         <p>{standalone.length ? t("组网后，各主机的 Bot 会出现在同一个列表里；Bot、对话和文件仍保存在原来的电脑上。") : t("先连接一台运行 TaroBird 的电脑，再创建网络。")}</p>
-        {standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => { const preferred = initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!; setCreateHost(preferred.host.publicKey); setNetworkName(defaultNetworkName(hostName(preferred))); setCreate(true); setError(""); }}>{t("创建网络")}</button>
+        {standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => { const preferred = workspaceController ?? (initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!); setCreateHost(preferred.host.publicKey); setNetworkName(defaultNetworkName(hostName(preferred))); setCreate(true); setError(""); }}>{workspaceController ? t("创建工作室") : t("创建网络")}</button>
           : <button type="button" className="primary" disabled={busy} onClick={addHost}><Plus size={16} aria-hidden="true"/>{t("连接主机")}</button>}
         {(standalone.length || entries.length) && !ready.length ? <p className="network-note">{!standalone.length ? t("先添加一台运行 TaroBird 的电脑，再创建网络。") : !standalone.some(entry => entry.connection?.state.status === "online") ? t("暂无已连接的主机，请先恢复连接。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.user && entry.connection.state.user.role !== "owner") ? t("此设备没有网络管理权限，请使用已授权的管理设备创建网络。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.networkAvailable === false) ? t("已连接的主机需要更新后才能创建网络。") : t("正在读取主机状态，请稍后刷新。")}</p> : null}
       </section>
@@ -517,11 +519,23 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       </>}
     </CreationDialog>}
 
-    {create && <CreationDialog mobilePage title={t("创建网络")} busy={busy} close={() => { setCreate(false); setError(""); }} closeLabel={t("返回设备与网络")} back showHost={false} className="network-subpage"><form className="network-form" onSubmit={event => { event.preventDefault(); void run(async () => { const entry = entries.find(value => value.host.publicKey === createHost); if (!canManage(entry) || currentNetwork(entry!)) throw new Error("network_host_unavailable"); const result = await connectionOf(entry)!.networkCommand({ operation: "create", name: networkName.trim() }); const created = result.view.membership?.manifest; if (created) setSelectedNetwork(`${created.authorityKey}:${created.id}`); setCreate(false); await Promise.allSettled([changed()]); }); }}>
-      <label className="network-field">{t("网络名称")}<input value={networkName} maxLength={100} disabled={busy} onChange={event => setNetworkName(event.target.value)}/></label>
-      <label className="network-field">{t("协调主机")}<select value={createHost} disabled={busy} onChange={event => setCreateHost(event.target.value)}>{ready.map(entry => <option key={entry.host.publicKey} value={entry.host.publicKey}>{hostName(entry)} · {fingerprint(entry.host.publicKey)}</option>)}</select></label>
+    {create && <CreationDialog mobilePage title={workspaceCreation ? t("创建工作室") : t("创建网络")} busy={busy} close={() => { setCreate(false); setError(""); }} closeLabel={t("返回设备与网络")} back showHost={false} className="network-subpage"><form className="network-form" onSubmit={event => {
+      event.preventDefault();
+      void run(async () => {
+        const entry = ready.find(value => value.host.publicKey === createHost), connection = connectionOf(entry);
+        if (!entry || !connection || !canManage(entry) || currentNetwork(entry)) throw new Error("network_host_unavailable");
+        const result = await connection.networkCommand({ operation: workspaceCreation ? "create-workspace" : "create", name: networkName.trim() });
+        const created = result.view.membership?.manifest;
+        if (created) setSelectedNetwork(`${created.authorityKey}:${created.id}`);
+        setCreate(false);
+        if (workspaceCreation && created) confirmDevice?.(created.authorityKey, "invite");
+        await Promise.allSettled([changed()]);
+      });
+    }}>
+      <label className="network-field">{workspaceCreation ? t("工作室名称") : t("网络名称")}<input value={networkName} maxLength={100} disabled={busy} onChange={event => setNetworkName(event.target.value)}/></label>
+      {!workspaceCreation && <label className="network-field">{t("协调主机")}<select value={createHost} disabled={busy} onChange={event => setCreateHost(event.target.value)}>{ready.map(entry => <option key={entry.host.publicKey} value={entry.host.publicKey}>{hostName(entry)} · {fingerprint(entry.host.publicKey)}</option>)}</select></label>}
       <p className="network-note">{t("请选择经常在线的主机。新增成员和同步新设备时会通过它确认权限。")}</p>{error && <p role="alert" className="error-text">{error}</p>}
-      <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setCreate(false); setError(""); }}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !networkName.trim() || !ready.some(entry => entry.host.publicKey === createHost)}>{busy ? t("处理中…") : t("创建网络")}</button></footer>
+      <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setCreate(false); setError(""); }}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !networkName.trim() || !ready.some(entry => entry.host.publicKey === createHost)}>{busy ? t("处理中…") : workspaceCreation ? t("创建工作室") : t("创建网络")}</button></footer>
     </form></CreationDialog>}
 
     {joining && source && <CreationDialog mobilePage title={t("加入网络")} close={() => { setJoining(undefined); setError(""); }} closeLabel={t("返回设备与网络")} back showHost={false} busy={busy || preparingLocal} className="network-subpage">

@@ -211,11 +211,12 @@ export class LocalHostClient {
     });
   }
 
-  async deviceAction(action: DeviceAction): Promise<DeviceActionProof> {
+  async deviceAction(action: DeviceAction, expectedTargetDigest?: string): Promise<DeviceActionProof> {
     const raw = await this.request("/api/devices/challenge", "POST", action);
     const statement = boundDeviceActionStatement(raw, { hubPublicKey: this.publicKey, deviceId: this.deviceId, sessionHash: hashSecret(this.#token), action });
     if (statement.expiresAt <= Date.now() || statement.expiresAt > Math.min(this.ready.expiresAt, Date.now() + 31_000)
       || (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant") && statement.targetDigest !== action.target) throw new HostCliError("device_action_invalid");
+    if (expectedTargetDigest !== undefined && statement.targetDigest !== expectedTargetDigest) throw new HostCliError("device_action_target_changed");
     return { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), this.#key).toString("base64") };
   }
 }

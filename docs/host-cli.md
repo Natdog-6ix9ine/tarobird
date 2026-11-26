@@ -394,6 +394,17 @@ CLI 省略 `--model` 仍表示跟随 AGY 默认；上面的显式参数固定为
 
 ## 手机配对与远程连接
 
+在协调主机上登记 CLI 后，可以建立工作室并批准第一台授权设备。
+
+```sh
+tarobird network create-workspace --name "家庭工作室"
+tarobird pair --workspace-invite --lan --json
+tarobird devices review 12345678 --json
+tarobird devices approve 12345678 --review-digest REVIEW_DIGEST
+```
+
+复制 `pair` 输出的 `link`，或去掉 `--json` 显示二维码。新设备输入名称后会显示自己的八位码。核对 `devices review` 返回的设备名称、设备公钥和工作室，再将 `targetDigest` 用于 `--review-digest`。第一台设备获批后，从已获得邀请权限的工作室设备发送后续工作室邀请并确认新设备。
+
 ```sh
 tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：

@@ -241,14 +241,16 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     Bot 可重复参与；每个步骤绑定不同 conversationId，省略则分配专用对话
     仅添加所选 Bot 的双向权限；离线服务安排空闲重启，不发送任务
     只连接已运行的本机 Hub；结果为 JSON，断线或超时不会自动重发
-  devices list | pending | approve CODE | revoke ID --yes
+  devices list | pending | approve CODE [--review-digest DIGEST] | revoke ID --yes
+  devices review CODE                 核对工作室授权的设备、工作室和确认摘要
   devices invites | revoke-invite ID   查看或撤销本 CLI 签发的连接码
   devices rename ID --name N           修改此主机上的设备名称
                                       本机桌面端共用主机名称，请用 name <名称>
                                       撤销已入网设备会同步全网，不会让主机退出组网
-  pair [--lan | --tailscale | --routes FILE] [--address IP] [--out FILE] [--wait SECONDS]
+  pair [--lan | --tailscale | --routes FILE] [--address IP] [--out FILE] [--wait SECONDS] [--workspace-invite]
     需运行新版主机并登记 CLI 控制器（tarobot enroll）；生成 5 分钟有效、仅限一台新设备的邀请。
   network status | create --name N | routes --from FILE --yes
+  network create-workspace --name N   在本机建立可邀请授权设备的工作室
   network local [--tailscale] [--json] 只读查看本机局域网/Tailscale 线路与共享线路
   network select-lan --from FILE --yes 选择已监听的局域网线路，保留已共享的 Tailscale
   network offer --out FILE
@@ -312,6 +314,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
     action: { type: "string" }, anchor: { type: "string" }, cursor: { type: "string" }, "request-id": { type: "string" }, "expected-name": { type: "string" }, yes: { type: "boolean" }, force: { type: "boolean" }, abandon: { type: "boolean" },
     wait: { type: "string" }, from: { type: "string" }, out: { type: "string" }, routes: { type: "string" },
+    "workspace-invite": { type: "boolean" }, "review-digest": { type: "string" },
     lan: { type: "boolean" }, tailscale: { type: "boolean" }, address: { type: "string" }, reset: { type: "boolean" },
     role: { type: "string" }, "dispatch-mode": { type: "string" }, "max-concurrent": { type: "string" }, allow: { type: "string" }, assist: { type: "string" }, status: { type: "string" }, note: { type: "string" }, open: { type: "boolean" }, match: { type: "string" }, offset: { type: "string" },
     folder: { type: "string" }, "new-folder": { type: "string" }, unfiled: { type: "boolean" }, "dry-run": { type: "boolean" }, revision: { type: "string" }, receipt: { type: "string" },
@@ -330,7 +333,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     if (seenOptions.has(token.name) && !repeatable) throw new Error(`${command} 命令不能重复 --${token.name}。`);
     seenOptions.add(token.name);
   }
-  if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "offer", "routes", "propose", "admit", "join", "leave", "remove"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
+  if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "create-workspace", "offer", "routes", "propose", "admit", "join", "leave", "remove"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
   if (v.help || !command || command === "help") { console.log(HOST_CLI_HELP); return; }
   if (extra.length) throw new Error("多余的位置参数。请执行 tarobot --help。");
   const commands = ["history", "attachments", "screens", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
@@ -344,7 +347,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     integrations: ["yes", "request-id", "mode", "enabled", "adapter", "threshold-seconds", "revision"], directory: ["from"], init: ["name"], stop: ["wait", "force"], restart: ["wait", "force"], enroll: ["reset", "yes"], name: ["name"], drain: ["wait"],
     service: ["yes"], bots: ["name", "engine", "model", "effort", "workspace", "permission", "request-id", "expected-name", "yes", "revision", "enabled", "role", "dispatch-mode", "max-concurrent", "allow", "from"],
     tickets: ["bot", "match", "offset", "assist", "engine", "title", "text", "text-file", "model", "effort", "force", "status", "note", "open", "request-id", "context-message", "dispatch-mode", "max-concurrent", "allow", "revision"],
-    devices: ["yes", "name"], pair: ["lan", "tailscale", "address", "routes", "out", "wait"], network: ["name", "from", "out", "yes", "tailscale"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
+    devices: ["yes", "name", "review-digest"], pair: ["lan", "tailscale", "address", "routes", "out", "wait", "workspace-invite"], network: ["name", "from", "out", "yes", "tailscale"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
     folders: ["enabled", "revision", "unfiled"],
     conversations: ["host", "bot", "source-bot", "ids", "yes", "folder", "new-folder", "unfiled", "revision", "request-id", "model", "thinking", "session"],
     widgets: ["html-file", "report-file", "title", "summary", "request-id", "enabled", "revision"],
@@ -682,6 +685,12 @@ export async function runHostCli(argv: string[]): Promise<void> {
   if (command === "pair") {
     if (Number(!!v.lan) + Number(!!v.tailscale) + Number(!!v.routes) > 1) throw new Error("请选择一种配对线路来源。");
     if (v.address && !v.lan && !v.tailscale) throw new Error("--address 需与 --lan 或 --tailscale 一起使用。");
+    const workspace = v["workspace-invite"] ? await withHostManagement(directory, async management => {
+      const access = await management.workspaceAccess();
+      if (!access.workspace) throw new Error("请先运行 network create-workspace 建立工作室。");
+      if (!access.canInvite) throw new Error("请在已获得邀请权限的工作室设备上添加成员。");
+      return access.workspace;
+    }) : undefined;
     const outputFile = v.out ? await open(path.resolve(v.out), "wx", 0o600) : undefined;
     let reserved: Stats | undefined, exported = false;
     try {
@@ -735,16 +744,16 @@ export async function runHostCli(argv: string[]): Promise<void> {
         if (!sharedLan || sharedLan.url === routes[0]!.url && sharedLan.certificateAuthority === routes[0]!.certificateAuthority) await network.selectLan(routes[0]);
         else console.error("已生成所选地址的连接码；原共享局域网线路保持不变。如需替换，请使用 network routes 明确更新。");
       }
-      return management.issuePairingInvite();
+      return management.issuePairingInvite(undefined, undefined, workspace);
     }).catch((error: unknown) => {
       if (error instanceof Error && error.message === "pairing_invites_full") throw new Error("有效邀请或待确认设备过多。请用 tarobot devices invites 查看，再用 tarobot devices revoke-invite ID 撤销未使用的邀请，或等待 5 分钟后重试。");
       throw error;
     });
-    const link = hostPairingLink(service.publicKey, routes, invitation.invite);
+    const link = hostPairingLink(service.publicKey, routes, invitation.invite, invitation.workspace);
     if (outputFile) { await outputFile.writeFile(link + "\n"); await outputFile.sync(); exported = true; }
-    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
+    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime, ...(workspace ? { workspace } : {}) });
     else { console.log(`限时连接码有效期 5 分钟，仅限一台新设备；过期后重新运行 tarobot pair。邀请 ID：${invitation.id}。
-在新手机或电脑扫描连接二维码，再用已授权设备确认新设备上的 8 位配对码；也可在此运行 tarobot devices approve <配对码>。\n${link}`); try { console.log(await terminalPairingQr(link)); } catch { console.error("连接信息超出终端二维码容量；请在新设备选择「粘贴连接信息」并粘贴上面的链接。"); } }
+${workspace ? `工作室「${workspace.networkName}」：请先运行 tarobot devices review <配对码> 核对申请，再运行 tarobot devices approve <配对码> --review-digest <确认摘要>。` : "在新手机或电脑扫描连接二维码，再用已授权设备确认新设备上的 8 位配对码；也可在此运行 tarobot devices approve <配对码>。"}\n${link}`); try { console.log(await terminalPairingQr(link)); } catch { console.error("连接信息超出终端二维码容量；请在新设备选择「粘贴连接信息」并粘贴上面的链接。"); } }
     return;
     } finally {
       await outputFile?.close();
@@ -895,12 +904,14 @@ export async function runHostCli(argv: string[]): Promise<void> {
       })); return;
     }
     if (command === "devices") {
+      if (v["review-digest"] !== undefined && sub !== "approve") throw new Error("--review-digest 仅支持 devices approve。");
       if (sub === "list") await output(await management.devices());
       else if (sub === "pending") await output(await management.pendingDevices());
       else if (sub === "invites") await output(await management.pairingInvites());
       else if (sub === "revoke-invite") await output(await management.revokePairingInvite(required(argument, "缺少邀请 ID。")));
       else if (sub === "rename") await output(await management.renameDevice(required(argument, "缺少设备 ID。"), required(v.name, "缺少 --name。")));
-      else if (sub === "approve") await output(await management.approveDevice(required(argument, "缺少新设备显示的 8 位配对码。")));
+      else if (sub === "review") await output(await management.reviewWorkspaceDevice(required(argument, "缺少新设备显示的 8 位配对码。")));
+      else if (sub === "approve") await output(await management.approveDevice(required(argument, "缺少新设备显示的 8 位配对码。"), v["review-digest"]));
       else if (sub === "revoke") { yes(); await output(await management.revokeDevice(required(argument, "缺少设备 ID。"))); }
       else throw new Error("未知 devices 命令。");
       return;
@@ -919,7 +930,11 @@ export async function runHostCli(argv: string[]): Promise<void> {
       const network = new HostNetwork(management.client), view = await network.view();
       if (sub === "status") { await output(view); return; }
       if (sub === "offer") { if (!view.membership) throw new Error("请先 network create 建立网络。"); await output(view.membership, v.out); return; }
-      if (sub === "create") { const action = { operation: "create" as const, name: required(v.name, "缺少网络 --name。") }; const transfer = await executeNetworkTransfer(directory, action, v.out, () => network.command(action)); await output(transfer.document); return; }
+      if (sub === "create" || sub === "create-workspace") {
+        const action = { operation: sub, name: required(v.name, "缺少网络 --name。") } as const;
+        const transfer = await executeNetworkTransfer(directory, action, v.out, () => network.command(action));
+        await output(transfer.document); return;
+      }
       const raw = v.from ? await readJson(v.from) : undefined;
       if (sub === "inspect") {
         if (raw?.proposal) await output(verifyCliNetworkProposal(raw));

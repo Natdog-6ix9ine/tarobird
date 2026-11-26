@@ -14,8 +14,8 @@ import { HubError, HubStore, type Device } from "./store.js";
 import { deviceActionSchema, deviceActionStatementSchema, deviceActionProofText, type DeviceAction, type DeviceActionStatement, type DeviceActionProof } from "../client-protocol/device-actions.js";
 import { networkManifestProof, networkProposalProof, networkPeerProof, type NetworkManifest, type NetworkProposal, type NetworkPeerRequest } from "../client-protocol/private-network.js";
 import { desktopControllerChallengeSchema, desktopControllerProofSchema, desktopControllerProofText, localDesktopControllersInTransaction, type DesktopControllerChallenge } from "./local-controller.js";
-import { pairRequestSchema, pairingInviteCreateSchema, pairingInviteRevokeSchema, type PairResponse, type PairingInviteIssued, type PairingInviteList, type PairingInviteStatus } from "../client-protocol/pairing-invites.js";
-import { PairingInviteRegistry, pairingFingerprint, type InviteRecord } from "./pairing-invites.js";
+import { pairRequestSchema, pairingInviteCreateSchema, pairingInviteRevokeSchema, pairingRequestIdSchema, sameWorkspacePairingScope, workspacePairingReviewSchema, workspacePairingScopeSchema, type PairResponse, type PairingInviteIssued, type PairingInviteList, type PairingInviteStatus, type WorkspaceAccess, type WorkspacePairingReview, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
+import { PairingInviteRegistry, pairingFingerprint, type InviteCreator, type InviteRecord } from "./pairing-invites.js";
 
 const PAIRING_MS = 5 * 60_000;
 const INVITE_ERA_KEY = "pairing-invites:v1";
@@ -34,7 +34,15 @@ export function parsePublicKey(value: string): KeyObject {
 }
 export type AuthSession = { deviceId: string; userId: string; expiresAt: number };
 type Challenge = { deviceId: string; nonce: string; clientNonce: string; expiresAt: number; source: string };
-type PairingRow = { device_id: string; name: string; platform: string; public_key: string; expires_at: number; status: string };
+type PairingRow = { code_hash: string; device_id: string; name: string; platform: string; public_key: string; expires_at: number; status: string };
+type PendingPairingRow = PairingRow & { context_json: string | null };
+const workspaceRequestContextSchema = z.object({ workspace: workspacePairingScopeSchema, requestId: pairingRequestIdSchema,
+  creator: z.object({ deviceId: z.string(), publicKey: z.string() }).strict(), }).strict();
+type WorkspaceRequestContext = z.infer<typeof workspaceRequestContextSchema>;
+type WorkspacePairing = {
+  access: (actor: InviteCreator) => Promise<WorkspaceAccess>;
+  approve: (review: WorkspacePairingReview) => Promise<void>;
+};
 /** Rate-limit key for a caller; never an authorization input. Addresses are
  * canonicalized like relay sources (dotted or hex IPv4-mapped forms become
  * IPv4); one IPv6 /64, which a single host usually controls, is one source.
@@ -62,6 +70,9 @@ export class HubAuth {
   private trustedLimits = new Map<string, { count: number; until: number }>();
   private revocationListeners = new Set<(deviceId: string) => void>();
   private readonly invites: PairingInviteRegistry;
+  private workspacePairing?: WorkspacePairing;
+  /** The coordinator directory owns access and signs the new grant inside the approval transaction. */
+  configureWorkspacePairing(workspacePairing: WorkspacePairing): void { this.workspacePairing = workspacePairing; }
   private constructor(readonly store: HubStore, identity: z.infer<typeof identitySchema>, private readonly now: () => number, monotonic: () => number) {
     this.publicKey = identity.publicKey;
     this.privateKey = createPrivateKey(identity.privateKey);
@@ -120,14 +131,17 @@ export class HubAuth {
     return { code, expiresAt, hubPublicKey: this.publicKey };
   }
   /** Caller holds the DB transaction. Returns the request's expiry. */
-  private async insertPendingInTransaction(input: { deviceId: string; name: string; platform: string; publicKey: string }, code: string): Promise<number> {
+  private async insertPendingInTransaction(input: { deviceId: string; name: string; platform: string; publicKey: string }, code: string, context?: WorkspaceRequestContext): Promise<number> {
     // Never allow a pairing request to replace an enrolled or revoked key.
     if (await this.store.db.get("SELECT 1 FROM devices WHERE id=?", [input.deviceId])) throw new HubError("device_already_registered", 409);
     const existing = await this.store.db.get<PairingRow>("SELECT * FROM pairing_requests WHERE device_id=?", [input.deviceId]);
     if (existing && existing.expires_at > this.now()) throw new HubError("pairing_already_pending", 409);
     const expiresAt = this.now() + PAIRING_MS;
     await this.store.db.run("DELETE FROM pairing_requests WHERE device_id=? OR expires_at<=?", [input.deviceId, this.now()]);
-    await this.store.db.run("INSERT INTO pairing_requests(code_hash,device_id,name,platform,public_key,expires_at) VALUES(?,?,?,?,?,?)", [hashSecret(code), input.deviceId, input.name, input.platform, input.publicKey, expiresAt]);
+    const codeHash = hashSecret(code);
+    // Older Hosts query only `pending`. A workspace claim requires the workspace review even after rollback.
+    await this.store.db.run("INSERT INTO pairing_requests(code_hash,device_id,name,platform,public_key,expires_at,status) VALUES(?,?,?,?,?,?,?)", [codeHash, input.deviceId, input.name, input.platform, input.publicKey, expiresAt, context ? "workspace-pending" : "pending"]);
+    if (context) await this.store.db.run("INSERT INTO workspace_pairing_requests(code_hash,context_json) VALUES(?,?)", [codeHash, JSON.stringify(context)]);
     return expiresAt;
   }
   /** The only public first-registration entry (HTTP `/api/pair`). A valid
@@ -141,15 +155,17 @@ export class HubAuth {
    * shared per-source buckets. `source` is accepted for parity with `pair`. */
   async pairInvited(raw: unknown, _source: string): Promise<PairResponse> {
     const input = pairRequestSchema.parse(raw);
-    if (!input.requestId) throw new HubError(input.invite ? "pairing_request_id_required" : "pairing_invite_required", input.invite ? 400 : 403);
+    const requestId = input.requestId;
+    if (!requestId) throw new HubError(input.invite ? "pairing_request_id_required" : "pairing_invite_required", input.invite ? 400 : 403);
     const device = { deviceId: input.deviceId, name: input.name, platform: input.platform, publicKey: input.publicKey };
-    const fingerprint = pairingFingerprint({ ...device, requestId: input.requestId });
+    const fingerprint = pairingFingerprint({ ...device, requestId, workspace: input.workspace });
     const admitted = this.invites.admitted(fingerprint);
     if (admitted) return this.invites.locked(admitted, () => this.retrieveAdmitted(admitted, fingerprint));
     if (!input.invite) throw new HubError("pairing_invite_required", 403);
     const record = this.invites.lookup(input.invite);
     if (!record) throw new HubError("pairing_invite_invalid", 403);
     return this.invites.locked(record, async () => {
+      if (!sameWorkspacePairingScope(input.workspace, record.workspace)) throw new HubError("workspace_invitation_mismatch", 403);
       if (record.binding) return this.retrieveAdmitted(record, fingerprint);
       const refused = this.invites.admissionError(record);
       if (refused) throw refused;
@@ -158,19 +174,20 @@ export class HubAuth {
       const code = randomInt(10_000_000, 100_000_000).toString();
       // The invite is bound only after this commits; a rollback leaves it unused.
       const expiresAt = await this.store.db.transaction(async () => {
-        const creator = await this.store.db.get<{ public_key: string; revoked: number; role: string }>("SELECT d.public_key,d.revoked,u.role FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=?", [record.creator.deviceId]);
-        if (!creator || creator.revoked || creator.public_key !== record.creator.publicKey || creator.role !== "owner") {
-          this.invites.closeCreator(record.creator.deviceId);
+        if (!await this.inviteCreatorValid(record.creator, record.workspace)) {
+          if (record.workspace) this.invites.close(record.creator.deviceId, record.id);
+          else this.invites.closeCreator(record.creator.deviceId);
           throw new HubError("pairing_invite_invalid", 403);
         }
         // Waiting for the database queue takes time; recheck the deadline.
         const late = this.invites.admissionError(record);
         if (late) throw late;
-        return this.insertPendingInTransaction(device, code);
+        if (record.workspace && workspacePairingReviewSchema.shape.name.parse(device.name) !== device.name) throw new HubError("invalid_request", 400);
+        return this.insertPendingInTransaction(device, code, record.workspace ? { workspace: record.workspace, creator: record.creator, requestId } : undefined);
       });
       this.invites.bind(record, { fingerprint, deviceId: device.deviceId, name: device.name, platform: device.platform, code }, PAIRING_MS);
       await this.store.audit("pairing.requested", device.deviceId, { invite: record.id });
-      return { code, expiresAt, hubPublicKey: this.publicKey };
+      return { code, expiresAt, hubPublicKey: this.publicKey, ...(record.workspace ? { workspace: record.workspace } : {}) };
     });
   }
   /** Caller holds the invite lock. Returns the bound request's code to its
@@ -181,9 +198,10 @@ export class HubAuth {
     this.invites.countReplay(record);
     return this.store.db.serial(async () => {
       if (await this.store.db.get("SELECT 1 FROM devices WHERE id=?", [binding.deviceId])) throw new HubError("device_already_registered", 409);
-      const row = await this.store.db.get<PairingRow>("SELECT * FROM pairing_requests WHERE device_id=? AND code_hash=? AND status='pending'", [binding.deviceId, hashSecret(binding.code)]);
+      if (record.workspace && !await this.inviteCreatorValid(record.creator, record.workspace)) throw new HubError("pairing_invite_invalid", 403);
+      const row = await this.store.db.get<PairingRow>("SELECT * FROM pairing_requests WHERE device_id=? AND code_hash=? AND status=?", [binding.deviceId, hashSecret(binding.code), record.workspace ? "workspace-pending" : "pending"]);
       if (!row || row.expires_at <= this.now() || this.invites.bindingExpired(record)) throw new HubError("pairing_invite_expired", 403);
-      return { code: binding.code, expiresAt: row.expires_at, hubPublicKey: this.publicKey };
+      return { code: binding.code, expiresAt: row.expires_at, hubPublicKey: this.publicKey, ...(record.workspace ? { workspace: record.workspace } : {}) };
     });
   }
   /** Owner session only. Issuing never touches listeners, routes or keys. */
@@ -192,11 +210,75 @@ export class HubAuth {
     const issued = await this.store.db.serial(async () => {
       const device = await this.validateSessionInTransaction(session);
       await this.store.requireOwner(session.userId);
-      const { record, token } = this.invites.issue({ deviceId: device.id, publicKey: device.public_key }, input.requestId, input.replaces);
-      return { id: record.id, invite: token, expiresAt: record.expires.wall, serverTime: this.now() };
+      const creator = { deviceId: device.id, publicKey: device.public_key };
+      if (input.workspace) await this.requireWorkspaceApprover(creator, input.workspace);
+      const { record, token } = this.invites.issue(creator, input.requestId, input.replaces, input.workspace);
+      return { id: record.id, invite: token, expiresAt: record.expires.wall, serverTime: this.now(), ...(record.workspace ? { workspace: record.workspace } : {}) };
     });
     await this.store.audit("pairing.invite.issued", session.deviceId, { invite: issued.id });
     return issued;
+  }
+  private async requireWorkspaceApprover(actor: InviteCreator, workspace: WorkspacePairingScope): Promise<void> {
+    const access = await this.workspacePairing?.access(actor);
+    if (!access?.canInvite || !sameWorkspacePairingScope(access.workspace, workspace)) throw new HubError("workspace_invitation_authority_required", 403);
+  }
+  private async inviteCreatorValid(actor: InviteCreator, workspace?: WorkspacePairingScope): Promise<boolean> {
+    const row = await this.store.db.get<{ public_key: string; revoked: number; role: string }>("SELECT d.public_key,d.revoked,u.role FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=?", [actor.deviceId]);
+    if (!row || row.revoked || row.public_key !== actor.publicKey || row.role !== "owner") return false;
+    if (!workspace) return true;
+    const access = await this.workspacePairing?.access(actor);
+    return !!access?.canInvite && sameWorkspacePairingScope(access.workspace, workspace);
+  }
+  private pairingDevice(row: PairingRow) {
+    return { deviceId: row.device_id, name: row.name, platform: row.platform, publicKey: row.public_key, expiresAt: row.expires_at };
+  }
+  private pairingContext(row: PendingPairingRow): WorkspaceRequestContext | undefined {
+    return row.status === "workspace-pending" ? workspaceRequestContextSchema.parse(JSON.parse(row.context_json ?? "null")) : undefined;
+  }
+  private async pendingPairing(code: string): Promise<PendingPairingRow> {
+    const row = await this.store.db.get<PendingPairingRow>(`SELECT r.*,w.context_json FROM pairing_requests r LEFT JOIN workspace_pairing_requests w USING(code_hash)
+      WHERE r.code_hash=? AND r.status IN ('pending','workspace-pending')`, [hashSecret(code)]);
+    if (!row || row.expires_at <= this.now()) throw new HubError("pairing_expired_or_invalid", 403);
+    const context = this.pairingContext(row);
+    if (context) {
+      const record = this.invites.admitted(pairingFingerprint({ ...this.pairingDevice(row), requestId: context.requestId, workspace: context.workspace }));
+      if (record && this.invites.bindingExpired(record)) throw new HubError("pairing_expired_or_invalid", 403);
+    }
+    return row;
+  }
+  private workspaceReview(row: PendingPairingRow, context: WorkspaceRequestContext): WorkspacePairingReview {
+    const device = this.pairingDevice(row);
+    const targetDigest = hashSecret(JSON.stringify(["tarobird/workspace-approval/v1", row.code_hash, device, context]));
+    return workspacePairingReviewSchema.parse({ ...device, workspace: context.workspace, targetDigest });
+  }
+  private async requireWorkspacePairingReview(actor: InviteCreator, context: WorkspaceRequestContext): Promise<void> {
+    await this.requireWorkspaceApprover(actor, context.workspace);
+    if (!await this.inviteCreatorValid(context.creator, context.workspace)) throw new HubError("pairing_invite_invalid", 403);
+  }
+  async reviewWorkspacePairing(code: string, session: AuthSession): Promise<WorkspacePairingReview> {
+    return this.store.db.serial(async () => {
+      const actor = await this.validateSessionInTransaction(session);
+      await this.store.requireOwner(session.userId);
+      this.rate(`workspace-pairing-review:${actor.id}`, 15, "trusted");
+      const row = await this.pendingPairing(code), context = this.pairingContext(row);
+      if (!context) throw new HubError("workspace_pairing_not_found", 404);
+      await this.requireWorkspacePairingReview({ deviceId: actor.id, publicKey: actor.public_key }, context);
+      return this.workspaceReview(row, context);
+    });
+  }
+  async pendingPairings(session: AuthSession) {
+    return this.store.db.serial(async () => {
+      const actor = await this.validateSessionInTransaction(session);
+      await this.store.requireOwner(session.userId);
+      const access = await this.workspacePairing?.access({ deviceId: actor.id, publicKey: actor.public_key });
+      const rows = await this.store.db.all<PendingPairingRow>(`SELECT r.*,w.context_json FROM pairing_requests r LEFT JOIN workspace_pairing_requests w USING(code_hash)
+        WHERE (r.status='pending' OR r.status=?) AND r.expires_at>? ORDER BY r.expires_at LIMIT 256`, [access?.canInvite ? "workspace-pending" : "pending", this.now()]);
+      return rows.flatMap(row => {
+        const device = this.pairingDevice(row), context = this.pairingContext(row);
+        if (!context) return [device];
+        return sameWorkspacePairingScope(context.workspace, access?.workspace) ? [{ ...device, workspace: context.workspace }] : [];
+      });
+    });
   }
   /** The caller's own invites; never includes a token. */
   async listPairingInvites(session: AuthSession): Promise<PairingInviteList> {
@@ -230,32 +312,36 @@ export class HubAuth {
     });
   }
   // `local-owner` is available only to the CLI, never selected from HTTP input.
-  async approve(code: string, approver: string | "local-owner", userId = "owner", session?: AuthSession, proof?: DeviceActionProof): Promise<string> {
-    return this.approvePairing(code, approver, userId, session, proof, false);
+  async approve(code: string, approver: string | "local-owner", userId = "owner", session?: AuthSession, proof?: DeviceActionProof, targetDigest?: string): Promise<string> {
+    return this.approvePairing(code, approver, userId, session, proof, false, targetDigest);
   }
   /** Native desktop IPC only: caller owns the local Hub process. */
   async approveLocalDesktop(code: string): Promise<string> {
     return this.approvePairing(code, "local-owner", "owner", undefined, undefined, true);
   }
-  private async approvePairing(code: string, approver: string, userId: string, session: AuthSession | undefined, proof: DeviceActionProof | undefined, localDesktop: boolean): Promise<string> {
+  private async approvePairing(code: string, approver: string, userId: string, session: AuthSession | undefined, proof: DeviceActionProof | undefined, localDesktop: boolean, targetDigest?: string): Promise<string> {
     try {
       const id = await this.store.db.transaction(async () => {
-        if (session) {
-          if (session.userId !== approver) throw new HubError("device_revoked", 401);
-          await this.validateSessionInTransaction(session);
-        }
+        if (session && session.userId !== approver) throw new HubError("device_revoked", 401);
+        const actor = session ? await this.validateSessionInTransaction(session) : undefined;
         if (session || approver !== "local-owner") {
           await this.store.requireOwner(approver);
           await this.consumeDeviceAction(session, { operation: "approve", target: code }, proof,
             () => this.rate(`approve:${session?.deviceId ?? approver}`, 5, "trusted"));
         } else this.rate(`approve:${approver}`, 5, "trusted");
-        const row = await this.store.db.get<PairingRow>("SELECT * FROM pairing_requests WHERE code_hash=? AND status='pending'", [hashSecret(code)]);
-        if (!row || row.expires_at <= this.now()) throw new HubError("pairing_expired_or_invalid", 403);
+        const row = await this.pendingPairing(code), context = this.pairingContext(row);
+        const review = context ? this.workspaceReview(row, context) : undefined;
+        if (context) {
+          if (!actor || !this.workspacePairing || targetDigest !== review?.targetDigest) throw new HubError("workspace_pairing_review_required", 403);
+          await this.requireWorkspacePairingReview({ deviceId: actor.id, publicKey: actor.public_key }, context);
+        } else if (targetDigest !== undefined) throw new HubError("workspace_pairing_review_required", 403);
+        if (row.expires_at <= this.now()) throw new HubError("pairing_expired_or_invalid", 403);
         if (!await this.store.db.get("SELECT 1 FROM users WHERE id=?", [userId])) throw new HubError("user_not_found", 404);
         await this.store.db.run("INSERT INTO devices(id,user_id,name,platform,public_key,created_at,last_seen) VALUES(?,?,?,?,?,?,?)", [row.device_id, userId, row.name, row.platform, row.public_key, this.now(), this.now()]);
         await this.store.db.run("UPDATE pairing_requests SET status='approved' WHERE code_hash=?", [hashSecret(code)]);
         if (localDesktop) await this.writeLocalDesktopMarker(row.device_id, row.public_key);
         else await this.writeNetworkDeviceMarker(row.device_id, row.public_key);
+        if (review) await this.workspacePairing!.approve(review);
         return row.device_id;
       });
       this.invites.approved(id);
@@ -322,9 +408,8 @@ export class HubAuth {
   private async actionTargetDigest(action: DeviceAction): Promise<string> {
     if (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant") return action.target;
     if (action.operation === "approve") {
-      const row = await this.store.db.get<PairingRow>("SELECT * FROM pairing_requests WHERE code_hash=? AND status='pending'", [hashSecret(action.target)]);
-      if (!row || row.expires_at <= this.now()) throw new HubError("pairing_expired_or_invalid", 403);
-      return hashSecret(JSON.stringify([row.device_id, row.public_key, row.expires_at]));
+      const row = await this.pendingPairing(action.target), context = this.pairingContext(row);
+      return context ? this.workspaceReview(row, context).targetDigest : hashSecret(JSON.stringify([row.device_id, row.public_key, row.expires_at]));
     }
     const row = await this.store.db.get<Device>("SELECT * FROM devices WHERE id=?", [action.target]);
     if (!row) throw new HubError("device_not_found", 404);
@@ -335,7 +420,11 @@ export class HubAuth {
     return this.store.db.serial(async () => {
       this.prune();
       if (this.tokens.get(sessionHash) !== session) throw new HubError("session_expired", 401);
-      await this.validateSessionInTransaction(session); await this.store.requireOwner(session.userId);
+      const actor = await this.validateSessionInTransaction(session); await this.store.requireOwner(session.userId);
+      if (action.operation === "approve") {
+        const context = this.pairingContext(await this.pendingPairing(action.target));
+        if (context) await this.requireWorkspacePairingReview({ deviceId: actor.id, publicKey: actor.public_key }, context);
+      }
       if (this.actions.size >= 256 || [...this.actions.values()].filter((a) => a.session.deviceId === session.deviceId).length >= 8) throw new HubError("rate_limited", 429);
       const targetDigest = await this.actionTargetDigest(action);
       const statement = deviceActionStatementSchema.parse({ hubPublicKey: this.publicKey, deviceId: session.deviceId,

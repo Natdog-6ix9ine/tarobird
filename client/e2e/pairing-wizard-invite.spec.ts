@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { parsePairingLink } from "../src/pairing-link.js";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
@@ -6,6 +6,59 @@ import { openSettings } from "./fixtures/settings.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block" });
+
+test("a desktop creates a named workspace and its first phone invites and approves a second phone", async ({ page, browser }) => {
+  test.setTimeout(100_000);
+  const fixture = await noviceNetworkFixture(), coordinator = fixture.hubs[1]!;
+  const contexts = await Promise.all([1, 2].map(() => browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" })));
+  const [first, second] = await Promise.all(contexts.map(context => context.newPage()));
+  try {
+    const existingRoute = (await fixture.hubs[0]!.network.view()).host.routes[0]!;
+    await fixture.mutate(1, { operation: "routes", networkId: "", routes: [{ ...existingRoute, url: coordinator.url }] });
+    await page.goto(fixture.origin + "__novice");
+    await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+    await page.getByRole("button", { name: "创建工作室", exact: true }).click();
+    const creation = page.getByRole("dialog", { name: "创建工作室", exact: true });
+    await creation.getByLabel("工作室名称", { exact: true }).fill("家庭工作室");
+    await creation.getByRole("button", { name: "创建工作室", exact: true }).click();
+
+    async function enroll(owner: Page, phone: Page, name: string) {
+      const wizard = owner.getByRole("dialog", { name: "添加设备", exact: true });
+      await expect(wizard.getByRole("region", { name: "工作室邀请", exact: true })).toContainText("家庭工作室");
+      await owner.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
+        value: { writeText: async (text: string) => { Object.assign(window, { wizardCopiedInvitation: text }); } } }));
+      await wizard.getByRole("button", { name: "复制连接信息", exact: true }).click();
+      const link = await owner.evaluate(() => (window as unknown as { wizardCopiedInvitation: string }).wizardCopiedInvitation);
+      expect(parsePairingLink(link)).toMatchObject({ v: 2, workspace: { authorityKey: coordinator.auth.publicKey, networkName: "家庭工作室" } });
+
+      await phone.goto(fixture.phoneOrigin + "__novice?phone=1");
+      await phone.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+      await phone.getByLabel("配对信息", { exact: true }).fill(link);
+      await phone.getByRole("button", { name: "使用配对信息", exact: true }).click();
+      await expect(phone.getByText("工作室「家庭工作室」", { exact: true })).toBeVisible();
+      await expect(phone.getByRole("checkbox", { name: "共享本机", exact: true })).toHaveCount(0);
+      await phone.getByLabel("设备名称", { exact: true }).fill(name);
+      await phone.getByRole("button", { name: "配对此设备", exact: true }).click();
+      const code = await phone.getByLabel("配对码", { exact: true }).innerText();
+      expect(code).toMatch(/^\d{8}$/);
+      await wizard.getByRole("button", { name: "已扫码，输入配对码", exact: true }).click();
+      await wizard.getByLabel("新设备配对码", { exact: true }).fill(code);
+      await wizard.getByRole("button", { name: "确认配对", exact: true }).click();
+      const review = wizard.getByRole("region", { name: "核对工作室授权", exact: true });
+      await expect(review).toContainText("家庭工作室");
+      await expect(review).toContainText(name);
+      await expect(phone.getByLabel("配对码", { exact: true })).toHaveText(code);
+      await wizard.getByRole("button", { name: "授权访问工作室", exact: true }).click();
+      await expect(phone.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
+      await waitForClientOnline(phone);
+    }
+
+    await enroll(page, first!, "第一台手机");
+    await openSettings(first!, "devices");
+    await first!.getByRole("button", { name: "添加设备", exact: true }).click();
+    await enroll(first!, second!, "第二台手机");
+  } finally { await Promise.all(contexts.map(context => context.close())); await page.close(); await fixture.close(); }
+});
 
 for (const ownerWidth of [390, 1360]) test(`invitation survives moving the owner wizard to approval before a new device submits (${ownerWidth}px owner)`, async ({ page, browser }, info) => {
   test.setTimeout(90_000);

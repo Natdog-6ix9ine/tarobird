@@ -1,4 +1,6 @@
-import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, pairingInviteCreateSchema, pairingInviteIssuedSchema, pairingInviteListSchema, pairingInviteRevokeSchema, pairingInviteStatusSchema } from "../client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH,
+  pairingCodeSchema, pairingInviteCreateSchema, pairingInviteIssuedSchema, pairingInviteListSchema, pairingInviteRevokeSchema, pairingInviteStatusSchema, pairingTargetDigestSchema,
+  sameWorkspacePairingScope, workspaceAccessSchema, workspacePairingReviewSchema, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { chromeSettingsSchema, chromePatchSchema, type ChromePatch } from "../client-protocol/chrome.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -52,9 +54,17 @@ export class HostManagement {
   private requirePairingInvites(): void {
     if (!this.client.supports(PAIRING_INVITES_CAPABILITY)) throw new Error("请先更新此主机，才能生成限时连接码。如果 CLI 已更新，请在任务结束后运行 tarobot restart 更新主机进程。已有设备无需重新配对。");
   }
-  async issuePairingInvite(requestId = randomBytes(32).toString("base64url"), replaces?: string) {
+  async issuePairingInvite(requestId = randomBytes(32).toString("base64url"), replaces?: string, workspace?: WorkspacePairingScope) {
     this.requirePairingInvites();
-    return pairingInviteIssuedSchema.parse(await this.client.request(PAIRING_INVITES_PATH, "POST", pairingInviteCreateSchema.parse({ requestId, replaces })));
+    const issued = pairingInviteIssuedSchema.parse(await this.client.request(PAIRING_INVITES_PATH, "POST", pairingInviteCreateSchema.parse({ requestId, replaces, workspace })));
+    if (!sameWorkspacePairingScope(workspace, issued.workspace)) throw new Error("workspace_invitation_mismatch");
+    return issued;
+  }
+  async workspaceAccess() {
+    if (!this.client.supports(WORKSPACE_INVITATIONS_CAPABILITY)) throw new Error("请更新协调主机后再使用工作室邀请。");
+    const access = workspaceAccessSchema.parse(await this.client.request(WORKSPACE_ACCESS_PATH));
+    if (access.workspace && access.workspace.authorityKey !== this.client.publicKey) throw new Error("workspace_invitation_mismatch");
+    return access;
   }
   async pairingInvites() {
     this.requirePairingInvites(); return pairingInviteListSchema.parse(await this.client.request(PAIRING_INVITES_PATH));
@@ -62,10 +72,17 @@ export class HostManagement {
   async revokePairingInvite(id: string) {
     this.requirePairingInvites(); return pairingInviteStatusSchema.parse(await this.client.request(PAIRING_INVITE_REVOKE_PATH, "POST", pairingInviteRevokeSchema.parse({ id })));
   }
-  pendingDevices(): Promise<{ deviceId: string; name: string; platform: string; publicKey: string; expiresAt: number }[]> { return this.client.request("/api/devices/pending"); }
-  async approveDevice(code: string) {
-    const proof = await this.client.deviceAction({ operation: "approve", target: code });
-    return this.client.request("/api/devices/approve", "POST", { code, proof });
+  pendingDevices(): Promise<{ deviceId: string; name: string; platform: string; publicKey: string; expiresAt: number; workspace?: WorkspacePairingScope }[]> { return this.client.request("/api/devices/pending"); }
+  async reviewWorkspaceDevice(code: string) {
+    if (!this.client.supports(WORKSPACE_INVITATIONS_CAPABILITY)) throw new Error("请更新协调主机后再使用工作室邀请。");
+    const review = workspacePairingReviewSchema.parse(await this.client.request(WORKSPACE_PAIRING_REVIEW_PATH, "POST", { code: pairingCodeSchema.parse(code) }));
+    if (review.workspace.authorityKey !== this.client.publicKey) throw new Error("workspace_invitation_mismatch");
+    return review;
+  }
+  async approveDevice(code: string, reviewedDigest?: string) {
+    const targetDigest = pairingTargetDigestSchema.optional().parse(reviewedDigest);
+    const proof = await this.client.deviceAction({ operation: "approve", target: code }, targetDigest);
+    return this.client.request("/api/devices/approve", "POST", { code, proof, targetDigest });
   }
   async revokeDevice(deviceId: string) {
     const proof = await this.client.deviceAction({ operation: "revoke", target: idSchema.parse(deviceId) });

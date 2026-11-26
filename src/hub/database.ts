@@ -263,6 +263,7 @@ CREATE TABLE IF NOT EXISTS device_preferences (device_id TEXT PRIMARY KEY REFERE
 CREATE TABLE IF NOT EXISTS device_notification_options (device_id TEXT PRIMARY KEY REFERENCES devices(id), options_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_bindings (device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, provider TEXT NOT NULL, revision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pairing_requests (code_hash TEXT PRIMARY KEY, device_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platform TEXT NOT NULL, public_key TEXT NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
+CREATE TABLE IF NOT EXISTS workspace_pairing_requests (code_hash TEXT PRIMARY KEY REFERENCES pairing_requests(code_hash) ON DELETE CASCADE, context_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bots (id TEXT PRIMARY KEY, name TEXT NOT NULL, secret_hash TEXT NOT NULL, engine TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', online INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS managed_bots (bot_id TEXT PRIMARY KEY REFERENCES bots(id), owner_id TEXT NOT NULL REFERENCES users(id), request_id TEXT NOT NULL, specification_json TEXT NOT NULL, UNIQUE(owner_id,request_id));
 CREATE TABLE IF NOT EXISTS bot_grants (user_id TEXT NOT NULL REFERENCES users(id), bot_id TEXT NOT NULL REFERENCES bots(id), PRIMARY KEY(user_id,bot_id));

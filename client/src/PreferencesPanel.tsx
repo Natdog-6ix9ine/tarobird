@@ -45,6 +45,7 @@ import type { Preferences } from "./storage.js";
 import { ambiguousDeviceName, deviceDisplayName, deviceRevokeScope } from "./device-presentation.js";
 import "./device-settings.css";
 import { BotMessageGrants } from "./BotMessageGrants.js";
+import { WORKSPACE_PAIRING_REVIEW_PATH, workspacePairingReviewSchema, type WorkspacePairingReview } from "../../src/client-protocol/pairing-invites.js";
 
 type Section = "workbench" | "backups" | "general" | "network" | "notifications" | "devices" | "botMessages" | "voice" | "engines" | "quota";
 /** `created_at`/`last_seen` come from the host; 0 or missing means never recorded. */
@@ -141,6 +142,8 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const dirty = notificationDirty || deviceDirty || messageGrantsDirty || voiceDirty || backupDirty || engineDirty, settingsBusy = libraryBusy || notificationBusy || messageGrantsBusy || voiceBusy || widgetBusy || backupBusy || engineBusy;
   const [scan, setScan] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]), [code, setCode] = useState("");
+  const [pairingReview, setPairingReview] = useState<{ code: string; details: WorkspacePairingReview }>();
+  const reviewed = pairingReview?.code === code ? pairingReview.details : undefined;
   const [selectedDevice, setSelectedDevice] = useState<string>(), [discardDeviceDraft, setDiscardDeviceDraft] = useState(false);
   const [dismissedNames, setDismissedNames] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Feedback>(), [busy, setBusy] = useState(false);
@@ -364,7 +367,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (busyRef.current) return;
     // A receipt belongs to the last flow; an unconfirmed result stays until acted on.
     if (feedback?.area === "pair" && !feedback.error) setFeedback(undefined);
-    reveal.current = false; setStep(firstStep); setApprovedHere(false); setWizard(true);
+    reveal.current = false; setStep(firstStep); setApprovedHere(false); setPairingReview(undefined); setWizard(true);
   };
   const closeWizard = () => {
     if (busyRef.current || inviteBusy) return;
@@ -379,9 +382,24 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (!online || state.user?.role !== "owner" || !pairingCode.test(submitted)) return;
     void act({
       area: "pair", operation: { kind: "approve", code: submitted },
-      action: () => connection.http<{ deviceId?: unknown } | undefined>("/api/devices/approve", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ code: submitted }) }),
-      success: () => hostName ? t("已在主机「{0}」上确认新设备。", hostName) : t("已在当前主机上确认新设备。"),
-      accepted: (result) => { const id = result?.deviceId; setCode(""); setAdded(typeof id === "string" && id ? id : undefined); setApprovedHere(true); setStep(2); },
+      action: async () => {
+        if (!reviewed && state.workspaceInvitationsAvailable) {
+          try {
+            const details = workspacePairingReviewSchema.parse(await connection.http(WORKSPACE_PAIRING_REVIEW_PATH, { method: "POST", signal: timeoutSignal(8_000), body: JSON.stringify({ code: submitted }) }));
+            if (details.workspace.authorityKey !== connection.identity.hubPublicKey) throw new HubHttpError(403, "workspace_invitation_mismatch");
+            return { review: details };
+          } catch (error) {
+            if (!(error instanceof HubHttpError && error.code === "workspace_pairing_not_found")) throw error;
+          }
+        }
+        const result = await connection.http<{ deviceId?: unknown } | undefined>("/api/devices/approve", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ code: submitted, targetDigest: reviewed?.targetDigest }) });
+        return { deviceId: result?.deviceId };
+      },
+      accepted: (result) => {
+        if (result.review) { setPairingReview({ code: submitted, details: result.review }); return; }
+        const id = result.deviceId; setCode(""); setPairingReview(undefined); setAdded(typeof id === "string" && id ? id : undefined); setApprovedHere(true); setStep(2);
+        setFeedback({ area: "pair", text: () => hostName ? t("已在主机「{0}」上确认新设备。", hostName) : t("已在当前主机上确认新设备。"), operationKind: "approve" });
+      },
       // The new device shows its connect button from the moment it shows the code,
       // so only an actual connection proves the approval.
       unknown: () => t("没有收到主机的确认结果，授权可能已经生效。请查看新设备是否自动进入聊天；也可以点击「重新检查连接」，无需重新扫码。"),
@@ -594,10 +612,15 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {step === 1 && <>
           <p className="pairing-instruction">{t("新设备会显示 8 位配对码和对应的二维码，5 分钟内有效，只能使用一次。扫描它，或在下面输入这 8 位数字。")}</p>
           {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
+          {reviewed && <section className="pairing-pending" aria-label={t("核对工作室授权")}>
+            <strong>{t("工作室「{0}」", reviewed.workspace.networkName)}</strong>
+            <p>{reviewed.name} · {platformName(reviewed.platform)} · ID …{idTail(reviewed.deviceId)}</p>
+            <details><summary>{t("身份公钥尾号 {0}", idTail(reviewed.publicKey.replace(/=+$/, "")))}</summary><code>{reviewed.publicKey}</code></details>
+          </section>}
           <form className="pair-approve" onSubmit={(event) => { event.preventDefault(); approve(); }}>
-            <input required inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={32} disabled={busy || !online} aria-label={t("新设备配对码")} placeholder={t("输入新设备的 8 位配对码")} pattern="[0-9]{8}" value={code} onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}/>
+            <input required inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={32} disabled={busy || !online} aria-label={t("新设备配对码")} placeholder={t("输入新设备的 8 位配对码")} pattern="[0-9]{8}" value={code} onChange={(e) => { setPairingReview(undefined); setCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }}/>
             <button type="button" className="secondary" disabled={busy || !online} onClick={(event) => { event.currentTarget.focus(); setScan(true); }}><ScanLine size={16}/>{t("扫描新设备配对码")}</button>
-            <button className="primary" type="submit" disabled={!approving && (busy || !online || state.user?.role !== "owner" || !pairingCode.test(code))} aria-disabled={approving || undefined}>{approving ? t("正在确认…") : t("确认配对")}</button>
+            <button className="primary" type="submit" disabled={!approving && (busy || !online || state.user?.role !== "owner" || !pairingCode.test(code))} aria-disabled={approving || undefined}>{approving ? t("正在确认…") : reviewed ? t("授权访问工作室") : t("确认配对")}</button>
           </form>
           {message("pair")}
           <p className="settings-note muted">{hostName ? t("正在为主机「{0}」授权。新电脑如要带着自己的 Bot 加入网络，连接后还需确认加入；手机确认后即可开始使用。", hostName) : t("正在为当前主机授权。新电脑如要带着自己的 Bot 加入网络，连接后还需确认加入；手机确认后即可开始使用。")}</p>
@@ -617,7 +640,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       {scan && <PairingScanner purpose="approve" close={() => setScan(false)} receive={(payload) => {
         if (payload.kind !== "approve") throw new Error(t("这是连接二维码。请扫描新设备上显示的配对码二维码。"));
         if (payload.hubPublicKey !== connection.identity.hubPublicKey) throw new Error(t("这个配对码属于另一台主机，不能在这里确认。"));
-        setCode(payload.code); setFeedback({ area: "pair", text: () => t("已读取配对码。核对与新设备上显示的数字一致后，点「确认配对」。") });
+        setCode(payload.code); setPairingReview(undefined); setFeedback({ area: "pair", text: () => t("已读取配对码。核对与新设备上显示的数字一致后，点「确认配对」。") });
       }}/>}
     </FlowDialog>}
   </>;

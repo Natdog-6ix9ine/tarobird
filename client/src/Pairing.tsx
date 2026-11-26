@@ -8,6 +8,7 @@ import type { PairingProps } from "./HostApp.js";
 import { BrandMark, PairingIntro } from "./BrandScenes.js";
 import { connectionConfiguration } from "./connection-routes.js";
 import { orderedRoutes, type Deployment } from "../../src/client-protocol/routes.js";
+import { sameWorkspacePairingScope, workspacePairingScopeSchema, type WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
 import { createIdentity, randomNonce } from "./identity.js";
 import { cache, type Route, type Identity, type PendingPairing } from "./storage.js";
 import { nativePlatform, deleteNativeIdentity } from "./native.js";
@@ -34,6 +35,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [hostName, setHostName] = useState(t("我的主机"));
   const [scan, setScan] = useState(false), [inputMode, setInputMode] = useState<"scan" | "text" | "image">("scan"), [optionsOpen, setOptionsOpen] = useState(false), [expectedKey, setExpectedKey] = useState<string>();
   const [invite, setInvite] = useState<string>();
+  const [workspace, setWorkspace] = useState<WorkspacePairingScope>();
   const [requestError, setRequestError] = useState<string>();
   const [manualKey, setManualKey] = useState(""); const trustedKey = expectedKey ?? (manualKey.replace(/\s/g, "") || undefined);
   const [deployment, setDeployment] = useState<Deployment>(), [legacyDirect, setLegacyDirect] = useState<Route>();
@@ -82,12 +84,22 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (status.status !== "online") { completing.current = false; return; }
     if (!identity || !pending || completing.current) return;
     completing.current = true;
-    void Promise.resolve(connected(identity)).catch((e: unknown) => { setError(e instanceof Error ? e.message : t("连接失败")); });
-  }, [identity, pending, status.status, connected, desktop, remote]);
+    void (async () => {
+      const scope = pending.request?.workspace;
+      if (scope) {
+        const view = await connection?.refreshNetwork(), manifest = view?.membership?.manifest;
+        if (!manifest || manifest.v < 3 || !sameWorkspacePairingScope(scope, { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey })
+          || !manifest.devices.some(device => device.workspaceInvite && !device.revoked && device.id === identity.deviceId && device.publicKey === identity.publicKey)) {
+          throw new Error(t("未能验证此工作室的设备授权，请检查连接后重试。"));
+        }
+      }
+      await connected(identity);
+    })().catch((e: unknown) => { setError(e instanceof Error ? e.message : t("连接失败")); });
+  }, [identity, pending, connection, status.status, connected, desktop, remote]);
 
   const requestPair = async (device: Identity, route: Route, key: string, request: NonNullable<PendingPairing["request"]>): Promise<PendingPairing> => {
     const response = await hubFetch(route.url, "/api/pair", key, { method: "POST", signal: timeoutSignal(10_000), body: JSON.stringify({ deviceId: device.deviceId, name: device.name, platform: device.platform ?? "web", publicKey: device.publicKey, ...request }) });
-    const result = await response.json() as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string };
+    const result = await response.json() as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string; workspace?: unknown };
     if (!response.ok) {
       const invitationError = pairingInviteError(result.error); if (invitationError) throw new PairingRequestError(result.error!, invitationError);
       if (result.error === "pairing_already_pending") throw new PairingRequestError(result.error, t("主机上仍有这台设备的申请，但这里尚未收到配对码。旧申请最多 5 分钟后过期；请稍后重新扫码，或先用「核对上次申请」重试。"));
@@ -95,8 +107,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       throw new PairingRequestError(result.error ?? "pair_failed", result.error === "device_already_registered" ? result.error : t("配对请求失败"));
     }
     if (key !== result.hubPublicKey) throw new Error("tls_identity_mismatch");
+    const returnedWorkspace = workspacePairingScopeSchema.optional().parse(result.workspace);
+    if (!sameWorkspacePairingScope(request.workspace, returnedWorkspace)) throw new Error("workspace_invitation_mismatch");
     if (!/^\d{8}$/.test(result.code) || !Number.isFinite(result.expiresAt)) throw new Error(t("配对请求失败"));
-    return { code: result.code, expiresAt: result.expiresAt, request: { requestId: request.requestId }, serverTimeOffset: Number.isFinite(result.serverTime) ? result.serverTime! - Date.now() : pairingClockOffset(response.headers.get("date"), Date.now()) };
+    return { code: result.code, expiresAt: result.expiresAt, request: { requestId: request.requestId, ...(request.workspace ? { workspace: request.workspace } : {}) }, serverTimeOffset: Number.isFinite(result.serverTime) ? result.serverTime! - Date.now() : pairingClockOffset(response.headers.get("date"), Date.now()) };
   };
   const pair = async (event: FormEvent) => {
     event.preventDefault(); if (admission.current) return; admission.current = true; setBusy(true); setError(""); let created: Identity | undefined, persisted = false;
@@ -108,10 +122,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       rememberRouteTrust(routes, trustedKey);
       const probes = await Promise.allSettled(orderedRoutes(routes).map(async (route) => {
         const response = await hubFetch(route.url, "/health", trustedKey, { signal: timeoutSignal(usesPinnedTransport() ? 6000 : 2000), cache: "no-store" });
-        const health = await response.json() as { ok?: boolean; publicKey?: string; pairingInvites?: number };
+        const health = await response.json() as { ok?: boolean; publicKey?: string; pairingInvites?: number; workspaceInvitations?: number };
         if (!response.ok || health.ok !== true || typeof health.publicKey !== "string") throw new Error("hub_unavailable");
         if (trustedKey && health.publicKey !== trustedKey) throw new Error("tls_identity_mismatch");
-        return { route, publicKey: health.publicKey, supportsInvites: health.pairingInvites === 1 };
+        return { route, publicKey: health.publicKey, supportsInvites: health.pairingInvites === 1, supportsWorkspaceInvites: health.workspaceInvitations === 1 };
       }));
       const available = probes.find((result) => result.status === "fulfilled");
       if (!available || available.status !== "fulfilled") {
@@ -119,9 +133,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         throw new Error(connectionVerificationMessage(failure) ?? t("没有可用且身份匹配的线路，请检查地址后重试。"));
       }
       if (!available.value.supportsInvites) throw new Error(t("请先更新此主机，才能使用限时连接码配对新设备。"));
+      if (workspace && !available.value.supportsWorkspaceInvites) throw new Error(t("请更新协调主机后再使用工作室邀请。"));
       await beforePair?.(available.value.publicKey);
       const device = await createIdentity(name.trim(), routes); device.deployment = routeDeployment; device.hubPublicKey = available.value.publicKey; created = device;
-      device.pendingPairing = { code: "", expiresAt: 0, request: { invite, requestId: randomNonce() } };
+      device.pendingPairing = { code: "", expiresAt: 0, request: { invite, requestId: randomNonce(), ...(workspace ? { workspace } : {}) } };
       if (save) await save(device, hostName); else await cache.saveIdentity(device);
       persisted = true;
       setIdentity(device); setNow(Date.now());
@@ -152,7 +167,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       if (e instanceof Error && e.message === "device_already_registered") { setError(t("已批准，正在重新连接。无需再次配对。")); pendingConnection.resume(true); }
       else if (!(e instanceof Error && e.message === "pairing_request_changed")) {
         if (e instanceof PairingRequestError && ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used"].includes(e.code)) {
-          const cleared = { ...identity.pendingPairing!, request: { requestId: request.requestId } };
+          const cleared = { ...identity.pendingPairing!, request: { requestId: request.requestId, ...(request.workspace ? { workspace: request.workspace } : {}) } };
           try {
             await pendingConnection.cache.savePendingPairing(identity, cleared, expected);
             identity.pendingPairing = cleared; pendingConnection.identity.pendingPairing = cleared;
@@ -175,7 +190,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   // (its invite, address and key) must not be submitted for another host.
   const startAnother = () => {
     setAnother(true); setIdentity(undefined); setError(""); setRequestError(undefined);
-    setInvite(undefined); setExpectedKey(undefined); setManualKey(""); setDeployment(undefined); setLegacyDirect(undefined); setRelays([]);
+    setInvite(undefined); setWorkspace(undefined); setExpectedKey(undefined); setManualKey(""); setDeployment(undefined); setLegacyDirect(undefined); setRelays([]);
     setAddress(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""); setManual(platform === "web"); setOptionsOpen(false); setHostName(t("我的主机"));
   };
   const routeHint = expectedKey && (tailscaleRoute || lanRoute) && <p className="pairing-route-hint">{tailscaleRoute ? t("此连接使用 Tailscale。这台设备也需连接同一 Tailscale 网络，并允许访问目标主机；仅复制地址不会自动建立连接。") : t("此连接包含局域网地址。人在外面时需有可用的 Tailscale 或 VPS 线路；家里的 Wi-Fi 地址通常无法从外部直接访问。")}</p>;
@@ -227,16 +242,16 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         <button type="button" className="pairing-scan full" disabled={busy} onClick={() => { setInputMode("image"); setScan(true); }}><ImagePlus size={18}/>{t("导入二维码图片")}</button>
         <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); setInputMode("scan"); setScan(true); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>
         </div>}
-        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{t("已读取主机信息")}</strong><p className="muted">{address ? directHost || address : t("VPS 中转")}</p>{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
+        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("工作室「{0}」", workspace.networkName) : t("已读取主机信息")}</strong><p className="muted">{address ? directHost || address : t("VPS 中转")}</p>{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
         {!reviewing && routeHint}
         {(manual || expectedKey) && <>
           <label>{t("设备名称")}<input value={name} required maxLength={100} disabled={busy} aria-describedby="pairing-device-name-help" onChange={(e) => setName(e.target.value)}/></label><p id="pairing-device-name-help" className="settings-note muted">{t("确认一个其他设备也能认出的名称，例如 MacBook Pro 或 vivo 手机。")}</p>
-          <details className="pairing-options" open={manual} onToggle={(e) => setManual(e.currentTarget.open)}><summary>{t("手动连接与高级选项")}</summary>
+          {!workspace && <details className="pairing-options" open={manual} onToggle={(e) => setManual(e.currentTarget.open)}><summary>{t("手动连接与高级选项")}</summary>
             {save && <label>{t("主机名称")}<input value={hostName} required maxLength={100} disabled={busy} onChange={(e) => setHostName(e.target.value)}/></label>}
             <label>{t("Hub 地址")}<input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} value={address} placeholder="https://192.168.1.100:8788" onChange={(e) => setAddress(e.target.value)}/></label>
             {usesPinnedTransport() && !expectedKey && <label>{t("主机身份公钥")}<input disabled={busy} value={manualKey} maxLength={120} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setManualKey(e.target.value)} placeholder="MCowBQYDK2VwAyEA…"/></label>}
             <details className="pairing-options" open={optionsOpen} onToggle={(e) => setOptionsOpen(e.currentTarget.open)}><summary>{t("连接选项与备用中转（可选）")}</summary>{optionsOpen && <Suspense fallback={null}><PairingRouteOptions relays={relays} busy={busy} setRelays={setRelays}/></Suspense>}</details>
-          </details>
+          </details>}
           {reviewing && <p id="pairing-next-help" className="pairing-next-hint">{t("之后会显示 8 位配对码，需在已连接的手机或电脑上确认，才会完成连接。")}</p>}
           <button ref={pairButton} className="primary full" disabled={busy} aria-describedby={reviewing ? "pairing-next-help" : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <ShieldCheck size={17}/>}{busy ? t("正在请求连接…") : reviewing ? t("下一步：配对此设备") : t("配对此设备")}</button>
         </>}
@@ -253,9 +268,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     const pendingConnection = connection;
     if (pending && identity && pendingConnection) {
       if (payload.hubPublicKey !== identity.hubPublicKey) throw new Error(t("这不是当前主机的二维码。请扫描此主机显示的连接二维码。"));
+      if (!sameWorkspacePairingScope(payload.v === 2 ? payload.workspace : undefined, pending.request?.workspace)) throw new Error(t("此邀请属于其他工作室。请扫描当前工作室的邀请。"));
       if (admission.current) throw new Error(t("正在核对上一份申请，请稍候。"));
       admission.current = true; setBusy(true); setError("");
-      const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: payload.invite, requestId: randomNonce() } };
+      const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: payload.invite, requestId: randomNonce(), ...(payload.v === 2 ? { workspace: payload.workspace } : {}) } };
       void (async () => {
         const snapshot = { ...pendingConnection.identity };
         const direct = payload.routes.find(route => route.name !== "VPS");
@@ -277,6 +293,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     }
     imported.current = true;
     setInvite(payload.invite);
+    setWorkspace(payload.v === 2 ? payload.workspace : undefined);
     setDeployment(payload.deployment); setLegacyDirect(payload.routes.find((r) => r.name !== "VPS")); setAddress(payload.routes.find((r) => r.name !== "VPS")?.url ?? ""); setRelays(payload.routes.filter((r) => r.name === "VPS")); setExpectedKey(payload.hubPublicKey); setManual(false); setOptionsOpen(false); setError("");
   }}/></Suspense>}</main>;
 }

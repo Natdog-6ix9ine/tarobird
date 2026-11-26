@@ -12,7 +12,7 @@ import { readWorkbenchTurnMetadata, type WorkbenchContextReceipt } from "./workb
 import type { WorkbenchContext } from "../client-protocol/workbench.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchRequestSchema, workbenchContextSchema, workbenchPublishedSource, workbenchOpenerOnly } from "../client-protocol/workbench.js";
 import { WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY } from "../client-protocol/workbench-design.js";
-import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH } from "../client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_PAIRING_REVIEW_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
 import { ConversationBatchOperations } from './conversation-batch.js';
 import { nativeInputControlRequestSchema } from "../client-protocol/steering.js";
 import { NATIVE_INPUT_CAPABILITY, NATIVE_REVIEW_INPUT_CAPABILITY, nativeInputControlResultSchema } from "../client-protocol/native-input.js";
@@ -253,8 +253,8 @@ export class HubServer {
           await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,'controller.migrated','{}')", [Date.now(), device.deviceId]);
           return;
         }
-        const pending = await this.store.db.get<{ public_key: string }>("SELECT public_key FROM pairing_requests WHERE device_id=? AND status='pending' AND expires_at>?", [device.deviceId, Date.now()]);
-        if (pending && pending.public_key !== device.publicKey) throw new HubError("desktop_controller_identity_invalid", 403);
+        const pending = await this.store.db.get<{ public_key: string; status: string }>("SELECT public_key,status FROM pairing_requests WHERE device_id=? AND status IN ('pending','workspace-pending') AND expires_at>?", [device.deviceId, Date.now()]);
+        if (pending && (pending.public_key !== device.publicKey || pending.status === "workspace-pending")) throw new HubError("desktop_controller_identity_invalid", 403);
         await this.store.db.run("DELETE FROM pairing_requests WHERE device_id=? AND public_key=?", [device.deviceId, device.publicKey]);
         await this.store.db.run("INSERT INTO devices(id,user_id,name,platform,public_key,created_at,last_seen) VALUES(?,'owner',?,?,?,?,?)", [device.deviceId, device.name, device.platform, device.publicKey, Date.now(), Date.now()]);
         await markController();
@@ -354,6 +354,10 @@ export class HubServer {
     this.profile = new HostProfile(store.db);
     this.network = new PrivateNetwork(store, auth, this.profile, {
       exchange: options.networkExchange ?? ((host, request) => exchangeNetworkPeer(host, request, { signal: this.networkAbort.signal })),
+    });
+    auth.configureWorkspacePairing({
+      access: actor => this.network.workspaceAccessInTransaction(actor),
+      approve: review => this.network.approveWorkspaceDeviceInTransaction(review),
     });
     this.hostRoutes = new HostRoutes({ store, network: this.network, publicKey: auth.publicKey, stateDir: options.stateDir, listeners: () => this.managedListeners() });
     const conversationsCreated = (userId: string, conversations: Conversation[]) => {
@@ -1537,7 +1541,7 @@ export class HubServer {
     // Worker-only, one-use browser downloads must never fall back to HTML when
     // a worker has expired or a browser retries the navigation on the network.
     if (route.startsWith("/__tarocub_download/")) { res.writeHead(204, { "Cache-Control": "no-store" }); res.end(); return; }
-    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey }); return; }
+    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey, workspaceInvitations: 1 }); return; }
     if (route === "/api/tls-identity" && req.method === "GET") {
       // The proof is bound to this listener's actual local leaf certificate,
       // including SNI selection. No forwarded header or client-supplied hash is
@@ -1810,6 +1814,15 @@ export class HubServer {
       }
       if (route === "/api/network" && req.method === "GET") {
         await requireOwner(); await reply(200, await this.network.view(validateInQueue)); return;
+      }
+      if (route === WORKSPACE_ACCESS_PATH && req.method === "GET") {
+        await requireOwner();
+        const access = await this.store.db.serial(async () => {
+          const actor = await this.auth.validateSessionInTransaction(session);
+          await this.store.requireOwner(session.userId);
+          return this.network.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key });
+        });
+        await reply(200, access); return;
       }
       if (route === HOST_LAN_SELECTION_PATH && req.method === "POST") {
         await requireOwner();
@@ -2571,17 +2584,20 @@ export class HubServer {
         await requireOwner();
         // Pairing codes are known only to the requesting device. Owners can
         // review the exact pending identity before entering its displayed code.
-        const pending = await serial(() => this.store.db.all<{ deviceId: string; name: string; platform: string; publicKey: string; expiresAt: number }>(
-          "SELECT device_id AS deviceId,name,platform,public_key AS publicKey,expires_at AS expiresAt FROM pairing_requests WHERE status='pending' AND expires_at>? ORDER BY expires_at LIMIT 256", [Date.now()]));
-        await reply(200, pending); return;
+        await reply(200, await this.auth.pendingPairings(session)); return;
+      }
+      if (route === WORKSPACE_PAIRING_REVIEW_PATH && req.method === "POST") {
+        await requireOwner();
+        const { code } = z.object({ code: pairingCodeSchema }).strict().parse(await this.jsonBody(req, 4096));
+        await reply(200, await this.auth.reviewWorkspacePairing(code, session)); return;
       }
       if (route === "/api/devices/challenge" && req.method === "POST") {
         await requireOwner();
         await reply(200, await this.auth.prepareDeviceAction(await this.jsonBody(req), token!, session)); return;
       }
       if (route === "/api/devices/approve" && req.method === "POST") {
-        const input = z.object({ code: z.string().regex(/^\d{8}$/), proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req));
-        await reply(200, { deviceId: await this.auth.approve(input.code, userId, undefined, session, input.proof) }); return;
+        const input = z.object({ code: pairingCodeSchema, proof: deviceActionProofSchema.optional(), targetDigest: pairingTargetDigestSchema.optional() }).strict().parse(await this.jsonBody(req));
+        await reply(200, { deviceId: await this.auth.approve(input.code, userId, undefined, session, input.proof, input.targetDigest) }); return;
       }
       if (route === "/api/devices/revoke" && req.method === "POST") {
         const input = z.object({ deviceId: idSchema, proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req));

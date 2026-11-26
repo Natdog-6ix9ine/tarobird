@@ -3,9 +3,10 @@ import { networkCanonical, networkCommandSchema, networkCommandResultSchema, net
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema, hostRoutesViewSchema, type HostRoutesView } from "../client-protocol/host-routes.js";
 import { hashSecret, parsePublicKey } from "../hub/auth.js";
 import { HostCliError, LocalHostClient } from "./client.js";
+import { WORKSPACE_INVITATIONS_CAPABILITY } from "../client-protocol/pairing-invites.js";
 
 export type CliNetworkCommand = Exclude<NetworkCommand, { operation: "attest" }>;
-const CLI_OPERATIONS = new Set(["create", "routes", "propose", "admit", "join", "leave", "remove"]);
+const CLI_OPERATIONS = new Set(["create", "create-workspace", "routes", "propose", "admit", "join", "leave", "remove"]);
 
 /** Signed public transfer documents are verified before being displayed or
  * used. No device or host private key belongs in an offer/proposal/receipt. */
@@ -59,6 +60,7 @@ export class HostNetwork {
     if (!this.client.ready.serverCapabilities.includes("private-network.v2")) throw new HostCliError("network_host_update_required");
     const command = networkCommandSchema.parse(raw);
     if (!CLI_OPERATIONS.has(command.operation)) throw new HostCliError("cli_network_host_controller_only");
+    if (command.operation === "create-workspace" && !this.client.supports(WORKSPACE_INVITATIONS_CAPABILITY)) throw new HostCliError("network_host_update_required");
     if (networkCanonical(raw) !== networkCanonical(command)) throw new HostCliError("network_command_invalid");
     if (command.operation === "admit") verifyCliNetworkProposal(command.proposal);
     if (command.operation === "join") verifyCliNetworkMembership(command.membership, this.client.publicKey);
@@ -67,6 +69,7 @@ export class HostNetwork {
     // retains the signed proposal and its original nonce across lost replies.
     const result = networkCommandResultSchema.parse(await this.client.request("/api/network/manage", "POST", { command, proof }));
     this.verifyView(result.view);
+    if (command.operation === "create-workspace" && (result.membership?.manifest.v !== 3 || result.membership.manifest.authorityKey !== this.client.publicKey || result.membership.manifest.name !== command.name)) throw new HostCliError("network_membership_invalid");
     if (result.membership) verifyCliNetworkMembership(result.membership);
     if (result.proposal) {
       const proposal = verifyCliNetworkProposal(result.proposal).proposal;
