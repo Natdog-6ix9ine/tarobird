@@ -13,8 +13,10 @@ import { piSessionChangeSchema, piSessionResultSchema, piSessionSnapshotSchema, 
 import type { Bot, DeviceSummary } from "../hub/store.js";
 import { HostCliError, LocalHostClient } from "./client.js";
 
-export class HostManagement {
-  constructor(readonly client: LocalHostClient) {}
+type HostManagementClient = Pick<LocalHostClient, "bots" | "request" | "publicKey" | "supports" | "deviceAction">;
+
+export class HostManagement<Client extends HostManagementClient = LocalHostClient> {
+  constructor(readonly client: Client) {}
   bots(): Bot[] { return this.client.bots; }
   catalog(workspace?: string): Promise<BotCatalog> { return this.client.request(`/api/bots/catalog?includePi=1${workspace ? `&workspace=${encodeURIComponent(workspace)}` : ""}`); }
   createBot(input: CreateBotInput): Promise<Bot> { return this.client.request("/api/bots", "POST", createBotSchema.parse(input)); }

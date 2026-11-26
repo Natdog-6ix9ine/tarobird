@@ -17,7 +17,7 @@ import { t, useLocale } from "./i18n.js";
 import { hubFetch, usesPinnedTransport } from "./transport.js";
 import { connectionVerificationFailure, connectionVerificationMessage, preferredVerificationFailure, validHubPublicKey } from "./connection-verification.js";
 import { pairingInviteError } from "./pairing-invite-errors.js";
-import { raceWorkspaceRoutes, sealWorkspacePairingRequest } from "./workspace-pairing.js";
+import { raceWorkspaceRoutes, sealWorkspacePairingRequest, tryWorkspaceRoutes } from "./workspace-pairing.js";
 import { proposeWorkspaceSharing, workspaceDeviceReceipt } from "./workspace-sharing.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
 
@@ -27,7 +27,9 @@ const PairingRouteOptions = lazy(() => import("./PairingRouteOptions.js").then(m
 const DesktopWelcome = lazy(() => import("./DesktopWelcome.js").then(module => ({ default: module.DesktopWelcome })));
 const RepairHostRoute = lazy(() => import("./RepairHostRoute.js").then(module => ({ default: module.RepairHostRoute })));
 
-class PairingRequestError extends Error { constructor(readonly code: string, message: string) { super(message); } }
+class PairingRequestError extends Error {
+  constructor(readonly code: string, message: string, readonly retryable = false) { super(message); }
+}
 const idle = { status: "offline" as const, error: undefined as string | undefined, awaitingApproval: false };
 const noopSubscribe = () => () => undefined;
 export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, localConnection, localHostReady = false }: PairingProps) {
@@ -77,6 +79,9 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const connection = pendingConnection && identity && pendingConnection.identity.deviceId === identity.deviceId ? pendingConnection : undefined;
   const joiningDesktop = desktop && (localHostReady || !!preparedLocal);
   const pending = identity?.pendingPairing;
+  const pendingWorkspace = pending?.request?.workspace;
+  const pendingSharing = pending?.request?.sharing;
+  const legacyDesktopJoin = joiningDesktop && !pendingWorkspace;
   // Native phones: connection details were read, nothing is connected yet.
   // Derived only; the user still starts pairing and approves it elsewhere.
   const reviewing = phone && !!expectedKey && !pending;
@@ -109,13 +114,21 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     const payload = { deviceId: device.deviceId, name: device.name, platform: device.platform ?? "web", publicKey: device.publicKey, ...request };
     const body = encryptionKey ? await sealWorkspacePairingRequest(payload, encryptionKey) : payload;
     const response = await hubFetch(route.url, encryptionKey ? WORKSPACE_PAIRING_SUBMIT_PATH : "/api/pair", key,
-      { method: "POST", signal: anySignal([signal, timeoutSignal(10_000)]), body: JSON.stringify(body) });
-    const result = await response.json() as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string; workspace?: unknown };
+      { method: "POST", signal: anySignal([signal, timeoutSignal(request.workspace ? 6_000 : 10_000)]), body: JSON.stringify(body) });
+    if (request.workspace && response.status >= 500) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new PairingRequestError("pair_unavailable", t("配对请求失败"), true);
+    }
+    const result = await response.json().catch(error => {
+      if (request.workspace && response.status >= 400 && response.status < 500) throw new PairingRequestError("pair_failed", t("配对请求失败"));
+      throw error;
+    }) as { code: string; expiresAt: number; hubPublicKey: string; serverTime?: number; error?: string; workspace?: unknown };
     if (!response.ok) {
-      const invitationError = pairingInviteError(result.error); if (invitationError) throw new PairingRequestError(result.error!, invitationError);
-      if (result.error === "pairing_already_pending") throw new PairingRequestError(result.error, t("主机上仍有这台设备的申请，但这里尚未收到配对码。旧申请最多 5 分钟后过期；请稍后重新扫码，或先用「核对上次申请」重试。"));
+      const code = result?.error;
+      const invitationError = pairingInviteError(code); if (invitationError) throw new PairingRequestError(code!, invitationError);
+      if (code === "pairing_already_pending") throw new PairingRequestError(code, t("主机上仍有这台设备的申请，但这里尚未收到配对码。旧申请最多 5 分钟后过期；请稍后重新扫码，或先用「核对上次申请」重试。"));
       if (response.status === 429) throw new PairingRequestError("rate_limited", t("操作过于频繁，请稍后重试。"));
-      throw new PairingRequestError(result.error ?? "pair_failed", result.error === "device_already_registered" ? result.error : t("配对请求失败"));
+      throw new PairingRequestError(code ?? "pair_failed", code === "device_already_registered" ? code : t("配对请求失败"));
     }
     if (key !== result.hubPublicKey) throw new Error("tls_identity_mismatch");
     const returnedWorkspace = workspacePairingScopeSchema.optional().parse(result.workspace);
@@ -194,11 +207,14 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       const routes = [active, ...orderedRoutes(identity.routes)].filter((route): route is Route => !!route);
       let next: PendingPairing | undefined, failure: unknown;
       if (request.workspace) {
-        rememberRouteTrust(identity.routes, identity.hubPublicKey);
+        const key = identity.hubPublicKey;
+        rememberRouteTrust(identity.routes, key);
         const proposal = request.sharing?.proposal;
-        const winner = await raceWorkspaceRoutes(identity.routes, identity.hubPublicKey, attempt.signal, proposal?.v === 2 && !!proposal.admissionKey);
-        if (attempt.signal.aborted) return;
-        next = await requestPair(identity, winner.route, identity.hubPublicKey, request, attempt.signal, winner.encryptionKey);
+        const signal = anySignal([attempt.signal, timeoutSignal(24_000)]);
+        next = await tryWorkspaceRoutes(identity.routes, key, signal,
+          ({ route, encryptionKey }) => requestPair(identity, route, key, request, signal, encryptionKey),
+          error => !(error instanceof PairingRequestError) || error.retryable,
+          proposal?.v === 2 && !!proposal.admissionKey);
       } else {
         for (const route of routes.filter((route, index) => routes.findIndex(other => other.url === route.url) === index)) {
           try { next = await requestPair(identity, route, identity.hubPublicKey, request, attempt.signal); break; }
@@ -254,12 +270,18 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     {sharingNotice && <p role="status">{sharingNotice}</p>}
     {pending?.request?.sharing && <p role="status">{t("设备访问和本机共享等待同一配对码的确认。")}</p>}
     {pending ? <section className="pairing-waiting">
-      <p>{!pending.code ? t("正在核对这台设备的配对申请。回执丢失时会复用原申请，设备身份不会重新生成。") : joiningDesktop ? t("打开已配对手机的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码。手机确认后，这里会继续设置本机线路并确认加入网络。") : t("打开已配对手机或电脑的「设备与网络」，选择「输入配对码确认」，输入下方 8 位配对码。无需回到主机旁，确认后这里会自动进入聊天。")}</p>
+      <p>{!pending.code ? t("正在核对这台设备的配对申请。回执丢失时会复用原申请，设备身份不会重新生成。")
+        : legacyDesktopJoin ? t("打开已配对手机的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码。手机确认后，这里会继续设置本机线路并确认加入网络。")
+        : pendingWorkspace ? t("打开已授权手机或电脑的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码，然后核对并授权工作室访问。")
+        : t("打开已配对手机或电脑的「设备与网络」，选择「输入配对码确认」，输入下方 8 位配对码。无需回到主机旁，确认后这里会自动进入聊天。")}</p>
       {identity?.hubPublicKey && <p className="muted">{t("目标主机身份尾号：{0}。请与手机上显示的尾号核对。", identity.hubPublicKey.slice(-8))}</p>}
       <p className="muted">{t("新设备：{0}", identity?.name ?? name)}</p>
       {pending.code && <><div className="pair-code" aria-label={t("配对码")}>{pending.code}</div>
       <p className="pairing-countdown">{remaining ? t("有效时间 {0}:{1}", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0")) : t("配对码已过期，请扫描新的限时连接码。")}</p></>}
-      <div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={18}/>}<span>{status.status === "online" ? joiningDesktop ? t("已连接，正在继续加入网络…") : t("已连接，正在打开聊天…") : !pending.code ? busy ? t("正在核对申请…") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : status.awaitingApproval ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
+      <div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={18}/>}<span>{status.status === "online"
+        ? legacyDesktopJoin ? t("已连接，正在继续加入网络…")
+          : pendingWorkspace ? t("已连接，正在验证工作室授权…") : t("已连接，正在打开聊天…")
+        : !pending.code ? busy ? t("正在核对申请…") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : status.awaitingApproval ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
       {status.error && <p className="error-text" role="alert">{status.error}</p>}
       <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { setError(""); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
       {!pending.code && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
@@ -274,7 +296,9 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       {pending.code && <details className="pairing-options"><summary>{t("其他确认方式")}</summary>
         {remaining > 0 && identity?.hubPublicKey && <Suspense fallback={null}><PairingCode payload={{ v: 1, kind: "approve", code: pending.code, hubPublicKey: identity.hubPublicKey }}/></Suspense>}
         <p className="muted">{t("也可以用已配对手机扫描此码，核对后点「确认配对」。")}</p>
-        <p className="muted">{t("CLI 主机也支持手机确认；没有已配对设备时，可在主机终端运行 tarobot devices approve 加上上方的配对码。")}</p>
+        <p className="muted">{pendingWorkspace
+          ? t("也可以用已授权的 CLI 运行 tarobird devices review {0} 核对申请，再运行 tarobird devices approve {0} --review-digest <确认摘要>。", pending.code)
+          : t("CLI 主机也支持手机确认；没有已配对设备时，可在主机终端运行 tarobot devices approve 加上上方的配对码。")}</p>
       </details>}
       {connection && <details className="pairing-options"><summary>{t("无法连接？更新主机地址")}</summary><Suspense fallback={null}><RepairHostRoute connection={connection} online={status.status === "online"} busyChange={setBusy}/></Suspense>{manage && <button type="button" disabled={busy} onClick={manage}>{t("设备与网络")}</button>}</details>}
     </section> : <>
@@ -328,9 +352,19 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       if (!sameWorkspacePairingScope(payload.v === 2 ? payload.workspace : undefined, pending.request?.workspace)) throw new Error(t("此邀请属于其他工作室。请扫描当前工作室的邀请。"));
       if (admission.current) throw new Error(t("正在核对上一份申请，请稍候。"));
       admission.current = true; setBusy(true); setError("");
-      const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: payload.invite, requestId: randomNonce(), ...(payload.v === 2 ? { workspace: payload.workspace } : {}) } };
+      const newInvite = payload.invite;
       void (async () => {
         const snapshot = { ...pendingConnection.identity };
+        const requestId = randomNonce();
+        const scope = payload.v === 2 ? payload.workspace : undefined;
+        let sharing: NonNullable<PendingPairing["request"]>["sharing"];
+        if (pendingSharing) {
+          try {
+            if (!scope || !localConnection || localConnection.identity.hubPublicKey !== pendingSharing.proposal.host.publicKey) throw new Error("workspace_sharing_unavailable");
+            sharing = await proposeWorkspaceSharing(localConnection, scope, snapshot, requestId);
+          } catch { throw new Error("workspace_sharing_renewal_failed"); }
+        }
+        const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: newInvite, requestId, ...(scope ? { workspace: scope } : {}), ...(sharing ? { sharing } : {}) } };
         const direct = payload.routes.find(route => route.name !== "VPS");
         const unchanged = !direct || snapshot.routes.some(route => route.url === direct.url && route.certificateAuthority === direct.certificateAuthority);
         let repair;
@@ -345,7 +379,11 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         });
       })()
         .then(() => { setIdentity(pendingConnection.identity); setNow(Date.now()); pendingConnection.refreshCache(); })
-        .catch(cause => setError(cause instanceof Error && cause.message === "pairing_route_confirmation_required" ? t("新连接码包含不同的公网地址或证书。请先通过「更新主机地址」核对并保存，再扫描此连接码。") : t("配对状态已变化，请重新检查连接。")))
+        .catch(cause => {
+          if (cause instanceof Error && cause.message === "workspace_sharing_renewal_failed") setError(t("未能重新申请共享。请确认原来的本机主机已连接，再次扫描或粘贴邀请。"));
+          else if (cause instanceof Error && cause.message === "pairing_route_confirmation_required") setError(t("新连接码包含不同的公网地址或证书。请先通过「更新主机地址」核对并保存，再扫描此连接码。"));
+          else setError(t("配对状态已变化，请重新检查连接。"));
+        })
         .finally(() => { admission.current = false; setBusy(false); });
       return;
     }

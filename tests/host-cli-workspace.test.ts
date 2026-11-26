@@ -144,6 +144,18 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
     await member.run("network", "status");
     expect(result().host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true, revoked: false });
     expect(result().host.workspaceAdmission.nonce).not.toBe(firstAdmission);
+
+    const delegated = path.join(root, "delegated-invitation.txt");
+    await member.run("pair", "--workspace-invite", "--workspace-from", fresh, "--out", delegated);
+    const third = await host("Third device");
+    await third.run("network", "connect-workspace", "--from", delegated, "--yes");
+    const delegatedCode = result().code;
+    await member.run("devices", "review", delegatedCode, "--workspace-from", fresh);
+    const delegatedReview = workspacePairingReviewSchema.parse(result());
+    expect(delegatedReview.name).toBe("Third device");
+    await member.run("devices", "approve", delegatedCode, "--review-digest", delegatedReview.targetDigest, "--workspace-from", fresh);
+    expect(result().deviceId).toBe(delegatedReview.deviceId);
+    await expect(member.run("pair", "--workspace-invite", "--workspace-from", invite)).rejects.toThrow();
   } finally {
     for (const dispose of close) await dispose();
     printed.mockRestore();

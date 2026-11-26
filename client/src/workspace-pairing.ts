@@ -15,9 +15,16 @@ const browserCurve = { name: "ECDH", namedCurve: "P-256" } as const;
 /** Race only credential-free probes. A route can win only after verifying
  * the expected coordinator identity and the workspace route capability. */
 export async function raceWorkspaceRoutes(routes: readonly Route[], hubKey: string, outer: AbortSignal, needsRejoin = false): Promise<VerifiedWorkspaceRoute> {
+  return tryWorkspaceRoutes(routes, hubKey, outer, async verified => verified, () => false, needsRejoin);
+}
+
+/** Probe without credentials in parallel, then submit through one verified
+ * route at a time. Retain other probes in case submission loses the receipt. */
+export async function tryWorkspaceRoutes<T>(routes: readonly Route[], hubKey: string, outer: AbortSignal,
+  submit: (verified: VerifiedWorkspaceRoute) => Promise<T>, retry: (error: unknown) => boolean, needsRejoin = false): Promise<T> {
   const race = new AbortController();
   try {
-    return await Promise.any(routes.map(async route => {
+    const candidates = new Map(routes.map((route, index) => [index, (async () => {
       const signal = anySignal([outer, race.signal, timeoutSignal(usesPinnedTransport() ? 6000 : 2500)]);
       const response = await hubFetch(route.url, "/health", hubKey, { signal, cache: "no-store" });
       const health = await response.json() as { ok?: boolean; publicKey?: string; pairingInvites?: number; workspaceInvitations?: number; workspaceRoutes?: number; workspaceRejoin?: number };
@@ -28,8 +35,17 @@ export async function raceWorkspaceRoutes(routes: readonly Route[], hubKey: stri
       // pins it again before each request. A browser cannot observe the leaf.
       const encryptionKey = usesPinnedTransport() ? undefined : await verifyWorkspaceRouteIdentity(route, hubKey, signal);
       if (needsRejoin && health.workspaceRejoin !== 1) throw new Error("workspace_sharing_upgrade_required");
-      return { route, encryptionKey };
-    }));
+      return { index, route, encryptionKey };
+    })()]));
+    let lastSubmissionFailure: unknown;
+    while (candidates.size) {
+      const candidate = await Promise.any(candidates.values()).catch(error => { throw lastSubmissionFailure ?? error; });
+      candidates.delete(candidate.index);
+      if (outer.aborted) throw outer.reason;
+      try { return await submit(candidate); }
+      catch (error) { if (outer.aborted || !retry(error)) throw error; lastSubmissionFailure = error; }
+    }
+    throw lastSubmissionFailure ?? new Error("workspace_route_unavailable");
   } catch (error) {
     if (outer.aborted) throw outer.reason;
     if (!(error instanceof AggregateError)) throw error;

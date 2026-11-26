@@ -1,5 +1,6 @@
-import { createPublicKey, sign, verify, X509Certificate } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash, createPublicKey, sign, verify, X509Certificate } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { request } from "node:https";
 import os from "node:os";
 import path from "node:path";
@@ -38,7 +39,7 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); await hub?.
 
 async function http<T = Record<string, unknown>>(route: string, body?: unknown, token?: string, target = hub, method = body === undefined ? "GET" : "POST", headers?: Record<string, string>) {
   return new Promise<{ status: number; body: T }>((resolve, reject) => {
-    const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+    const data = Buffer.isBuffer(body) ? body : body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     const req = request(new URL(route, target.url), { ca, rejectUnauthorized: true, method,
       headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) } }, response => {
       const chunks: Buffer[] = [];
@@ -175,6 +176,11 @@ it("pauses and resumes a coordinator without tearing down local work or invitati
   const chat = await hub.store.createConversation("owner", ["fixture"], "Workshop", "sharing_fixture");
   const publish = (text: string) => hub.store.publishBotMessage("fixture", { conversationId: chat.id, blocks: [{ type: "text", text }] });
   await publish("Before pause");
+  const bytes = Buffer.from("workspace upload fixture");
+  const upload = { conversationId: chat.id, mime: "text/plain", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  const chunk = (await http<{ id: string }>("/api/uploads", { ...upload, name: "chunk.txt" }, token)).body.id;
+  const complete = (await http<{ id: string }>("/api/uploads", { ...upload, name: "complete.txt" }, token)).body.id;
+  expect((await http(`/api/uploads/${complete}/0`, bytes, token, hub, "PUT")).status).toBe(200);
   const share = async (enabled: boolean, actor = controller, currentToken = local) => {
     const command = { operation: "set-workspace-sharing", networkId, enabled };
     return http<{ view: { membership: SignedNetworkManifest } }>("/api/network/manage", {
@@ -190,6 +196,36 @@ it("pauses and resumes a coordinator without tearing down local work or invitati
   });
   const inFlight = http("/api/devices", undefined, token);
   await reading;
+  const avatarReady = Promise.withResolvers<void>(), chunkReady = Promise.withResolvers<void>(), completeReady = Promise.withResolvers<void>();
+  const setAvatar = hub.avatars.set.bind(hub.avatars), commit = hub.store.db.transaction.bind(hub.store.db);
+  // Hold each write after the HTTP authorization and body read. Uploads wait
+  // after staging their disk data, with the database queue free to change sharing.
+  vi.spyOn(hub.avatars, "set").mockImplementationOnce(async (...args) => { avatarReady.resolve(); await released; return setAvatar(...args); });
+  const stagedWrites = new Map([[path.join(hub.attachments.directory, `${chunk}.0.chunk.tmp`), chunkReady],
+    [path.join(hub.attachments.directory, `${complete}.blob.tmp`), completeReady]]);
+  vi.spyOn(hub.store.db, "transaction").mockImplementation(async operation => {
+    for (const [file, ready] of stagedWrites) if (existsSync(file)) {
+      stagedWrites.delete(file);
+      ready.resolve();
+      await released;
+      break;
+    }
+    return commit(operation);
+  });
+  const avatarWrite = http("/api/avatars/bot/fixture", { expectedRevision: 0, dataUrl: null }, token, hub, "PUT");
+  await avatarReady.promise;
+  const chunkWrite = http(`/api/uploads/${chunk}/0`, bytes, token, hub, "PUT");
+  await chunkReady.promise;
+  const completeWrite = http(`/api/uploads/${complete}/complete`, undefined, token, hub, "POST");
+  await completeReady.promise;
+  const previewReady = Promise.withResolvers<void>();
+  vi.spyOn(hub.linkPreviews, "read").mockImplementationOnce(async url => {
+    previewReady.resolve();
+    await released;
+    return { url, status: "ready", title: "Fixture", siteName: "Example", image: { mime: "image/png", body: bytes } };
+  });
+  const preview = http("/api/link-preview", { conversationId: chat.id, url: "https://example.com/workspace" }, token);
+  await previewReady.promise;
   try {
     const paused = await share(false);
     expect(paused.status, JSON.stringify(paused.body)).toBe(200);
@@ -214,7 +250,13 @@ it("pauses and resumes a coordinator without tearing down local work or invitati
     localSocket.send({ type: "ping" });
     await vi.waitFor(() => expect(localSocket.frames.some(frame => frame.type === "pong")).toBe(true));
   } finally { release(); }
-  expect(await inFlight).toEqual({ status: 403, body: { error: "workspace_host_not_sharing" } });
+  for (const result of await Promise.all([inFlight, avatarWrite, chunkWrite, completeWrite, preview])) {
+    expect(result).toEqual({ status: 403, body: { error: "workspace_host_not_sharing" } });
+  }
+  expect((await http("/api/avatars", undefined, local)).body).toEqual([]);
+  expect((await http(`/api/uploads/${chunk}`, undefined, local)).body).toMatchObject({ chunks: [], complete: false });
+  expect((await http(`/api/uploads/${complete}`, undefined, local)).body).toMatchObject({ chunks: [0], complete: false });
+  expect(await readdir(hub.attachments.directory)).toEqual([`${complete}.0.chunk`]);
   expect((await http("/api/conversations", undefined, token)).status).toBe(200);
   const resumed = await publish("After resume");
   clockOffset += 2000;
@@ -274,10 +316,28 @@ it.each(["with enrollment", "after enrollment"])("approves the exact desktop Hos
     const claim = { ...deviceFields(desktop), requestId, workspace, invite, sharing: proposal };
     if (!enrolledDevice) expect((await http("/api/pair", { ...claim, deviceId: "changed_review_device" })).status).toBe(403);
     const requestLater = () => http<{ code: string }>("/api/network/workspace/sharing-request", { workspace, sharing: proposal }, enrolledDevice);
+    if (enrolledDevice) {
+      const run = hub.store.db.run.bind(hub.store.db), exec = hub.store.db.exec.bind(hub.store.db);
+      let failCommit = false;
+      const runSpy = vi.spyOn(hub.store.db, "run").mockImplementation(async (sql, params) => {
+        const result = await run(sql, params);
+        if (sql.startsWith("INSERT INTO workspace_pairing_requests")) failCommit = true;
+        return result;
+      });
+      const execSpy = vi.spyOn(hub.store.db, "exec").mockImplementation(async sql => {
+        if (failCommit && sql === "COMMIT") throw new Error("fixture_commit_failed");
+        return exec(sql);
+      });
+      try { expect((await requestLater()).status).toBe(500); }
+      finally { runSpy.mockRestore(); execSpy.mockRestore(); }
+    }
     const requested = enrolledDevice ? await requestLater() : await http<{ code: string }>("/api/pair", claim);
     expect(requested.status).toBe(201);
     const { code } = requested.body;
-    if (enrolledDevice) expect((await requestLater()).body.code).toBe(code);
+    if (enrolledDevice) {
+      const retries = await Promise.all([requestLater(), requestLater()]);
+      expect(retries.map(result => result.body.code)).toEqual([code, code]);
+    }
     else expect((await http("/api/pair", { ...claim, sharing: undefined })).status).toBe(409);
     const reviewer = enrolledDevice ?? local;
     const review = await http<{ targetDigest: string }>("/api/devices/pairing-review", { code }, reviewer);

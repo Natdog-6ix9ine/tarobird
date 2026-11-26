@@ -42,8 +42,7 @@ import { runAgentBusCommand } from "./agent-bus.js";
 import { runGroupsCommand } from "./groups.js";
 import { executeNetworkTransfer, exportNetworkTransfer } from "./network-transfer.js";
 import { HostNetwork, verifyCliNetworkMembership, verifyCliNetworkProposal } from "./network-cli.js";
-import { workspaceEnrollment } from "./workspace-enrollment.js";
-import { MAX_WORKSPACE_PAIRING_LINK_LENGTH } from "../client-protocol/pairing-invites.js";
+import { readWorkspaceInvitation, withWorkspaceManagement, workspaceEnrollment } from "./workspace-enrollment.js";
 import { formatLocalRoutes } from "./network-local.js";
 import { tailscaleDiagnostic } from "./tailscale-status.js";
 import { isTailscaleAddress } from "../hub/network.js";
@@ -251,7 +250,11 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
                                       撤销已入网设备会同步全网，不会让主机退出组网
   pair [--lan | --tailscale | --routes FILE] [--address IP] [--out FILE] [--wait SECONDS] [--workspace-invite]
     --workspace-invite 默认使用协调主机已有的可分享线路，输出同一个二维码和链接
-    需运行新版主机并登记 CLI 控制器（tarobot enroll）；生成 5 分钟有效、仅限一台新设备的邀请。
+  pair --workspace-invite --workspace-from INVITATION [--out FILE]  由已授权的 CLI 设备邀请
+  devices review CODE --workspace-from INVITATION
+  devices approve CODE --review-digest DIGEST --workspace-from INVITATION
+  bots list --workspace-from INVITATION  查看协调主机已共享的 Bot
+    需运行新版主机并登记 CLI 控制器（tarobird enroll）；生成 5 分钟有效、仅限一台新设备的邀请。
   network status | create --name N | routes --from FILE --yes
   network create-workspace --name N [--no-share-host]  建立工作室，可只运行协调主机
   network connect-workspace --from INVITATION --yes [--share-host] 申请设备访问，可同时申请共享本机
@@ -321,7 +324,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
     action: { type: "string" }, anchor: { type: "string" }, cursor: { type: "string" }, "request-id": { type: "string" }, "expected-name": { type: "string" }, yes: { type: "boolean" }, force: { type: "boolean" }, abandon: { type: "boolean" },
     wait: { type: "string" }, from: { type: "string" }, out: { type: "string" }, routes: { type: "string" },
-    "workspace-invite": { type: "boolean" }, "review-digest": { type: "string" },
+    "workspace-invite": { type: "boolean" }, "workspace-from": { type: "string" }, "review-digest": { type: "string" },
     "share-host": { type: "boolean" }, "no-share-host": { type: "boolean" },
     lan: { type: "boolean" }, tailscale: { type: "boolean" }, address: { type: "string" }, reset: { type: "boolean" },
     role: { type: "string" }, "dispatch-mode": { type: "string" }, "max-concurrent": { type: "string" }, allow: { type: "string" }, assist: { type: "string" }, status: { type: "string" }, note: { type: "string" }, open: { type: "boolean" }, match: { type: "string" }, offset: { type: "string" },
@@ -353,9 +356,9 @@ export async function runHostCli(argv: string[]): Promise<void> {
     engines: ["engine", "path", "revision", "request-id", "bot", "refresh"],
     backups: ["days", "revision", "request-id"],
     integrations: ["yes", "request-id", "mode", "enabled", "adapter", "threshold-seconds", "revision"], directory: ["from"], init: ["name"], stop: ["wait", "force"], restart: ["wait", "force"], enroll: ["reset", "yes"], name: ["name"], drain: ["wait"],
-    service: ["yes"], bots: ["name", "engine", "model", "effort", "workspace", "permission", "request-id", "expected-name", "yes", "revision", "enabled", "role", "dispatch-mode", "max-concurrent", "allow", "from"],
+    service: ["yes"], bots: ["name", "engine", "model", "effort", "workspace", "workspace-from", "permission", "request-id", "expected-name", "yes", "revision", "enabled", "role", "dispatch-mode", "max-concurrent", "allow", "from"],
     tickets: ["bot", "match", "offset", "assist", "engine", "title", "text", "text-file", "model", "effort", "force", "status", "note", "open", "request-id", "context-message", "dispatch-mode", "max-concurrent", "allow", "revision"],
-    devices: ["yes", "name", "review-digest"], pair: ["lan", "tailscale", "address", "routes", "out", "wait", "workspace-invite"], network: ["name", "from", "out", "yes", "tailscale", "share-host", "no-share-host"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
+    devices: ["yes", "name", "review-digest", "workspace-from"], pair: ["lan", "tailscale", "address", "routes", "out", "wait", "workspace-invite", "workspace-from"], network: ["name", "from", "out", "yes", "tailscale", "share-host", "no-share-host"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
     folders: ["enabled", "revision", "unfiled"],
     conversations: ["host", "bot", "source-bot", "ids", "yes", "folder", "new-folder", "unfiled", "revision", "request-id", "model", "thinking", "session"],
     widgets: ["html-file", "report-file", "title", "summary", "request-id", "enabled", "revision"],
@@ -370,6 +373,9 @@ export async function runHostCli(argv: string[]): Promise<void> {
     groups: ["from", "revision", "text-file", "file", "run", "request-id", "reply-to", "participants", "supersedes", "then", "if-running"],
   };
   for (const key of Object.keys(v)) if (!["state-dir", "json", "help", ...(allowed[command] ?? [])].includes(key)) throw new Error(`此命令不支持 --${key}。请执行 tarobot --help。`);
+  const workspaceFrom = v["workspace-from"];
+  if (workspaceFrom !== undefined && (!workspaceFrom || !(command === "pair" && v["workspace-invite"] && !v.lan && !v.tailscale && !v.routes && !v.address && v.wait === undefined
+    || command === "devices" && (sub === "review" || sub === "approve") || command === "bots" && sub === "list"))) throw new Error("--workspace-from 仅支持工作室邀请、设备审批和查看 Bot。");
   let piSessionUpdate: Omit<PiSessionChange, "botId"> | undefined;
   if (command === "conversations") {
     if (sub === "pi-session") {
@@ -695,7 +701,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   if (command === "pair") {
     if (Number(!!v.lan) + Number(!!v.tailscale) + Number(!!v.routes) > 1) throw new Error("请选择一种配对线路来源。");
     if (v.address && !v.lan && !v.tailscale) throw new Error("--address 需与 --lan 或 --tailscale 一起使用。");
-    const workspace = v["workspace-invite"] ? await withHostManagement(directory, async management => {
+    const workspace = v["workspace-invite"] && !workspaceFrom ? await withHostManagement(directory, async management => {
       const access = await management.workspaceAccess();
       if (!access.workspace) throw new Error("请先运行 network create-workspace 建立工作室。");
       if (!access.canInvite) throw new Error("请在已获得邀请权限的工作室设备上添加成员。");
@@ -743,9 +749,15 @@ export async function runHostCli(argv: string[]): Promise<void> {
       const client = await LocalHostClient.connect(directory);
       try { routes = (await new HostNetwork(client).view()).host.routes; } finally { client.close(); }
     }
-    if (!workspace && !routes.length) throw new Error("尚无可分享线路。局域网用 pair --lan；已有 VPS / HTTPS 线路用 --routes FILE。");
-    const service = await inspectHubService(directory); if (!service.running) throw new Error("请先启动主机。");
-    const invitation = await withHostManagement(directory, async management => {
+    if (!workspace && !workspaceFrom && !routes.length) throw new Error("尚无可分享线路。局域网用 pair --lan；已有 VPS / HTTPS 线路用 --routes FILE。");
+    const service = workspaceFrom ? undefined : await inspectHubService(directory);
+    if (service && !service.running) throw new Error("请先启动主机。");
+    const invitation = await (workspaceFrom ? withWorkspaceManagement(directory, workspaceFrom, async (management, access) => {
+      if (!access.canInvite) throw new Error("请在已获得邀请权限的工作室设备上添加成员。");
+      routes = await management.workspaceRoutes();
+      if (!routes.length) throw new Error("工作室尚无可分享线路。请在协调主机上准备线路后重试。");
+      return management.issuePairingInvite(undefined, undefined, access.workspace);
+    }) : withHostManagement(directory, async management => {
       if (v.lan && management.client.supports("host-routes.select-lan.v1")) {
         // Record an additional managed LAN choice, without editing any signed
         // route. A different already-shared LAN stays under `network routes`.
@@ -759,20 +771,31 @@ export async function runHostCli(argv: string[]): Promise<void> {
         if (!routes.length) throw new Error("工作室尚无可分享线路。请用 --lan 或 --tailscale 启用协调主机的线路，或用 --routes FILE 提供已配置的 HTTPS 地址。");
       }
       return management.issuePairingInvite(undefined, undefined, workspace);
-    }).catch((error: unknown) => {
+    })).catch((error: unknown) => {
       if (error instanceof Error && error.message === "pairing_invites_full") throw new Error("有效邀请或待确认设备过多。请用 tarobot devices invites 查看，再用 tarobot devices revoke-invite ID 撤销未使用的邀请，或等待 5 分钟后重试。");
       throw error;
     });
-    const link = hostPairingLink(service.publicKey, routes, invitation.invite, invitation.workspace);
+    const publicKey = invitation.workspace?.authorityKey ?? service!.publicKey;
+    const link = hostPairingLink(publicKey, routes, invitation.invite, invitation.workspace);
     if (outputFile) { await outputFile.writeFile(link + "\n"); await outputFile.sync(); exported = true; }
-    if (v.json) await output({ host: await readHostProfile(directory), publicKey: service.publicKey, routes, link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime, ...(workspace ? { workspace } : {}) });
-    else { console.log(`限时连接码有效期 5 分钟，仅限一台新设备；过期后重新运行 tarobot pair。邀请 ID：${invitation.id}。
-${workspace ? `工作室「${workspace.networkName}」：请先运行 tarobot devices review <配对码> 核对申请，再运行 tarobot devices approve <配对码> --review-digest <确认摘要>。` : "在新手机或电脑扫描连接二维码，再用已授权设备确认新设备上的 8 位配对码；也可在此运行 tarobot devices approve <配对码>。"}\n${link}`); try { console.log(await terminalPairingQr(link)); } catch { console.error("连接信息超出终端二维码容量；请在新设备选择「粘贴连接信息」并粘贴上面的链接。"); } }
+    if (v.json) await output({ ...(service ? { host: await readHostProfile(directory) } : {}), publicKey, routes, link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime, ...(invitation.workspace ? { workspace: invitation.workspace } : {}) });
+    else { console.log(`限时连接码有效期 5 分钟，仅限一台新设备；过期后重新运行 tarobird pair。邀请 ID：${invitation.id}。
+${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：请先运行 tarobird devices review <配对码> 核对申请，再运行 tarobird devices approve <配对码> --review-digest <确认摘要>。${workspaceFrom ? "两条命令都使用 --workspace-from INVITATION 选择已授权设备。" : ""}` : "在新手机或电脑扫描连接二维码，再用已授权设备确认新设备上的 8 位配对码；也可在此运行 tarobird devices approve <配对码>。"}\n${link}`); try { console.log(await terminalPairingQr(link)); } catch { console.error("连接信息超出终端二维码容量；请在新设备选择「粘贴连接信息」并粘贴上面的链接。"); } }
     return;
     } finally {
       await outputFile?.close();
       if (v.out && reserved && !exported) { const current = await lstat(path.resolve(v.out)).catch(() => undefined); if (current?.dev === reserved.dev && current.ino === reserved.ino) await unlink(path.resolve(v.out)).catch(() => undefined); }
     }
+  }
+
+  if (workspaceFrom) {
+    await withWorkspaceManagement(directory, workspaceFrom, async management => {
+      if (command === "bots") { await output(management.bots()); return; }
+      const code = required(argument, "缺少新设备显示的 8 位配对码。");
+      if (sub === "review") await output(await management.reviewWorkspaceDevice(code));
+      else await output(await management.approveDevice(code, required(v["review-digest"], "请先核对申请并提供 --review-digest。")));
+    });
+    return;
   }
 
   if (command === "conversations" && sub === "list" || command === "messages" && ["send", "wait", "allow", "revoke", "grants", "steering"].includes(sub ?? "")) {
@@ -945,24 +968,7 @@ ${workspace ? `工作室「${workspace.networkName}」：请先运行 tarobot de
       if (sub === "status") { await output(view); return; }
       if (sub === "connect-workspace" || sub === "share-workspace" || sub === "activate-workspace") {
         yes();
-        const file = await open(path.resolve(required(v.from, "缺少 --from 邀请文件。")), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-        let invitation: string;
-        try {
-          const info = await file.stat();
-          // Structured output can include both the link and the expanded routes.
-          const limit = MAX_WORKSPACE_PAIRING_LINK_LENGTH * 2;
-          if (!info.isFile() || info.size > limit) throw new Error("workspace_invitation_invalid");
-          const bytes = Buffer.alloc(limit + 1);
-          let read = 0;
-          while (read < bytes.length) {
-            const { bytesRead } = await file.read(bytes, read, bytes.length - read, read);
-            if (!bytesRead) break;
-            read += bytesRead;
-          }
-          if (read !== info.size) throw new Error("workspace_invitation_file_changed");
-          invitation = bytes.subarray(0, read).toString("utf8").trim();
-        } finally { await file.close(); }
-        const raw = invitation.startsWith("{") ? JSON.parse(invitation) : invitation;
+        const raw = await readWorkspaceInvitation(required(v.from, "缺少 --from 邀请文件。"));
         const result = await workspaceEnrollment(network, directory, raw, sub, { shareHost: !!v["share-host"], name: view.host.name });
         await output(result, v.out);
         return;

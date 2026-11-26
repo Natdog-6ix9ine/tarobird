@@ -1676,6 +1676,7 @@ export class HubServer {
     const validateInQueue = () => validateScope(controlEndpoint);
     const validateResourceInQueue = () => validateScope(false);
     const validate = () => this.store.db.serial(validateInQueue);
+    const uploadGuard = { validate, validateInTransaction: validateInQueue };
     const serial = <T>(operation: () => Promise<T>) => this.store.db.serial(async () => { await validateInQueue(); return operation(); });
     const transaction = <T>(operation: () => Promise<T>) => this.store.db.transaction(async () => { await validateInQueue(); return operation(); });
     const requireOwner = async () => { ownerRequired = true; await validate(); };
@@ -1999,10 +2000,7 @@ export class HubServer {
       if (inputRoute && req.method === "POST") {
         const input = nativeInputControlRequestSchema.parse(await this.jsonBody(req, 4096));
         const [ , conversationId, messageId ] = inputRoute;
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          return serial(() => this.store.nativeInputForControl(userId, conversationId!, messageId!));
-        };
+        const authorize = () => serial(() => this.store.nativeInputForControl(userId, conversationId!, messageId!));
         const { botId, inputId, targetId } = await authorize();
         // Without the worker's receipt we cannot tell whether this is the
         // first attempt or a check of an already performed control.
@@ -2043,10 +2041,7 @@ export class HubServer {
         const conversationId = piSessionRoute[1]!;
         const input = req.method === "POST" ? piSessionChangeSchema.parse(await this.jsonBody(req, 4096)) : undefined;
         const botId = input?.botId ?? idSchema.parse(url.searchParams.get("botId"));
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          return serial(() => this.authorizePiSession(botId, conversationId, userId));
-        };
+        const authorize = () => serial(() => this.authorizePiSession(botId, conversationId, userId));
         const allowed = await authorize(), worker = this.bots.get(botId);
         if (!allowed || worker && !worker.piSession) {
           await reply(200, input ? { outcome: "rejected", reason: "unsupported" } : { supported: false }); return;
@@ -2075,10 +2070,7 @@ export class HubServer {
         if (tasksRoute[2] && req.method !== "POST") throw new HubError("not_found", 404);
         const input = req.method === "POST" ? (tasksRoute[2] ? engineSessionRecoverySchema : engineTaskStopSchema).parse(await this.jsonBody(req, 4096)) : undefined;
         const botId = input?.botId ?? idSchema.parse(url.searchParams.get("botId"));
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          await serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
-        };
+        const authorize = () => serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
         await authorize();
         const worker = this.bots.get(botId);
         if (!worker) throw new HubError("bot_offline", 409);
@@ -2092,10 +2084,7 @@ export class HubServer {
       const contextRoute = route.match(/^\/api\/conversations\/([A-Za-z0-9_-]+)\/context-usage$/);
       if (contextRoute && req.method === "GET") {
         const conversationId = contextRoute[1]!, botId = idSchema.parse(url.searchParams.get("botId"));
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          await serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
-        };
+        const authorize = () => serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
         await authorize();
         const worker = this.bots.get(botId);
         // An offline or older worker simply has no reading; the indicator is then absent, not an error.
@@ -2109,7 +2098,6 @@ export class HubServer {
         const input = req.method === "POST" ? steerRequestSchema.parse(await this.jsonBody(req)) : undefined;
         const botId = input?.botId ?? idSchema.parse(url.searchParams.get("botId"));
         await serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
-        await this.auth.validateSession(session);
         if (!input) {
           // A background-review target is opt-in per caller and per worker: an
           // older Gateway's strict status call would reject the extra field.
@@ -2160,7 +2148,7 @@ export class HubServer {
       if (avatarRoute) {
         const target = avatarTargetSchema.parse({ kind: avatarRoute[1], id: avatarRoute[2] });
         if (req.method === "PUT" && !avatarRoute[3]) {
-          const avatar = await this.avatars.set(userId, target, await this.jsonBody(req), session);
+          const avatar = await this.avatars.set(userId, target, await this.jsonBody(req), session, validateInQueue);
           for (const client of this.clients) if (client.session && await this.avatars.canRead(client.session.userId, target)) this.publishClient(client, { v: 1, type: "avatar.updated", avatar });
           await reply(200, avatar); return;
         }
@@ -2524,7 +2512,7 @@ export class HubServer {
         if (!this.botManager) throw new HubError("collaboration_managed_only", 403);
         const botId = collaboration[1]!;
         if (req.method === "PUT") {
-          await saveCollaboration(this.botManager, userId, botId, await this.jsonBody(req), () => this.auth.validateSession(session));
+          await saveCollaboration(this.botManager, userId, botId, await this.jsonBody(req), validateInQueue);
           await this.store.audit("bot.collaboration_updated", session.deviceId, { botId });
         }
         await reply(200, await readCollaboration(this.botManager, userId, botId)); return;
@@ -2727,15 +2715,15 @@ export class HubServer {
       }
       if (route === "/api/link-preview" && req.method === "POST") {
         const input = z.object({ conversationId: idSchema, url: linkUrlSchema }).strict().parse(await this.jsonBody(req));
-        await reply(200, await this.linkPreviews.prepare(userId, input.conversationId, input.url)); return;
+        await reply(200, await this.linkPreviews.prepare(userId, input.conversationId, input.url, uploadGuard)); return;
       }
       if (route === "/api/uploads" && req.method === "POST") { await reply(201, await this.attachments.create(userId, await this.jsonBody(req), validateInQueue)); return; }
       const upload = route.match(/^\/api\/uploads\/([A-Za-z0-9_-]+)(?:\/(complete|\d+))?$/);
       if (upload) {
         const id = upload[1]!;
         if (!upload[2] && req.method === "GET") { await reply(200, await this.attachments.status(userId, id)); return; }
-        if (upload[2] === "complete" && req.method === "POST") { const row = await this.attachments.complete(userId, id, validate); await reply(200, { id: row.id, sha256: row.sha256, size: row.size }); return; }
-        if (upload[2] && req.method === "PUT") { await this.attachments.putChunk(userId, id, Number(upload[2]), await this.body(req, CHUNK_BYTES), validate); await reply(200, { ok: true }); return; }
+        if (upload[2] === "complete" && req.method === "POST") { const row = await this.attachments.complete(userId, id, uploadGuard); await reply(200, { id: row.id, sha256: row.sha256, size: row.size }); return; }
+        if (upload[2] && req.method === "PUT") { await this.attachments.putChunk(userId, id, Number(upload[2]), await this.body(req, CHUNK_BYTES), uploadGuard); await reply(200, { ok: true }); return; }
       }
       const attachment = route.match(/^\/api\/attachments\/([A-Za-z0-9_-]+)$/);
       if (attachment && req.method === "GET") {

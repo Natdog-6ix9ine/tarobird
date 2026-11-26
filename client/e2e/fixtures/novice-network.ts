@@ -12,12 +12,14 @@ import { networkCanonical, networkCommandSchema, type NetworkCommandInput } from
 import { workspacePairingLink } from "../../../src/client-protocol/pairing-invites.js";
 import { createServer } from "./vite.js";
 
-export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"], options?: { workspace?: string; restartRequired?: boolean }) {
+export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"], options?: { workspace?: string; restartRequired?: boolean; alternateCoordinatorRoute?: boolean }) {
   const root = await mkdtemp(path.join(tmpdir(), "tarobot-novice-"));
   const address = Object.values(networkInterfaces()).flat().find(value => value?.family === "IPv4" && !value.internal)!.address;
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.key", "-out", "tls.crt", "-days", "1", "-subj", "/CN=Disposable onboarding audit", "-addext", `subjectAltName=IP:${address}`, "-addext", "basicConstraints=critical,CA:TRUE"], { cwd: root, stdio: "ignore" });
   const tls = { key: await readFile(path.join(root, "tls.key")), cert: await readFile(path.join(root, "tls.crt")) };
   const certificateAuthority = new X509Certificate(tls.cert).raw.toString("base64");
+  const alternate = options?.alternateCoordinatorRoute ? "https://workspace-relay.example" : undefined;
+  const routeHub = (index: number) => hubs[index === 3 ? 0 : Math.min(1, index)]!;
   const hubs: HubServer[] = [], keys = new Map<string, { publicKey: string; privateKey: KeyObject }>();
   let started = false;
   const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/e2e/fixtures/novice-desktop.ts"></script></body></html>';
@@ -26,10 +28,11 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
       const url = new URL(request.url!, "http://fixture");
       try {
         if (url.pathname === "/__novice") { response.setHeader("Content-Type", "text/html"); response.end(await server.transformIndexHtml(url.pathname, html)); return; }
-        if (url.pathname === "/__novice/config") { response.end(JSON.stringify({ origins: [...hubs.map(hub => hub.url), origin.slice(0, -1)] })); return; }
-        const match = url.pathname.match(/^\/__novice\/proxy\/([012])(\/.*)$/);
+        if (url.pathname === "/__novice/config") { response.end(JSON.stringify({ origins: [...hubs.map(hub => hub.url), origin.slice(0, -1), ...(alternate ? [alternate] : [])] })); return; }
+        const match = url.pathname.match(/^\/__novice\/proxy\/([0123])(\/.*)$/);
         if (match) {
-          const upstream = httpsRequest(hubs[Math.min(1, Number(match[1]))]!.url + match[2] + url.search, { ca: tls.cert, method: request.method, headers: { ...request.headers, host: new URL(hubs[Math.min(1, Number(match[1]))]!.url).host } }, result => { response.writeHead(result.statusCode!, result.headers); result.pipe(response); });
+          const hub = routeHub(Number(match[1]));
+          const upstream = httpsRequest(hub.url + match[2] + url.search, { ca: tls.cert, method: request.method, headers: { ...request.headers, host: new URL(hub.url).host } }, result => { response.writeHead(result.statusCode!, result.headers); result.pipe(response); });
           upstream.on("error", error => { response.statusCode = 502; response.end(JSON.stringify({ error: error.message })); }); request.pipe(upstream); return;
         }
         if (url.pathname !== "/__novice/native" || request.method !== "POST") return next();
@@ -59,9 +62,9 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
   const origin = vite.resolvedUrls!.local[0]!, phoneOrigin = origin.replace("127.0.0.1", "localhost");
   const ws = new WebSocketServer({ noServer: true });
   vite.httpServer!.on("upgrade", (request, socket, head) => {
-    const match = request.url?.match(/^\/__novice\/proxy\/([012])\/ws$/); if (!match) return;
+    const match = request.url?.match(/^\/__novice\/proxy\/([0123])\/ws$/); if (!match) return;
     ws.handleUpgrade(request, socket, head, downstream => {
-      const upstream = new WebSocket(hubs[Math.min(1, Number(match[1]))]!.url.replace(/^http/, "ws") + "/ws", { ca: tls.cert, origin: new URL(origin).origin });
+      const upstream = new WebSocket(routeHub(Number(match[1])).url.replace(/^http/, "ws") + "/ws", { ca: tls.cert, origin: new URL(origin).origin });
       const queued: Buffer[] = []; downstream.on("message", bytes => { if (upstream.readyState === WebSocket.OPEN) upstream.send(bytes.toString()); else queued.push(Buffer.from(bytes as Buffer)); });
       upstream.on("open", () => queued.splice(0).forEach(bytes => upstream.send(bytes.toString())));
       upstream.on("message", bytes => downstream.send(bytes.toString()));
@@ -84,7 +87,8 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
       const clientNonce = randomBytes(32).toString("base64url"), socket = randomBytes(16).toString("hex"), challenge = await hub.auth.challenge(socket, deviceId, clientNonce, "127.0.0.1");
       const { token } = await hub.auth.authenticate(socket, sign(null, deviceProof(deviceId, challenge.nonce, clientNonce), key.privateKey).toString("base64")); actors.push({ token, privateKey: key.privateKey });
     }
-    await mutate(0, { operation: "routes", networkId: "", routes: [{ name: "Direct", url: hubs[0]!.url, certificateAuthority }] });
+    await mutate(0, { operation: "routes", networkId: "", routes: [{ name: "Direct", url: hubs[0]!.url, certificateAuthority },
+      ...(alternate ? [{ name: "VPS" as const, url: alternate }] : [])] });
     await mutate(0, options?.workspace ? { operation: "create-workspace", name: options.workspace } : { operation: "create", name: "家里的网络" });
     const workspaceInvite = async () => {
       const hub = hubs[0]!, actor = actors[0]!, manifest = (await hub.network.view()).membership!.manifest;
@@ -102,6 +106,10 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
       }, review.targetDigest);
       return review;
     };
-    return { origin, phoneOrigin, hubs, mutate, workspaceInvite, approveWorkspace, close: async () => { for (const client of ws.clients) client.terminate(); ws.close(); await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); } };
+    const reviewWorkspace = async (code: string) => hubs[0]!.auth.reviewWorkspacePairing(code, await hubs[0]!.auth.authorize(actors[0]!.token));
+    const expireWorkspacePairing = async (code: string) => hubs[0]!.store.db.serial(() =>
+      hubs[0]!.store.db.run("UPDATE pairing_requests SET expires_at=0 WHERE code_hash=?", [hashSecret(code)]));
+    return { origin, phoneOrigin, hubs, mutate, workspaceInvite, approveWorkspace, reviewWorkspace, expireWorkspacePairing,
+      close: async () => { for (const client of ws.clients) client.terminate(); ws.close(); await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); } };
   } catch (error) { await Promise.allSettled(hubs.map(hub => hub.close())); await vite.close(); await rm(root, { recursive: true, force: true }); throw error; }
 }

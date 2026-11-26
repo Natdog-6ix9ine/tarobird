@@ -3,7 +3,7 @@ import { Parser } from "htmlparser2";
 import { linkPreviewSchema, normalizedLink, type LinkPreview } from "../client-protocol/links.js";
 import { readPublicResource, type PublicResource } from "./public-web.js";
 import { HubError, type HubStore } from "./store.js";
-import type { HubAttachments } from "./attachments.js";
+import type { HubAttachments, UploadGuard } from "./attachments.js";
 
 const clean = (value: string, max: number) => value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 export function readPageMetadata(html: string, base: string): { title: string; siteName: string; description?: string; imageUrl?: string } {
@@ -46,8 +46,12 @@ export class HubLinkPreviews {
   private inflight = new Map<string, Promise<FetchedPreview>>();
   private controller = new AbortController(); private active?: Promise<void>;
   constructor(private store: HubStore, private attachments: HubAttachments) {}
-  async prepare(userId: string, conversationId: string, raw: string): Promise<LinkPreview> {
-    await this.store.db.serial(() => this.store.requireMember(userId, conversationId));
+  async prepare(userId: string, conversationId: string, raw: string, guard?: UploadGuard): Promise<LinkPreview> {
+    const authorize = () => this.store.db.serial(async () => {
+      await guard?.validateInTransaction();
+      await this.store.requireMember(userId, conversationId);
+    });
+    await authorize();
     const url = normalizedLink(raw); if (!url) throw new HubError("invalid_link_url"); this.controller.signal.throwIfAborted();
     const cached = this.cache.get(url);
     let result = cached && cached.until > Date.now() ? cached.preview : undefined;
@@ -67,17 +71,17 @@ export class HubLinkPreviews {
     if (image) {
       try {
         const sha256 = createHash("sha256").update(image.body).digest("hex"), extension = image.mime.split("/")[1]!;
-        const upload = await this.attachments.create(userId, { conversationId, name: `link-preview-${sha256.slice(0, 16)}.${extension}`, mime: image.mime, size: image.body.length, sha256 });
+        const upload = await this.attachments.create(userId, { conversationId, name: `link-preview-${sha256.slice(0, 16)}.${extension}`, mime: image.mime, size: image.body.length, sha256 }, guard?.validateInTransaction);
         // A forwarded cover has complete bytes but no upload chunk receipts.
         if (!(await this.attachments.status(userId, upload.id)).complete) {
-          await this.attachments.putChunk(userId, upload.id, 0, image.body); await this.attachments.complete(userId, upload.id);
+          await this.attachments.putChunk(userId, upload.id, 0, image.body, guard); await this.attachments.complete(userId, upload.id, guard);
         }
         imageAttachmentId = upload.id;
       } catch {
         // The cover is optional. Persist the text preview so a permanently
         // rejected cover cannot occupy the oldest candidates on every sweep.
         this.controller.signal.throwIfAborted();
-        await this.store.db.serial(() => this.store.requireMember(userId, conversationId));
+        await authorize();
       }
     }
     return linkPreviewSchema.parse({ ...metadata, ...(imageAttachmentId ? { imageAttachmentId } : {}) });

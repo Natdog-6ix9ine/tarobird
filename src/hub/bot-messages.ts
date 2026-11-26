@@ -538,7 +538,8 @@ export class BotMessages {
       }
       const upload = /^\/api\/uploads\/([\w-]+)\/(complete|\d+)$/.exec(path);
       if (upload) {
-        const check = () => this.store.db.serial(() => attachmentGuard(upload[1]!));
+        const validateInTransaction = () => attachmentGuard(upload[1]!);
+        const check = { validate: () => this.store.db.serial(validateInTransaction), validateInTransaction };
         // Admission belongs before the write. Preserve a successful receipt if
         // the source ends or owner archives afterward; authorization still holds.
         const receipt = () => this.store.db.serial(() => attachmentGuard(upload[1]!, false));

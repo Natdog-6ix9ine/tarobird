@@ -374,6 +374,8 @@ describe("limits and secrets", () => {
     const samples: unknown[] = [valid, { ...valid, deviceId: "" }, { ...valid, deviceId: "a".repeat(129) }, { ...valid, deviceId: "bad id" }, { ...valid, name: "" },
       { ...valid, name: "n".repeat(101) }, { ...valid, platform: "linux" }, { ...valid, publicKey: "short" }, { ...valid, publicKey: "k".repeat(257) }, { ...valid, extra: 1 }];
     for (const sample of samples) expect(pairRequestSchema.safeParse(sample).success).toBe(pairingSchema.safeParse(sample).success);
-    expect(Object.keys(pairRequestSchema.shape).filter(key => !(key in pairingSchema.shape)).sort()).toEqual(["invite", "requestId", "workspace"]);
+    expect(Object.keys(pairRequestSchema.shape).filter(key => !(key in pairingSchema.shape)).sort()).toEqual(["invite", "requestId", "sharing", "workspace"]);
+    expect(pairRequestSchema.safeParse({ ...valid, sharing: true }).success).toBe(false);
+    expect(pairRequestSchema.safeParse({ ...valid, shareHost: true }).success).toBe(false);
   });
 });

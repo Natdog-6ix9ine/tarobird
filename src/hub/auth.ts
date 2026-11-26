@@ -76,6 +76,7 @@ export class HubAuth {
   private readonly invites: PairingInviteRegistry;
   private workspacePairing?: WorkspacePairing;
   private readonly workspaceSharingCodes = new Map<string, { code: string; expiresAt: number }>();
+  private workspaceSharingQueue: Promise<unknown> = Promise.resolve();
   /** The coordinator directory owns access and signs the new grant inside the approval transaction. */
   configureWorkspacePairing(workspacePairing: WorkspacePairing): void { this.workspacePairing = workspacePairing; }
   private constructor(readonly store: HubStore, identity: z.infer<typeof identitySchema>, private readonly now: () => number, monotonic: () => number) {
@@ -200,25 +201,32 @@ export class HubAuth {
   }
   async requestWorkspaceSharing(session: AuthSession, raw: unknown): Promise<PairResponse> {
     const { workspace, sharing } = workspaceSharingRequestSchema.parse(raw);
-    return this.store.db.transaction(async () => {
-      const row = await this.validateSessionInTransaction(session);
-      await this.store.requireOwner(session.userId);
-      const device = { deviceId: row.id, publicKey: row.public_key, name: row.name, platform: row.platform };
-      await this.requireWorkspaceApprover(device, workspace);
-      const requestId = sharing.proposal.v === 2 ? sharing.proposal.workspaceSharing.requestId : "";
-      await this.workspacePairing!.verifySharing(workspace, device, requestId, sharing);
-      const fingerprint = pairingFingerprint({ ...device, requestId, workspace, sharing });
-      const now = this.now();
-      for (const [id, receipt] of this.workspaceSharingCodes) if (receipt.expiresAt <= now) this.workspaceSharingCodes.delete(id);
-      const prior = this.workspaceSharingCodes.get(fingerprint);
-      if (prior) return { ...prior, hubPublicKey: this.publicKey, workspace };
-      this.rate(`workspace-sharing-request:${row.id}`, 5, "trusted");
-      if (this.workspaceSharingCodes.size >= 256) throw new HubError("network_request_limit", 429);
-      const code = randomInt(10_000_000, 100_000_000).toString();
-      const expiresAt = await this.insertPendingInTransaction(device, code, { workspace, requestId, creator: { deviceId: row.id, publicKey: row.public_key }, sharing, existingDevice: true });
+    const receipt = this.workspaceSharingQueue.then(async () => {
+      const { fingerprint, code, expiresAt } = await this.store.db.transaction(async () => {
+        const row = await this.validateSessionInTransaction(session);
+        await this.store.requireOwner(session.userId);
+        const device = { deviceId: row.id, publicKey: row.public_key, name: row.name, platform: row.platform };
+        await this.requireWorkspaceApprover(device, workspace);
+        const requestId = sharing.proposal.v === 2 ? sharing.proposal.workspaceSharing.requestId : "";
+        await this.workspacePairing!.verifySharing(workspace, device, requestId, sharing);
+        const fingerprint = pairingFingerprint({ ...device, requestId, workspace, sharing });
+        const now = this.now();
+        for (const [id, earlier] of this.workspaceSharingCodes) if (earlier.expiresAt <= now) this.workspaceSharingCodes.delete(id);
+        const prior = this.workspaceSharingCodes.get(fingerprint);
+        if (prior) return { ...prior, fingerprint };
+        this.rate(`workspace-sharing-request:${row.id}`, 5, "trusted");
+        if (this.workspaceSharingCodes.size >= 256) throw new HubError("network_request_limit", 429);
+        const code = randomInt(10_000_000, 100_000_000).toString();
+        const expiresAt = await this.insertPendingInTransaction(device, code, { workspace, requestId, creator: { deviceId: row.id, publicKey: row.public_key }, sharing, existingDevice: true });
+        return { code, expiresAt, fingerprint };
+      });
+      // Publish the receipt after commit, before the next sharing request can
+      // admit a duplicate. Rollbacks leave no reusable code.
       this.workspaceSharingCodes.set(fingerprint, { code, expiresAt });
       return { code, expiresAt, hubPublicKey: this.publicKey, workspace };
     });
+    this.workspaceSharingQueue = receipt.catch(() => undefined);
+    return receipt;
   }
   /** Caller holds the invite lock. Returns the bound request's code to its
    * exact body only; a different body cannot use or learn anything. */

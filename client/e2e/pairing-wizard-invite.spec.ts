@@ -5,8 +5,46 @@ import { preparePairing } from "./fixtures/pairing-invite.js";
 import { openSettings } from "./fixtures/settings.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
+import { WORKSPACE_PAIRING_PROOF_PATH, WORKSPACE_PAIRING_SUBMIT_PATH } from "../../src/client-protocol/workspace-pairing-transport.js";
 
 test.use({ serviceWorkers: "block" });
+
+for (const outcome of ["lost receipt", "definitive rejection"] as const) test(`verified workspace routes handle a ${outcome} on the first route`, async ({ page }) => {
+  const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭工作室", alternateCoordinatorRoute: true });
+  const submitted: string[] = [];
+  let firstCode: string | undefined;
+  try {
+    await page.route(`**/__novice/proxy/3${WORKSPACE_PAIRING_PROOF_PATH}?*`, async route => {
+      await new Promise(resolve => setTimeout(resolve, 350)); // Make the primary route finish verification first.
+      await route.continue();
+    });
+    await page.route(`**/__novice/proxy/*${WORKSPACE_PAIRING_SUBMIT_PATH}`, async route => {
+      const path = new URL(route.request().url()).pathname;
+      submitted.push(path);
+      expect(route.request().postDataJSON()).toMatchObject({ ciphertext: expect.any(String) });
+      if (path.includes("/proxy/3/")) { await route.continue(); return; }
+      if (outcome === "definitive rejection") { await route.fulfill({ status: 403, body: "Fixture rejection" }); return; }
+      const admission = await route.fetch();
+      expect(admission.status()).toBe(201);
+      firstCode = (await admission.json()).code;
+      await route.fulfill({ status: 502, body: "Fixture lost the committed response" });
+    });
+    await page.goto(fixture.phoneOrigin + "__novice?phone=1");
+    await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+    await page.getByLabel("配对信息", { exact: true }).fill(await fixture.workspaceInvite());
+    await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    if (outcome === "lost receipt") {
+      await expect(page.getByLabel("配对码", { exact: true })).toHaveText(/^\d{8}$/);
+      await expect(page.getByLabel("配对码", { exact: true })).toHaveText(firstCode!);
+      expect(submitted).toEqual([`/__novice/proxy/0${WORKSPACE_PAIRING_SUBMIT_PATH}`, `/__novice/proxy/3${WORKSPACE_PAIRING_SUBMIT_PATH}`]);
+    } else {
+      await expect(page.getByText("配对请求失败", { exact: true })).toBeVisible();
+      await expect(page.getByLabel("配对码", { exact: true })).toHaveCount(0);
+      expect(submitted).toEqual([`/__novice/proxy/0${WORKSPACE_PAIRING_SUBMIT_PATH}`]);
+    }
+  } finally { await page.close(); await fixture.close(); }
+});
 
 test("a desktop creates a named workspace and its first phone invites and approves a second phone", async ({ page, browser }) => {
   test.setTimeout(100_000);
@@ -70,6 +108,7 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
   const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭工作室", restartRequired: mode === "cancel" });
   const [coordinator, newcomer] = fixture.hubs;
   try {
+    if (mode === "share") await page.clock.install();
     const link = await fixture.workspaceInvite();
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
@@ -92,6 +131,9 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
     }
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     const code = await page.getByLabel("配对码", { exact: true }).innerText();
+    await expect(page.getByText("打开已授权手机或电脑的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码，然后核对并授权工作室访问。")).toBeVisible();
+    await page.getByText("其他确认方式", { exact: true }).click();
+    await expect(page.getByText(`tarobird devices review ${code}`, { exact: false })).toContainText("--review-digest");
     const review = await fixture.approveWorkspace(code);
     expect(review.sharing?.proposal.host.publicKey).toBe(mode === "share" ? newcomer!.auth.publicKey : undefined);
     await expect(page.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
@@ -124,8 +166,19 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
       await expect(share).not.toBeChecked();
       await share.check();
       await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+      const expiredCode = await page.getByLabel("配对码", { exact: true }).innerText();
+      const expired = await fixture.reviewWorkspace(expiredCode);
+      await fixture.expireWorkspacePairing(expiredCode);
+      await page.clock.fastForward(5 * 60_000 + 2000);
+      await expect(page.getByText("配对码已过期，请扫描新的限时连接码。").first()).toBeVisible();
+      await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+      await page.getByLabel("配对信息", { exact: true }).fill(await fixture.workspaceInvite());
+      await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
+      await expect(page.getByLabel("配对码", { exact: true })).not.toHaveText(expiredCode);
       const replacementCode = await page.getByLabel("配对码", { exact: true }).innerText();
       const replacement = await fixture.approveWorkspace(replacementCode);
+      expect(replacement.deviceId).toBe(expired.deviceId);
+      expect(replacement.sharing?.proposal.nonce).not.toBe(expired.sharing?.proposal.nonce);
       expect(replacement.deviceId).not.toBe(review.deviceId);
       expect(replacement.sharing?.proposal.host.publicKey).toBe(newcomer!.auth.publicKey);
       await expect(page.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 30_000 });

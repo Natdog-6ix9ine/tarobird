@@ -214,12 +214,16 @@ export class LocalHostClient {
 
   async deviceAction(action: DeviceAction, expectedTargetDigest?: string): Promise<DeviceActionProof> {
     const raw = await this.request("/api/devices/challenge", "POST", action);
-    const statement = boundDeviceActionStatement(raw, { hubPublicKey: this.publicKey, deviceId: this.deviceId, sessionHash: hashSecret(this.#token), action });
-    if (statement.expiresAt <= Date.now() || statement.expiresAt > Math.min(this.ready.expiresAt, Date.now() + 31_000)
-      || (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant") && statement.targetDigest !== action.target) throw new HostCliError("device_action_invalid");
-    if (expectedTargetDigest !== undefined && statement.targetDigest !== expectedTargetDigest) throw new HostCliError("device_action_target_changed");
-    return { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), this.#key).toString("base64") };
+    return signHostDeviceAction(raw, action, { publicKey: this.publicKey, deviceId: this.deviceId, token: this.#token, expiresAt: this.ready.expiresAt }, this.#key, expectedTargetDigest);
   }
+}
+
+export function signHostDeviceAction(raw: unknown, action: DeviceAction, session: { publicKey: string; deviceId: string; token: string; expiresAt: number }, key: KeyObject, expectedTargetDigest?: string): DeviceActionProof {
+  const statement = boundDeviceActionStatement(raw, { hubPublicKey: session.publicKey, deviceId: session.deviceId, sessionHash: hashSecret(session.token), action });
+  if (statement.expiresAt <= Date.now() || statement.expiresAt > Math.min(session.expiresAt, Date.now() + 31_000)
+    || (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant") && statement.targetDigest !== action.target) throw new HostCliError("device_action_invalid");
+  if (expectedTargetDigest !== undefined && statement.targetDigest !== expectedTargetDigest) throw new HostCliError("device_action_target_changed");
+  return { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), key).toString("base64") };
 }
 
 export function authenticateHost(url: string, deviceId: string, publicKey: string, key: KeyObject, options?: ClientOptions): Promise<AuthenticatedReady> {

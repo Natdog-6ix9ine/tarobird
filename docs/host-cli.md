@@ -430,6 +430,15 @@ tarobird network status --json
 
 协调主机可用 `tarobird network remove HOST_PUBLIC_KEY --yes` 移除丢失的主机及其工作室设备授权。找回这台电脑后，获取一个新邀请，使用同一份新邀请文件执行 `connect-workspace --share-host` 和 `activate-workspace`。在协调主机或已获授权的设备上核对并确认新的八位码。恢复后的主机仍使用原来的主机身份与本机数据，之前的工作室授权保持失效。
 
+无界面的已授权 CLI 设备可用当初用于 `connect-workspace` 的邀请文件选择自己的工作室身份。审批走协调主机的同一套规则，本机 Host 服务可以处于关闭状态。
+
+```bash
+tarobird pair --workspace-invite --workspace-from invitation.txt --out next-invitation.txt
+tarobird devices review CODE --workspace-from invitation.txt --json
+tarobird devices approve CODE --review-digest DIGEST --workspace-from invitation.txt
+tarobird bots list --workspace-from invitation.txt
+```
+
 ```sh
 tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：

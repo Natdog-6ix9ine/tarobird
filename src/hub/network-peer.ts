@@ -1,7 +1,7 @@
 import { X509Certificate, verify } from "node:crypto";
 import { lookup } from "node:dns";
 import { request } from "node:https";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import { MAX_NETWORK_BYTES, networkCanonical, networkHostRoutes, networkHostSchema, networkManifestProof, signedNetworkManifestSchema, signedNetworkPeerRequestSchema, type NetworkHost, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../client-protocol/private-network.js";
 import { orderedRoutes, type Route } from "../client-protocol/routes.js";
 import { parsePublicKey } from "./auth.js";
@@ -14,6 +14,13 @@ const REQUEST_TIMEOUT_MS = 8_000;
 const ROUTE_TIMEOUT_MS = 3_000;
 
 export { loopback };
+
+/** Resolve shared HTTPS routes without treating DNS aliases as local services. */
+export const lookupRemoteRoute: LookupFunction = (hostname, options, callback) => lookup(hostname, options, (error, address, family) => {
+  const addresses = Array.isArray(address) ? address.map(item => item.address) : [address];
+  if (!error && addresses.some(item => !isIP(item) || loopback(item))) error = Object.assign(new Error("network_route_must_be_remote"), { code: "EINVAL" });
+  callback(error, address, family);
+});
 
 export function certificateAuthority(route: Route): string | undefined {
   if (!route.certificateAuthority) return undefined;
@@ -45,12 +52,7 @@ function send(route: Route, path: string, body: Buffer | undefined, signal: Abor
       ...(ca ? { ca } : {}), ...peerTlsOptions(tls),
       // DNS aliases must not turn a shared route into a loopback service. Node
       // still verifies the certificate against the requested hostname.
-      lookup: (hostname, options, callback) => lookup(hostname, options, (error, address, family) => {
-        if (error) { callback(error, address, family); return; }
-        const addresses = Array.isArray(address) ? address.map(item => item.address) : [address];
-        if (addresses.some(item => !isIP(item) || loopback(item))) { callback(new Error("network_route_must_be_remote"), address, family); return; }
-        callback(null, address, family);
-      }),
+      lookup: lookupRemoteRoute,
       headers: { ...(body ? { "Content-Type": "application/json", "Content-Length": body.length } : {}), Accept: "application/json" },
     }, res => {
       if (res.statusCode !== 200) { res.destroy(); finish(new HubError("network_peer_rejected", 502)); return; }

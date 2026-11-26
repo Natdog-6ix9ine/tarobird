@@ -5,6 +5,22 @@ import type { HubDatabase } from "./database.js";
 
 export const desktopControllerMarkerKey = (id: string): string => `desktop-controller:v1:${createHash("sha256").update(id).digest("hex")}`;
 
+function matchesControllerMarker(value: string | undefined, device: { id: string; public_key: string }, hostNameOnly = false): boolean {
+  try {
+    const marker = JSON.parse(value ?? "null");
+    return marker?.id === device.id && marker.publicKey === device.public_key && (!hostNameOnly || marker.nameSource === "host");
+  } catch { return false; }
+}
+
+/** Single-device lookup for request and frame authorization. */
+export async function isLocalDesktopControllerInTransaction(db: HubDatabase, device: { id: string; public_key: string }): Promise<boolean> {
+  const marker = await db.get<{ value: string }>(`SELECT m.value FROM meta m
+    JOIN devices d ON d.id=? AND d.public_key=? AND d.revoked=0
+    JOIN users u ON u.id=d.user_id AND u.role='owner' WHERE m.key=?`,
+  [device.id, device.public_key, desktopControllerMarkerKey(device.id)]);
+  return matchesControllerMarker(marker?.value, device);
+}
+
 /** Caller holds the DB queue. Only an exact, current owner/key binding counts.
  * Name bindings are set by native proof enrollment, never by platform or name. */
 export async function localDesktopControllersInTransaction(db: HubDatabase, hostNameOnly = false): Promise<Map<string, string>> {
@@ -12,10 +28,7 @@ export async function localDesktopControllersInTransaction(db: HubDatabase, host
   const markers = await db.all<{ key: string; value: string }>("SELECT key,value FROM meta WHERE key>='desktop-controller:v1:' AND key<'desktop-controller:v1;'");
   const byKey = new Map(markers.map(marker => [marker.key, marker.value])), trusted = new Map<string, string>();
   for (const row of rows) {
-    try {
-      const marker = JSON.parse(byKey.get(desktopControllerMarkerKey(row.id)) ?? "null");
-      if (marker?.id === row.id && marker.publicKey === row.public_key && (!hostNameOnly || marker.nameSource === "host")) trusted.set(row.id, row.public_key);
-    } catch { /* Invalid local metadata grants neither classification nor naming. */ }
+    if (matchesControllerMarker(byKey.get(desktopControllerMarkerKey(row.id)), row, hostNameOnly)) trusted.set(row.id, row.public_key);
   }
   return trusted;
 }

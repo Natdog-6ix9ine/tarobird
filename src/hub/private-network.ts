@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
 import { z } from "zod";
+import { isLocalDesktopControllerInTransaction } from "./local-controller.js";
 import {
   networkCanonical, networkCommandSchema, networkPublishedEnrollmentSchema, networkManifestProof, networkManifestSchema, networkGenesisText, networkMemberText, networkBindingKey, networkDeviceRetiredByHosts,
   networkPeerProof, networkProposalProof, workspaceAdmissionProof, sharedRoutesSchema, signedNetworkManifestSchema, signedNetworkPeerRequestSchema,
@@ -178,9 +179,13 @@ export class PrivateNetwork {
   constructor(private readonly store: HubStore, private readonly auth: HubAuth, private readonly profile: HostProfile, private readonly options: PrivateNetworkOptions = {}) {
     this.now = options.now ?? Date.now;
   }
+  private workspaceSessionSnapshot?: { value: string; state: NetworkState };
   private checkOpen() { if (this.closed) throw new HubError("network_closed", 503); }
+  private storedState() {
+    return this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [STATE_KEY]);
+  }
   private async load(): Promise<NetworkState> {
-    const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [STATE_KEY]);
+    const row = await this.storedState();
     return row ? stateSchema.parse(JSON.parse(row.value)) : { v: 1, routes: [], imported: {}, revokedMembers: [], revokedHosts: [], retiredNetworks: [], retiredAccessNetworks: [], upgradedHosts: [], admissions: [], peers: [], proofs: [], intents: {}, lastSyncedAt: 0, waiting: false };
   }
   private async save(state: NetworkState) {
@@ -215,11 +220,15 @@ export class PrivateNetwork {
   /** An unshared workspace Host can authenticate a valid workspace device for
    * coordination alone. Pending or removed membership never exposes resources. */
   async workspaceSessionInTransaction(actor: Pick<Device, "id" | "public_key">): Promise<{ scope: "full"; epoch: string } | { scope: "control" | "none"; epoch?: undefined }> {
-    const state = await this.load(), manifest = state.membership?.manifest;
+    // Read SQLite for every authorization. Reuse the decoded state only for
+    // identical bytes so other processes and rolled-back writes stay observable.
+    const row = await this.storedState();
+    if (!row) { this.workspaceSessionSnapshot = undefined; return { scope: "full", epoch: "unscoped" }; }
+    if (this.workspaceSessionSnapshot?.value !== row.value) this.workspaceSessionSnapshot = { value: row.value, state: stateSchema.parse(JSON.parse(row.value)) };
+    const state = this.workspaceSessionSnapshot.state, manifest = state.membership?.manifest;
     if (!manifest || manifest.v < 3) return { scope: "full", epoch: "unscoped" };
     const own = manifest.hosts.find(host => host.publicKey === this.auth.publicKey);
-    const local = await this.auth.localDesktopControllersInTransaction();
-    if (local.get(actor.id) === actor.public_key) return { scope: "full", epoch: "unscoped" };
+    if (await isLocalDesktopControllerInTransaction(this.store.db, actor)) return { scope: "full", epoch: "unscoped" };
     if (own?.state !== "active" || own.revoked || !ownsAdmission(state, own)) return { scope: "none" };
     if (own.workspaceSharing !== false && !this.pendingSharing(state, own)) return { scope: "full", epoch: `${manifest.id}:${own.workspaceAdmission?.nonce ?? ""}:${own.workspaceSharingRevision ?? 0}` };
     const workspaceOwner = own.publicKey === manifest.authorityKey && manifest.devices.some(binding => binding.host === own.publicKey && binding.workspaceInvite

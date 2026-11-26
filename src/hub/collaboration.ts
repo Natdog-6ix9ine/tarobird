@@ -49,7 +49,7 @@ export async function readCollaboration(manager: BotManager, userId: string, bot
 }
 /** Only the managed instance's Bus subtree is owned here. Use the same mutex as
  * native /model and /config writers, but never reset or repair unreadable config. */
-export async function saveCollaboration(manager: BotManager, userId: string, botId: string, input: unknown, authorizeCommit?: () => Promise<unknown>): Promise<void> {
+export async function saveCollaboration(manager: BotManager, userId: string, botId: string, input: unknown, validateInQueue?: () => Promise<unknown>): Promise<void> {
   await authorize(manager, userId, botId);
   const patch = collaborationPatchSchema.parse(input);
   const known = new Set((await manager.store.bots(userId)).filter((bot) => bot.managed).map((bot) => bot.id));
@@ -74,14 +74,16 @@ export async function saveCollaboration(manager: BotManager, userId: string, bot
       _clientRevision: randomUUID(),
     };
     delete (config.bus as Record<string, unknown>).enabled;
-    // Device trust and owner role may change while waiting for the config lock.
-    await authorizeCommit?.();
-    await manager.store.db.serial(() => manager.store.requireOwner(userId));
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporary, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       const handle = await open(temporary, "r+"); try { await handle.sync(); } finally { await handle.close(); }
-      await rename(temporary, file);
+      // Authorization and publication share the database queue with pause and revocation.
+      await manager.store.db.serial(async () => {
+        await validateInQueue?.();
+        await manager.store.requireOwner(userId);
+        await rename(temporary, file);
+      });
     } finally { await unlink(temporary).catch(() => undefined); }
   });
 }

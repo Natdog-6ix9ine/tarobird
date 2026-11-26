@@ -64,6 +64,23 @@ export const workspacePairingPayloadSchema = z.preprocess(value => {
 export type WorkspacePairingPayload = z.infer<typeof workspacePairingPayloadSchema>;
 /** Twelve separate maximum-size routes, including their own public CAs, fit in a pasteable link. */
 export const MAX_WORKSPACE_PAIRING_LINK_LENGTH = 128 * 1024;
+export function parsePairingLinkEnvelope(value: string): { data: unknown; invite: string | null } {
+  if (value.length > MAX_WORKSPACE_PAIRING_LINK_LENGTH) throw new Error("invalid_pairing_link_length");
+  let url: URL;
+  try { url = new URL(value.trim()); } catch { throw new Error("invalid_pairing_address"); }
+  if (url.protocol !== "tarocub:" || url.hostname !== "pair" || url.pathname || url.hash || url.username || url.password || url.port)
+    throw new Error("invalid_pairing_address");
+  const query = url.searchParams;
+  if ([...query.keys()].some(key => key !== "data" && key !== PAIRING_INVITE_LINK_PARAM)
+    || query.getAll("data").length !== 1 || query.getAll(PAIRING_INVITE_LINK_PARAM).length > 1)
+    throw new Error("invalid_pairing_query");
+  return { data: JSON.parse(query.get("data")!), invite: query.get(PAIRING_INVITE_LINK_PARAM) };
+}
+
+export function parseWorkspacePairingEnvelope({ data, invite }: ReturnType<typeof parsePairingLinkEnvelope>) {
+  return { payload: workspacePairingPayloadSchema.parse(data), invitation: pairingInviteTokenSchema.parse(invite) };
+}
+
 export function workspacePairingLink(payload: WorkspacePairingPayload, invite: string): string {
   const { routes, ...fields } = expandedWorkspacePairingSchema.parse(payload);
   const authorities = [...new Set(routes.flatMap(route => route.certificateAuthority ? [route.certificateAuthority] : []))];

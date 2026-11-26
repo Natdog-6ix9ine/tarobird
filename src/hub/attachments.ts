@@ -10,6 +10,7 @@ import { withFileMutex } from "../state/file-mutex.js";
 export function attachmentFileId(file: string): string | undefined { return /^(att_[A-Za-z0-9_-]+)\.(?:blob|[0-9]+\.chunk)(?:\.tmp)?$/.exec(file)?.[1]; }
 
 type UploadReuse = { canReuse: (attachmentId: string) => Promise<boolean>; register: (attachmentId: string) => Promise<void> };
+export type UploadGuard = { validate: () => Promise<void>; validateInTransaction: () => Promise<void> };
 
 export class HubAttachments {
   private tails = new Map<string, Promise<unknown>>();
@@ -62,9 +63,9 @@ export class HubAttachments {
     const chunks = await this.store.db.serial(() => this.store.db.all<{ chunk_index: number }>("SELECT chunk_index FROM upload_chunks WHERE attachment_id=? ORDER BY chunk_index", [id]));
     return { complete: !!row.complete, chunks: chunks.map((c) => c.chunk_index), size: row.size, sha256: row.sha256 };
   }
-  async putChunk(userId: string, id: string, index: number, data: Buffer, validate?: () => Promise<void>): Promise<void> {
+  async putChunk(userId: string, id: string, index: number, data: Buffer, guard?: UploadGuard): Promise<void> {
     await this.serial(id, async () => {
-      await validate?.();
+      await guard?.validate();
       const row = await this.owned(userId, id);
       if (!row.complete) this.checkSize(row.size);
       if (!Number.isSafeInteger(index) || index < 0 || index >= Math.ceil(row.size / CHUNK_BYTES)) throw new HubError("invalid_chunk");
@@ -80,6 +81,7 @@ export class HubAttachments {
       try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
       try {
         await this.store.db.transaction(async () => {
+          await guard?.validateInTransaction();
           if (!await this.store.db.get("SELECT 1 FROM attachments a WHERE id=? AND complete=0 AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)", [id])) throw new HubError("upload_not_found", 404);
           await rename(temporary, file);
           await this.store.db.run("INSERT INTO upload_chunks VALUES(?,?,?,?)", [id, index, hash, data.length]);
@@ -87,9 +89,9 @@ export class HubAttachments {
       } finally { await rm(temporary, { force: true }); }
     });
   }
-  async complete(userId: string, id: string, validate?: () => Promise<void>): Promise<AttachmentRow> {
+  async complete(userId: string, id: string, guard?: UploadGuard): Promise<AttachmentRow> {
     return this.serial(id, async () => {
-      await validate?.();
+      await guard?.validate();
       const row = await this.owned(userId, id);
       if (row.complete) return row;
       this.checkSize(row.size);
@@ -109,6 +111,7 @@ export class HubAttachments {
       if (hash.digest("hex") !== row.sha256) { await rm(`${target}.tmp`, { force: true }); throw new HubError("sha256_mismatch", 422); }
       try {
         await this.store.db.transaction(async () => {
+          await guard?.validateInTransaction();
           if (!await this.store.db.get("SELECT 1 FROM attachments a WHERE id=? AND complete=0 AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)", [id])) throw new HubError("upload_not_found", 404);
           await rename(`${target}.tmp`, target);
           await this.store.db.run("UPDATE attachments SET complete=1 WHERE id=?", [id]);
