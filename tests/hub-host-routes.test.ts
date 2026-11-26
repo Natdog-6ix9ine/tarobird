@@ -5,13 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubServer } from "../src/hub/server.js";
-import { deviceProof } from "../src/hub/auth.js";
+import { deviceProof, hashSecret } from "../src/hub/auth.js";
 import * as desktopTls from "../src/hub/desktop-tls.js";
 import { loadHubTls } from "../src/hub/tls.js";
 import { CAPABILITIES } from "../src/client-protocol/index.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, hostRoutesViewSchema } from "../src/client-protocol/host-routes.js";
 import { routesSchema, type Route } from "../src/client-protocol/routes.js";
-import { networkViewSchema, sharedRoutesSchema } from "../src/client-protocol/private-network.js";
+import { networkCanonical, networkViewSchema, sharedRoutesSchema } from "../src/client-protocol/private-network.js";
+import { bootstrapTrusted, deviceFields, loginFor, testDevice } from "./helpers/pairing-invite.js";
+import { deviceActionProofText, deviceActionStatementSchema } from "../src/client-protocol/device-actions.js";
 import {
   certificateAuthorityFromChain, lanInterfaceKey, emptyHostRoutesRecord, HOST_ROUTE_COOLDOWN_MS, HOST_ROUTES_KEY, HostRoutes, observeHostRoutes, sharedRouteReplacement,
   type HostRoutesRecord, type ManagedListener,
@@ -217,6 +219,40 @@ describe("explicit managed LAN selection", () => {
 });
 
 describe("owner-only host routes endpoint", () => {
+  it("offers one approved workspace route set and signs discovery routes only in workspace manifests", async () => {
+    const route = direct("https://192.168.10.10:8443"), tail = tailscale("https://100.64.0.7:8443");
+    const target = await start();
+    vi.spyOn(target, "managedListeners").mockReturnValue([listener(new URL(route.url).hostname), listener(new URL(tail.url).hostname)]);
+    await target.network.replaceManagedRoutes([], [vps]);
+    await target.refreshHostRoutes();
+    const local = testDevice("workspace_routes_local"), legacy = testDevice("workspace_routes_legacy");
+    await target.enrollLocalController(deviceFields(local));
+    const send = async (device: typeof local, route: string, body?: unknown) => fetch(target.url + route, {
+      method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${(await loginFor(target.auth, device)).token}` },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const manage = async (command: object) => {
+      // A device-action challenge is scoped to the same session as the command.
+      const { token } = await loginFor(target.auth, local);
+      const headers = { Authorization: `Bearer ${token}` };
+      const proof = deviceActionStatementSchema.parse(await (await fetch(target.url + "/api/devices/challenge", { method: "POST", headers,
+        body: JSON.stringify({ operation: "network", target: hashSecret(networkCanonical(command)) }) })).json());
+      return fetch(target.url + "/api/network/manage", { method: "POST", headers, body: JSON.stringify({
+        command, proof: { nonce: proof.nonce, signature: sign(null, Buffer.from(deviceActionProofText(proof)), local.privateKey).toString("base64") },
+      }) });
+    };
+    const old = networkViewSchema.parse((await (await manage({ operation: "create", name: "Old network" })).json()).view);
+    expect(old.membership?.manifest.hosts[0]).not.toHaveProperty("workspaceRoutes");
+    expect((await manage({ operation: "leave", networkId: old.membership?.manifest.id, expectedState: "active" })).status).toBe(200);
+    await bootstrapTrusted(target.auth, deviceFields(legacy));
+    const created = networkViewSchema.parse((await (await manage({ operation: "create-workspace", name: "Family workshop" })).json()).view);
+    const workspace = created.membership?.manifest;
+    expect(workspace?.hosts[0]?.workspaceRoutes).toEqual([vps, route, tail]);
+    expect((await send(legacy, "/api/network/workspace-routes")).status).toBe(403);
+    expect(await (await send(local, "/api/network/workspace-routes")).json()).toEqual({ routes: [vps, route, tail] });
+    vi.mocked(target.managedListeners).mockReturnValue([listener(new URL(route.url).hostname, false), listener(new URL(tail.url).hostname)]);
+    expect(await (await send(local, "/api/network/workspace-routes")).json()).toEqual({ routes: [vps, tail] });
+  });
   it("only lets active owners select a live managed LAN, without changing shared routes", async () => {
     const target = await start(), route = direct("https://192.168.10.10:8443");
     vi.spyOn(target, "managedListeners").mockReturnValue([listener("192.168.10.10"), listener("192.168.64.1")]);

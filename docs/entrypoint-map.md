@@ -4523,6 +4523,17 @@ Chromium `multipath-routes`, `host-route-sync`, `network-manager`, `routes`,
 `multi-vps`, `downloads`, `uploads`. Device/tailnet acceptance remains separate; see
 [evidence and limits](client/tailscale-route-sync-2026-10-21.md).
 
+Workspace invitations read the coordinator's eligible routes from authenticated
+`GET /api/network/workspace-routes`. The App and `pair --workspace-invite`
+export the same workspace v2 format, with per-origin CA references and a full
+pasteable link. `workspace-pairing.ts` races credential-free probes and cancels
+the remaining work after a verified result. Native transport verifies the TLS
+leaf. Browsers verify a nonce signature from the coordinator and seal the
+request to its signed process key. Established connections keep their saved
+alternatives and use the existing reconnect policy. Signed peer requests and
+manifest v3 carry bounded member routes for discovery. Regressions include
+`host-cli-workspace`, `hub-host-routes` and browser `workspace-routes`.
+
 ## Local connection settings (2026-10-23)
 
 `LocalConnectionSettings.tsx` separates host listener setup/status from new-device

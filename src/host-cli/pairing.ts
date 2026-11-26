@@ -17,10 +17,10 @@ export function pairingSharedRoutes(existing: Route[], selected: Route): Route[]
 
 export function hostPairingLink(publicKey: string, routes: Route[], invite: string, workspace?: WorkspacePairingScope): string {
   if (!/^[A-Za-z0-9+/]{59}=$/.test(publicKey)) throw new Error("主机身份公钥无效。");
+  if (workspace) return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: publicKey, routes, workspace }, invite);
   // A phone cannot connect to the computer's loopback, even if both use localhost.
   const parsed = routesSchema.parse(sharedRoutesSchema.parse(routes));
-  const link = workspace ? workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: publicKey, routes: parsed, workspace }, invite)
-    : `tarocub://pair?data=${encodeURIComponent(JSON.stringify({ v: 1, kind: "connect", hubPublicKey: publicKey, routes: parsed }))}&invite=${pairingInviteTokenSchema.parse(invite)}`;
+  const link = `tarocub://pair?data=${encodeURIComponent(JSON.stringify({ v: 1, kind: "connect", hubPublicKey: publicKey, routes: parsed }))}&invite=${pairingInviteTokenSchema.parse(invite)}`;
   if (link.length > 8192) throw new Error("配对信息过长，请减少同时分享的线路。");
   return link;
 }

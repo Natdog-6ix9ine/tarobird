@@ -28,7 +28,7 @@ const stateSchema = z.object({
 }).strict();
 type NetworkState = z.infer<typeof stateSchema>;
 export type NetworkExchange = (host: NetworkHost, request: SignedNetworkPeerRequest) => Promise<SignedNetworkManifest>;
-export type PrivateNetworkOptions = { exchange?: NetworkExchange; now?: () => number };
+export type PrivateNetworkOptions = { exchange?: NetworkExchange; now?: () => number; workspaceRoutes?: (shared: readonly Route[]) => Route[] };
 export const networkMemberId = (host: string, deviceId: string): string => `pm_${createHash("sha256").update(networkMemberText(host, deviceId)).digest("base64url")}`;
 export const networkId = (authority: string, nonce: string): string => `net_${hashSecret(networkGenesisText(authority, nonce))}`;
 const same = (a: unknown, b: unknown) => networkCanonical(a) === networkCanonical(b);
@@ -54,7 +54,7 @@ export function mergeNetworkManifests(a: NetworkManifest, b: NetworkManifest): N
   for (const host of b.hosts) {
     const old = hosts.get(host.publicKey);
     if (!old) { hosts.set(host.publicKey, structuredClone(host)); continue; }
-    const descriptor = pick({ name: old.name, routes: old.routes }, { name: host.name, routes: host.routes });
+    const descriptor = pick({ name: old.name, routes: old.routes, workspaceRoutes: old.workspaceRoutes }, { name: host.name, routes: host.routes, workspaceRoutes: host.workspaceRoutes });
     const base = { publicKey: host.publicKey, ...descriptor, ...(old.protocol === 2 || host.protocol === 2 ? { protocol: 2 as const } : {}), revoked: old.revoked || host.revoked };
     if (old.state === "active" || host.state === "active") hosts.set(host.publicKey, { ...base, state: "active" });
     else if (old.proposalNonce === host.proposalNonce) hosts.set(host.publicKey, { ...base, state: "pending", proposalNonce: host.proposalNonce!, expiresAt: Math.min(old.expiresAt!, host.expiresAt!) });
@@ -139,6 +139,7 @@ export class PrivateNetwork {
     await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [STATE_KEY, JSON.stringify(stateSchema.parse(state))]);
   }
   private descriptor(state: NetworkState, name: string): NetworkHostDescriptor { return { publicKey: this.auth.publicKey, name, routes: state.routes, protocol: 2 }; }
+  private workspaceRoutes(state: NetworkState): Route[] { return this.options.workspaceRoutes?.(state.routes) ?? state.routes; }
   private host(state: NetworkState, name: string): NetworkHost { return { ...this.descriptor(state, name), state: "active", revoked: false }; }
   private asView(state: NetworkState, name: string): NetworkView {
     const own = state.membership?.manifest.hosts.find(host => host.publicKey === this.auth.publicKey);
@@ -272,7 +273,11 @@ export class PrivateNetwork {
     const descriptors = new Map(preferred.hosts.filter(host => host.state === "active").map(host => [host.publicKey, host]));
     for (const host of merged.hosts) {
       const descriptor = descriptors.get(host.publicKey);
-      if (descriptor) { host.name = descriptor.name; host.routes = structuredClone(descriptor.routes); }
+      if (descriptor) {
+        host.name = descriptor.name; host.routes = structuredClone(descriptor.routes);
+        if (descriptor.workspaceRoutes) host.workspaceRoutes = structuredClone(descriptor.workspaceRoutes);
+        else delete host.workspaceRoutes;
+      }
     }
     const devices = new Map(preferred.devices.map(device => [networkBindingKey(device.host, device.id), device]));
     for (const device of merged.devices) {
@@ -319,10 +324,11 @@ export class PrivateNetwork {
     for (const device of manifest.devices) if (networkDeviceRetiredByHosts(device, removed) || revoked.has(device.memberId) || blocked.has(networkBindingKey(device.host, device.id)) || blockedKeys.has(hashSecret(device.publicKey))) device.revoked = true;
     this.rememberTombstones(state, manifest);
   }
-  private publish(manifest: NetworkManifest, host: NetworkHostDescriptor, devices: NetworkPublishedEnrollment[]): void {
+  private publish(manifest: NetworkManifest, host: NetworkHostDescriptor, devices: NetworkPublishedEnrollment[], workspaceRoutes?: Route[]): void {
     const target = manifest.hosts.find(item => item.publicKey === host.publicKey);
     if (!target || target.revoked || target.state !== "active") throw new HubError("network_host_removed", 403);
     Object.assign(target, manifest.v >= 2 ? host : { publicKey: host.publicKey, name: host.name, routes: host.routes });
+    if (manifest.v === 3 && workspaceRoutes) target.workspaceRoutes = workspaceRoutes;
     if (new Set(devices.map(device => device.id)).size !== devices.length) throw new HubError("network_device_conflict", 409);
     for (const published of devices) {
       const { scope, ...legacy } = published;
@@ -433,7 +439,7 @@ export class PrivateNetwork {
     const manifest = structuredClone(this.authority(state));
     this.upgradeProtocol(state, manifest);
     await this.localRevocations(state);
-    this.publish(manifest, this.descriptor(state, name), await this.originals(state));
+    this.publish(manifest, this.descriptor(state, name), await this.originals(state), manifest.v === 3 ? this.workspaceRoutes(state) : undefined);
     this.applyTombstones(state, manifest);
     this.next(state, manifest);
     await this.materialize(state, revoked);
@@ -449,6 +455,7 @@ export class PrivateNetwork {
       : this.descriptor(state, name);
     const request: NetworkPeerRequest = { v: 1, networkId: manifest.id, publicKey: this.auth.publicKey,
       nonce: randomBytes(32).toString("base64url"), expiresAt: this.now() + REQUEST_MS, host: descriptor, devices: await this.originals(state),
+      ...(manifest.v === 3 && self.state === "active" ? { workspaceRoutes: this.workspaceRoutes(state) } : {}),
       revoked: [...new Set(await this.localRevocations(state))], known: state.membership!, ...(attest ? { attest } : {}), ...(action === "retire" ? { retire: true as const } : self.state === "pending" ? action === "cancel" ? { cancel: self.proposalNonce! } : { commit: self.proposalNonce! } : {}) };
     return { request, signature: this.auth.signNetworkPeer(request) };
   }
@@ -492,7 +499,7 @@ export class PrivateNetwork {
         const genesisNonce = randomBytes(32).toString("base64url");
         const originals = (await this.originals(state)).filter(device => !workspace || device.scope === "host");
         const manifest: NetworkManifest = { v: workspace ? 3 : 2, id: networkId(this.auth.publicKey, genesisNonce), name: command.name, authorityKey: this.auth.publicKey, genesisNonce, revision: 0,
-          hosts: [this.host(state, name)], devices: originals.map(device => ({ ...device, memberId: networkMemberId(this.auth.publicKey, device.id), originHost: this.auth.publicKey, attestedBy: this.auth.publicKey, revoked: false })), revokedMembers: [], blockedBindings: [], blockedKeys: [], pendingProposals: [], cancelledProposals: [] };
+          hosts: [{ ...this.host(state, name), ...(workspace ? { workspaceRoutes: this.workspaceRoutes(state) } : {}) }], devices: originals.map(device => ({ ...device, memberId: networkMemberId(this.auth.publicKey, device.id), originHost: this.auth.publicKey, attestedBy: this.auth.publicKey, revoked: false })), revokedMembers: [], blockedBindings: [], blockedKeys: [], pendingProposals: [], cancelledProposals: [] };
         state.membership = this.sign(manifest); state.lastSyncedAt = this.now(); state.waiting = false;
         delete state.proposal; delete state.accepted;
       } else if (command.operation === "routes") {
@@ -777,9 +784,9 @@ export class PrivateNetwork {
         this.rememberPending(manifest, issuer.publicKey, issuer.proposalNonce!, issuer.expiresAt!);
         issuer.state = "active"; delete issuer.proposalNonce; delete issuer.expiresAt;
       }
-      this.publish(manifest, request.host, request.devices);
+      this.publish(manifest, request.host, request.devices, request.workspaceRoutes);
       await this.localRevocations(state);
-      this.publish(manifest, this.descriptor(state, name), await this.originals(state, manifest));
+      this.publish(manifest, this.descriptor(state, name), await this.originals(state, manifest), manifest.v === 3 ? this.workspaceRoutes(state) : undefined);
       this.applyTombstones(state, manifest);
       if (request.attest) { this.forwardedProof(state, manifest, request); this.attest(manifest, request.publicKey, request.attest.sourceDeviceId, request.attest.device); }
       this.next(state, manifest, sameRevisionFork); await this.materialize(state, revoked);

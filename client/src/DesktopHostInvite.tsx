@@ -6,7 +6,7 @@ import { useDesktopHostAccess } from "./useDesktopHostAccess.js";
 import { t, useLocale } from "./i18n.js";
 import "./desktop-host.css";
 
-export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", disabled = false, busyChange, compact = false, onReady }: { compact?: boolean; onReady?: (route: Route, unavailableRouteCount?: number) => void; disabled?: boolean; busyChange?: (busy: boolean) => void; hubKey: string; connection?: HubConnection; purpose?: "pairing" | "network" }) {
+export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", disabled = false, busyChange, compact = false, prepareOnly = false, onReady }: { compact?: boolean; prepareOnly?: boolean; onReady?: (route: Route, unavailableRouteCount?: number) => void; disabled?: boolean; busyChange?: (busy: boolean) => void; hubKey: string; connection?: HubConnection; purpose?: "pairing" | "network" }) {
   useLocale();
   const { method, chooseMethod, routes, selected, setSelected, publishedRoute, publicationFailed, busy, publishingRoute, unavailableRouteCount, error, prepare } = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady });
   const selectedRoute = routes[selected];
@@ -15,7 +15,7 @@ export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", dis
   const handsOffInvitation = purpose === "pairing" && !!onReady;
   // A rejected publication never reaches the parent. Its code is then stable
   // here until the owner prepares, switches method or picks another address.
-  const showInvitation = purpose === "pairing" && (!handsOffInvitation || publicationFailed);
+  const showInvitation = purpose === "pairing" && !prepareOnly && (!handsOffInvitation || publicationFailed);
   return <section className="desktop-host-invite">
     {(!compact || !routes.length) && <><fieldset className="pairing-network-choice" disabled={busy || publishingRoute || disabled}><legend>{t("选择连接方式")}</legend>
       <div>{(["network", "tailscale"] as const).map(value => <button key={value} type="button" aria-pressed={method === value} onClick={() => chooseMethod(value)}>{value === "network" ? t("同一 Wi-Fi") : t("Tailscale 异地连接")}</button>)}</div>

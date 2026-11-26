@@ -2408,6 +2408,8 @@
   "请在已获得邀请权限的工作室设备上添加成员。": "Use a workspace device with invitation permission to add a member.",
   "未能验证此工作室的设备授权，请检查连接后重试。": "Could not verify this device’s workspace access. Check the connection and try again.",
   "请更新协调主机后再使用工作室邀请。": "Update the coordinator to use workspace invitations.",
+  "工作室尚无可用线路。请在协调主机上启用局域网或 Tailscale，或配置已有的 HTTPS 中转。": "The workspace has no available routes. Enable LAN or Tailscale on the coordinator, or configure an existing HTTPS relay.",
+  "无法连接工作室。请确认协调主机正在运行，并连接邀请所用的网络后重试。": "Check that the coordinator is running, connect to a network the invitation can use, and try again.",
   "此邀请属于其他工作室。请扫描当前工作室的邀请。": "This invitation is for a different workspace. Scan an invitation for this workspace.",
   "需要一台已连接、支持组网且拥有管理权限的主机。": "Connect to a host that supports networks and grants you administrator access.",
   "可加入的主机": "Hosts available to join",

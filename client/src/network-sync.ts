@@ -1,5 +1,5 @@
 import { anySignal, timeoutSignal } from "./abort-signals.js";
-import { MAX_NETWORK_BYTES, networkCanonical, networkViewSchema, type NetworkHost, type SignedNetworkManifest } from "../../src/client-protocol/private-network.js";
+import { MAX_NETWORK_BYTES, networkCanonical, networkHostRoutes, networkViewSchema, type NetworkHost, type SignedNetworkManifest } from "../../src/client-protocol/private-network.js";
 import type { HostConnections } from "./host-connections.js";
 import { HostRegistry, runtimeHostId } from "./host-registry.js";
 import { createIdentity } from "./identity.js";
@@ -131,7 +131,7 @@ export class NetworkSync {
           }
         }
         if (host.revoked) continue;
-        if (host.state !== "active" || !host.routes.length || host.publicKey === connection.identity.hubPublicKey) continue;
+        if (host.state !== "active" || membership.manifest.v < 3 && !host.routes.length || host.publicKey === connection.identity.hubPublicKey) continue;
         try { await this.discover(connection, membership, host); } catch { /* Pending identity is durable; retry when the host/authority recovers. */ }
       } };
       await Promise.allSettled(Array.from({length:Math.min(4, queue.length)}, () => work()));
@@ -212,11 +212,14 @@ export class NetworkSync {
   }
   private async discover(source: HubConnection, membership: SignedNetworkManifest, host: NetworkHost): Promise<void> {
     const m = membership.manifest, existing = this.pool.state.hosts.find(entry => entry.host.publicKey === host.publicKey);
+    const routes = networkHostRoutes(host);
+    const routeStamp = networkCanonical(routes);
     const current = () => {
       if (!this.current(source) || source.state.networkChange) return false;
       const views = [source.state.network?.membership, source.networkKnown].filter((view): view is SignedNetworkManifest => !!view);
       return views.length > 0 && views.every(view => view.manifest.id === m.id && view.manifest.authorityKey === m.authorityKey
-        && view.manifest.hosts.some(member => member.publicKey === host.publicKey && member.state === "active" && !member.revoked));
+        && view.manifest.hosts.some(member => member.publicKey === host.publicKey && member.state === "active" && !member.revoked
+          && (m.v < 3 || networkCanonical(networkHostRoutes(member)) === routeStamp)));
     };
     if (!current() || existing?.host.state === "removing" || existing?.host.networkBlocked) return;
     // Per-route provenance: user-added or user-edited routes are kept, while
@@ -228,12 +231,13 @@ export class NetworkSync {
       const targetCurrent = () => current() && !target.isClosed && target.networkKnown === known && target.state.networkChange === change
         && this.pool.state.hosts.some(entry => entry.connection === target && entry.host.registrationId === registrationId
           && entry.host.networkId === m.id && entry.host.networkAuthority === m.authorityKey && !entry.host.networkBlocked);
-      await this.applyRoutes(target, "network", existing.host.networkRoutes, host.routes, targetCurrent,
+      await this.applyRoutes(target, "network", existing.host.networkRoutes, routes, targetCurrent,
         (base, manual) => this.registry.networkMetadata(existing.host.id, m.id, m.authorityKey, base, manual, existing.host.registrationId), existing.host.networkManualRoutes).catch(() => undefined);
     }
+    if (!routes.length) return;
     const confirmReplacement = async () => {
-      rememberRouteTrust(host.routes, host.publicKey);
-      for (const route of orderedRoutes(host.routes)) {
+      rememberRouteTrust(routes, host.publicKey);
+      for (const route of orderedRoutes(routes)) {
         if (!current()) throw new Error("network_enrollment_superseded");
         try {
           const response = await hubFetch(route.url, "/api/network/enroll", host.publicKey, {method:"POST",body:JSON.stringify(membership),signal:anySignal([this.controller.signal,timeoutSignal(2500)])});
@@ -252,7 +256,7 @@ export class NetworkSync {
       throw new Error("network_replacement_unconfirmed");
     };
     const candidate = await this.registry.networkCandidate(m.id, m.authorityKey, host, async () => ({
-      ...await createIdentity(source.identity.name, host.routes), hubPublicKey: host.publicKey,
+      ...await createIdentity(source.identity.name, routes), hubPublicKey: host.publicKey,
     }), confirmReplacement);
     if (!candidate || !current()) return;
     let authorization = membership;
@@ -273,9 +277,9 @@ export class NetworkSync {
     if (!current()) return;
     // This endpoint discloses no directory and accepts only a root-signed grant
     // anchored to the target's committed network, then ordinary auth proves possession.
-    rememberRouteTrust(host.routes, host.publicKey);
+    rememberRouteTrust(routes, host.publicKey);
     let admitted = false;
-    for (const route of orderedRoutes(host.routes)) {
+    for (const route of orderedRoutes(routes)) {
       if (!current()) return;
       try {
         const response = await hubFetch(route.url, "/api/network/enroll", host.publicKey, { method: "POST", body: JSON.stringify(authorization), signal: anySignal([this.controller.signal, timeoutSignal(2500)]) });
@@ -284,7 +288,7 @@ export class NetworkSync {
     }
     if (!admitted || !current()) return;
     if (!(await this.registry.list()).some(entry => entry.id === candidate.id)) {
-      try { await this.registry.add(candidate.identity, host.name, { networkId: m.id, networkAuthority: m.authorityKey, networkRoutes: host.routes }); }
+      try { await this.registry.add(candidate.identity, host.name, { networkId: m.id, networkAuthority: m.authorityKey, networkRoutes: routes }); }
       catch (error) { if (!(await this.registry.list()).some(entry => entry.id === candidate.id && entry.deviceId === candidate.identity.deviceId)) throw error; }
     }
     await this.registry.finishNetworkCandidate(candidate);

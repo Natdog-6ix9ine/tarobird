@@ -6,7 +6,7 @@ import { ClientCache, cache as legacyCache, defaultPreferences, type Identity, t
 import { storedLocale } from "./system-locale.js";
 import { type ResetStep } from "./local-reset.js";
 import type { BrowserScope } from "./workbench-browser.js";
-import type { NetworkHost } from "../../src/client-protocol/private-network.js";
+import { networkHostRoutes, type NetworkHost } from "../../src/client-protocol/private-network.js";
 import type { Route } from "./storage.js";
 import { DEFAULT_MONO_ACCENT, DEFAULT_PALETTE, isColorPalette, isMonoAccent } from "./palettes.js";
 import { normalizeLayoutDensity } from "./layout-density.js";
@@ -182,7 +182,7 @@ export class HostRegistry {
         const candidate = await db.get("networkCandidates", id);
         if (!candidate || !sameCandidateIdentity(candidate, identity, network.networkId, network.networkAuthority)
           || JSON.stringify(candidate.identity.routes) !== JSON.stringify(identity.routes)
-          || JSON.stringify(candidate.host.routes) !== JSON.stringify(network.networkRoutes)) throw new Error("network_enrollment_superseded");
+          || JSON.stringify(networkHostRoutes(candidate.host)) !== JSON.stringify(network.networkRoutes)) throw new Error("network_enrollment_superseded");
       }
       const legacy = await legacyCache.identity();
       if (legacy && legacy.hubPublicKey === identity.hubPublicKey && await db.get("meta", "legacyImported") !== JSON.stringify([legacy.hubPublicKey, legacy.deviceId])) throw new Error("legacy_host_requires_import");
@@ -302,7 +302,7 @@ export class HostRegistry {
       const saved = await db.get("networkCandidates", id);
       if (saved) {
         if (!saved.replacing && saved.networkId === networkId && saved.authorityKey === authorityKey) {
-          const value = { ...saved, host, identity: { ...saved.identity, routes: host.routes } };
+          const value = { ...saved, host, identity: { ...saved.identity, routes: networkHostRoutes(host) } };
           await db.put("networkCandidates", value); return value;
         }
         if (!confirmReplacement) throw new Error("network_replacement_confirmation_required");

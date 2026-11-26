@@ -3,7 +3,7 @@ import { z } from "zod";
 import { t } from "./i18n.js";
 import { validateRoute } from "./identity.js";
 import type { Route } from "./storage.js";
-import { workspacePairingLink, workspacePairingPayloadSchema, type WorkspacePairingPayload } from "../../src/client-protocol/pairing-invites.js";
+import { MAX_WORKSPACE_PAIRING_LINK_LENGTH, workspacePairingLink, workspacePairingPayloadSchema, type WorkspacePairingPayload } from "../../src/client-protocol/pairing-invites.js";
 
 // Pairing data is shared by UI and transport tests; it must not load dialogs or CSS.
 const payloadSchema = z.discriminatedUnion("kind", [
@@ -14,7 +14,9 @@ type LegacyPairingPayload = z.infer<typeof payloadSchema>;
 export type PairingPayload = Extract<LegacyPairingPayload, { kind: "approve" }>
   | ((Extract<LegacyPairingPayload, { kind: "connect" }> | WorkspacePairingPayload) & { invite?: string });
 const inviteSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-export const MAX_PAIRING_LINK_LENGTH = 8192;
+export const MAX_PAIRING_LINK_LENGTH = MAX_WORKSPACE_PAIRING_LINK_LENGTH;
+const MAX_LEGACY_PAIRING_LINK_LENGTH = 8192;
+export const pairingLinkLimit = (v: PairingPayload["v"]) => v === 2 ? MAX_PAIRING_LINK_LENGTH : MAX_LEGACY_PAIRING_LINK_LENGTH;
 /** QR v1 keeps its single-direct contract. Extra local routes arrive over the
  * authenticated host-routes capability after pairing, never in an invalid QR. */
 export function connectionPairingPayload(hubPublicKey: string, local: readonly Route[], deployment?: Deployment, activeUrl?: string): Extract<LegacyPairingPayload, { kind: "connect" }> {
@@ -40,6 +42,7 @@ export function parsePairingLink(value: string): PairingPayload {
   try {
     if ([...url.searchParams.keys()].some(key => key !== "data" && key !== "invite") || url.searchParams.getAll("data").length !== 1 || url.searchParams.getAll("invite").length > 1) throw new Error("invalid_pairing_query");
     const raw = JSON.parse(url.searchParams.get("data") ?? "{}");
+    if (value.length > pairingLinkLimit(raw?.v)) throw new Error("invalid_pairing_link_length");
     const payload = raw?.v === 2 ? workspacePairingPayloadSchema.parse(raw) : payloadSchema.parse(raw);
     if (payload.kind === "connect") payload.routes = payload.routes.map((r): Route => ({ ...r, url: validateRoute(r.url) }));
     const invite = url.searchParams.get("invite");

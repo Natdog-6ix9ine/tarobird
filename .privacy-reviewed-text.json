@@ -1035,7 +1035,7 @@
     },
     {
       "path": "tests/hub-host-routes.test.ts",
-      "sha256": "cb157750a1483b0320c667a5b4f9af0ec7315ad61b8ccbc07dbfe2da49c6fe76",
+      "sha256": "ddf062ed76caf209fccbfe72b10d80757807e230252a78f5cc2acf03b734a564",
       "reviewer": "codex",
       "note": "Reviewed synthetic CGNAT addresses in isolated Tailscale route fixtures and negative cases; no owner deployment addresses or credentials.",
       "findings": [

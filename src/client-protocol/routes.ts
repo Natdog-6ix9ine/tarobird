@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isLoopbackOrUnspecified } from "./loopback-address.js";
 
 export const MAX_VPS_ROUTES = 8;
 export const MAX_DIRECT_ROUTES = 4;
@@ -26,6 +27,28 @@ export const localRoutesSchema = z.array(routeSchema).min(1).max(MAX_LOCAL_ROUTE
   if (new Set(routes.map(route => route.url)).size !== routes.length) ctx.addIssue({ code: "custom", message: "Duplicate route URL" });
 });
 export type Route = z.infer<typeof routeSchema>;
+const workspaceRouteSchema = routeSchema.refine(route => {
+  const url = new URL(route.url);
+  return route.url.length <= 2048 && url.protocol === "https:" && !isLoopbackOrUnspecified(url.hostname);
+}, "workspace_route_must_be_remote");
+export const workspaceRoutesSchema = z.array(workspaceRouteSchema).max(MAX_LOCAL_ROUTES)
+  .refine(routes => !routes.length || localRoutesSchema.safeParse(routes).success, "invalid_workspace_routes");
+
+/** The first configuration of an origin owns its CA, label and route type. */
+export function collectWorkspaceRoutes(routes: readonly Route[]): Route[] {
+  const origins = new Set<string>(), eligible: Route[] = [];
+  let direct = 0, relays = 0;
+  for (const candidate of routes) {
+    const parsed = workspaceRouteSchema.safeParse(candidate);
+    if (!parsed.success) continue;
+    const route = parsed.data;
+    if (origins.has(route.url) || (route.name === "VPS" ? relays >= MAX_VPS_ROUTES : direct >= MAX_DIRECT_ROUTES)) continue;
+    origins.add(route.url);
+    eligible.push(route);
+    if (route.name === "VPS") relays++; else direct++;
+  }
+  return eligible;
+}
 /** Display order and tie-break only; route type is not evidence of performance. */
 export function orderedRoutes(routes: readonly Route[]): Route[] { return [...routes.filter((r) => r.name !== "VPS"), ...routes.filter((r) => r.name === "VPS")]; }
 /** A client description, not an instruction to provision or migrate the Hub. */

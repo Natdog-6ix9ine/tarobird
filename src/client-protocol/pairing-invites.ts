@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { hostNameSchema } from "./host-profile.js";
-import { deploymentMatchesRoutes, deploymentSchema, routesSchema } from "./routes.js";
-import { isLoopbackOrUnspecified } from "./loopback-address.js";
+import { deploymentMatchesRoutes, deploymentSchema, MAX_LOCAL_ROUTES, routeSchema, workspaceRoutesSchema } from "./routes.js";
 
 // Self-contained on purpose: index.ts may import the capability from here, so
 // this module must not import index.ts (an import cycle would leave schemas in
@@ -10,6 +9,9 @@ import { isLoopbackOrUnspecified } from "./loopback-address.js";
 
 export const PAIRING_INVITES_CAPABILITY = "pairing-invites.v1";
 export const WORKSPACE_INVITATIONS_CAPABILITY = "workspace-invitations.v1";
+export const WORKSPACE_ROUTES_CAPABILITY = "workspace-routes.v1";
+export const WORKSPACE_ROUTES_PATH = "/api/network/workspace-routes";
+export const workspaceRoutesViewSchema = z.object({ routes: workspaceRoutesSchema }).strict();
 export const WORKSPACE_ACCESS_PATH = "/api/network/workspace";
 export const WORKSPACE_PAIRING_REVIEW_PATH = "/api/devices/pairing-review";
 /** Owner session: POST issues, GET lists the caller's own invites. */
@@ -38,15 +40,35 @@ export type WorkspaceAccess = z.infer<typeof workspaceAccessSchema>;
 export function sameWorkspacePairingScope(a: WorkspacePairingScope | undefined, b: WorkspacePairingScope | undefined): boolean {
   return a?.networkId === b?.networkId && a?.authorityKey === b?.authorityKey && a?.networkName === b?.networkName;
 }
-export const workspacePairingPayloadSchema = z.object({ v: z.literal(2), kind: z.literal("connect"), hubPublicKey: z.string(), routes: routesSchema,
-  deployment: deploymentSchema.optional(), workspace: workspacePairingScopeSchema }).strict()
-  .refine(payload => payload.workspace.authorityKey === payload.hubPublicKey && deploymentMatchesRoutes(payload.deployment, payload.routes) && payload.routes.every(route => {
-    const url = new URL(route.url);
-    return url.protocol === "https:" && !isLoopbackOrUnspecified(url.hostname);
-  }), "invalid_workspace_invitation_routes");
+const workspacePairingFields = { v: z.literal(2), kind: z.literal("connect"), hubPublicKey: z.string(),
+  deployment: deploymentSchema.optional(), workspace: workspacePairingScopeSchema };
+const expandedWorkspacePairingSchema = z.object({ ...workspacePairingFields, routes: workspaceRoutesSchema }).strict()
+  .refine(payload => payload.routes.length > 0 && payload.workspace.authorityKey === payload.hubPublicKey
+    && deploymentMatchesRoutes(payload.deployment, payload.routes), "invalid_workspace_invitation_routes");
+const compactWorkspacePairingSchema = z.object({
+  ...workspacePairingFields,
+  routes: z.array(routeSchema.omit({ certificateAuthority: true }).extend({ ca: z.number().int().min(0).max(MAX_LOCAL_ROUTES - 1).optional() })).min(1).max(MAX_LOCAL_ROUTES),
+  authorities: z.array(routeSchema.shape.certificateAuthority.unwrap()).min(1).max(MAX_LOCAL_ROUTES),
+}).strict().refine(({ routes, authorities }) => {
+  const used = new Set(routes.flatMap(route => route.ca === undefined ? [] : [route.ca]));
+  return used.size === authorities.length && [...used].every(i => i < authorities.length) && new Set(authorities).size === authorities.length;
+}, "invalid_workspace_invitation_authorities");
+export const workspacePairingPayloadSchema = z.preprocess(value => {
+  if (!value || typeof value !== "object" || !("authorities" in value)) return value;
+  const compact = compactWorkspacePairingSchema.safeParse(value);
+  if (!compact.success) return value;
+  const { authorities, routes, ...fields } = compact.data;
+  return { ...fields, routes: routes.map(({ ca, ...route }) => ca === undefined ? route : { ...route, certificateAuthority: authorities[ca] }) };
+}, expandedWorkspacePairingSchema);
 export type WorkspacePairingPayload = z.infer<typeof workspacePairingPayloadSchema>;
+/** Twelve separate maximum-size routes, including their own public CAs, fit in a pasteable link. */
+export const MAX_WORKSPACE_PAIRING_LINK_LENGTH = 128 * 1024;
 export function workspacePairingLink(payload: WorkspacePairingPayload, invite: string): string {
-  return `tarocub://pair?data=${encodeURIComponent(JSON.stringify(workspacePairingPayloadSchema.parse(payload)))}&invite=${pairingInviteTokenSchema.parse(invite)}`;
+  const { routes, ...fields } = expandedWorkspacePairingSchema.parse(payload);
+  const authorities = [...new Set(routes.flatMap(route => route.certificateAuthority ? [route.certificateAuthority] : []))];
+  const data = authorities.length ? { ...fields, routes: routes.map(({ certificateAuthority, ...route }) => certificateAuthority ? { ...route, ca: authorities.indexOf(certificateAuthority) } : route), authorities }
+    : { ...fields, routes };
+  return `tarocub://pair?data=${encodeURIComponent(JSON.stringify(data))}&invite=${pairingInviteTokenSchema.parse(invite)}`;
 }
 
 /** A retry with the same `requestId` closes the unclaimed invite that request

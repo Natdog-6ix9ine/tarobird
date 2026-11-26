@@ -6,6 +6,7 @@ import { z } from "zod";
 import { pairingSchema } from "../client-protocol/index.js";
 import { authDeniedProof, authDeniedSchema, type AuthDenied } from "../client-protocol/auth-status.js";
 import { tlsIdentityNonceSchema, tlsIdentityProof, type TlsIdentity, type TlsIdentityUnsigned } from "../client-protocol/tls-identity.js";
+import { workspacePairingProofText, type WorkspacePairingProof } from "../client-protocol/workspace-pairing-transport.js";
 import { JsonStore } from "../state/json-store.js";
 import { withFileMutex } from "../state/file-mutex.js";
 import { isLoopback } from "./network.js";
@@ -481,6 +482,11 @@ export class HubAuth {
     const proof: TlsIdentityUnsigned = { v: 1, type: "tls.identity", publicKey: this.publicKey, nonce,
       certificateSha256: createHash("sha256").update(certificate).digest("hex") };
     return { ...proof, signature: sign(null, Buffer.from(tlsIdentityProof(proof)), this.privateKey).toString("base64") };
+  }
+  workspacePairingProof(nonce: string, encryptionKey: string, source: string): WorkspacePairingProof {
+    this.rate(`workspace-pairing-proof:${rateSource(source)}`, 60, isLoopback(source) ? "trusted" : "anonymous");
+    const proof = { nonce, hubPublicKey: this.publicKey, encryptionKey };
+    return { ...proof, signature: sign(null, Buffer.from(workspacePairingProofText(proof)), this.privateKey).toString("base64") };
   }
   async challenge(connectionId: string, deviceId: string, clientNonce: string, source: string): Promise<{ nonce: string; signature: string; publicKey: string }> {
     const device = await this.store.device(deviceId);

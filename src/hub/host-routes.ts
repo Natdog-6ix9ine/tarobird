@@ -7,7 +7,7 @@ import { z } from "zod";
 import { hostRoutesViewSchema, type HostRouteNotice, type HostRoutesView } from "../client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../client-protocol/loopback-address.js";
 import { networkCanonical, sharedRoutesSchema } from "../client-protocol/private-network.js";
-import { routeSchema, type Route } from "../client-protocol/routes.js";
+import { collectWorkspaceRoutes, routeSchema, type Route } from "../client-protocol/routes.js";
 import { isTailscaleAddress } from "./network.js";
 import type { PrivateNetwork } from "./private-network.js";
 import { HubError, type HubStore } from "./store.js";
@@ -158,6 +158,7 @@ export class HostRoutes {
     return next;
   }
   private observedAt = 0;
+  private workspaceRecord = emptyHostRoutesRecord();
   private readonly now: () => number;
   constructor(private readonly options: HostRoutesOptions) { this.now = options.now ?? Date.now; }
   private async read(): Promise<HostRoutesRecord> {
@@ -197,6 +198,7 @@ export class HostRoutes {
         record.modes.lan = { route: managedRoute("lan", match), seen: 1, interfaceKey: match.interfaceKey };
         record.changedAt = now; delete record.lanNeedsSelection;
         await this.options.store.db.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [HOST_ROUTES_KEY, JSON.stringify(recordSchema.parse(record))]);
+        this.workspaceRecord = record;
         this.observedAt = now;
       });
     });
@@ -209,6 +211,7 @@ export class HostRoutes {
     catch (error) { if (error instanceof HubError && error.code === "network_closed") return; throw error; }
     const { record } = observeHostRoutes(previous, listeners, enabled, now, shared);
     if (networkCanonical(record) !== networkCanonical(previous)) await this.write(record);
+    this.workspaceRecord = record;
     this.observedAt = now;
     if (now - record.sharedAt < HOST_ROUTE_COOLDOWN_MS) return;
     try {
@@ -220,6 +223,26 @@ export class HostRoutes {
       // Shutdown closes the directory first; an interrupted tick retries at next start.
       if (!(error instanceof HubError && error.code === "network_closed")) throw error;
     }
+  }
+  /** Only the configured routes and owner-approved live managed origins may
+   * be handed to a new device. Match the CA at every managed origin. */
+  workspaceRoutesFor(shared: readonly Route[]): Route[] {
+    const listeners = this.options.listeners(), record = this.workspaceRecord;
+    const matches = (route: Route, listener: ManagedListener) => route.url === managedOrigin(listener.host, listener.port)
+      && !!listener.authority && route.certificateAuthority === listener.authority;
+    const configured = shared.filter(route => {
+      if (route.name === "VPS") return true;
+      const url = new URL(route.url), mode = managedRouteMode(url.hostname.replace(/^\[|\]$/g, ""));
+      const managed = listeners.filter(listener => route.url === managedOrigin(listener.host, listener.port));
+      if (managed.length) return managed.some(listener => listener.listening && matches(route, listener));
+      const entry = mode && record.modes[mode];
+      return !entry || entry.route.url !== route.url || entry.route.certificateAuthority !== route.certificateAuthority;
+    });
+    const observed = MODES.flatMap(mode => {
+      const entry = record.modes[mode];
+      return entry && listeners.some(listener => listener.listening && matches(entry.route, listener)) ? [entry.route] : [];
+    });
+    return collectWorkspaceRoutes([...configured, ...observed]);
   }
   /** Owner-scoped disclosure of this host's own routes; not an authorization. */
   async view(validate?: () => Promise<unknown>): Promise<HostRoutesView> {

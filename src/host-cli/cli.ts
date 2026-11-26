@@ -46,7 +46,7 @@ import { formatLocalRoutes } from "./network-local.js";
 import { tailscaleDiagnostic } from "./tailscale-status.js";
 import { isTailscaleAddress } from "../hub/network.js";
 import { networkCanonical, sharedRoutesSchema, type NetworkCommand } from "../client-protocol/private-network.js";
-import { routesSchema, type Route } from "../client-protocol/routes.js";
+import { collectWorkspaceRoutes, routesSchema, workspaceRoutesSchema, type Route } from "../client-protocol/routes.js";
 import { createBotSchema } from "../client-protocol/bots.js";
 import { piSessionThinkingSchema, type PiSessionChange } from "../client-protocol/pi-session.js";
 import { effortArgumentError, explainPiModelRejection, piLevelArgumentError, piSessionRejectionNote } from "./pi-rejections.js";
@@ -248,6 +248,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
                                       本机桌面端共用主机名称，请用 name <名称>
                                       撤销已入网设备会同步全网，不会让主机退出组网
   pair [--lan | --tailscale | --routes FILE] [--address IP] [--out FILE] [--wait SECONDS] [--workspace-invite]
+    --workspace-invite 默认使用协调主机已有的可分享线路，输出同一个二维码和链接
     需运行新版主机并登记 CLI 控制器（tarobot enroll）；生成 5 分钟有效、仅限一台新设备的邀请。
   network status | create --name N | routes --from FILE --yes
   network create-workspace --name N   在本机建立可邀请授权设备的工作室
@@ -695,7 +696,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     let reserved: Stats | undefined, exported = false;
     try {
     reserved = await outputFile?.stat();
-    let routes: Route[];
+    let routes: Route[] = [];
     if (v.lan || v.tailscale) {
       await startCompatible();
       let drainId: string | undefined, lease: ReturnType<typeof keepHostDrainLease> | undefined;
@@ -728,12 +729,12 @@ export async function runHostCli(argv: string[]): Promise<void> {
       }
       if (!("routes" in configured)) throw new Error("配对线路尚未准备好。");
       routes = routesSchema.parse([configured.routes[0]]);
-    } else if (v.routes) routes = routesSchema.parse(await readJson(v.routes));
-    else {
+    } else if (v.routes) routes = (workspace ? workspaceRoutesSchema : routesSchema).parse(await readJson(v.routes));
+    else if (!workspace) {
       const client = await LocalHostClient.connect(directory);
       try { routes = (await new HostNetwork(client).view()).host.routes; } finally { client.close(); }
     }
-    if (!routes.length) throw new Error("尚无可分享线路。局域网用 pair --lan；已有 VPS / HTTPS 线路用 --routes FILE。");
+    if (!workspace && !routes.length) throw new Error("尚无可分享线路。局域网用 pair --lan；已有 VPS / HTTPS 线路用 --routes FILE。");
     const service = await inspectHubService(directory); if (!service.running) throw new Error("请先启动主机。");
     const invitation = await withHostManagement(directory, async management => {
       if (v.lan && management.client.supports("host-routes.select-lan.v1")) {
@@ -743,6 +744,10 @@ export async function runHostCli(argv: string[]): Promise<void> {
         const sharedLan = view.host.routes.find(route => route.name === "Direct" && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(new URL(route.url).hostname));
         if (!sharedLan || sharedLan.url === routes[0]!.url && sharedLan.certificateAuthority === routes[0]!.certificateAuthority) await network.selectLan(routes[0]);
         else console.error("已生成所选地址的连接码；原共享局域网线路保持不变。如需替换，请使用 network routes 明确更新。");
+      }
+      if (workspace) {
+        routes = collectWorkspaceRoutes([...await management.workspaceRoutes(), ...routes]);
+        if (!routes.length) throw new Error("工作室尚无可分享线路。请用 --lan 或 --tailscale 启用协调主机的线路，或用 --routes FILE 提供已配置的 HTTPS 地址。");
       }
       return management.issuePairingInvite(undefined, undefined, workspace);
     }).catch((error: unknown) => {

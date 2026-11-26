@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { routesSchema, routeSchema } from "./routes.js";
+import { routesSchema, routeSchema, workspaceRoutesSchema } from "./routes.js";
 import { hostNameSchema } from "./host-profile.js";
 import { deviceActionProofSchema, deviceActionStatementSchema } from "./device-actions.js";
 import { isLoopbackOrUnspecified } from "./loopback-address.js";
@@ -20,9 +20,10 @@ export const sharedRoutesSchema = z.array(routeSchema).max(9).superRefine((route
 });
 export const networkHostDescriptorSchema = z.object({ publicKey: key, name: hostNameSchema, routes: sharedRoutesSchema, protocol: z.literal(2).optional() }).strict();
 export type NetworkHostDescriptor = z.infer<typeof networkHostDescriptorSchema>;
-export const networkHostSchema = networkHostDescriptorSchema.extend({ state: z.enum(["pending", "active"]), revoked: z.boolean(), proposalNonce: nonce.optional(), expiresAt: deadline.optional() }).strict()
+export const networkHostSchema = networkHostDescriptorSchema.extend({ state: z.enum(["pending", "active"]), revoked: z.boolean(), proposalNonce: nonce.optional(), expiresAt: deadline.optional(), workspaceRoutes: workspaceRoutesSchema.optional() }).strict()
   .superRefine((host, ctx) => { if (host.state === "pending" ? !host.proposalNonce || !host.expiresAt : host.proposalNonce !== undefined || host.expiresAt !== undefined) ctx.addIssue({ code: "custom", message: "invalid_network_host_state" }); });
 export type NetworkHost = z.infer<typeof networkHostSchema>;
+export const networkHostRoutes = (host: NetworkHost) => host.workspaceRoutes ?? host.routes;
 export const networkEnrollmentSchema = z.object({ id, publicKey: key, host: key, name: hostNameSchema, platform: z.enum(["web", "macos", "windows", "android", "ios"]) }).strict();
 export type NetworkEnrollment = z.infer<typeof networkEnrollmentSchema>;
 export const networkPublishedEnrollmentSchema = networkEnrollmentSchema.extend({ scope: z.enum(["host", "network"]).optional() }).strict();
@@ -53,6 +54,7 @@ export const networkManifestSchema = z.object({ v: z.union([z.literal(1), z.lite
     || !m.hosts.some(h => h.publicKey === m.authorityKey && h.state === "active" && !h.revoked)
     || new Set(active.map(d => d.publicKey)).size !== active.length) invalid();
   if (m.v === 1 && (m.devices.some(d => d.scope !== undefined) || m.hosts.some(h => h.protocol !== undefined))) invalid();
+  if (m.v < 3 && m.hosts.some(h => h.workspaceRoutes !== undefined)) invalid();
   if (m.v >= 2 && m.hosts.some(h => !h.revoked && h.state === "active" && h.protocol !== 2)) invalid();
   const scopes = new Map<string, string>();
   for (const d of m.devices) {
@@ -93,8 +95,10 @@ export const networkViewSchema = z.object({ host: networkHostSchema, membership:
 export type NetworkView = z.infer<typeof networkViewSchema>;
 export const networkPeerRequestSchema = z.object({ v: z.literal(1), networkId: id, publicKey: key, nonce, expiresAt: deadline,
   host: networkHostDescriptorSchema, devices: z.array(networkPublishedEnrollmentSchema).max(256), revoked: z.array(id).max(256), known: signedNetworkManifestSchema.optional(), commit: nonce.optional(), cancel: nonce.optional(), retire: z.literal(true).optional(),
+  workspaceRoutes: workspaceRoutesSchema.optional(),
   attest: z.object({ sourceDeviceId: id, device: networkEnrollmentSchema, statement: deviceActionStatementSchema, proof: deviceActionProofSchema }).strict().optional(),
-}).strict().refine(value => [value.commit, value.cancel, value.retire, value.attest].filter(Boolean).length <= 1, { message: "invalid_network_peer_action" });
+}).strict().refine(value => [value.commit, value.cancel, value.retire, value.attest].filter(Boolean).length <= 1
+  && (value.workspaceRoutes === undefined || value.known?.manifest.v === 3), { message: "invalid_network_peer_action" });
 export type NetworkPeerRequest = z.infer<typeof networkPeerRequestSchema>;
 export const signedNetworkPeerRequestSchema = z.object({ request: networkPeerRequestSchema, signature }).strict();
 export type SignedNetworkPeerRequest = z.infer<typeof signedNetworkPeerRequestSchema>;

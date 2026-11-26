@@ -12,7 +12,9 @@ import { readWorkbenchTurnMetadata, type WorkbenchContextReceipt } from "./workb
 import type { WorkbenchContext } from "../client-protocol/workbench.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchRequestSchema, workbenchContextSchema, workbenchPublishedSource, workbenchOpenerOnly } from "../client-protocol/workbench.js";
 import { WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY } from "../client-protocol/workbench-design.js";
-import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_PAIRING_REVIEW_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
+import { WORKSPACE_PAIRING_ENVELOPE_LIMIT, WORKSPACE_PAIRING_PROOF_PATH, WORKSPACE_PAIRING_SUBMIT_PATH } from "../client-protocol/workspace-pairing-transport.js";
+import { WorkspacePairingTransport } from "./workspace-pairing-transport.js";
 import { ConversationBatchOperations } from './conversation-batch.js';
 import { nativeInputControlRequestSchema } from "../client-protocol/steering.js";
 import { NATIVE_INPUT_CAPABILITY, NATIVE_REVIEW_INPUT_CAPABILITY, nativeInputControlResultSchema } from "../client-protocol/native-input.js";
@@ -155,6 +157,7 @@ type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; tim
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
 export interface HubServerOptions { voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; relaySources?: RelaySources; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer }
 export class HubServer {
+  private readonly workspacePairingTransport: WorkspacePairingTransport;
   private readonly relaySources: RelaySources;
   private readonly fragmentSockets = new WeakSet<WebSocket>();
   private readonly requestGuards = new WeakMap<IncomingMessage, () => Promise<void>>();
@@ -354,11 +357,13 @@ export class HubServer {
     this.profile = new HostProfile(store.db);
     this.network = new PrivateNetwork(store, auth, this.profile, {
       exchange: options.networkExchange ?? ((host, request) => exchangeNetworkPeer(host, request, { signal: this.networkAbort.signal })),
+      workspaceRoutes: shared => this.hostRoutes.workspaceRoutesFor(shared),
     });
     auth.configureWorkspacePairing({
       access: actor => this.network.workspaceAccessInTransaction(actor),
       approve: review => this.network.approveWorkspaceDeviceInTransaction(review),
     });
+    this.workspacePairingTransport = new WorkspacePairingTransport(auth);
     this.hostRoutes = new HostRoutes({ store, network: this.network, publicKey: auth.publicKey, stateDir: options.stateDir, listeners: () => this.managedListeners() });
     const conversationsCreated = (userId: string, conversations: Conversation[]) => {
       for (const conversation of conversations) for (const c of this.clients) if (c.session?.userId === userId && (!conversation.hidden || c.capabilities.includes(DISPATCH_CAPABILITY))) { c.conversationIds.add(conversation.id); this.publishClient(c, { v: 1, type: "conversation.updated", conversation }); }
@@ -1515,7 +1520,7 @@ export class HubServer {
     return Buffer.concat(chunks);
   }
   private async jsonBody(req: IncomingMessage, limit = MAX_FRAME_BYTES): Promise<unknown> { try { return JSON.parse((await this.body(req, limit)).toString("utf8")); } catch (e) { if (e instanceof HubError) throw e; throw new HubError("invalid_json"); } }
-  private networkRate(source: string, operation: "peer" | "enroll" | "bot-message"): void {
+  private networkRate(source: string, operation: "peer" | "enroll" | "bot-message" | "workspace-pairing"): void {
     const now = Date.now(), key = `${operation}:${source}`;
     for (const [id, entry] of this.networkSources) if (entry.until <= now) this.networkSources.delete(id);
     if (!this.networkSources.has(key) && this.networkSources.size >= 4096) throw new HubError("rate_limited", 429);
@@ -1541,7 +1546,7 @@ export class HubServer {
     // Worker-only, one-use browser downloads must never fall back to HTML when
     // a worker has expired or a browser retries the navigation on the network.
     if (route.startsWith("/__tarocub_download/")) { res.writeHead(204, { "Cache-Control": "no-store" }); res.end(); return; }
-    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey, workspaceInvitations: 1 }); return; }
+    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey, workspaceInvitations: 1, workspaceRoutes: 1 }); return; }
     if (route === "/api/tls-identity" && req.method === "GET") {
       // The proof is bound to this listener's actual local leaf certificate,
       // including SNI selection. No forwarded header or client-supplied hash is
@@ -1553,6 +1558,13 @@ export class HubServer {
       this.json(res, 200, this.auth.tlsIdentity(url.searchParams.get("nonce") ?? "", certificate, source)); return;
     }
     if (route === "/api/pair" && req.method === "POST") { this.json(res, 201, await this.auth.pairInvited(await this.jsonBody(req, 8192), source)); return; }
+    if (route === WORKSPACE_PAIRING_PROOF_PATH && req.method === "GET") {
+      this.json(res, 200, this.workspacePairingTransport.proof(url.searchParams.get("nonce"), source)); return;
+    }
+    if (route === WORKSPACE_PAIRING_SUBMIT_PATH && req.method === "POST") {
+      this.networkRate(source, "workspace-pairing");
+      this.json(res, 201, await this.workspacePairingTransport.request(await this.jsonBody(req, WORKSPACE_PAIRING_ENVELOPE_LIMIT), source)); return;
+    }
     if (route === "/api/bot-messages/challenge" && req.method === "GET") {
       this.networkRate(source, "bot-message");
       const nonce = idSchema.parse(url.searchParams.get("nonce"));
@@ -1823,6 +1835,17 @@ export class HubServer {
           return this.network.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key });
         });
         await reply(200, access); return;
+      }
+      if (route === WORKSPACE_ROUTES_PATH && req.method === "GET") {
+        await requireOwner();
+        const routes = await this.store.db.serial(async () => {
+          const actor = await this.auth.validateSessionInTransaction(session);
+          await this.store.requireOwner(session.userId);
+          const access = await this.network.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key });
+          if (!access.canInvite) throw new HubError("workspace_invitation_authority_required", 403);
+          return this.hostRoutes.workspaceRoutesFor(await this.network.sharedRoutesInTransaction());
+        });
+        await reply(200, { routes }); return;
       }
       if (route === HOST_LAN_SELECTION_PATH && req.method === "POST") {
         await requireOwner();

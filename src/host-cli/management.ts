@@ -1,6 +1,6 @@
-import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH,
+import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_CAPABILITY, WORKSPACE_ROUTES_PATH,
   pairingCodeSchema, pairingInviteCreateSchema, pairingInviteIssuedSchema, pairingInviteListSchema, pairingInviteRevokeSchema, pairingInviteStatusSchema, pairingTargetDigestSchema,
-  sameWorkspacePairingScope, workspaceAccessSchema, workspacePairingReviewSchema, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
+  sameWorkspacePairingScope, workspaceAccessSchema, workspacePairingReviewSchema, workspaceRoutesViewSchema, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { chromeSettingsSchema, chromePatchSchema, type ChromePatch } from "../client-protocol/chrome.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -65,6 +65,10 @@ export class HostManagement {
     const access = workspaceAccessSchema.parse(await this.client.request(WORKSPACE_ACCESS_PATH));
     if (access.workspace && access.workspace.authorityKey !== this.client.publicKey) throw new Error("workspace_invitation_mismatch");
     return access;
+  }
+  async workspaceRoutes() {
+    if (!this.client.supports(WORKSPACE_ROUTES_CAPABILITY)) throw new Error("请更新协调主机后再使用工作室邀请。");
+    return workspaceRoutesViewSchema.parse(await this.client.request(WORKSPACE_ROUTES_PATH)).routes;
   }
   async pairingInvites() {
     this.requirePairingInvites(); return pairingInviteListSchema.parse(await this.client.request(PAIRING_INVITES_PATH));

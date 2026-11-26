@@ -398,12 +398,14 @@ CLI 省略 `--model` 仍表示跟随 AGY 默认；上面的显式参数固定为
 
 ```sh
 tarobird network create-workspace --name "家庭工作室"
-tarobird pair --workspace-invite --lan --json
+tarobird pair --workspace-invite --json
 tarobird devices review 12345678 --json
 tarobird devices approve 12345678 --review-digest REVIEW_DIGEST
 ```
 
 复制 `pair` 输出的 `link`，或去掉 `--json` 显示二维码。新设备输入名称后会显示自己的八位码。核对 `devices review` 返回的设备名称、设备公钥和工作室，再将 `targetDigest` 用于 `--review-digest`。第一台设备获批后，从已获得邀请权限的工作室设备发送后续工作室邀请并确认新设备。
+
+工作室邀请使用协调主机已就绪的局域网、Tailscale 和 HTTPS 中转线路。接收设备会自动验证并选择可用线路。尚无可用线路时，可明确执行 `pair --workspace-invite --lan` 或 `--tailscale` 启用相应线路，或用 `--routes FILE` 提供已配置的 HTTPS 地址。二维码装不下时，复制完整链接并在新设备粘贴。
 
 ```sh
 tarobot pair --lan

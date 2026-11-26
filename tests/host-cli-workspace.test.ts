@@ -14,6 +14,7 @@ it("creates a workspace and exports and approves its first device invitation thr
   const printed = vi.spyOn(console, "log").mockImplementation(() => {});
   const run = (...args: string[]) => runHostCli([...args, "--state-dir", directory, "--json"]);
   const result = () => JSON.parse(String(printed.mock.lastCall?.[0]));
+  await run("init", "--name", "Workspace coordinator");
   const hub = await HubServer.start({ stateDir: directory });
   const closeControl = await startHubControl(directory, { running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }, () => {},
     { enrollController: controller => hub.enrollLocalController(controller) });
@@ -21,12 +22,35 @@ it("creates a workspace and exports and approves its first device invitation thr
     (await LocalHostClient.connect(directory, { enroll: true })).close();
     await run("network", "create-workspace", "--name", "Family workshop");
     const routesFile = path.join(directory, "workspace-routes.json");
-    await writeFile(routesFile, JSON.stringify([{ name: "Direct", url: "https://host.example:8788" }]));
+    const configured = { name: "VPS", url: "https://relay.example" };
+    await writeFile(routesFile, JSON.stringify([configured]));
+    await run("network", "routes", "--from", routesFile, "--yes");
+    await run("pair", "--workspace-invite");
+    expect(result().routes).toEqual([configured]);
+
+    // Maximum-size route count, repeated and distinct CAs, and a complete
+    // structured link even beyond the old paste limit or QR capacity.
+    const authorities = ["A".repeat(4092), "B".repeat(4092), "C".repeat(4092)];
+    const routes = [
+      configured,
+      { name: "Direct", url: "https://lan.example:8788", certificateAuthority: authorities[0] },
+      { name: "Tailscale", url: "https://tailnet.example:8788", certificateAuthority: authorities[0] },
+      { name: "Direct", url: "https://office.example:8788", certificateAuthority: authorities[1] },
+      { name: "Tailscale", url: "https://tailnet-backup.example:8788", certificateAuthority: authorities[2] },
+      ...Array.from({ length: 7 }, (_, index) => ({ name: "VPS", url: `https://relay-${index}.example` })),
+    ];
+    await writeFile(routesFile, JSON.stringify(routes));
     await run("pair", "--workspace-invite", "--routes", routesFile);
     const issued = result(), link = new URL(issued.link);
-    const payload = workspacePairingPayloadSchema.parse(JSON.parse(link.searchParams.get("data")!));
+    const data = JSON.parse(link.searchParams.get("data")!);
+    expect(data.authorities).toEqual(authorities);
+    expect(data.routes.every((route: object) => !("certificateAuthority" in route))).toBe(true);
+    expect(String(issued.link).length).toBeGreaterThan(8192);
+    const payload = workspacePairingPayloadSchema.parse(data);
     expect(payload.workspace).toMatchObject({ networkName: "Family workshop", authorityKey: hub.auth.publicKey });
     expect(issued.workspace).toEqual(payload.workspace);
+    expect(payload.routes).toEqual(routes);
+    expect(issued.routes).toEqual(routes);
 
     const phone = testDevice("workspace_cli_phone", "First phone"); phone.platform = "android";
     const submitted = await fetch(hub.url + "/api/pair", { method: "POST", body: JSON.stringify({ ...deviceFields(phone), requestId: pairingRequestId(), workspace: payload.workspace, invite: link.searchParams.get("invite") }) });
