@@ -17,7 +17,8 @@ export type PushConfig = z.infer<typeof pushConfigSchema>;
 /** `rejected`: the provider refused this delivery for a Host routing reason;
  * the device's subscription is still valid and must be kept. */
 export type PushResult = "sent" | "retry" | "gone" | "unconfigured" | "rejected";
-export type PushSender = (subscription: PushSubscription, payload: PushPayload) => Promise<PushResult>;
+export type PushAdmission = <T>(dispatch: () => Promise<T>) => Promise<T>;
+export type PushSender = (subscription: PushSubscription, payload: PushPayload, admit?: PushAdmission) => Promise<PushResult>;
 const encoded = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 function signedJwt(algorithm: "ES256" | "RS256", key: string, claims: object, keyId?: string): string {
   const input = encoded({ alg: algorithm, typ: "JWT", ...(keyId ? { kid: keyId } : {}) }) + "." + encoded(claims);
@@ -57,7 +58,7 @@ export function createPushSender(config: PushConfig, request: typeof fetch = fet
     })().finally(() => { refresh = undefined; });
     return refresh;
   };
-  return async (subscription, payload) => {
+  return async (subscription, payload, admit = dispatch => dispatch()) => {
     try {
       // A declared topic later removed from the allowlist waits for the
       // configuration; it is never sent under another topic or discarded.
@@ -67,7 +68,7 @@ export function createPushSender(config: PushConfig, request: typeof fetch = fet
         if (!config.apns) return "unconfigured";
         const settings = config.apns, topic = subscription.topic ?? settings.topic;
         if (!apnsToken || apnsToken.until < Date.now()) apnsToken = { value: signedJwt("ES256", await readFile(settings.keyFile, "utf8"), { iss: settings.teamId, iat: Math.floor(Date.now() / 1000) }, settings.keyId), until: Date.now() + 50 * 60_000 };
-        return await new Promise<PushResult>((resolve) => {
+        return await admit(() => new Promise<PushResult>((resolve) => {
           const session = connect(settings.sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com"); let settled = false;
           const finish = (result: PushResult) => { if (settled) return; settled = true; session.destroy(); resolve(result); };
           session.on("error", () => finish("retry")); session.setTimeout(10_000, () => finish("retry"));
@@ -77,12 +78,13 @@ export function createPushSender(config: PushConfig, request: typeof fetch = fet
           // dead token: clearing it would destroy a valid subscription.
           stream.on("end", () => { if (status === 403) apnsToken = undefined; finish(status === 200 ? "sent" : status === 400 && /DeviceTokenNotForTopic/.test(body) ? "rejected" : status === 410 || status === 400 && /BadDeviceToken/.test(body) ? "gone" : "retry"); });
           stream.end(JSON.stringify({ aps: { alert: { title: "TaroBird", body: payload.body }, sound: "default" }, ...payload }));
-        });
+        }));
       }
       if (subscription.provider === "fcm") {
         if (!config.fcm) return "unconfigured";
         const service = z.object({ project_id: z.string().regex(/^[a-z0-9-]+$/) }).parse(JSON.parse(await readFile(config.fcm.serviceAccountFile, "utf8")));
-        const response = await request(`https://fcm.googleapis.com/v1/projects/${service.project_id}/messages:send`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000), headers: { Authorization: `Bearer ${await fcmAccessToken()}`, "Content-Type": "application/json" }, body: JSON.stringify({ message: { token: subscription.token, data: Object.fromEntries(Object.entries(payload).map(([k, v]) => [k, String(v)])), android: { priority: "HIGH", ttl: "86400s" } } }) });
+        const token = await fcmAccessToken();
+        const response = await admit(() => request(`https://fcm.googleapis.com/v1/projects/${service.project_id}/messages:send`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000), headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ message: { token: subscription.token, data: Object.fromEntries(Object.entries(payload).map(([k, v]) => [k, String(v)])), android: { priority: "HIGH", ttl: "86400s" } } }) }));
         // Data-only messages are non-collapsible; the native service displays
         // each reminder under its own durable notification id.
         if (response.ok) return "sent";
@@ -92,12 +94,17 @@ export function createPushSender(config: PushConfig, request: typeof fetch = fet
       }
       if (subscription.provider === "webpush") {
         if (!config.webpush) return "unconfigured";
-        try { await webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 86400, urgency: "high", timeout: 10_000, vapidDetails: { subject: config.webpush.subject, publicKey: config.webpush.publicKey, privateKey: (await readFile(config.webpush.privateKeyFile, "utf8")).trim() } }); return "sent"; }
+        const { subject, publicKey, privateKeyFile } = config.webpush;
+        try {
+          const privateKey = (await readFile(privateKeyFile, "utf8")).trim();
+          await admit(() => webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 86400, urgency: "high", timeout: 10_000, vapidDetails: { subject, publicKey, privateKey } }));
+          return "sent";
+        }
         catch (error) { const status = (error as { statusCode?: number }).statusCode; return status === 404 || status === 410 ? "gone" : "retry"; }
       }
       if (!config.unifiedpush) return "unconfigured";
       const encrypted = subscription.keys ? webpush.generateRequestDetails({ endpoint: subscription.endpoint, keys: subscription.keys }, JSON.stringify(payload), { TTL: 86400, urgency: "high" }) : undefined;
-      const response = await request(subscription.endpoint, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000), headers: { ...(encrypted?.headers as Record<string, string> | undefined), "Content-Type": "application/octet-stream", "X-UnifiedPush": "1" }, body: encrypted?.body ? new Uint8Array(encrypted.body) : JSON.stringify(payload) });
+      const response = await admit(() => request(subscription.endpoint, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000), headers: { ...(encrypted?.headers as Record<string, string> | undefined), "Content-Type": "application/octet-stream", "X-UnifiedPush": "1" }, body: encrypted?.body ? new Uint8Array(encrypted.body) : JSON.stringify(payload) }));
       return response.ok ? "sent" : response.status === 404 || response.status === 410 ? "gone" : "retry";
     } catch { return "retry"; } // Provider bodies/errors can contain credentials.
   };

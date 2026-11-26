@@ -322,9 +322,9 @@ export class BotMessages {
       return (await this.crossHostInTransaction(host.name)).snapshot;
     });
   }
-  private async allowed(p: BotPassport, botId: string): Promise<void> {
+  private async allowed(p: BotPassport, botId: string, peerEpoch?: string): Promise<void> {
     if (p.expiresAt <= Date.now() - BOT_PASSPORT_CLOCK_SKEW_MS || p.expiresAt > Date.now() + BOT_PASSPORT_TTL_MS + BOT_PASSPORT_CLOCK_SKEW_MS) throw new HubError("bot_message_passport_expired", 401);
-    await this.network.requireMessagePeerInTransaction(p.sourceKey);
+    await this.network.requireMessagePeerInTransaction(p.sourceKey, peerEpoch);
     const grant = await this.memo<Grant>(memoKey("grant", p.sourceKey, p.source.botId, botId));
     if (!grant || grant.revoked) throw new HubError(grant ? "bot_message_grant_revoked" : "bot_message_not_authorized", 403);
     if (!await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL", [botId])) throw new HubError("bot_deleted", 410);
@@ -343,12 +343,11 @@ export class BotMessages {
       };
       // Recheck at admission, after awaited preparation. A valid turn at API
       // entry is not authority to start a new send after that turn has ended.
-      const admit = async () => { await guard(); if (contextBound) await context(); };
       const hosts = await this.hosts(guard), own = hosts.find(h => h.publicKey === this.auth.publicKey)!;
       const host = resolveBotTarget(input.host, hosts, "host");
       let sourceConversationId: string | undefined;
-      const source = await this.store.db.serial(async () => {
-        await guard(); await this.network.requireMessagePeerInTransaction(host.publicKey);
+      const { source, peerEpoch } = await this.store.db.serial(async () => {
+        await guard(); const peerEpoch = await this.network.requireMessagePeerInTransaction(host.publicKey);
         const bot = await this.store.db.get<{ name: string }>("SELECT name FROM bots WHERE id=? AND deleted_at IS NULL", [sourceBot]);
         if (!bot || input.sourceBot && input.sourceBot !== sourceBot) throw new HubError("bot_message_source_invalid", 403);
         let hops = 1;
@@ -361,8 +360,9 @@ export class BotMessages {
           hops = row.bot_source_json ? botSourceSchema.parse(JSON.parse(row.bot_source_json)).hops + 1 : 1;
         } else if (!operator && (["send", "upload", "chunk", "complete"].includes(input.operation) || input.operation === "resolve" && !input.conversation)) throw new HubError("bot_message_context_required", 403);
         if (hops > 3 && (input.operation !== "resolve" || !input.conversation)) throw new HubError("bot_message_hop_limit", 429);
-        return { hostId: own.id, hostName: own.name, botId: sourceBot, botName: bot.name, requestId: input.requestId, hops: Math.min(hops, 3) };
+        return { source: { hostId: own.id, hostName: own.name, botId: sourceBot, botName: bot.name, requestId: input.requestId, hops: Math.min(hops, 3) }, peerEpoch };
       });
+      const admit = async () => { await guard(); if (contextBound) await context(); await this.network.requireMessagePeerInTransaction(host.publicKey, peerEpoch); };
       let data = input.data, downgraded = false, queueRequested = false;
       // Queue is the default: never put it on the wire (an older receiving Host refuses the field).
       if (input.operation === "send" && data.delivery === "queue") { const { delivery: _delivery, ...plain } = data; data = plain; queueRequested = true; }
@@ -383,7 +383,7 @@ export class BotMessages {
       // A lost reply is uncertain. Only an explicit caller rerun can transmit
       // again; the same request number cannot change target or content.
       if (input.operation === "send") await this.store.db.transaction(async () => {
-        await admit(); await this.network.requireMessagePeerInTransaction(host.publicKey);
+        await admit();
         const key = memoKey("outgoing", sourceBot, input.requestId);
         // Delivery is a preference, not content: a retry may name another one.
         const { delivery: _delivery, ...sent } = data;
@@ -404,7 +404,7 @@ export class BotMessages {
         if (parsed.data.hostId !== messageHostId(host.publicKey)) throw new HubError("bot_message_reply_target_mismatch", 502);
         result = parsed.data;
       }
-      await this.store.db.serial(async () => { await guard(); await this.network.requireMessagePeerInTransaction(host.publicKey); });
+      await this.store.db.serial(async () => { await guard(); await this.network.requireMessagePeerInTransaction(host.publicKey, peerEpoch); });
       if (input.operation === "send" || input.operation === "wait") await this.store.audit(`bot-message.outgoing-${input.operation}`, sourceBot, { requestId: input.requestId, hostId: host.id, ...(downgraded ? { delivery: "receiver_update_required" } : {}) });
       if (downgraded && result && typeof result === "object") result = { ...result, delivery: { requested: "steer", actual: "fell_back_to_queue", reason: "receiver_update_required" } satisfies BotMessageDeliveryReceipt };
       if (queueRequested && result && typeof result === "object" && !("delivery" in result)) result = { ...result, delivery: { requested: "queue", actual: "queued" } satisfies BotMessageDeliveryReceipt };
@@ -421,7 +421,7 @@ export class BotMessages {
   /** Authenticate the bounded header before accepting an upload/request body.
    * receive() repeats the grant/expiry checks after reading, closing revocation
    * races while leaving request idempotency and digest verification intact. */
-  async authorizePassport(raw: unknown, method: string, path: string): Promise<{ signed: SignedBotPassport; bot: { id: string; name: string } }> {
+  async authorizePassport(raw: unknown, method: string, path: string, expectedEpoch?: string): Promise<{ signed: SignedBotPassport; bot: { id: string; name: string }; peerEpoch: string }> {
       let signed: SignedBotPassport;
       try {
         signed = signedBotPassportSchema.parse(raw);
@@ -433,27 +433,27 @@ export class BotMessages {
       const allowedRoute = method === "POST" && (/^\/api\/bot-messages\/(conversations|resolve|send|wait|download|capabilities)$/.test(path) || path === "/api/uploads" || /^\/api\/uploads\/[\w-]+\/complete$/.test(path))
         || method === "PUT" && /^\/api\/uploads\/[\w-]+\/\d+$/.test(path);
       if (!allowedRoute) throw new HubError("bot_message_operation_forbidden", 403);
-      const bots = await this.store.db.serial(async () => {
-        await this.network.requireMessagePeerInTransaction(passport.sourceKey);
+      const { bots, peerEpoch } = await this.store.db.serial(async () => {
+        const peerEpoch = await this.network.requireMessagePeerInTransaction(passport.sourceKey, expectedEpoch);
         const rows = await this.store.db.all<{ id: string; name: string }>("SELECT id,name FROM bots WHERE deleted_at IS NULL ORDER BY name,id");
         const allowed = [];
         for (const bot of rows) { const grant = await this.memo<Grant>(memoKey("grant", passport.sourceKey, passport.source.botId, bot.id)); if (grant && !grant.revoked) allowed.push(bot); }
-        return allowed;
+        return { bots: allowed, peerEpoch };
       });
       // Do not disclose a private Bot directory to an unauthorized source.
       if (!bots.length) throw new HubError("bot_message_not_authorized_or_revoked", 403);
       const bot = resolveBotTarget(passport.targetBot, bots, "bot");
-      await this.store.db.serial(() => this.allowed(passport, bot.id));
-      return { signed, bot };
+      await this.store.db.serial(() => this.allowed(passport, bot.id, peerEpoch));
+      return { signed, bot, peerEpoch };
   }
-  async receive(raw: unknown, method: string, path: string, body: Buffer, localAdmission?: Guard): Promise<unknown> {
+  async receive(raw: unknown, method: string, path: string, body: Buffer, localAdmission?: Guard, expectedEpoch?: string): Promise<unknown> {
     let p: BotPassport | undefined;
     try {
-      const { signed, bot } = await this.authorizePassport(raw, method, path);
+      const { signed, bot, peerEpoch } = await this.authorizePassport(raw, method, path, expectedEpoch);
       p = signed.passport;
       if (p.digest !== digest(body)) throw new HubError("bot_message_signature_invalid", 403);
       const passport = p;
-      const guard = () => this.allowed(passport, bot.id), validate = () => this.store.db.serial(guard);
+      const guard = () => this.allowed(passport, bot.id, peerEpoch), validate = () => this.store.db.serial(guard);
       await validate();
       const data = method === "PUT" ? {} : z.record(z.string(), z.unknown()).parse(JSON.parse(body.toString("utf8")));
       const conversations = () => this.store.db.serial(async () => {

@@ -257,6 +257,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   network connect-workspace --from INVITATION --yes [--share-host] 申请设备访问，可同时申请共享本机
   network share-workspace --from INVITATION --yes     已授权设备另行申请共享，仍需确认新配对码
   network activate-workspace --from INVITATION --yes  读取并提交已确认的共享授权
+  network pause-sharing --yes | resume-sharing --yes  暂停或恢复本机的工作室共享
   network local [--tailscale] [--json] 只读查看本机局域网/Tailscale 线路与共享线路
   network select-lan --from FILE --yes 选择已监听的局域网线路，保留已共享的 Tailscale
   network offer --out FILE
@@ -340,7 +341,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     if (seenOptions.has(token.name) && !repeatable) throw new Error(`${command} 命令不能重复 --${token.name}。`);
     seenOptions.add(token.name);
   }
-  if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "create-workspace", "connect-workspace", "share-workspace", "activate-workspace", "offer", "routes", "propose", "admit", "join", "leave", "remove"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
+  if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "create-workspace", "connect-workspace", "share-workspace", "activate-workspace", "pause-sharing", "resume-sharing", "offer", "routes", "propose", "admit", "join", "leave", "remove"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
   if (v.help || !command || command === "help") { console.log(HOST_CLI_HELP); return; }
   if (extra.length) throw new Error("多余的位置参数。请执行 tarobot --help。");
   const commands = ["history", "attachments", "screens", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
@@ -982,6 +983,10 @@ ${workspace ? `工作室「${workspace.networkName}」：请先运行 tarobot de
       yes();
       let action: NetworkCommand;
       if (sub === "routes") action = { operation: "routes", networkId: view.membership?.manifest.id ?? "", routes: sharedRoutesSchema.parse(raw) };
+      else if (sub === "pause-sharing" || sub === "resume-sharing") {
+        if (view.membership?.manifest.v !== 3 || view.host.state !== "active" || view.host.revoked) throw new Error("本机需要先加入工作室才能调整共享。");
+        action = { operation: "set-workspace-sharing", networkId: view.membership.manifest.id, enabled: sub === "resume-sharing" };
+      }
       else if (sub === "propose") {
         const offer = verifyCliNetworkMembership(raw);
         action = { operation: "propose", networkId: offer.manifest.id, authorityKey: offer.manifest.authorityKey, seenManifestHash: hashSecret(networkCanonical(offer.manifest)) };

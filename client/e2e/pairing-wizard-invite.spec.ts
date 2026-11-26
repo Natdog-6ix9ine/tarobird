@@ -4,6 +4,7 @@ import { noviceNetworkFixture } from "./fixtures/novice-network.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { openSettings } from "./fixtures/settings.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
+import { clickAppAction } from "./fixtures/desktop-actions.js";
 
 test.use({ serviceWorkers: "block" });
 
@@ -94,8 +95,20 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
     const review = await fixture.approveWorkspace(code);
     expect(review.sharing?.proposal.host.publicKey).toBe(mode === "share" ? newcomer!.auth.publicKey : undefined);
     await expect(page.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
-    if (mode === "share") await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing).toBe(true);
-    else expect((await newcomer!.network.view()).sync).toBe("standalone");
+    if (mode === "share") {
+      await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing).toBe(true);
+      const manager = page.getByRole("dialog", { name: "设备与网络", exact: true });
+      if (!await manager.isVisible()) await clickAppAction(page, "设备与网络");
+      const setting = manager.getByRole("checkbox", { name: "共享本机", exact: true });
+      await expect(setting).toBeChecked();
+      await setting.uncheck();
+      await expect.poll(async () => (await coordinator!.network.view()).membership!.manifest.hosts.find(host => host.publicKey === newcomer!.auth.publicKey)?.workspaceSharing).toBe(false);
+      await expect(setting).not.toBeChecked();
+      await setting.check();
+      await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing).toBe(true);
+      await expect(setting).toBeChecked();
+      expect(confirmations).toBe(0);
+    } else expect((await newcomer!.network.view()).sync).toBe("standalone");
     expect((await coordinator!.network.view()).membership!.manifest.devices).toContainEqual(expect.objectContaining({ id: review.deviceId, workspaceInvite: true }));
   } finally { await page.close(); await fixture.close(); }
 });

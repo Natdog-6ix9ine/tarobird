@@ -109,6 +109,16 @@ it.skipIf(!routeAddress)("uses a single reviewed code to enroll a headless compu
     expect(result().sharing).toBe("active");
     await member.run("network", "status");
     expect(result().host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true });
+
+    await member.run("network", "pause-sharing", "--yes");
+    expect(result().view.host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: false });
+    await authority.run("network", "status");
+    expect(result().membership.manifest.hosts).toContainEqual(expect.objectContaining({ publicKey: member.hub.auth.publicKey, revoked: false, workspaceSharing: false }));
+
+    await member.run("network", "resume-sharing", "--yes");
+    expect(result().view.host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true });
+    await authority.run("network", "resume-sharing", "--yes");
+    expect(result().view.host).toMatchObject({ publicKey: authority.hub.auth.publicKey, state: "active", workspaceSharing: true });
   } finally {
     for (const dispose of close) await dispose();
     printed.mockRestore();

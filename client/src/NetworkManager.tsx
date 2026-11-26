@@ -371,8 +371,9 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     const online = isOnline(host, entry);
     const blocked = !!entry?.host.networkBlocked;
     const localStopped = !!localHostStart && !!localHostKey && host.publicKey === localHostKey && !online;
-    const status = host.state === "pending" ? t("待完成加入") : blocked ? t("授权已失效") : online ? t("已连接") : localStopped ? t("已停止") : entry?.connection?.state.status === "connecting" ? t("连接中…") : entry?.connection ? t("离线") : t("未连接");
-    const tone: Tone = host.state === "pending" ? "warn" : blocked ? "bad" : online ? "ok" : "muted";
+    const paused = host.state === "active" && !host.revoked && host.workspaceSharing === false;
+    const status = host.state === "pending" ? t("待完成加入") : blocked ? t("授权已失效") : paused ? t("共享已暂停") : online ? t("已连接") : localStopped ? t("已停止") : entry?.connection?.state.status === "connecting" ? t("连接中…") : entry?.connection ? t("离线") : t("未连接");
+    const tone: Tone = host.state === "pending" ? "warn" : blocked ? "bad" : online && !paused ? "ok" : "muted";
     if (localStopped) note = t("本机主机已停用，App 不会自动重新启用。");
     const member = <button type="button" className="network-member" key={host.publicKey} disabled={busy} onClick={() => openDetails(host.publicKey)}>
       <span className="network-member-icon"><Monitor size={18} aria-hidden="true"/></span>
@@ -478,9 +479,10 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           <HostAddressSyncHelp/>
         </div>
       </section>
-      {network.v === 3 && localEntry?.connection && authority?.connection && localEntry.connection.state.workspaceSharingAvailable &&
-        <WorkspaceSharingSettings key={`${network.id}:${localHostKey}:${authority.connection.identity.deviceId}`} local={localEntry.connection}
-          coordinator={authority.connection} workspace={{ networkId: network.id, networkName: network.name, authorityKey: network.authorityKey }}
+      {network.v === 3 && localEntry?.connection && localEntry.connection.state.workspaceSharingAvailable &&
+        (authority?.connection || localEntry.connection.state.network?.membership?.manifest.id === network.id) &&
+        <WorkspaceSharingSettings key={`${network.id}:${localHostKey}:${authority?.connection?.identity.deviceId ?? ""}`} local={localEntry.connection}
+          coordinator={authority?.connection} workspace={{ networkId: network.id, networkName: network.name, authorityKey: network.authorityKey }}
           host={network.hosts.find(host => host.publicKey === localHostKey)}/>}
       <section className="network-members" aria-label={t("网络成员")}>
         <header><h3>{t("已加入的主机")}</h3></header>

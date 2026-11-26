@@ -232,9 +232,10 @@ export class HubAuth {
     });
   }
   /** Owner session only. Issuing never touches listeners, routes or keys. */
-  async issuePairingInvite(session: AuthSession, raw: unknown): Promise<PairingInviteIssued> {
+  async issuePairingInvite(session: AuthSession, raw: unknown, validate?: (workspace?: WorkspacePairingScope) => Promise<void>): Promise<PairingInviteIssued> {
     const input = pairingInviteCreateSchema.parse(raw);
     const issued = await this.store.db.serial(async () => {
+      await validate?.(input.workspace);
       const device = await this.validateSessionInTransaction(session);
       await this.store.requireOwner(session.userId);
       const creator = { deviceId: device.id, publicKey: device.public_key };
@@ -339,16 +340,17 @@ export class HubAuth {
     });
   }
   // `local-owner` is available only to the CLI, never selected from HTTP input.
-  async approve(code: string, approver: string | "local-owner", userId = "owner", session?: AuthSession, proof?: DeviceActionProof, targetDigest?: string): Promise<string> {
-    return this.approvePairing(code, approver, userId, session, proof, false, targetDigest);
+  async approve(code: string, approver: string | "local-owner", userId = "owner", session?: AuthSession, proof?: DeviceActionProof, targetDigest?: string, validate?: () => Promise<void>): Promise<string> {
+    return this.approvePairing(code, approver, userId, session, proof, false, targetDigest, validate);
   }
   /** Native desktop IPC only: caller owns the local Hub process. */
   async approveLocalDesktop(code: string): Promise<string> {
     return this.approvePairing(code, "local-owner", "owner", undefined, undefined, true);
   }
-  private async approvePairing(code: string, approver: string, userId: string, session: AuthSession | undefined, proof: DeviceActionProof | undefined, localDesktop: boolean, targetDigest?: string): Promise<string> {
+  private async approvePairing(code: string, approver: string, userId: string, session: AuthSession | undefined, proof: DeviceActionProof | undefined, localDesktop: boolean, targetDigest?: string, validate?: () => Promise<void>): Promise<string> {
     try {
       const id = await this.store.db.transaction(async () => {
+        await validate?.();
         if (session && session.userId !== approver) throw new HubError("device_revoked", 401);
         const actor = session ? await this.validateSessionInTransaction(session) : undefined;
         if (session || approver !== "local-owner") {
@@ -600,8 +602,9 @@ export class HubAuth {
       for (const listener of this.revocationListeners) { try { listener(deviceId); } catch { /* A listener cannot undo committed revocation. */ } }
     }
   }
-  async revoke(deviceId: string, approver: string, session?: AuthSession, proof?: DeviceActionProof): Promise<void> {
+  async revoke(deviceId: string, approver: string, session?: AuthSession, proof?: DeviceActionProof, validate?: () => Promise<void>): Promise<void> {
     await this.store.db.transaction(async () => {
+      await validate?.();
       if (session) {
         if (session.userId !== approver) throw new HubError("device_revoked", 401);
         await this.validateSessionInTransaction(session);

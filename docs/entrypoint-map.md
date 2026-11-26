@@ -4639,6 +4639,20 @@ The App uses `workspace-sharing.ts` and the CLI uses `workspace-enrollment.ts`.
 Regressions cover the real TLS Hub, CLI and browser entry points in
 `hub-workspace-invitation`, `host-cli-workspace` and `pairing-wizard-invite`.
 
+The sharing checkbox and `tarobird network pause-sharing|resume-sharing --yes`
+use the same signed local-controller command. `PrivateNetwork` commits the
+local pause before exchanging with the coordinator. Its signed peer request
+binds the sharing revision to the current admission nonce. The local Host
+reopens workspace resource access after verifying the coordinator's receipt.
+Client discovery reads the coordinator's signed sharing state. The paused
+coordinator still serves invitation and network controls.
+Hub request and socket guards fence resources admitted before a pause, even
+across resume. The pause also closes remote downloads, Workbench and Design
+sessions, side sessions and screen viewers. Notifications and cross-host Bot
+messages recheck access before delivery. Local controllers and Bots keep their
+access. `hub-workspace-invitation` covers the coordinator and peer transitions
+over TLS, including restart, a delayed resume receipt, sockets and push.
+
 Shared host names: `connection.ts` publishes acknowledged host-profile revisions
 independently of directory refreshes; `host-registry.ts` caches them against the
 current registration; `host-connections.ts` resolves one name for App views.

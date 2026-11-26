@@ -52,11 +52,11 @@ export class HubRemoteScreen {
     }).finally(() => { this.loading = undefined; });
     return this.loading;
   }
-  private async principal(session: AuthSession, local = false) {
+  private async principal(session: AuthSession, validateInQueue?: () => Promise<void>) {
     return this.store.db.serial(async () => {
+      await validateInQueue?.();
       const device = await this.auth.validateSessionInTransaction(session);
       const canManage = (await this.auth.localDesktopControllersInTransaction()).has(device.id);
-      if (local && !canManage) throw new HubError("local_controller_required", 403);
       return { device, canManage };
     });
   }
@@ -171,8 +171,8 @@ export class HubRemoteScreen {
   private readableBy(viewer: ScreenViewerOptions, platform = this.desktop?.platform): boolean { return platform === "macos" || platform === "windows" && viewer.windows === true; }
   /** `viewer` as for `status`: a client that cannot read a Windows desktop
    * would drive it with Mac keys and shortcuts, so it is refused, not served. */
-  async open(session: AuthSession, raw: unknown, viewer: ScreenViewerOptions = {}): Promise<ScreenJoin> {
-    const input = screenOpenSchema.parse(raw); await this.readPolicy(); const { device } = await this.principal(session);
+  async open(session: AuthSession, raw: unknown, viewer: ScreenViewerOptions = {}, validateInQueue?: () => Promise<void>): Promise<ScreenJoin> {
+    const input = screenOpenSchema.parse(raw); await this.readPolicy(); const { device } = await this.principal(session, validateInQueue);
     const grant = this.policy!.grants.find(g => g.deviceId === device.id && g.publicKey === device.public_key);
     if (!this.policy!.enabled || !grant) throw new HubError("screen_not_authorized", 403);
     const requestKey = `${session.deviceId}:${input.requestId}`, body = JSON.stringify(input), previous = this.requests.get(requestKey);
@@ -426,12 +426,15 @@ export class HubRemoteScreen {
     for (const [key, ticket] of this.tickets) if (ticket.id === sessionId) this.tickets.delete(key);
     void this.store.audit("screen.disconnected", live.auth.deviceId, { sessionId, reason });
   }
-  async stop(session: AuthSession, sessionId?: string): Promise<void> {
-    const { canManage } = await this.principal(session);
+  async stop(session: AuthSession, sessionId?: string, validateInQueue?: () => Promise<void>): Promise<void> {
+    const { canManage } = await this.principal(session, validateInQueue);
     if (!sessionId && !canManage) throw new HubError("local_controller_required", 403);
     const selected = sessionId ? [this.sessions.get(sessionId)].filter((v): v is Live => !!v) : [...this.sessions.values()];
     for (const live of selected) if (!canManage && live.auth.deviceId !== session.deviceId) throw new HubError("screen_not_authorized", 403);
     for (const live of selected) this.closeSession(live.value.id, "screen_stopped");
+  }
+  workspaceSharingChanged(devices: ReadonlySet<string>): void {
+    for (const live of this.sessions.values()) if (devices.has(live.auth.deviceId)) this.closeSession(live.value.id, "workspace_host_not_sharing");
   }
   tick(): void {
     const now = this.now(), mono = this.monotonic(); this.pruneTickets();

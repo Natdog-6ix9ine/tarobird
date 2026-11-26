@@ -1,5 +1,5 @@
 import { anySignal, timeoutSignal } from "./abort-signals.js";
-import { MAX_NETWORK_BYTES, networkCanonical, networkHostRoutes, networkViewSchema, type NetworkHost, type SignedNetworkManifest } from "../../src/client-protocol/private-network.js";
+import { MAX_NETWORK_BYTES, networkCanonical, networkHostRoutes, networkViewSchema, type NetworkHost, type NetworkManifest, type SignedNetworkManifest } from "../../src/client-protocol/private-network.js";
 import type { HostConnections } from "./host-connections.js";
 import { HostRegistry, runtimeHostId } from "./host-registry.js";
 import { createIdentity } from "./identity.js";
@@ -16,6 +16,11 @@ import { mergeHostRoutes } from "./host-route-sync.js";
  * visibility, then at most every 10 minutes per registration. */
 const HOST_ROUTES_REFRESH_MS = 10 * 60_000;
 const HOST_ROUTES_MIN_INTERVAL_MS = 30_000;
+
+function canDiscoverHost(host: NetworkHost, manifest: NetworkManifest): boolean {
+  return host.state === "active" && !host.revoked
+    && (manifest.v < 3 || host.workspaceSharing !== false || host.publicKey === manifest.authorityKey);
+}
 
 async function readNetworkReply(response: Response): Promise<unknown> {
   const reader = response.body?.getReader();
@@ -130,8 +135,7 @@ export class NetworkSync {
             await this.deliver(existing.connection, membership).catch(() => undefined);
           }
         }
-        if (host.revoked) continue;
-        if (host.state !== "active" || membership.manifest.v < 3 && !host.routes.length || host.publicKey === connection.identity.hubPublicKey) continue;
+        if (!canDiscoverHost(host, membership.manifest) || membership.manifest.v < 3 && !host.routes.length || host.publicKey === connection.identity.hubPublicKey) continue;
         try { await this.discover(connection, membership, host); } catch { /* Pending identity is durable; retry when the host/authority recovers. */ }
       } };
       await Promise.allSettled(Array.from({length:Math.min(4, queue.length)}, () => work()));
@@ -218,7 +222,7 @@ export class NetworkSync {
       if (!this.current(source) || source.state.networkChange) return false;
       const views = [source.state.network?.membership, source.networkKnown].filter((view): view is SignedNetworkManifest => !!view);
       return views.length > 0 && views.every(view => view.manifest.id === m.id && view.manifest.authorityKey === m.authorityKey
-        && view.manifest.hosts.some(member => member.publicKey === host.publicKey && member.state === "active" && !member.revoked
+        && view.manifest.hosts.some(member => member.publicKey === host.publicKey && canDiscoverHost(member, view.manifest)
           && (m.v < 3 || networkCanonical(networkHostRoutes(member)) === routeStamp)));
     };
     if (!current() || existing?.host.state === "removing" || existing?.host.networkBlocked) return;
@@ -248,7 +252,7 @@ export class NetworkSync {
           const confirmed = verifyNetworkMembership(raw?.membership, host.publicKey, {id:m.id,authorityKey:m.authorityKey});
           const view = networkViewSchema.parse(raw);
           if (view.host.publicKey !== host.publicKey || view.host.state !== "active" || view.host.revoked
-            || !confirmed.manifest.hosts.some(member => member.publicKey === host.publicKey && member.state === "active" && !member.revoked)) continue;
+            || !confirmed.manifest.hosts.some(member => member.publicKey === host.publicKey && canDiscoverHost(member, confirmed.manifest))) continue;
           if (!current()) throw new Error("network_enrollment_superseded");
           return;
         } catch { /* Another pinned route can confirm the target's current network. */ }

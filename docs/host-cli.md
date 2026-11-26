@@ -418,6 +418,16 @@ tarobird network activate-workspace --from invitation.txt --yes
 
 首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。已获得设备访问的 CLI 可以另行用 `share-workspace` 提交新的共享申请，再在已授权设备上确认新的八位码。核对通过后用 `activate-workspace` 完成本机加入，直到收到 `active` 回执。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后可使用 `network routes --from routes.json --yes` 管理共享线路。失败时保留设备访问和本机数据。
 
+在本机暂停或恢复共享：
+
+```bash
+tarobird network pause-sharing --yes
+tarobird network resume-sharing --yes
+tarobird network status --json
+```
+
+暂停立即关闭工作室对本机 Bot 的使用，主机保留成员身份和本机数据。协调主机仍能处理邀请。协调主机离线时，`workspaceSharingPending` 显示等待同步的设置，恢复共享须等当前成员身份和签名回执确认。
+
 ```sh
 tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：

@@ -46,7 +46,7 @@ import { RUN_SCOPES_CAPABILITY, RUN_TAIL_CAPABILITY } from "../../src/client-pro
 import { desktopNotice } from "./message-notification.js";
 import { desktopNotification, type NotificationState } from "./notifications.js";
 import { nativePlatform } from "./native.js";
-import { PRIVATE_NETWORK_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
+import { PRIVATE_NETWORK_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
 import { hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
 import { verifyNetworkMembership } from "./network-identity.js";
 import { z } from "zod";
@@ -164,9 +164,10 @@ export class HubConnection {
   get isNetworkBlocked(): boolean { return this.networkBlocked; }
   get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired; }
   get isClosed(): boolean { return this.closed; }
+  workspaceSharingControlAvailable = false;
   beginFileTransfer(): () => void { this.fileTransfers++; let released = false; return () => { if (!released) { released = true; this.fileTransfers--; this.lastTraffic = Date.now(); } }; }
   private readonly presence = (event?: Event) => {
-    void this.send({ v: 1, type: "presence", foreground: document.visibilityState === "visible" && document.hasFocus() }).catch(() => undefined);
+    if (!this.state.workspaceControl) void this.send({ v: 1, type: "presence", foreground: document.visibilityState === "visible" && document.hasFocus() }).catch(() => undefined);
     if (document.hidden) {
       this.preferred = undefined;
       // A new foreground after a real background transition gets a fresh probe;
@@ -557,6 +558,7 @@ export class HubConnection {
           const reason = !this.lastConnectedUrl ? "initial" : this.lastConnectedUrl === chosen.route.url ? "reconnected" : handoff?.route.url === chosen.route.url ? "quality" : "failover";
           if (this.lastConnectedUrl !== chosen.route.url) this.lastRouteChange = Date.now();
           this.lastConnectedUrl = chosen.route.url;
+          this.workspaceSharingControlAvailable = ready.serverCapabilities.includes(WORKSPACE_SHARING_CONTROL_CAPABILITY);
           this.update({ routeSelection: { reason, changedAt: Date.now() } });
           this.update({ dispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CAPABILITY), screenAvailable: ready.serverCapabilities.includes("desktop.screen.v1"), pairingInvitesAvailable: ready.serverCapabilities.includes(PAIRING_INVITES_CAPABILITY), workspaceInvitationsAvailable: ready.serverCapabilities.includes(WORKSPACE_INVITATIONS_CAPABILITY), workspaceSharingAvailable: ready.serverCapabilities.includes(WORKSPACE_SHARING_CAPABILITY), workspaceControl: ready.workspaceControl, workspaceRoutesAvailable: ready.serverCapabilities.includes(WORKSPACE_ROUTES_CAPABILITY), conversationBatchAvailable: ready.serverCapabilities.includes(CONVERSATION_BATCH_CAPABILITY), groupReplyGuardAvailable: ready.serverCapabilities.includes("groups.reply-guard.v1"), groupDiscussionAvailable: ready.serverCapabilities.includes("groups.discussion.v1"), groupDiscussionComposerAvailable: ready.serverCapabilities.includes("groups.discussion.composer.v1"), groupDiscussionRecoveryAvailable: ready.serverCapabilities.includes("groups.discussion.recovery.v1"), groupParallelAvailable: ready.serverCapabilities.includes("groups.parallel.v1"), voiceSettingsAvailable: ready.serverCapabilities.includes("integrations.voice.v2"), widgetSettingsAvailable: ready.serverCapabilities.includes("widgets.settings.v1"), engineSettingsAvailable: ready.serverCapabilities.includes("engines.settings.v1"), engineQuotaAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CAPABILITY), contextUsageAvailable: ready.serverCapabilities.includes(CONTEXT_USAGE_CAPABILITY), backupSettingsAvailable: ready.serverCapabilities.includes("backups.settings.v1"), hostRoutesAvailable: ready.serverCapabilities.includes("host-routes.v1"), hostLanSelectionAvailable: ready.serverCapabilities.includes("host-routes.select-lan.v1"), attachmentAdminAvailable: ready.serverCapabilities.includes("attachments.admin.v1"), asrSetupAvailable: ready.serverCapabilities.includes("integrations.asr.v1"), workspaceDiffAvailable: ready.serverCapabilities.includes("workspace.diff.v1"), runChangesAvailable: ready.serverCapabilities.includes("runs.changes.v1"), runScopesAvailable: ready.serverCapabilities.includes(RUN_SCOPES_CAPABILITY), runGroupsAvailable: ready.serverCapabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY), runTailAvailable: ready.serverCapabilities.includes(RUN_TAIL_CAPABILITY), serverTimeOffset: (ready.serverTime ?? Date.now()) - Date.now(), networkAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_CAPABILITY), folderReorderAvailable: ready.serverCapabilities.includes("conversation-folders.reorder.v1"), folderPinAvailable: ready.serverCapabilities.includes("conversation-folders.pin.v1"), conversationAvatarsAvailable: ready.serverCapabilities.includes("conversation-avatars.v1"), foldersAvailable: !!ready.conversationFolders, user: ready.user, avatars: ready.avatars, status: "online", bots: ready.bots.filter(bot => !bot.deletedAt && bot.role !== "worker"), deletedBots: ready.bots.filter(bot => !!bot.deletedAt && bot.role !== "worker"), dispatchWorkers: ready.bots.filter(bot => !bot.deletedAt && bot.role === "worker"), botDeletionAvailable: ready.serverCapabilities.includes("bots.delete.v1"), promptQueueAvailable: ready.serverCapabilities.includes("prompt-queue.v1"), messageDeletionAvailable: ready.serverCapabilities.includes(MESSAGE_DELETE_CAPABILITY), messageClearAvailable: ready.serverCapabilities.includes(MESSAGE_CLEAR_CAPABILITY), maxFileBytes: ready.uploadLimits?.maxFileBytes ?? MAX_FILE_BYTES, error: undefined }, true); void rememberGroupReplyCapabilities(this).catch(() => undefined); void syncShareUploadLimit(this.state.maxFileBytes ?? MAX_FILE_BYTES).catch(() => console.warn("share_limit_cache_failed")); this.lastPong = performance.now(); this.presence(); void this.refreshNotificationPreferences().catch(() => undefined);
           const timing = connectionTiming(chosen.route, usesPinnedTransport());
@@ -974,10 +976,11 @@ export class HubConnection {
     if (this.pairingRequired) throw new Error(connectionErrorMessage("device_pairing_required"));
     if (this.deviceRevoked) throw new Error(t("此设备已被吊销，请重新配对"));
     if (this.networkBlocked) throw new Error(t("网络授权已失效"));
+    if (this.state.workspaceControl) throw new Error(t("这台主机已暂停共享"));
     if ("conversationId" in frame && ["message.send", "message.forward", "interaction.submit", "conversation.bind"].includes(frame.type)) {
       const owner = this.state.user?.id;
       await this.assertHistorySettled(frame.conversationId);
-      if (this.isReadOnly || this.state.user?.id !== owner) throw new Error(t("连接状态已变化，请核对后重试。"));
+      if (this.isReadOnly || this.state.workspaceControl || this.state.user?.id !== owner) throw new Error(t("连接状态已变化，请核对后重试。"));
     }
     if (frame.type === "message.send") assertMessageTextSize(frame.text);
     frame = clientFrameSchema.parse(frame);
@@ -1073,12 +1076,12 @@ export class HubConnection {
     if (this.state.outbox !== entries.length || this.state.error === UNAVAILABLE_CARD_ACTION)
       this.update({ outbox: entries.length, ...(this.state.error === UNAVAILABLE_CARD_ACTION ? { error: undefined } : {}) });
     if (this.outboxRetry) clearTimeout(this.outboxRetry);
-    if (this.syncing && !this.independentSync || this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.state.workspaceControl || this.syncing && !this.independentSync || this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
     const blocked = new Set<string>(); let wakeAt = Infinity;
     for (const entry of entries) {
       // Local guard failures await durable storage below. Another flush or a
       // route change may have taken ownership while that write was pending.
-      if (this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
+      if (this.state.workspaceControl || this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
       const conversation = "conversationId" in entry.frame ? entry.frame.conversationId : "groupId" in entry.frame ? entry.frame.groupId : entry.id;
       if (this.syncing && this.pendingSync.has(conversation)) continue;
       if (blocked.has(conversation)) continue;

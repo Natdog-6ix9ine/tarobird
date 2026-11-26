@@ -1,12 +1,12 @@
 import { createHash, verify } from "node:crypto";
-import { networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, WORKSPACE_SHARING_CAPABILITY, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema, hostRoutesViewSchema, type HostRoutesView } from "../client-protocol/host-routes.js";
 import { hashSecret, parsePublicKey } from "../hub/auth.js";
 import { HostCliError, LocalHostClient } from "./client.js";
 import { WORKSPACE_INVITATIONS_CAPABILITY } from "../client-protocol/pairing-invites.js";
 
 export type CliNetworkCommand = Exclude<NetworkCommand, { operation: "attest" }>;
-const CLI_OPERATIONS = new Set(["create", "create-workspace", "routes", "propose", "propose-workspace", "admit", "join", "join-workspace", "leave", "remove"]);
+const CLI_OPERATIONS = new Set(["create", "create-workspace", "routes", "propose", "propose-workspace", "admit", "join", "join-workspace", "set-workspace-sharing", "leave", "remove"]);
 
 /** Signed public transfer documents are verified before being displayed or
  * used. No device or host private key belongs in an offer/proposal/receipt. */
@@ -63,6 +63,7 @@ export class HostNetwork {
     if (command.operation === "create-workspace" && !this.client.supports(WORKSPACE_INVITATIONS_CAPABILITY)) throw new HostCliError("network_host_update_required");
     if ((command.operation === "propose-workspace" || command.operation === "join-workspace" || command.operation === "create-workspace" && command.shareHost !== undefined)
       && !this.client.supports(WORKSPACE_SHARING_CAPABILITY)) throw new HostCliError("network_host_update_required");
+    if (command.operation === "set-workspace-sharing" && !this.client.supports(WORKSPACE_SHARING_CONTROL_CAPABILITY)) throw new HostCliError("network_host_update_required");
     if (networkCanonical(raw) !== networkCanonical(command)) throw new HostCliError("network_command_invalid");
     if (command.operation === "admit") verifyCliNetworkProposal(command.proposal);
     if (command.operation === "join" || command.operation === "join-workspace") verifyCliNetworkMembership(command.membership, this.client.publicKey);

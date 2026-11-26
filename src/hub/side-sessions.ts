@@ -28,7 +28,7 @@ export class HubSideSessions {
     if (new Set(ids).size !== ids.length || ids.some(id => !found.has(id))) return undefined;
     return ids.map(id => { const row = found.get(id)!; return { id, name: row.name, mime: row.mime, size: row.size, sha256: row.sha256 }; });
   }
-  async request(session: AuthSession, conversationId: string, botId: string, method: string, raw: Input = {}): Promise<SideReply> {
+  async request(session: AuthSession, conversationId: string, botId: string, method: string, raw: Input = {}, validateWorkspace?: () => Promise<void>): Promise<SideReply> {
     await this.validate(session, conversationId, botId);
     const scope = { userId: session.userId, deviceId: session.deviceId, conversationId };
     const { attachments: ids, withAttachments, withAudio, withTools, withDelivery, ...input } = raw;
@@ -50,7 +50,10 @@ export class HubSideSessions {
     if (method === "side.open" && this.entries.size >= 64) return { ok: false, error: "limit_reached" };
     let result: SideReply;
     if (method === "side.close" && input.sideId) this.entries.delete(input.sideId);
-    const call = async (params: Record<string, unknown>) => sideReplySchema.parse(await this.call(botId, method, { ...params, ...scope }, method === "side.close" ? 90_000 : undefined));
+    const call = async (params: Record<string, unknown>) => {
+      await validateWorkspace?.();
+      return sideReplySchema.parse(await this.call(botId, method, { ...params, ...scope }, method === "side.close" ? 90_000 : undefined));
+    };
     try { result = await call(forwarded); }
     catch (error) {
       if (method !== "side.status") throw error;
@@ -75,7 +78,7 @@ export class HubSideSessions {
     }
     const id = result.ok ? result.view?.id ?? input.sideId : input.sideId;
     if (result.ok && result.view && method === "side.open") this.entries.set(result.view.id, { scope, session, botId, id: result.view.id, expiresAt: Date.now() + SIDE_LEASE_MS });
-    try { await this.validate(session, conversationId, botId); }
+    try { await this.validate(session, conversationId, botId); await validateWorkspace?.(); }
     catch (error) { if (id) await this.close(id); throw error; }
     if (id && (method === "side.close" || !result.ok && result.error === "expired")) this.entries.delete(id);
     else if (id) { const entry = this.entries.get(id); if (entry) { entry.session = session; entry.expiresAt = Date.now() + SIDE_LEASE_MS; } }
