@@ -10,7 +10,7 @@ import { startHubControl } from "../src/hub/service.js";
 import { desktopTls } from "../src/hub/desktop-tls.js";
 import { deviceFields, pairingRequestId, testDevice } from "./helpers/pairing-invite.js";
 
-it("creates a workspace and exports and approves its first device invitation through the headless CLI", async () => {
+it("creates a workspace and keeps inviting through the CLI after its first device is approved", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "workspace-cli-"));
   const printed = vi.spyOn(console, "log").mockImplementation(() => {});
   const run = (...args: string[]) => runHostCli([...args, "--state-dir", directory, "--json"]);
@@ -64,7 +64,11 @@ it("creates a workspace and exports and approves its first device invitation thr
     expect(review).toMatchObject({ workspace: payload.workspace, deviceId: phone.deviceId, name: phone.name, publicKey: phone.publicKey });
     await run("devices", "approve", code, "--review-digest", review.targetDigest);
     expect(result()).toEqual({ deviceId: phone.deviceId });
-    await expect(run("pair", "--workspace-invite", "--routes", routesFile)).rejects.toThrow("邀请权限");
+    await run("pair", "--workspace-invite", "--routes", routesFile);
+    const next = result();
+    expect(next.workspace).toEqual(payload.workspace);
+    expect(next.routes).toEqual(routes);
+    expect(next.inviteId).not.toBe(issued.inviteId);
   } finally {
     printed.mockRestore(); await closeControl(); await hub.close(); await rm(directory, { recursive: true, force: true });
   }

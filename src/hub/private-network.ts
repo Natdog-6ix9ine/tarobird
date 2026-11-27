@@ -253,14 +253,13 @@ export class PrivateNetwork {
     if (manifest.v < 3 || manifest.authorityKey !== this.auth.publicKey || state.retiredNetworks.includes(manifest.id)) return { canCreate: false, canInvite: false };
     const workspace = { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey };
     const removed = manifest.hosts.filter(host => host.revoked);
-    const grants = manifest.devices.filter(device => device.workspaceInvite && !device.revoked
+    const enrolled = manifest.devices.some(device => device.id === actor.deviceId && device.publicKey === actor.publicKey
+      && device.workspaceInvite && !device.revoked
       && !manifest.revokedMembers.includes(device.memberId) && !state.revokedMembers.includes(device.memberId)
       && !removed.some(host => deviceBoundToHost(device, host)));
-    if (!grants.length) {
-      const local = await this.auth.localDesktopControllersInTransaction();
-      return { workspace, canCreate: false, canInvite: local.get(actor.deviceId) === actor.publicKey };
-    }
-    const canInvite = grants.some(device => device.id === actor.deviceId && device.publicKey === actor.publicKey);
+    const canInvite = enrolled || await isLocalDesktopControllerInTransaction(this.store.db, {
+      id: actor.deviceId, public_key: actor.publicKey,
+    });
     return { workspace, canCreate: false, canInvite };
   }
   async workspaceRevisionInTransaction(): Promise<number> { return this.authority(await this.load()).revision; }

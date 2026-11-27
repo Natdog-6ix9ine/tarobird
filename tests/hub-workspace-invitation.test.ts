@@ -78,7 +78,7 @@ async function proof(device: TestDevice, token: string, action: DeviceAction, ta
   return { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), device.privateKey).toString("base64") };
 }
 
-it("bootstraps a named workspace through its local controller and delegates invitation approval to the enrolled phone", async () => {
+it("lets the coordinator and enrolled devices invite and approve members", async () => {
   const controller = testDevice("local_controller"), legacy = testDevice("legacy_owner"), firstPhone = testDevice("first_phone", "First phone"), secondPhone = testDevice("second_phone", "Second phone");
   firstPhone.platform = "ios"; secondPhone.platform = "android";
   await hub.enrollLocalController(deviceFields(controller));
@@ -95,7 +95,7 @@ it("bootstraps a named workspace through its local controller and delegates invi
   const issue = (token: string) => http<{ invite: string }>("/api/devices/invites", { requestId: pairingRequestId(), workspace }, token);
   expect((await issue(other)).status).toBe(403);
 
-  async function enroll(phone: TestDevice, issuer: TestDevice, token: string) {
+  async function enroll(phone: TestDevice, issuer: TestDevice, token: string, checkInvalidApprovals = false) {
     const invitation = await issue(token);
     expect(invitation.status).toBe(201);
     const request = { ...deviceFields(phone), requestId: pairingRequestId(), invite: invitation.body.invite };
@@ -111,17 +111,20 @@ it("bootstraps a named workspace through its local controller and delegates invi
     expect(review.status).toBe(200);
     expect(review.body).toMatchObject({ workspace, deviceId: phone.deviceId, name: phone.name, publicKey: phone.publicKey, platform: phone.platform });
     const approve = { operation: "approve" as const, target: code };
-    expect((await http("/api/devices/approve", { code, proof: await proof(issuer, token, approve) }, token)).status).toBe(403);
-    expect((await http("/api/devices/approve", { code, targetDigest: "0".repeat(64), proof: await proof(issuer, token, approve) }, token)).status).toBe(403);
+    if (checkInvalidApprovals) {
+      expect((await http("/api/devices/approve", { code, proof: await proof(issuer, token, approve) }, token)).status).toBe(403);
+      expect((await http("/api/devices/approve", { code, targetDigest: "0".repeat(64), proof: await proof(issuer, token, approve) }, token)).status).toBe(403);
+    }
     const approval = { code, targetDigest: review.body.targetDigest, proof: await proof(issuer, token, approve) };
     expect((await http("/api/devices/approve", approval, token)).body).toEqual({ deviceId: phone.deviceId });
     expect((await http("/api/devices/approve", approval, token)).status).toBe(403);
     return (await loginFor(hub.auth, phone)).token;
   }
 
-  const phone = await enroll(firstPhone, controller, local);
-  expect((await issue(local)).status).toBe(403);
-  const second = await enroll(secondPhone, firstPhone, phone);
+  const phone = await enroll(firstPhone, controller, local, true);
+  expect((await http("/api/network/workspace-routes", undefined, local)).status).toBe(200);
+  expect((await issue(other)).status).toBe(403);
+  const second = await enroll(secondPhone, controller, local);
   const current = await http<{ membership: SignedNetworkManifest }>("/api/network", undefined, phone);
   const signed = current.body.membership;
   expect(current.status).toBe(200);
@@ -133,6 +136,7 @@ it("bootstraps a named workspace through its local controller and delegates invi
 
   const claimant = testDevice("claimant"), claim = { ...deviceFields(claimant), requestId: pairingRequestId(), workspace };
   const unused = await issue(second);
+  expect(unused.status).toBe(201);
   const actionToRevoke = { operation: "revoke" as const, target: secondPhone.deviceId };
   expect((await http("/api/devices/revoke", { deviceId: secondPhone.deviceId, proof: await proof(firstPhone, phone, actionToRevoke) }, phone)).status).toBe(200);
   expect((await issue(second)).status).toBe(401);

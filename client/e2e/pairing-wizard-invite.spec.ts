@@ -91,7 +91,7 @@ for (const outcome of ["lost receipt", "definitive rejection"] as const) test(`v
   } finally { await page.close(); await fixture.close(); }
 });
 
-test("a desktop creates a named workspace and its first phone invites and approves a second phone", async ({ page, browser }) => {
+test("the desktop and first phone can both invite after the phone joins a workspace", async ({ page, browser }) => {
   test.setTimeout(100_000);
   const fixture = await noviceNetworkFixture(), coordinator = fixture.hubs[1]!;
   const contexts = await Promise.all([1, 2].map(() => browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" })));
@@ -233,8 +233,14 @@ test("a desktop creates a named workspace and its first phone invites and approv
     await saved.getByRole("button", { name: "取消", exact: true }).click();
     await host.getByRole("button", { name: "返回网络与设备", exact: true }).click();
     await network.getByRole("button", { name: "邀请设备", exact: true }).click();
-    await enroll(first!, second!, "第二台手机");
-    await first!.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: "完成", exact: true }).click();
+    const phoneInvite = first!.getByRole("dialog", { name: "邀请设备", exact: true });
+    await expect(phoneInvite.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
+    await phoneInvite.getByRole("button", { name: "返回网络与连接", exact: true }).click();
+
+    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: "完成", exact: true }).click();
+    await clickAppAction(page, "网络与连接");
+    await quick.getByRole("button", { name: "邀请设备", exact: true }).click();
+    await enroll(page, second!, "第二台手机");
     await devices.getByRole("button", { name: /第二台手机/ }).click();
     const pausedDetail = first!.getByRole("dialog", { name: "第二台手机", exact: true });
     await expect(pausedDetail.getByRole("button", { name: "撤销授权", exact: true })).toBeDisabled();

@@ -4535,15 +4535,18 @@ Workspace invitations read the coordinator's eligible routes from authenticated
 `GET /api/network/workspace-routes`. This includes bound desktop LAN and
 Tailscale listeners independently of the selected route in the signed directory.
 The App's local preparation action can enable missing listeners after approval.
-The App and `pair --workspace-invite`
-export the same workspace v2 format, with per-origin CA references and a full
+The coordinator’s verified local controllers and devices with active workspace
+grants can both read routes, issue invitations and confirm pairing. The first
+device’s enrollment preserves the coordinator’s access. The App and
+`pair --workspace-invite` export the same workspace v2 format, with per-origin CA references and a full
 pasteable link. `workspace-pairing.ts` races credential-free probes and cancels
 the remaining work after a verified result. Native transport verifies the TLS
 leaf. Browsers verify a nonce signature from the coordinator and seal the
 request to its signed process key. Established connections keep their saved
 alternatives and use the existing reconnect policy. Signed peer requests and
 manifest v3 carry bounded member routes for discovery. Regressions include
-`host-cli-workspace`, `hub-host-routes` and browser `workspace-routes`.
+`host-cli-workspace`, `hub-host-routes`, `hub-workspace-invitation`, and browser
+`workspace-routes` and `pairing-wizard-invite`.
 
 ## Local connection settings (2026-10-23)
 
