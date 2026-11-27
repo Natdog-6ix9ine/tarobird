@@ -5733,5 +5733,15 @@
   "工作室尚无可用入口，请在协调主机上准备连接。": "No workspace address is available yet. Prepare the connection on the coordinating host.",
   "设备成员与连接状态": "Members and connection status",
   "查看状态或修复连接": "Check status or repair the connection",
-  "加入已有工作室": "Join an existing workspace"
+  "加入已有工作室": "Join an existing workspace",
+  "邀请设备": "Invite device",
+  "显示邀请二维码": "Show invitation QR code",
+  "关闭邀请设备": "Close device invitation",
+  "扫码加入": "Scan to join",
+  "全部网络设置": "All network settings",
+  "尚未加入工作室": "No workspace joined yet",
+  "关闭网络快捷操作": "Close network shortcuts",
+  "关闭网络与连接": "Close network and connections",
+  "返回设置": "Back to settings",
+  "查看已保存的主机": "View saved hosts"
 }

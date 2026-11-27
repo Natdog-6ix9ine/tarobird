@@ -8,7 +8,7 @@ A desktop has two roles at once: it runs a named local host and controls the oth
 
 ## Setup and daily use
 
-In a version 3 workspace, **Devices & network** manages membership, invitations, approval codes and sharing this computer. **Connection status & routes** shows reachability and contains advanced address repair. **Screen control settings** has its own entry.
+In a version 3 workspace, **Settings → Network & connections** manages the workspace, host members, authorized access devices, and sharing this computer. Select a host for connection status, recovery, and advanced address settings. The workspace menu and the mobile **Me** page offer the current host's status, reconnect when offline, and shortcuts to the same settings and invitation flow. **Invite device** lets the coordinator show an invitation QR code or enter an eight-digit code it already received. **Scan to join** is available from the settings page even when this device already has a workspace. Screen control has its own entry. The app shares the same Host APIs as the headless CLI.
 
 A workspace invitation carries the coordinator's available connection addresses. The receiving device verifies the host and chooses a usable route. If there is no usable address yet, **Prepare connection** detects the local interfaces on the coordinator and asks before any required host-service restart. The host keeps configured relay addresses. If several LAN interfaces remain ambiguous, the owner may specify an address in advanced settings. A relay must already be deployed with a known HTTPS address, which the coordinator verifies before sharing.
 

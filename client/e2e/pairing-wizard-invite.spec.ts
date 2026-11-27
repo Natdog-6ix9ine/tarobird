@@ -3,7 +3,7 @@ import { parsePairingLink } from "../src/pairing-link.js";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { openSettings } from "./fixtures/settings.js";
-import { waitForClientOnline } from "./fixtures/mobile.js";
+import { openWorkspacePage, waitForClientOnline } from "./fixtures/mobile.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
 import { WORKSPACE_PAIRING_PROOF_PATH, WORKSPACE_PAIRING_SUBMIT_PATH } from "../../src/client-protocol/workspace-pairing-transport.js";
 
@@ -56,9 +56,9 @@ test("a desktop creates a named workspace and its first phone invites and approv
     await fixture.mutate(1, { operation: "routes", networkId: "", routes: [{ ...existingRoute, url: coordinator.url }] });
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
-    const overview = page.getByRole("dialog", { name: "设备与网络", exact: true });
-    await expect(overview.getByRole("button", { name: "加入已有工作室", exact: true })).toBeVisible();
-    await expect(overview.getByRole("button", { name: "添加设备", exact: true })).toHaveCount(0);
+    const overview = page.getByRole("dialog", { name: "网络与连接", exact: true });
+    await expect(overview.getByRole("button", { name: "扫码加入", exact: true })).toBeVisible();
+    await expect(overview.getByRole("button", { name: "邀请设备", exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "创建工作室", exact: true }).click();
     const creation = page.getByRole("dialog", { name: "创建工作室", exact: true });
     await creation.getByLabel("工作室名称", { exact: true }).fill("家庭工作室");
@@ -69,7 +69,8 @@ test("a desktop creates a named workspace and its first phone invites and approv
     await expect.poll(async () => (await coordinator.network.view()).host.workspaceSharing).toBe(false);
 
     async function enroll(owner: Page, phone: Page, name: string) {
-      const wizard = owner.getByRole("dialog", { name: "添加设备", exact: true });
+      const wizard = owner.getByRole("dialog", { name: "邀请设备", exact: true });
+      await wizard.getByRole("button", { name: "显示邀请二维码", exact: true }).click();
       await expect(wizard.getByRole("region", { name: "工作室邀请", exact: true })).toContainText("家庭工作室");
       await owner.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
         value: { writeText: async (text: string) => { Object.assign(window, { wizardCopiedInvitation: text }); } } }));
@@ -99,9 +100,39 @@ test("a desktop creates a named workspace and its first phone invites and approv
       await waitForClientOnline(phone);
     }
 
+    await page.getByRole("button", { name: "关闭邀请设备", exact: true }).click();
+    await overview.getByRole("button", { name: "关闭网络与连接", exact: true }).click();
+    await page.getByRole("button", { name: /^工作台：/ }).filter({ visible: true }).click();
+    const menu = page.getByRole("group", { name: "工作台", exact: true });
+    await expect(menu.getByRole("button", { name: /^(设备与网络|连接状态与线路|连接另一台主机)$/ })).toHaveCount(0);
+    await menu.getByRole("button", { name: "网络与连接", exact: true }).click();
+    const quick = page.locator("dialog.network-shortcuts");
+    await expect(quick).toContainText("家庭工作室");
+    await expect(quick.getByRole("button", { name: "重新连接", exact: true })).toHaveCount(0);
+    await quick.getByRole("button", { name: "邀请设备", exact: true }).click();
     await enroll(page, first!, "第一台手机");
-    await openSettings(first!, "devices");
-    await first!.getByRole("button", { name: "添加设备", exact: true }).click();
+
+    await openWorkspacePage(first!, "设置");
+    const settings = first!.getByRole("dialog", { name: "设置", exact: true });
+    const networkEntry = settings.getByRole("button", { name: /^网络与连接/ });
+    await networkEntry.click();
+    const network = first!.getByRole("dialog", { name: "网络与连接", exact: true });
+    await expect(network.getByRole("button", { name: "扫码加入", exact: true })).toBeVisible();
+    await expect(network.getByRole("button", { name: "输入配对码确认", exact: true })).toHaveCount(0);
+    await network.getByRole("button", { name: "访问设备", exact: true }).click();
+    const devices = first!.getByRole("dialog", { name: "访问设备", exact: true });
+    await expect(devices.getByRole("region", { name: "其他可访问设备", exact: true })).toBeVisible();
+    await expect(devices.getByRole("button", { name: "添加设备", exact: true })).toHaveCount(0);
+    await devices.getByRole("button", { name: "返回网络与连接", exact: true }).click();
+    await network.getByRole("region", { name: "网络成员", exact: true }).getByRole("button").first().click();
+    await expect(first!.getByRole("button", { name: "连接状态与线路", exact: true })).toBeVisible();
+    await first!.getByRole("button", { name: "返回网络与连接", exact: true }).click();
+    await network.getByRole("button", { name: "邀请设备", exact: true }).click();
+    const invite = first!.getByRole("dialog", { name: "邀请设备", exact: true });
+    await invite.getByRole("button", { name: "输入配对码确认", exact: true }).click();
+    await expect(invite.getByLabel("新设备配对码", { exact: true })).toBeVisible();
+    await expect(invite.locator(".connection-invite-code")).toHaveCount(0);
+    await invite.getByRole("button", { name: "上一步", exact: true }).click();
     await enroll(first!, second!, "第二台手机");
   } finally { await Promise.all(contexts.map(context => context.close())); await page.close(); await fixture.close(); }
 });
@@ -143,8 +174,11 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
     await expect(page.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
     if (mode === "share") {
       await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing).toBe(true);
-      const manager = page.getByRole("dialog", { name: "设备与网络", exact: true });
-      if (!await manager.isVisible()) await clickAppAction(page, "设备与网络");
+      const manager = page.locator("dialog.network-manager:not(.network-shortcuts)");
+      if (!await manager.isVisible()) {
+        await clickAppAction(page, "网络与连接");
+        await page.locator("dialog.network-shortcuts").getByRole("button", { name: "全部网络设置", exact: true }).click();
+      }
       const setting = manager.getByRole("checkbox", { name: "共享本机", exact: true });
       await expect(setting).toBeChecked();
       await setting.uncheck();

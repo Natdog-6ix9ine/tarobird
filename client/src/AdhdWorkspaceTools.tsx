@@ -12,6 +12,7 @@ import { DesktopMenuPortalContext } from "./DesktopMenu.js";
 import { WorkspaceFooter, type WorkspaceTool } from "./WorkspaceFooter.js";
 import { PreferencesPanel } from "./PreferencesPanel.js";
 import { ConnectionPanel } from "./ConnectionPanel.js";
+import { NetworkShortcuts } from "./NetworkShortcuts.js";
 import { FileCenter } from "./FileCenter.js";
 import { CapabilitiesPanel } from "./CapabilitiesPanel.js";
 import { CapabilityHelpDialog, type CapabilityHelpRequest } from "./CapabilityHelpDialog.js";
@@ -20,7 +21,7 @@ import { ScheduledTasks } from "./ScheduledTasks.js";
 import { ArchivedConversations } from "./ArchivedConversations.js";
 import { useLocale } from "./i18n.js";
 
-export type AdhdToolActions = { manageHosts: OpenNetwork; manageConnections: OpenNetwork; addHost: () => void; createBot: (hostId: string) => void };
+export type AdhdToolActions = { manageHosts: OpenNetwork; manageConnections: OpenNetwork; createBot: (hostId: string) => void };
 type Props = {
   host: AdhdHost; connection: HubConnection; preferences: Preferences; updatePreferences: (value: Preferences) => void;
   actions: AdhdToolActions; navigate: (id: string, createdTitle?: string) => void;
@@ -39,9 +40,10 @@ export function AdhdWorkspaceTools({ host, connection, preferences, updatePrefer
   const close = () => setView(undefined);
   const openConversation = (id: string, title?: string) => { close(); setHelp(undefined); navigate(id, title); };
   return <DesktopMenuPortalContext.Provider value><RuntimeHostContext.Provider value={host.host.name}><AvatarProvider connection={connection} conversations={conversations} directory={host.directory?.bots}><BotReferences bots={bots}>
-    <WorkspaceFooter hostName={host.host.name} status={state.status} userId={state.user?.id} archivedCount={archived.length} menuId={menuId} menuOpen={menu} trigger={trigger} toggleMenu={() => setMenu(value => !value)} closeMenu={() => setMenu(false)} open={setView} manageHosts={actions.manageHosts} addHost={actions.addHost}/>
+    <WorkspaceFooter hostName={host.host.name} status={state.status} userId={state.user?.id} archivedCount={archived.length} menuId={menuId} menuOpen={menu} trigger={trigger} toggleMenu={() => setMenu(value => !value)} closeMenu={() => setMenu(false)} open={setView} hasNetwork/>
     {createPortal(<>{(view === "settings" || view === "profile") && <PreferencesPanel connection={connection} preferences={preferences} update={updatePreferences} close={close} manageNetwork={(beforeLeave, hostKey, options) => actions.manageHosts(beforeLeave, hostKey ?? connection.identity.hubPublicKey, options)} manageConnections={actions.manageConnections} forget={async () => { close(); actions.manageHosts(); }}/>}
     {view === "connection" && <ConnectionPanel connection={connection} close={close}/>}
+    {view === "network" && <NetworkShortcuts connection={connection} hostName={host.host.name} close={close} open={actions.manageHosts}/>}
     {view === "files" && <FileCenter connection={connection} bots={bots} close={close}/>}
     {view === "capabilities" && <CapabilitiesPanel connection={connection} bots={bots} close={close} help={request => { const bot = bots.find(item => item.id === request.botId); if (bot) setHelp({ request, bot }); }}/>}
     {help && <CapabilityHelpDialog connection={connection} request={help.request} bot={help.bot} close={() => setHelp(undefined)} created={conversation => openConversation(conversation.id, conversation.title)}/>}

@@ -108,7 +108,7 @@ function FlowDialog({ title, closeLabel, busy, back, close, returnFocus, classNa
   </dialog>;
 }
 
-export function PreferencesPanel({ connection, preferences, update, close, forget, manageNetwork, manageConnections, openWorkbenchFile, returnFocus, initialSection = "general", backLabel, initialPairingStep, singleSection = false }: { openWorkbenchFile?: (file: WorkbenchFileTarget) => Promise<void>; initialPairingStep?: 0 | 1; singleSection?: boolean; returnFocus?: RefObject<HTMLElement | null>; initialSection?: Section; backLabel?: string; connection: HubConnection; preferences: Preferences; update: (next: Preferences) => void; close: () => void; forget: () => Promise<void>; manageNetwork?: OpenNetwork; manageConnections?: OpenNetwork }) {
+export function PreferencesPanel({ connection, preferences, update, close, forget, manageNetwork, manageConnections, openWorkbenchFile, returnFocus, initialSection = "general", backLabel, initialPairingStep, singleSection = false, accessOnly = false }: { openWorkbenchFile?: (file: WorkbenchFileTarget) => Promise<void>; initialPairingStep?: 0 | 1 | "actions"; singleSection?: boolean; accessOnly?: boolean; returnFocus?: RefObject<HTMLElement | null>; initialSection?: Section; backLabel?: string; connection: HubConnection; preferences: Preferences; update: (next: Preferences) => void; close: () => void; forget: () => Promise<void>; manageNetwork?: OpenNetwork; manageConnections?: OpenNetwork }) {
   useLocale(); const hostName = useContext(RuntimeHostContext);
   const state = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
   const intentionalClose = useRef(false);
@@ -152,7 +152,10 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const [devicesLoading, setDevicesLoading] = useState(false), [devicesLoaded, setDevicesLoaded] = useState(false), [devicesReadError, setDevicesReadError] = useState(false);
   // Pairing flow. `added` outlives the flow so the approved device stays marked;
   // `reveal` lands on it once, after the flow closes and the list contains it.
-  const [wizard, setWizard] = useState(initialPairingStep !== undefined), [step, setStep] = useState<number>(initialPairingStep ?? 0), [approvedHere, setApprovedHere] = useState(false), [added, setAdded] = useState<string>();
+  const inviteActions = initialPairingStep === "actions";
+  const [choosing, setChoosing] = useState(inviteActions), [showQr, setShowQr] = useState(!inviteActions);
+  const inviteChoices = useRef<HTMLDivElement>(null);
+  const [wizard, setWizard] = useState(initialPairingStep !== undefined), [step, setStep] = useState<number>(initialPairingStep === 1 ? 1 : 0), [approvedHere, setApprovedHere] = useState(false), [added, setAdded] = useState<string>();
   const addButton = useRef<HTMLButtonElement>(null), stepHeading = useRef<HTMLHeadingElement>(null), deviceList = useRef<HTMLDivElement>(null), reveal = useRef(false);
   const locale = preferences.locale === "en" ? "en" : "zh-CN";
 
@@ -167,7 +170,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     { id: "backups" as const, title: t("数据与备份"), detail: t("自动备份、保留天数与空间占用"), icon: Database },
     { id: "voice" as const, title: t("语音转写"), detail: t("本地语音与通义长录音转写"), icon: AudioLines },
     { id: "notifications" as const, title: t("通知"), detail: t("此设备的提醒与勿扰时段"), icon: Bell },
-    { id: "devices" as const, title: t("设备与安全"), detail: t("查看设备、修改名称与撤销授权"), icon: ShieldCheck },
+    { id: "devices" as const, title: accessOnly ? t("访问设备") : t("设备与安全"), detail: t("查看设备、修改名称与撤销授权"), icon: ShieldCheck },
     { id: "botMessages" as const, title: t("Bot 消息授权"), detail: t("管理本机与跨主机 Bot 的直接消息权限"), icon: Link },
   ];
   useEffect(() => { if (section === "quota" && !quotaPage) { setSection("general"); setOverview(true); } }, [section, quotaPage]);
@@ -186,7 +189,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (settingsBusy || busy) return;
     // This opens a child page; settings and unsaved drafts stay mounted.
     if (manageNetwork) {
-      manageNetwork(guardNetworkNavigation, connection.identity.hubPublicKey, { details });
+      manageNetwork(guardNetworkNavigation, connection.identity.hubPublicKey, { details, entry: "settings" });
       return;
     }
     if (dirty) { setConfirmation({ kind: "discard", next: "hosts" }); return; }
@@ -289,7 +292,13 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       {revoked ? <span className="device-revoke-result-text">{text}</span> : text}
     </p>;
   };
-  const select = (id: Section) => { setSection(id); setOverview(false); setDirect(false); };
+  const select = (id: Section) => {
+    if (id === "network" && manageNetwork) {
+      manageNetwork(guardNetworkNavigation, connection.identity.hubPublicKey, { entry: "settings" });
+      return;
+    }
+    setSection(id); setOverview(false); setDirect(false);
+  };
   const navigationChanged = useRef(false);
   useLayoutEffect(() => {
     if (!navigationChanged.current) { navigationChanged.current = true; return; }
@@ -309,7 +318,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (!busy && feedback && (active === document.body || active === dialog.current || active === feedbackNode.current?.closest("dialog"))) feedbackNode.current?.focus({ preventScroll: true });
   }, [busy, feedback]);
   // Each pairing step announces itself by its heading.
-  useLayoutEffect(() => { if (wizard) stepHeading.current?.focus(); }, [wizard, step]);
+  useLayoutEffect(() => { if (wizard) (choosing ? inviteChoices.current : stepHeading.current)?.focus(); }, [wizard, step, choosing]);
   useEffect(() => {
     if (wizard || !reveal.current || !added) return;
     const row = [...deviceList.current?.querySelectorAll<HTMLElement>("[data-device-id]") ?? []].find(element => element.dataset.deviceId === added);
@@ -373,7 +382,13 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   };
   const wizardBack = () => {
     if (busyRef.current || inviteBusy) return;
+    if (inviteActions && !choosing && (step === 0 || step === 1 && !showQr)) { setChoosing(true); return; }
     if (step > 0) setStep(step - 1); else closeWizard();
+  };
+  const chooseInviteAction = (firstStep: 0 | 1) => {
+    if (firstStep === 0) setShowQr(true);
+    setStep(firstStep);
+    setChoosing(false);
   };
   const approve = () => {
     const submitted = code;
@@ -428,7 +443,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {sections.map(({ id, title, detail, icon: Icon }) => <button key={id} type="button" data-section={id} disabled={busy || settingsBusy} aria-current={!phone && section === id ? "page" : undefined} onClick={() => select(id)}><Icon size={20}/><span><strong>{title}</strong><small>{detail}</small></span>{((id === "notifications" && notificationDirty) || (id === "devices" && deviceDirty) || (id === "botMessages" && messageGrantsDirty) || (id === "voice" && voiceDirty) || (id === "backups" && backupDirty) || (id === "engines" && engineDirty)) && <span role="img" className="settings-unsaved-dot" aria-label={t("有未保存的修改")}/>}<ChevronRight className="settings-chevron" size={17}/></button>)}
       </nav>}
       <div ref={content} className="settings-content">
-        <section hidden={section !== "network"} aria-label={t("网络与连接")} className="network-settings">
+        {!manageNetwork && <section hidden={section !== "network"} aria-label={t("网络与连接")} className="network-settings">
           <h3>{t("网络与连接")}</h3>
           <p className="settings-lede">{t("添加手机或电脑，管理设备所属网络，或查看当前连接状态。")}</p>
           <div className="network-settings-current">
@@ -437,18 +452,15 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
             <span className="network-settings-status" data-online={online}><i aria-hidden="true"/>{online ? t("已连接") : state.status === "connecting" ? t("连接中…") : t("离线")}</span>
           </div>
           <div className="network-settings-options">
-            {!manageNetwork && <button type="button" className="network-settings-option" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard()}><QrCode size={20}/><span><strong>{t("添加设备")}</strong><small>{t("手机、平板或电脑 · 显示连接二维码")}</small></span><ChevronRight size={17}/></button>}
+            <button type="button" className="network-settings-option" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard()}><QrCode size={20}/><span><strong>{t("添加设备")}</strong><small>{t("手机、平板或电脑 · 显示连接二维码")}</small></span><ChevronRight size={17}/></button>
             <button type="button" className="network-settings-option" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setConnectionOpen(true); }}>
               <Link size={20} aria-hidden="true"/><span><strong>{t("连接状态与线路")}</strong><small>{t("查看状态或修复连接")}</small></span><ChevronRight size={17} aria-hidden="true"/>
             </button>
-            {manageNetwork && <button type="button" className="network-settings-option" onClick={event => { event.currentTarget.focus({ preventScroll: true }); openHosts(); }}>
-              <Globe size={20} aria-hidden="true"/><span><strong>{t("设备与网络")}</strong><small>{t("添加手机或电脑、管理设备与主机组网")}</small></span><ChevronRight size={17} aria-hidden="true"/>
-            </button>}
             <button type="button" className="network-settings-option" onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections?.(guardNetworkNavigation); }} disabled={!manageConnections}>
               <Monitor size={20} aria-hidden="true"/><span><strong>{t("此设备的连接")}</strong><small>{t("查看已保存的主机、改名或移除本地连接")}</small></span><ChevronRight size={17} aria-hidden="true"/>
             </button>
           </div>
-        </section>
+        </section>}
         <section hidden={section !== "engines"} aria-label={t("引擎程序")}><h3>{t("引擎程序")}</h3><EngineSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "engines" && (!phone || !overview)} onDirty={setEngineDirty} onBusy={setEngineBusy}/></section>
         {quotaPage && <section hidden={section !== "quota"} aria-label={t("模型额度")}><h3>{t("模型额度")}</h3><EngineQuota key={connection.identity.hubPublicKey} connection={connection} active={section === "quota" && (!phone || !overview)}/></section>}
         <section hidden={section !== "workbench"} aria-label={t("工作台文件")}><h3>{t("工作台文件")}</h3><WorkbenchLibrary connection={connection} active={section === "workbench" && (!phone || !overview)} onBusy={setLibraryBusy} onOpened={close} openLocalFile={openWorkbenchFile}/></section>
@@ -517,14 +529,14 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           <DesktopPreferences/><DesktopUpdates/><AndroidUpdates/>
         </section>
         <section hidden={section !== "notifications"} aria-label={t("通知")}><NotificationSettings connection={connection} dirtyChange={setNotificationDirty} busyChange={setNotificationBusy}/></section>
-        <section hidden={section !== "devices"} aria-label={t("设备与安全")}>
-          <h3>{t("设备与安全")}</h3>
-          <p className="device-host-scope">{hostName ? t("管理主机：{0}", hostName) : t("管理当前连接主机的设备")}</p><p className="settings-lede">{t("查看和管理获准访问此主机的设备。主机的组网关系在「设备与网络」中管理。")}</p>
+        <section hidden={section !== "devices"} aria-label={accessOnly ? t("访问设备") : t("设备与安全")}>
+          {!accessOnly && <h3>{t("设备与安全")}</h3>}
+          <p className="device-host-scope">{hostName ? t("管理主机：{0}", hostName) : t("管理当前连接主机的设备")}</p>{!accessOnly && <p className="settings-lede">{t("查看和管理获准访问此主机的设备。主机的组网关系在「设备与网络」中管理。")}</p>}
           {online && state.user && state.user.role !== "owner" && <p role="status" className="settings-note">{t("此设备没有管理权限，请用已授权的管理设备添加或确认新设备。")}</p>}
           {!online && !detailDevice && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
-          {!wizard && section === "devices" && online && <PendingPairings connection={connection} confirm={() => openWizard(1)}/>}
-          <div className="device-approval-actions"><button ref={addButton} type="button" className="primary" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard()}><QrCode size={18}/>{t("添加设备")}</button><button type="button" className="secondary" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard(1)}><ShieldCheck size={16}/>{t("输入配对码确认")}</button></div>
-          <div className="settings-device-heading"><SettingsGroupHeading>{t("访问设备")}</SettingsGroupHeading><button type="button" className="secondary" disabled={!online || busy} aria-disabled={devicesLoading} onClick={() => { if (!devicesLoading) void load(); }}>{devicesLoading ? t("正在刷新…") : t("刷新设备列表")}</button></div>
+          {!accessOnly && !wizard && section === "devices" && online && <PendingPairings connection={connection} confirm={() => openWizard(1)}/>}
+          {!accessOnly && <div className="device-approval-actions"><button ref={addButton} type="button" className="primary" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard()}><QrCode size={18}/>{t("添加设备")}</button><button type="button" className="secondary" disabled={busy || !online || state.user?.role !== "owner"} onClick={() => openWizard(1)}><ShieldCheck size={16}/>{t("输入配对码确认")}</button></div>}
+          <div className="settings-device-heading">{!accessOnly && <SettingsGroupHeading>{t("访问设备")}</SettingsGroupHeading>}<button type="button" className="secondary" disabled={!online || busy} aria-disabled={devicesLoading} onClick={() => { if (!devicesLoading) void load(); }}>{devicesLoading ? t("正在刷新…") : t("刷新设备列表")}</button></div>
           {!devicesLoaded && !devicesReadError && state.user?.role === "owner" && <p role="status" className="settings-note muted">{online ? t("正在读取设备列表…") : t("连接恢复后可查看已授权设备。")}</p>}
           {devicesReadError && state.user?.role === "owner" && !detailDevice && <p role="alert" className="settings-warning">{devicesLoaded ? t("设备列表未能刷新，已完成的操作仍然有效。") : t("暂时无法读取设备列表，请重试。")}</p>}
           <div ref={deviceList}>
@@ -537,7 +549,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           </div>
           {!detailDevice && message("devices")}
           {!wizard && message("pair")}
-          <MobileLockSettings/>
+          {!accessOnly && <MobileLockSettings/>}
           {!hostName && <div className="settings-danger">
             <h4>{t("危险操作")}</h4>
             <div className="settings-danger-row">
@@ -582,7 +594,12 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       }}>{confirmation.kind === "discard" ? t("放弃修改") : confirmation.kind === "revoke" ? t("撤销授权") : t("确认断开")}</button></div>
     </CreationDialog>}
   </dialog>}
-    {wizard && <FlowDialog title={t("添加设备")} closeLabel={t("关闭添加设备")} busy={busy || inviteBusy} back={wizardBack} close={closeWizard} returnFocus={addButton} className="pairing-wizard">
+    {wizard && <FlowDialog title={inviteActions ? t("邀请设备") : t("添加设备")} closeLabel={inviteActions ? t("关闭邀请设备") : t("关闭添加设备")} busy={busy || inviteBusy} back={wizardBack} close={closeWizard} returnFocus={addButton} className="pairing-wizard">
+      {choosing && <div ref={inviteChoices} tabIndex={-1} className="device-approval-actions">
+        <button type="button" className="primary" onClick={() => chooseInviteAction(0)}><QrCode size={18}/>{t("显示邀请二维码")}</button>
+        <button type="button" className="secondary" onClick={() => chooseInviteAction(1)}><ShieldCheck size={16}/>{t("输入配对码确认")}</button>
+      </div>}
+      <div hidden={choosing}>
       <ol className="pairing-progress" aria-label={t("配对步骤")}>{pairingSteps.map((item, index) => <li key={index} aria-current={index === step ? "step" : undefined} data-state={index < step ? "done" : index === step ? "current" : "next"}>
         <span className="pairing-progress-mark" aria-hidden="true">{index < step ? <Check size={13}/> : index + 1}</span>
         <span className="pairing-progress-text">{item.short}<small>{item.device}</small></span>
@@ -593,15 +610,15 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           <span className="pairing-device-chip" data-device={step === 1 ? "this" : "new"}>{step === 1 ? t("在此设备上操作") : t("在新设备上操作")}</span>
         </div>
         <p className="pairing-host"><SettingsScope kind="host" host={hostName}/>{keyTail && <span>{t("身份公钥尾号 {0}", keyTail)}</span>}</p>
-        {step < 2 && online && <PendingPairings connection={connection} confirm={step === 0 && !inviteBusy ? () => setStep(1) : undefined}/>}
-        <div hidden={step !== 0}>
+        {!choosing && step < 2 && online && <PendingPairings connection={connection} confirm={step === 0 && !inviteBusy ? () => setStep(1) : undefined}/>}
+        {showQr && <div hidden={step !== 0}>
           <p className="pairing-instruction">{t("在新手机、平板或电脑打开 TaroBird，选择「扫描连接二维码」。")}</p>
           {localRoutes && localHostIdentity.resolved && !desktopLocalHost && <p className="settings-warning">{t("已保存的线路中有本机地址（如 127.0.0.1、localhost），只有这台设备能用，新设备无法通过它连接。")}</p>}
           {connection.identity.hubPublicKey ? <div className="settings-invite">
             {!localHostIdentity.resolved ? <p role="status">{t("正在确认本机身份，暂不修改连接线路。")}{localHostIdentity.failed && <button onClick={localHostIdentity.retry}>{t("重试")}</button>}</p> : <DeviceInviteCode connection={connection} localHost={desktopLocalHost} busyChange={setInviteBusy}/> }
             <details><summary>{t("主机身份信息")}</summary><input aria-label={t("主机身份公钥")} readOnly value={connection.identity.hubPublicKey} onFocus={(event) => event.currentTarget.select()}/><p className="muted">{t("二维码包含主机地址、身份和 5 分钟有效的邀请；新设备仍需你确认授权。")}</p></details>
           </div> : <p role="alert" className="settings-warning">{t("暂时无法显示此主机的连接信息，请稍后重试。")}</p>}
-        </div>
+        </div>}
         {step === 1 && <>
           <p className="pairing-instruction">{t("新设备会显示 8 位配对码和对应的二维码，5 分钟内有效，只能使用一次。扫描它，或在下面输入这 8 位数字。")}</p>
           {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
@@ -632,6 +649,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {step === 0 && <button type="button" className="primary pairing-forward" disabled={busy || inviteBusy} onClick={() => setStep(1)}>{t("已扫码，输入配对码")}<ChevronRight size={16}/></button>}
         {step === 1 && approvedHere && <button type="button" className="secondary pairing-forward" disabled={busy} onClick={() => setStep(2)}>{t("下一步")}<ChevronRight size={16}/></button>}
         {step === 2 && <button type="button" className="primary pairing-forward" onClick={closeWizard}>{t("完成")}</button>}
+      </div>
       </div>
       {scan && <PairingScanner purpose="approve" close={() => setScan(false)} receive={(payload) => {
         if (payload.kind !== "approve") throw new Error(t("这是连接二维码。请扫描新设备上显示的配对码二维码。"));

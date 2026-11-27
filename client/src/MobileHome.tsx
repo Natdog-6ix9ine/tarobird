@@ -57,6 +57,7 @@ export type MobileOpenTarget = 'settings' | 'connection' | 'screen' | 'devices' 
 type Locale = ReturnType<typeof useLocale>;
 
 export type MobileHomeProps = {
+  hasNetwork?: boolean;
   density?: LayoutDensity;
   groupByHost?: boolean;
   showDisconnectedBots?: boolean;
@@ -620,7 +621,7 @@ function notificationSummary(host: MobileHost | undefined): string {
   return state.notifications.preferences.enabled ? t('已请求提醒 · 点此检查接收状态') : t('未开启 · 点此设置');
 }
 
-function MePane({ hosts, activeHost, selectHost, open }: PaneProps) {
+function MePane({ hosts, activeHost, selectHost, open, hasNetwork }: PaneProps) {
   const userId = activeHost?.connection.state.user?.id;
   const computerNames = hosts.map((host) => {
     const state = host.connection.state;
@@ -689,8 +690,9 @@ function MePane({ hosts, activeHost, selectHost, open }: PaneProps) {
       )}
 
       <section><ul className="mh-group">
-          <Cell icon={<MonitorIcon />} labelOnly label={t('设备与网络')} description={t('添加手机或电脑 · 显示二维码')} onClick={() => open('hosts')} />
-          <Cell settingsEntry="connection" icon={<Wifi size={20}/>} label={t('连接状态与线路')} description={computerLabels[hosts.findIndex(host => host.id === activeHost?.id)]} disabled={!activeHost} onClick={() => open('connection')} />
+          {hasNetwork
+            ? <Cell settingsEntry="network" icon={<Wifi size={20}/>} label={t('网络与连接')} onClick={() => open('hosts')} />
+            : <Cell settingsEntry="connection" icon={<Wifi size={20}/>} label={t('连接状态与线路')} description={computerLabels[hosts.findIndex(host => host.id === activeHost?.id)]} disabled={!activeHost} onClick={() => open('connection')} />}
           {hasScreenViewer() && <Cell settingsEntry="screen" icon={<MonitorCog size={20}/>} label={t('屏幕控制设置')} description={computerLabels[hosts.findIndex(host => host.id === activeHost?.id)]} disabled={!activeHost} onClick={() => open('screen')} />}
       </ul></section>
 
@@ -721,7 +723,7 @@ function MePane({ hosts, activeHost, selectHost, open }: PaneProps) {
 function Cell({ icon, label, description, disabled, onClick, settingsEntry, labelOnly }: {
   description?: string;
   labelOnly?: boolean;
-  settingsEntry?: "settings" | "connection" | "screen" | "capabilities" | "operations";
+  settingsEntry?: "settings" | "network" | "connection" | "screen" | "capabilities" | "operations";
   icon: ReactNode;
   label: string;
   disabled?: boolean;
