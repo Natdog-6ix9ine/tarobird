@@ -7,8 +7,8 @@ import { randomNonce } from "./identity.js";
 import { t } from "./i18n.js";
 import { finishWorkspaceSharing, proposeWorkspaceSharing, workspaceDeviceReceipt } from "./workspace-sharing.js";
 
-export function WorkspaceSharingSettings({ local, coordinator, workspace, host }: {
-  local: HubConnection; coordinator?: HubConnection; workspace: WorkspacePairingScope; host?: NetworkHost;
+export function WorkspaceSharingSettings({ local, coordinator, workspace, host, deviceDetail = false }: {
+  local: HubConnection; coordinator?: HubConnection; workspace: WorkspacePairingScope; host?: NetworkHost; deviceDetail?: boolean;
 }) {
   const [requested, setRequested] = useState(false), [code, setCode] = useState<string>(), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [changing, setChanging] = useState<boolean>();
@@ -66,13 +66,14 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host }
     } finally { setBusy(false); }
   };
 
-  return <section className="network-members workspace-sharing-option" aria-label={t("共享本机")}>
+  const label = deviceDetail ? t("作为主机加入网络") : t("共享本机");
+  return <section className="network-members workspace-sharing-option" aria-label={label}>
     <label><input type="checkbox" checked={admitted ? (changing ?? (active || change === "resume")) : requested || !!pending}
       disabled={admitted ? changing !== undefined || !canToggle : busy || !available || !canRequest || !!pending}
       onChange={event => {
         const checked = event.target.checked;
         if (admitted) void setSharing(checked); else { setRequested(checked); setError(""); }
-      }}/>{t("共享本机")}</label>
+      }}/>{label}</label>
     <p className="muted" role="status">{changing !== undefined ? t("正在更改本机共享…")
       : change === "pause" ? t("本机已暂停共享，正在等待同步。")
       : change === "resume" ? t("正在等待协调主机确认恢复共享。")

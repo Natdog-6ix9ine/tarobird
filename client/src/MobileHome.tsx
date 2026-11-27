@@ -29,7 +29,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { CalendarClock, Archive as ArchiveIcon, ArrowLeft, Settings, Bell, ShieldCheck, Wifi, WifiOff, RefreshCw, MonitorCog } from 'lucide-react';
+import { CalendarClock, Archive as ArchiveIcon, ArrowLeft, Settings, Bell, Wifi, WifiOff, RefreshCw, MonitorCog } from 'lucide-react';
 import type { Conversation } from '../../src/client-protocol/index.js';
 import { Avatar, AvatarProvider, ConversationAvatar } from './Avatar.js';
 import { BotReferences, ReferencePreview } from './BotReferences.js';
@@ -705,7 +705,6 @@ function MePane({ hosts, activeHost, selectHost, open, hasNetwork }: PaneProps) 
           <Cell settingsEntry="capabilities" icon={<PlugIcon />} label={t('Skills 与 MCP')} disabled={!activeHost} onClick={() => open('capabilities')} />
           <Cell icon={<CalendarClock />} label={t('定时任务')} disabled={!activeHost} onClick={() => open('schedules')} />
           <Cell settingsEntry="operations" icon={<ActivityIcon />} label={t('运行状态')} disabled={!activeHost} onClick={() => open('operations')} />
-          <Cell icon={<ShieldCheck size={20}/>} label={t('设备与安全')} description={t('设备名称与访问授权')} disabled={!activeHost} onClick={() => open('devices')} />
           <Cell icon={<ArchiveIcon />} label={t('已归档对话')} disabled={!activeHost} onClick={() => open('archives')} />
         </ul>
       </section>

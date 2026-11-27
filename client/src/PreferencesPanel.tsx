@@ -47,8 +47,9 @@ import { WORKSPACE_PAIRING_REVIEW_PATH, workspacePairingReviewSchema, type Works
 
 type Section = "workbench" | "backups" | "general" | "network" | "notifications" | "devices" | "botMessages" | "voice" | "engines" | "quota";
 /** `created_at`/`last_seen` come from the host; 0 or missing means never recorded. */
-type Device = { id: string; name: string; nameSource?: "host"; platform: string; revoked: number; created_at?: number | string | null; last_seen?: number | string | null };
+export type Device = { id: string; name: string; nameSource?: "host"; platform: string; revoked: number; created_at?: number | string | null; last_seen?: number | string | null };
 /** Messages appear beside the control that produced them, not at the page end. */
+export type ManagedNetworkDevice = { hostKey: string; device: Device; linkedHost?: boolean };
 type Feedback = { area: "pair" | "devices" | "danger"; text: string | (() => string); error?: boolean; operationKind?: Operation["kind"] };
 /** The device operation in flight, kept so its progress can say what and where. */
 type Operation = { kind: "approve"; code: string } | { kind: "revoke"; id: string; label: string } | { kind: "rename" };
@@ -108,7 +109,7 @@ function FlowDialog({ title, closeLabel, busy, back, close, returnFocus, classNa
   </dialog>;
 }
 
-export function PreferencesPanel({ connection, preferences, update, close, forget, manageNetwork, manageConnections, openWorkbenchFile, returnFocus, initialSection = "general", backLabel, initialPairingStep, singleSection = false, accessOnly = false }: { openWorkbenchFile?: (file: WorkbenchFileTarget) => Promise<void>; initialPairingStep?: 0 | 1 | "workspace"; singleSection?: boolean; accessOnly?: boolean; returnFocus?: RefObject<HTMLElement | null>; initialSection?: Section; backLabel?: string; connection: HubConnection; preferences: Preferences; update: (next: Preferences) => void; close: () => void; forget: () => Promise<void>; manageNetwork?: OpenNetwork; manageConnections?: OpenNetwork }) {
+export function PreferencesPanel({ connection, preferences, update, close, forget, manageNetwork, manageConnections, openWorkbenchFile, returnFocus, initialSection = "general", backLabel, initialPairingStep, singleSection = false, accessOnly = false, deviceTarget, deviceChanged }: { deviceTarget?: ManagedNetworkDevice; deviceChanged?: (device: Device) => void; openWorkbenchFile?: (file: WorkbenchFileTarget) => Promise<void>; initialPairingStep?: 0 | 1 | "workspace"; singleSection?: boolean; accessOnly?: boolean; returnFocus?: RefObject<HTMLElement | null>; initialSection?: Section; backLabel?: string; connection: HubConnection; preferences: Preferences; update: (next: Preferences) => void; close: () => void; forget: () => Promise<void>; manageNetwork?: OpenNetwork; manageConnections?: OpenNetwork }) {
   useLocale(); const hostName = useContext(RuntimeHostContext);
   const renderNetworkSettings = useContext(NetworkSettingsContext);
   const state = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
@@ -140,10 +141,10 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const deviceDraftChange = useCallback((id: string, value: boolean) => setDeviceDrafts(previous => previous[id] === value ? previous : { ...previous, [id]: value }), []);
   const dirty = notificationDirty || deviceDirty || messageGrantsDirty || voiceDirty || backupDirty || engineDirty, settingsBusy = libraryBusy || notificationBusy || messageGrantsBusy || voiceBusy || widgetBusy || backupBusy || engineBusy;
   const [scan, setScan] = useState(false);
-  const [devices, setDevices] = useState<Device[]>([]), [code, setCode] = useState("");
+  const [devices, setDevices] = useState<Device[]>(() => deviceTarget ? [deviceTarget.device] : []), [code, setCode] = useState("");
   const [pairingReview, setPairingReview] = useState<{ code: string; details: WorkspacePairingReview }>();
   const reviewed = pairingReview?.code === code ? pairingReview.details : undefined;
-  const [selectedDevice, setSelectedDevice] = useState<string>(), [discardDeviceDraft, setDiscardDeviceDraft] = useState(false);
+  const [selectedDevice, setSelectedDevice] = useState<string | undefined>(deviceTarget?.device.id), [discardDeviceDraft, setDiscardDeviceDraft] = useState(false);
   const [dismissedNames, setDismissedNames] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Feedback>(), [busy, setBusy] = useState(false);
   const [inviteBusy, setInviteBusy] = useState(false);
@@ -164,12 +165,12 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     { id: "general" as const, title: t("通用"), detail: t("语言、外观与个人头像"), icon: Settings2 },
     { id: "engines" as const, title: t("引擎程序"), detail: t("检测 CLI 与手动指定程序路径"), icon: Monitor },
     ...(quotaPage ? [{ id: "quota" as const, title: t("模型额度"), detail: t("原生剩余额度与重置时间"), icon: Gauge }] : []),
-    { id: "network" as const, title: t("网络与连接"), detail: t("设备成员与连接状态"), icon: Globe },
+    { id: "network" as const, title: t("网络与设备"), detail: t("设备成员与连接状态"), icon: Globe },
     { id: "workbench" as const, title: t("工作台文件"), detail: t("集中管理白板、笔记与设计"), icon: FolderOpen },
     { id: "backups" as const, title: t("数据与备份"), detail: t("自动备份、保留天数与空间占用"), icon: Database },
     { id: "voice" as const, title: t("语音转写"), detail: t("本地语音与通义长录音转写"), icon: AudioLines },
     { id: "notifications" as const, title: t("通知"), detail: t("此设备的提醒与勿扰时段"), icon: Bell },
-    { id: "devices" as const, title: accessOnly ? t("访问设备") : t("设备与安全"), detail: t("查看设备、修改名称与撤销授权"), icon: ShieldCheck },
+    ...(!renderNetworkSettings || singleSection ? [{ id: "devices" as const, title: accessOnly ? t("访问设备") : t("设备与安全"), detail: t("查看设备、修改名称与撤销授权"), icon: ShieldCheck }] : []),
     { id: "botMessages" as const, title: t("Bot 消息授权"), detail: t("管理本机与跨主机 Bot 的直接消息权限"), icon: Link },
   ];
   useEffect(() => { if (section === "quota" && !quotaPage) { setSection("general"); setOverview(true); } }, [section, quotaPage]);
@@ -239,7 +240,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   // Reads can finish out of order across retries, reconnects and acknowledged
   // writes. Only the latest read in the mounted connection may replace the list.
   const load = useCallback(async () => {
-    if (!deviceMounted.current || connection.state.status !== "online" || connection.state.user?.role !== "owner") return;
+    if (!deviceMounted.current || connection.state.status !== "online" || connection.state.user?.role !== "owner" || connection.state.workspaceControl) return;
     const request = ++deviceRequest.current;
     setDevicesLoading(true);
     try {
@@ -256,11 +257,11 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     return () => { deviceMounted.current = false; ++deviceScope.current; ++deviceRequest.current; };
   }, [connection]);
   useEffect(() => {
-    if (online) void load();
+    if (online && (section === "devices" || initialPairingStep !== undefined)) void load();
     else { ++deviceRequest.current; setDevicesLoading(false); }
   // Read after an acknowledged directory revision, not on every token/event.
   // Device-name drafts stay separate, so a remote rename cannot erase typing.
-  }, [load, online, state.user?.role, state.network?.membership?.manifest.id, state.network?.membership?.manifest.revision]);
+  }, [load, online, section, initialPairingStep, state.user?.role, state.workspaceControl, state.network?.membership?.manifest.id, state.network?.membership?.manifest.revision]);
   // `unknown` replaces the generic message when no definite answer arrived, so
   // a flow can explain how to verify its own write instead of retrying it.
   const act = async <T,>({ area, operation, action, success, accepted, inlineError = false, unknown }: { area: Feedback["area"]; operation: Operation; action: () => Promise<T>; success?: () => string; accepted?: (result: T) => void; inlineError?: boolean; unknown?: () => string }): Promise<boolean> => {
@@ -356,10 +357,12 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const currentDevice = namedDevices.find(device => device.id === current);
   const otherDevices = namedDevices.filter(device => !device.revoked && device.id !== current);
   const revokedDevices = namedDevices.filter(device => !!device.revoked && device.id !== current);
-  const detailDevice = namedDevices.find(device => device.id === selectedDevice);
+  const detailDevice = namedDevices.find(device => device.id === selectedDevice) ?? deviceTarget?.device;
+  const editableTarget = !deviceTarget || !state.workspaceControl && devicesLoaded && namedDevices.some(device => device.id === deviceTarget.device.id);
   const closeDevice = () => {
     if (busyRef.current) return;
     if (selectedDevice && deviceDrafts[selectedDevice]) setDiscardDeviceDraft(true);
+    else if (deviceTarget) close();
     else setSelectedDevice(undefined);
   };
   const nameHintKey = (device: Device) => `tarobot.device-name-hint:${connection.identity.hubPublicKey}:${device.id}:${device.name}`;
@@ -464,7 +467,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         if (payload.hubPublicKey !== connection.identity.hubPublicKey) throw new Error(t("这个配对码属于另一台主机，不能在这里确认。"));
         setCode(payload.code); setPairingReview(undefined); setFeedback({ area: "pair", text: () => t("已读取配对码。核对与新设备上显示的数字一致后，点「确认配对」。") });
       }}/>;
-  return <>{initialPairingStep === undefined && <dialog ref={dialog} className={`preferences-dialog is-movable ${overview ? "settings-overview" : "settings-detail"}${singleSection ? " preferences-single-section" : ""}`} aria-label={backLabel && !overview ? pageTitle : t("设置")} onClose={(event) => {
+  return <>{initialPairingStep === undefined && !deviceTarget && <dialog ref={dialog} className={`preferences-dialog is-movable ${overview ? "settings-overview" : "settings-detail"}${singleSection ? " preferences-single-section" : ""}`} aria-label={backLabel && !overview ? pageTitle : t("设置")} onClose={(event) => {
     if (event.target !== event.currentTarget || intentionalClose.current || event.currentTarget.open) return;
     if (dirty || settingsBusy || busy) {
       event.currentTarget.showModal();
@@ -481,12 +484,12 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {sections.map(({ id, title, detail, icon: Icon }) => <button key={id} type="button" data-section={id} disabled={busy || settingsBusy} aria-current={!phone && section === id ? "page" : undefined} onClick={() => select(id)}><Icon size={20}/><span><strong>{title}</strong><small>{detail}</small></span>{((id === "notifications" && notificationDirty) || (id === "devices" && deviceDirty) || (id === "botMessages" && messageGrantsDirty) || (id === "voice" && voiceDirty) || (id === "backups" && backupDirty) || (id === "engines" && engineDirty)) && <span role="img" className="settings-unsaved-dot" aria-label={t("有未保存的修改")}/>}<ChevronRight className="settings-chevron" size={17}/></button>)}
       </nav>}
       <div ref={content} className="settings-content">
-        {renderNetworkSettings && section === "network" && <section aria-label={t("网络与连接")} className="network-manager">
-          {!phone && <h3>{t("网络与连接")}</h3>}
+        {renderNetworkSettings && section === "network" && <section aria-label={t("网络与设备")} className="network-manager">
+          {!phone && <h3>{t("网络与设备")}</h3>}
           {renderNetworkSettings(connection.identity.hubPublicKey, guardNetworkNavigation)}
         </section>}
-        {!manageNetwork && !renderNetworkSettings && <section hidden={section !== "network"} aria-label={t("网络与连接")} className="network-settings">
-          <h3>{t("网络与连接")}</h3>
+        {!manageNetwork && !renderNetworkSettings && <section hidden={section !== "network"} aria-label={t("网络与设备")} className="network-settings">
+          <h3>{t("网络与设备")}</h3>
           <p className="settings-lede">{t("添加手机或电脑，管理设备所属网络，或查看当前连接状态。")}</p>
           <div className="network-settings-current">
             <span className="network-settings-host-icon"><Monitor size={20} aria-hidden="true"/></span>
@@ -526,6 +529,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           {state.user && <><SettingsGroupHeading scope="synced">{t("个人资料")}</SettingsGroupHeading><PersonalAvatarEditor/><p className="settings-note muted">{hostName ? t("头像保存在主机「{0}」上，连接这台主机的其他设备会显示同一头像。", hostName) : t("头像保存在主机上，你的其他已配对设备会显示同一头像。")}</p></>}
           <WidgetSettings key={connection.identity.hubPublicKey} connection={connection} active={section === "general" && (!phone || !overview)} onBusy={setWidgetBusy}/>
           <GoogleDocsSettings key={`gdocs:${connection.identity.hubPublicKey}`} connection={connection} phone={phone}/>
+          <MobileLockSettings/>
           <SettingsGroupHeading scope="device">{t("消息")}</SettingsGroupHeading>
           <div className="settings-group">
             <div className="settings-row"><label htmlFor="link-preview-style">{t("链接预览样式")}</label><select id="link-preview-style" aria-describedby="link-preview-style-note link-preview-style-scope" value={preferences.linkPreviewStyle} onChange={event => update({ ...preferences, linkPreviewStyle: event.target.value as Preferences["linkPreviewStyle"] })}><option value="card">{t("卡片（默认）")}</option><option value="inline">{t("标题")}</option></select></div>
@@ -591,7 +595,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           </div>
           {!detailDevice && message("devices")}
           {!wizard && message("pair")}
-          {!accessOnly && <MobileLockSettings/>}
+
           {!hostName && <div className="settings-danger">
             <h4>{t("危险操作")}</h4>
             <div className="settings-danger-row">
@@ -603,39 +607,41 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         </section>
       </div>
     </div>
+  </dialog>}
     {connectionOpen && <ConnectionPanel connection={connection} close={() => setConnectionOpen(false)} backLabel={t("返回网络与连接")}/>}
-    {detailDevice && <CreationDialog mobilePage title={t("管理设备")} close={closeDevice} closeLabel={t("返回设备列表")} busy={busy} back={phone} showHost={false} className="device-detail">
+    {detailDevice && <CreationDialog mobilePage title={deviceTarget ? deviceDisplayName(detailDevice) : t("管理设备")} close={closeDevice} closeLabel={t("返回设备列表")} busy={busy} back={phone} showHost={false} className="device-detail">
       {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
+      {deviceTarget && state.workspaceControl && <p className="settings-note muted">{t("协调主机已暂停共享。请在协调主机本机修改设备名称和访问权限。")}</p>}
       {devicesReadError && <p role="alert" className="settings-warning">{t("设备列表未能刷新，已完成的操作仍然有效。")}</p>}
       <div className="device-detail-heading"><PlatformIcon platform={detailDevice.platform}/><div><strong>{deviceDisplayName(detailDevice)}</strong><p className="muted">{platformName(detailDevice.platform)}{detailDevice.id === current && ` · ${t("你正在使用")}`}</p></div></div>
       {revokeFacts(detailDevice)}
+      {deviceTarget && !deviceTarget.linkedHost && <><label className="network-consent"><input type="checkbox" disabled checked={false}/>{t("作为主机加入网络")}</label><p className="muted">{["android", "ios"].includes(detailDevice.platform) ? t("手机可以访问网络中的主机。") : t("在支持主机服务的电脑上打开 TaroBird 可管理共享。")}</p><p className="muted">{t("访问设备没有主机连接地址。")}</p></>}
       {!!detailDevice.revoked ? <p className="settings-note muted">{t("已撤销授权")}</p> : <>
-        {detailDevice.nameSource === "host" ? <><p className="settings-note muted">{t("这台电脑运行当前主机，名称与主机保持一致，无需单独改名。")}</p>{!singleSection && <button type="button" disabled={busy || settingsBusy} onClick={() => openHosts(true)}>{t("修改主机名称")}</button>}</> : <>
+        {detailDevice.nameSource === "host" || deviceTarget?.linkedHost ? <><p className="settings-note muted">{t("这台电脑运行当前主机，名称与主机保持一致，无需单独改名。")}</p>{!singleSection && <button type="button" disabled={busy || settingsBusy} onClick={() => openHosts(true)}>{t("修改主机名称")}</button>}</> : <>
         <p className="settings-note muted">{t("此名称用于在当前主机的设备列表中辨认设备，不会修改主机名称。")}</p>
         {ambiguousDeviceName(detailDevice.name) && !nameHintDismissed(detailDevice) && <div className="device-name-hint"><p>{t("这个旧名称在不同设备上容易混淆，建议改成你认得出的名字，例如 MacBook Pro 或 vivo 手机。")}</p><button type="button" onClick={() => { const key = nameHintKey(detailDevice); try { localStorage.setItem(key, "dismissed"); } catch {} setDismissedNames(old => ({ ...old, [key]: true })); }}>{t("不再提示")}</button></div>}
-        <DeviceName label={t("修改设备名称")} id={detailDevice.id} name={deviceDisplayName(detailDevice)} disabled={busy || !online} dirtyChange={deviceDraftChange} rename={async (deviceId, name) => {
-          const saved = await act({ area: "devices", operation: { kind: "rename" }, action: () => connection.http("/api/devices/rename", { method: "PATCH", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId, name }) }), success: () => t("设备名称已更新"), accepted: () => setDevices(previous => previous.map(device => device.id === deviceId ? { ...device, name } : device)), inlineError: true });
+        <DeviceName label={t("修改设备名称")} id={detailDevice.id} name={deviceDisplayName(detailDevice)} disabled={busy || !online || !editableTarget} dirtyChange={deviceDraftChange} rename={async (deviceId, name) => {
+          const saved = await act({ area: "devices", operation: { kind: "rename" }, action: () => connection.http("/api/devices/rename", { method: "PATCH", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId, name }) }), success: () => t("设备名称已更新"), accepted: () => { setDevices(previous => previous.map(device => device.id === deviceId ? { ...device, name } : device)); deviceChanged?.({ ...detailDevice, name }); }, inlineError: true });
           if (!saved) throw new Error(t("重命名失败"));
         }}/></>}
-        {detailDevice.id === current ? <p className="settings-note muted">{hostName ? t("这是当前使用的设备。移除已保存的连接，请到「网络与连接 → 此设备的连接」操作。") : t("这是当前使用的设备。如需断开，请返回设备列表底部操作。")}</p> : <div className="device-revoke-action"><p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, detailDevice.id)}</p><p className="muted">{t("撤销设备访问不会让电脑退出组网，也不会删除 Bot。主机退出网络请到「设备与网络」操作。")}</p><button type="button" className="text-danger" disabled={busy || !online || !!deviceDrafts[detailDevice.id]} onClick={() => { if (!busyRef.current) setConfirmation({ kind: "revoke", device: detailDevice }); }}>{pending?.operation.kind === "revoke" ? t("正在撤销…") : t("撤销授权")}</button></div>}
+        {detailDevice.id === current ? <p className="settings-note muted">{hostName ? t("这是当前使用的设备。可以在对应的主机详情里移除本机连接。") : t("这是当前使用的设备。如需断开，请返回设备列表底部操作。")}</p> : <div className="device-revoke-action"><p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, detailDevice.id)}</p><p className="muted">{t("主机共享和设备访问由各自的设置管理。")}</p><button type="button" className="text-danger" disabled={busy || !online || !editableTarget || !!deviceDrafts[detailDevice.id]} onClick={() => { if (!busyRef.current) setConfirmation({ kind: "revoke", device: detailDevice }); }}>{pending?.operation.kind === "revoke" ? t("正在撤销…") : t("撤销授权")}</button></div>}
       </>}
       {message("devices")}
     </CreationDialog>}
-    {discardDeviceDraft && <CreationDialog title={t("放弃设备名称修改？")} close={() => setDiscardDeviceDraft(false)} showHost={false} closeLabel={t("关闭确认")}><p>{t("设备名称尚未保存，返回列表会放弃这次修改。")}</p><div className="quick-actions"><button onClick={() => setDiscardDeviceDraft(false)}>{t("继续编辑")}</button><button onClick={() => { setDiscardDeviceDraft(false); setSelectedDevice(undefined); }}>{t("放弃修改")}</button></div></CreationDialog>}
+    {discardDeviceDraft && <CreationDialog title={t("放弃设备名称修改？")} close={() => setDiscardDeviceDraft(false)} showHost={false} closeLabel={t("关闭确认")}><p>{t("设备名称尚未保存，返回列表会放弃这次修改。")}</p><div className="quick-actions"><button onClick={() => setDiscardDeviceDraft(false)}>{t("继续编辑")}</button><button onClick={() => { setDiscardDeviceDraft(false); if (deviceTarget) close(); else setSelectedDevice(undefined); }}>{t("放弃修改")}</button></div></CreationDialog>}
     {confirmation && <CreationDialog key={confirmationKey} title={confirmation.kind === "discard" ? t("放弃未保存的修改？") : confirmation.kind === "revoke" ? t("撤销设备授权？") : t("断开并重新配对？")} close={() => setConfirmation(undefined)} closeLabel={t("关闭确认")}>
-      {confirmation.kind === "revoke" && <><p><strong>{deviceLabel(confirmation.device)}</strong></p>{revokeFacts(confirmation.device)}<p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, confirmation.device.id)}</p><p className="muted">{t("撤销设备访问不会让电脑退出组网，也不会删除 Bot。主机退出网络请到「设备与网络」操作。")}</p></>}
+      {confirmation.kind === "revoke" && <><p><strong>{deviceLabel(confirmation.device)}</strong></p>{revokeFacts(confirmation.device)}<p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, confirmation.device.id)}</p><p className="muted">{t("主机共享和设备访问由各自的设置管理。")}</p></>}
       <p className="muted">{confirmation.kind === "discard" ? confirmation.next === "hosts" ? t("设置修改尚未保存。放弃这些修改并打开主机管理？") : confirmation.next === "navigate" ? t("设置修改尚未保存。放弃这些修改并继续？") : t("设置修改尚未保存。放弃这些修改并关闭设置？") : confirmation.kind === "revoke" ? t("该设备上已缓存的历史消息和完整文件会保留。不确定是哪台设备时，请先取消并到那台设备上核对。") : t("将清除此设备上的缓存、草稿和未发送消息，并回到配对页。主机上的历史消息会保留，此设备的授权不会自动撤销。")}</p>
       <div className="quick-actions"><button onClick={() => { setConfirmation(undefined); if (confirmation.kind === "discard") { if (notificationDirty) select("notifications"); else if (deviceDirty) select("devices"); else if (messageGrantsDirty) select("botMessages"); else if (voiceDirty) select("voice"); else if (backupDirty) select("backups"); else if (engineDirty) select("engines"); } }}>{confirmation.kind === "discard" ? t("继续编辑") : t("取消")}</button><button className="text-danger" disabled={busy || (confirmation.kind === "revoke" && !online)} onClick={() => {
         const action = confirmation; setConfirmation(undefined);
         if (action.kind === "discard") { close(); if (action.next === "hosts") void forget(); else if (action.next === "navigate") { const navigate = pendingNavigation.current; pendingNavigation.current = undefined; navigate?.(); } }
         else if (action.kind === "revoke") {
           const target = action.device, label = deviceLabel(target);
-          void act({ area: "devices", operation: { kind: "revoke", id: target.id, label }, action: () => connection.http("/api/devices/revoke", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId: target.id }) }), success: () => t("已撤销「{0}」的授权", label), accepted: () => setDevices(previous => previous.map(device => device.id === target.id ? { ...device, revoked: 1 } : device)) });
+          void act({ area: "devices", operation: { kind: "revoke", id: target.id, label }, action: () => connection.http("/api/devices/revoke", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId: target.id }) }), success: () => t("已撤销「{0}」的授权", label), accepted: () => { setDevices(previous => previous.map(device => device.id === target.id ? { ...device, revoked: 1 } : device)); deviceChanged?.({ ...target, revoked: 1 }); } });
         }
         else { setBusy(true); void forget().catch((e: unknown) => { setBusy(false); setFeedback({ area: "danger", text: String(e), error: true }); }).finally(() => setBusy(false)); }
       }}>{confirmation.kind === "discard" ? t("放弃修改") : confirmation.kind === "revoke" ? t("撤销授权") : t("确认断开")}</button></div>
     </CreationDialog>}
-  </dialog>}
     {wizard && workspaceInvite && <CreationDialog mobilePage back showHost={false} title={t("邀请设备")} close={closeWizard} closeLabel={t("返回网络与连接")} busy={busy || inviteBusy} className="network-invite">
       {step !== 2 ? <>
         <div className="pairing-step">{inviteQr}</div>

@@ -4523,6 +4523,14 @@ Chromium `multipath-routes`, `host-route-sync`, `network-manager`, `routes`,
 `multi-vps`, `downloads`, `uploads`. Device/tailnet acceptance remains separate; see
 [evidence and limits](client/tailscale-route-sync-2026-10-21.md).
 
+The App's Network & devices settings combine registrations and access devices.
+`network-device-directory.ts` groups signed member bindings and links host and
+device entries using controller scope or workspace admission. Address selection
+opens inside the device's details. Sharing, device actions, route publication
+and network dissolution use the existing Host APIs and CLI commands. Saved
+connection history and removal use the App registry. CLI changes are not
+applicable to this presentation change. Regression: `pairing-wizard-invite`.
+
 Workspace invitations read the coordinator's eligible routes from authenticated
 `GET /api/network/workspace-routes`. This includes bound desktop LAN and
 Tailscale listeners independently of the selected route in the signed directory.

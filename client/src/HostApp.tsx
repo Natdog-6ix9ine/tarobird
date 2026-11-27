@@ -11,6 +11,7 @@ import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl }
 import { coalescedReader } from "./coalesced-reader.js";
 import { shareDirectory } from "./share-directory.js";
 import type { OpenNetwork, NetworkNavigationGuard, NetworkOpenOptions } from "./network-navigation.js";
+import type { Device, ManagedNetworkDevice } from "./PreferencesPanel.js";
 import { NetworkSettingsContext } from "./network-navigation.js";
 import { NetworkShortcuts } from "./NetworkShortcuts.js";
 import { FolderListOptions } from "./ConversationFolders.js";
@@ -672,7 +673,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     throw new Error(state.hosts.some(entry => entry.host.id === existing.id && entry.connection?.identity.pendingPairing)
       ? t("这台主机已有未完成的配对申请。请返回该申请，扫描或粘贴新的连接码。")
       : existing.networkBlocked ? t("请先在「此设备的连接」移除此旧连接，再重新配对。历史和草稿会在移除前提示。")
-      : t("此主机已经添加。请在「设置 → 网络与连接」中打开主机详情并更新线路。"));
+      : t("此主机已经添加。请在「设置 → 网络与设备」中打开主机详情并更新地址。"));
   };
   const joinSource = state.hosts.find(entry => entry.host.publicKey === joinIntent?.sourceKey && entry.host.publicKey === localHostKey);
   const joinTarget = state.hosts.find(entry => entry.host.publicKey === joinIntent?.targetKey && !entry.host.networkBlocked);
@@ -688,11 +689,22 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const shortcutHost = allHosts.find(entry => entry.host.publicKey === networkShortcutKey && entry.connection);
   const networkSettingsHost = allHosts.find(entry => entry.host.publicKey === networkSettingsKey && entry.connection);
   const networkPageVisible = managing && !!networkOpening?.entry && !(networkOpening.entry === "invite" && networkDeviceHost);
+  const renderDeviceDetail = (target: ManagedNetworkDevice, close: () => void, changed: (device: Device) => void) => {
+    const host = state.hosts.find(entry => entry.host.publicKey === target.hostKey && entry.connection && !networkHostBlocked(entry, localHostKey));
+    return host && <RuntimeHostContext.Provider value={host.host.name}><Suspense fallback={null}>
+      <PreferencesPanel key={host.host.registrationId + ":" + target.device.id} deviceTarget={target} deviceChanged={changed}
+        connection={host.connection!} preferences={preferences} update={setPreferences} close={close} forget={async () => {}}
+        initialSection="devices" accessOnly singleSection/>
+    </Suspense></RuntimeHostContext.Provider>;
+  };
   const renderNetworkSettings = (hostKey: string | undefined, leave: NetworkNavigationGuard) => <PageLoadBoundary close={() => leave(() => undefined)}>
     <Suspense fallback={<p role="status">{t("正在读取网络信息…")}</p>}>
       <NetworkManager embedded entry="settings" entries={state.hosts} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined}
         initialHostKey={hostKey} close={() => setNetworkSettingsKey(undefined)} addHost={() => leave(() => setPairing(true))}
         manageConnections={() => openConnections(leave, hostKey, { entry: "settings" })} confirmDevice={(key, mode) => openNetworkDevice(key, mode, true)}
+        renderDeviceDetail={renderDeviceDetail}
+        renderSavedConnection={(entry, name, close) => <HostManager registry={registry} entries={[{ ...entry, host: { ...entry.host, name } }]} pool={pool} inventoryOnly focused close={close}
+          add={() => {}} settings={() => {}} history={id => { close(); leave(() => { setNetworkSettingsKey(undefined); selectHost(id); setHistoryHostId(id); }); }}/>}
         onChanged={() => { void pool.refreshNetwork(); }}/>
     </Suspense>
   </PageLoadBoundary>;
@@ -731,7 +743,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     {connections && <HostManager registry={registry} entries={state.hosts} pool={pool} inventoryOnly={connectionInventoryOnly} close={() => { setConnections(false); setConnectionInventoryOnly(false); connectionNavigationGuard.current = undefined; }} history={id => leaveConnectionPage(() => { setHistoryHostId(id); selectHost(id); })} settings={id => { const entry = allHosts.find(entry => entry.host.id === id); if (entry) setBoardConnectionSettings(entry.host.registrationId); }} add={() => leaveConnectionPage(() => setPairing(true))}/>}</WorkbenchLibraryContext.Provider></BotMessageHostsContext.Provider></NetworkSettingsContext.Provider>;
 }
 
-function HostManager({ registry, entries, pool, close, add, settings, history, inventoryOnly }: { registry: HostRegistry; entries: ConnectedHost[]; pool: HostConnections; close: () => void; add: () => void; settings: (id:string) => void; history: (id:string) => void; inventoryOnly: boolean }) {
+function HostManager({ registry, entries, pool, close, add, settings, history, inventoryOnly, focused = false }: { registry: HostRegistry; entries: ConnectedHost[]; pool: HostConnections; close: () => void; add: () => void; settings: (id:string) => void; history: (id:string) => void; inventoryOnly: boolean; focused?: boolean }) {
   const [names, setNames] = useState<Record<string, string>>({}), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const saving = useRef(false);
   const [savedName, setSavedName] = useState("");
@@ -770,21 +782,32 @@ function HostManager({ registry, entries, pool, close, add, settings, history, i
   async function remove(entry: ConnectedHost) {
     setBusy(true); setError(""); let step: ResetStep | undefined;
     try {
-      const current = (await registry.list()).find((host) => host.id === entry.host.id); if (!current) { setRemoval(undefined); return; }
+      const current = (await registry.list()).find((host) => host.id === entry.host.id); if (!current) { setRemoval(undefined); if (focused) close(); return; }
       if (current.state !== "removing") {
         const revoked = entry.connection && await entry.connection.cache.identityRevoked(entry.connection.identity);
         // Remote push removal must be acknowledged before credentials are fenced.
         // An already revoked identity cannot receive server push deliveries.
         const authenticated = entry.connection && (entry.connection.state.user || (await entry.connection.cache.profiles()).user);
         if (!revoked && authenticated && !localOnly) { if (entry.connection?.state.status !== "online") throw new Error(t("请先连接此主机，以注销它的推送。其他主机仍可正常使用。")); await unregisterHostNotifications(entry.connection); }
-        await registry.beginRemoval(entry.host.id); setRemoval(undefined);
+        await registry.beginRemoval(entry.host.id); if (!focused) setRemoval(undefined);
       }
       await pool.refresh();
       await registry.finishRemoval(entry.host.id, entry.host.registrationId, { shared: clearHostShares, push: clearHostPush, browser: (host, scopes) => clearWorkbenchBrowserData(host.publicKey, scopes), key: deleteNativeIdentity }, value => { step = value; });
-      setRemoval(undefined);
+      setRemoval(undefined); if (focused) close();
     } catch (e) { setError(step ? hostCleanupError(step) : e instanceof Error ? e.message : t("操作失败")); } finally { setBusy(false); }
   }
-  return <CreationDialog mobilePage title={t("此设备的连接")} close={close} closeLabel={t("关闭连接管理")} busy={busy} showHost={false} className="saved-host-manager">
+  const directRemoval = focused && entries[0]?.host.state === "ready" && !networkHostBlocked(entries[0], pool.localHostKey);
+  const trigger = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const selected = entries[0];
+    if (!directRemoval || !selected || trigger.current === selected.host.registrationId) return;
+    trigger.current = selected.host.registrationId;
+    void inspect(selected);
+  }, [directRemoval, entries]);
+  const removalDialog = removal && <CreationDialog title={t("从此设备移除「{0}」？", removal.entry.host.name)} close={() => { setRemoval(undefined); if (directRemoval) close(); }} closeLabel={t("关闭确认")} busy={busy} showHost={false}><p>{t("将清除此主机的 {0} 份草稿和 {1} 条待发送内容。其他主机的数据保留。", removal.drafts ?? t("未知"), removal.queued ?? t("未知"))}</p><p className="muted">{removal.entry.connection?.state.status === "online" ? t("主机上的历史记录和设备授权不会删除。将先注销此主机的推送，再清理本地连接。") : t("此主机当前离线，无法确认远端注销。只有明确选择仅移除本机连接后才会继续。")}</p><p className="muted">{t("此主机正在进行的上传会取消，未发送的附件草稿、本机笔记和白板也会移除。笔记和白板仅存于本机，请先导出需要保留的内容。")}</p>{isElectron() && <p className="muted">{t("此设备上属于该主机的工作台网页登录状态和网站缓存也会清除。其他主机的网站数据保留。")}</p>}{removal.entry.connection?.state.status !== "online" && <label className="settings-row"><input type="checkbox" checked={localOnly} onChange={(event) => setLocalOnly(event.target.checked)}/>{t("仅移除本机连接；该主机的推送与授权未撤销，恢复连接后请在主机端撤销此设备。")}</label>}{error && <p role="alert">{error}</p>}<footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setRemoval(undefined); if (directRemoval) close(); }}>{t("取消")}</button><button type="button" disabled={busy || removal.entry.connection?.state.status !== "online" && !localOnly} className="text-danger" onClick={() => { void remove(removal.entry); }}>{busy ? t("处理中…") : t("确认移除")}</button></footer></CreationDialog>;
+  if (directRemoval) return removalDialog ?? <CreationDialog title={t("从此设备移除")} close={close} busy={busy} showHost={false}><p role="status">{t("正在读取…")}</p></CreationDialog>;
+
+  return <CreationDialog mobilePage title={focused ? t("历史记录与清理") : t("此设备的连接")} close={close} closeLabel={t("关闭连接管理")} busy={busy} showHost={false} className="saved-host-manager">
     <p className="muted">{t("这些连接保存在此设备。移除连接不会让主机退出网络，也不会删除主机上的 Bot。")}</p>
     {!entries.length && <p className="settings-note">{t("还没有保存的主机连接。")}</p>}
     {entries.map(entry => <section className="host-manager-row" aria-label={entry.host.name} key={entry.host.registrationId}>
@@ -804,6 +827,6 @@ function HostManager({ registry, entries, pool, close, add, settings, history, i
     </CreationDialog>}
     {discardName && <CreationDialog title={t("放弃主机名称修改？")} close={() => setDiscardName(false)} showHost={false} closeLabel={t("关闭确认")}><p>{t("主机名称尚未保存。")}</p><div className="quick-actions"><button onClick={() => setDiscardName(false)}>{t("继续编辑")}</button><button onClick={clearRename}>{t("放弃修改")}</button></div></CreationDialog>}
     {savedName && <p role="status">{t("主机名称已保存为「{0}」，其他设备连接后会同步。", savedName)}</p>}{error && !renameEntry && !removal && <p role="alert" className="error-text">{error}</p>}{!inventoryOnly && <button disabled={busy} onClick={add}><Plus size={16}/>{t("连接另一台主机")}</button>}
-    {removal && <CreationDialog title={t("从此设备移除「{0}」？", removal.entry.host.name)} close={() => setRemoval(undefined)} closeLabel={t("关闭确认")} busy={busy} showHost={false}><p>{t("将清除此主机的 {0} 份草稿和 {1} 条待发送内容。其他主机的数据保留。", removal.drafts ?? t("未知"), removal.queued ?? t("未知"))}</p><p className="muted">{removal.entry.connection?.state.status === "online" ? t("主机上的历史记录和设备授权不会删除。将先注销此主机的推送，再清理本地连接。") : t("此主机当前离线，无法确认远端注销。只有明确选择仅移除本机连接后才会继续。")}</p><p className="muted">{t("此主机正在进行的上传会取消，未发送的附件草稿、本机笔记和白板也会移除。笔记和白板仅存于本机，请先导出需要保留的内容。")}</p>{isElectron() && <p className="muted">{t("此设备上属于该主机的工作台网页登录状态和网站缓存也会清除。其他主机的网站数据保留。")}</p>}{removal.entry.connection?.state.status !== "online" && <label className="settings-row"><input type="checkbox" checked={localOnly} onChange={(event) => setLocalOnly(event.target.checked)}/>{t("仅移除本机连接；该主机的推送与授权未撤销，恢复连接后请在主机端撤销此设备。")}</label>}{error && <p role="alert">{error}</p>}<footer className="network-actions"><button type="button" disabled={busy} onClick={() => setRemoval(undefined)}>{t("取消")}</button><button type="button" disabled={busy || removal.entry.connection?.state.status !== "online" && !localOnly} className="text-danger" onClick={() => { void remove(removal.entry); }}>{busy ? t("处理中…") : t("确认移除")}</button></footer></CreationDialog>}
+    {removalDialog}
   </CreationDialog>;
 }

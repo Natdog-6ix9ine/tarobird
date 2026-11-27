@@ -157,6 +157,11 @@
 /* Destructive actions: separated, one per situation. */
 .network-danger { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border); }
 .network-danger > h4 { color: var(--red); }
+.network-dissolve { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.network-dissolve > p { margin: 0; font-size: 12px; }
+.network-dissolve > button { min-height: 44px; }
+.network-device-addresses .network-form { margin-top: 8px; }
+.network-device-addresses .quick-actions { margin-bottom: 6px; }
 .network-danger-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 6px 0; }
 .network-danger-row + .network-danger-row { border-top: 1px solid var(--border); }
 .network-danger-row > div { flex: 1 1 220px; min-width: 0; }

@@ -8,7 +8,7 @@ import { automaticWorkspaceRoutes, routesSchema } from "../../src/client-protoco
 import { t } from "./i18n.js";
 
 /** Shared explicit listener preparation for invitations and connection settings. */
-export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = false, busyChange, onReady, onPrepared, confirmRestart = false, automatic = false }: { hubKey: string; connection?: HubConnection; purpose: "pairing" | "network" | "connection"; disabled?: boolean; busyChange?: (busy: boolean) => void; onReady?: (route: Route, unavailableRouteCount?: number) => void; onPrepared?: () => void; confirmRestart?: boolean; automatic?: boolean }) {
+export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = false, busyChange, onReady, onPrepared, confirmRestart = false, automatic = false }: { hubKey: string; connection?: HubConnection; purpose: "pairing" | "network" | "connection"; disabled?: boolean; busyChange?: (busy: boolean) => void; onReady?: (route: Route, unavailableRouteCount?: number) => void; onPrepared?: (routes: Route[]) => void; confirmRestart?: boolean; automatic?: boolean }) {
   const [method, setMethod] = useState<"network" | "tailscale">("network");
   const [routes, setRoutes] = useState<Route[]>([]), [selected, setSelected] = useState(-1);
   const [unavailableRouteCount, setUnavailableRouteCount] = useState(0);
@@ -91,7 +91,7 @@ export function useDesktopHostAccess({ hubKey, connection, purpose, disabled = f
       if (onPrepared) {
         // Workspace invitations read the bound listeners from the coordinator.
         // Preparing them does not select or replace a shared LAN address.
-        onPrepared();
+        onPrepared(readyRoutes);
         return;
       }
       setRoutes(readyRoutes);
