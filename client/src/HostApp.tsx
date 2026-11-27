@@ -221,12 +221,17 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const [localHostKey, setLocalHostKey] = useState("");
   pool.localHostKey = localHostKey;
   const [connections, setConnections] = useState(false);
+  const [connectionInventoryOnly, setConnectionInventoryOnly] = useState(false);
   const [workbenchFileRequest, setWorkbenchFileRequest] = useState<WorkbenchFileRequest>();
   const [boardConnectionSettings, setBoardConnectionSettings] = useState("");
   const connectionNavigationGuard = useRef<NetworkNavigationGuard | undefined>(undefined);
-  const openConnections: OpenNetwork = beforeLeave => { connectionNavigationGuard.current = beforeLeave; setConnections(true); };
+  const openConnections: OpenNetwork = (beforeLeave, _key, options) => {
+    connectionNavigationGuard.current = beforeLeave;
+    setConnectionInventoryOnly(options?.entry === "settings");
+    setConnections(true);
+  };
   const leaveConnectionPage = (navigate: () => void) => {
-    const guard = connectionNavigationGuard.current; connectionNavigationGuard.current = undefined; setConnections(false);
+    const guard = connectionNavigationGuard.current; connectionNavigationGuard.current = undefined; setConnections(false); setConnectionInventoryOnly(false);
     if (guard) guard(navigate); else navigate();
   };
   const [joinIntent, setJoinIntent] = useState<DesktopJoinIntent | undefined>(readDesktopJoinIntent);
@@ -667,7 +672,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     throw new Error(state.hosts.some(entry => entry.host.id === existing.id && entry.connection?.identity.pendingPairing)
       ? t("这台主机已有未完成的配对申请。请返回该申请，扫描或粘贴新的连接码。")
       : existing.networkBlocked ? t("请先在「此设备的连接」移除此旧连接，再重新配对。历史和草稿会在移除前提示。")
-      : t("此主机已经添加。请在「设置 → 网络与连接 → 此设备的连接」中选择对应主机，打开连接设置并更新线路。"));
+      : t("此主机已经添加。请在「设置 → 网络与连接」中打开主机详情并更新线路。"));
   };
   const joinSource = state.hosts.find(entry => entry.host.publicKey === joinIntent?.sourceKey && entry.host.publicKey === localHostKey);
   const joinTarget = state.hosts.find(entry => entry.host.publicKey === joinIntent?.targetKey && !entry.host.networkBlocked);
@@ -687,7 +692,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     <Suspense fallback={<p role="status">{t("正在读取网络信息…")}</p>}>
       <NetworkManager embedded entry="settings" entries={state.hosts} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined}
         initialHostKey={hostKey} close={() => setNetworkSettingsKey(undefined)} addHost={() => leave(() => setPairing(true))}
-        manageConnections={() => openConnections(leave, hostKey)} confirmDevice={(key, mode) => openNetworkDevice(key, mode, true)}
+        manageConnections={() => openConnections(leave, hostKey, { entry: "settings" })} confirmDevice={(key, mode) => openNetworkDevice(key, mode, true)}
         onChanged={() => { void pool.refreshNetwork(); }}/>
     </Suspense>
   </PageLoadBoundary>;
@@ -723,10 +728,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       if (beforeLeave) beforeLeave(navigate); else navigate();
     }} manageConnections={beforeLeave => openConnections(navigate => { const leave = () => { setNetworkDeviceHostKey(undefined); leaveNetworkPage(navigate); }; if (beforeLeave) beforeLeave(leave); else leave(); })}/></Suspense></RuntimeHostContext.Provider>}
     {boardSettingsHost && <RuntimeHostContext.Provider value={boardSettingsHost.host.name}><Suspense fallback={null}><ConnectionPanel key={boardSettingsHost.host.registrationId} connection={boardSettingsHost.connection!} close={() => setBoardConnectionSettings("")} backLabel={t("返回此设备的连接")}/></Suspense></RuntimeHostContext.Provider>}
-    {connections && <HostManager registry={registry} entries={state.hosts} pool={pool} close={() => { setConnections(false); connectionNavigationGuard.current = undefined; }} history={id => leaveConnectionPage(() => { setHistoryHostId(id); selectHost(id); })} settings={id => { const entry = allHosts.find(entry => entry.host.id === id); if (entry) setBoardConnectionSettings(entry.host.registrationId); }} add={() => leaveConnectionPage(() => setPairing(true))}/>}</WorkbenchLibraryContext.Provider></BotMessageHostsContext.Provider></NetworkSettingsContext.Provider>;
+    {connections && <HostManager registry={registry} entries={state.hosts} pool={pool} inventoryOnly={connectionInventoryOnly} close={() => { setConnections(false); setConnectionInventoryOnly(false); connectionNavigationGuard.current = undefined; }} history={id => leaveConnectionPage(() => { setHistoryHostId(id); selectHost(id); })} settings={id => { const entry = allHosts.find(entry => entry.host.id === id); if (entry) setBoardConnectionSettings(entry.host.registrationId); }} add={() => leaveConnectionPage(() => setPairing(true))}/>}</WorkbenchLibraryContext.Provider></BotMessageHostsContext.Provider></NetworkSettingsContext.Provider>;
 }
 
-function HostManager({ registry, entries, pool, close, add, settings, history }: { registry: HostRegistry; entries: ConnectedHost[]; pool: HostConnections; close: () => void; add: () => void; settings: (id:string) => void; history: (id:string) => void }) {
+function HostManager({ registry, entries, pool, close, add, settings, history, inventoryOnly }: { registry: HostRegistry; entries: ConnectedHost[]; pool: HostConnections; close: () => void; add: () => void; settings: (id:string) => void; history: (id:string) => void; inventoryOnly: boolean }) {
   const [names, setNames] = useState<Record<string, string>>({}), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const saving = useRef(false);
   const [savedName, setSavedName] = useState("");
@@ -787,8 +792,10 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
       {networkHostBlocked(entry, pool.localHostKey) && <p className="muted">{t("历史和草稿仍保留。再次连接需先移除此旧连接，再扫描新的配对二维码。")}</p>}
       <div className="quick-actions">
         {networkHostBlocked(entry, pool.localHostKey) && <button disabled={busy || !entry.connection} onClick={() => history(entry.host.id)}>{t("查看历史记录")}</button>}
-        <button disabled={busy || !canRename(entry)} onClick={() => { setSavedName(""); setError(""); setEditingName(entry.host.registrationId); }}>{t("修改名称")}</button>
-        <button disabled={!entry.connection || busy || networkHostBlocked(entry, pool.localHostKey)} onClick={event => { event.currentTarget.focus({ preventScroll: true }); settings(entry.host.id); }}>{t("设置连接")}</button>
+        {!inventoryOnly && <>
+          <button disabled={busy || !canRename(entry)} onClick={() => { setSavedName(""); setError(""); setEditingName(entry.host.registrationId); }}>{t("修改名称")}</button>
+          <button disabled={!entry.connection || busy || networkHostBlocked(entry, pool.localHostKey)} onClick={event => { event.currentTarget.focus({ preventScroll: true }); settings(entry.host.id); }}>{t("设置连接")}</button>
+        </>}
         <button className="text-danger" disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); if (entry.host.state === "removing") void remove(entry); else void inspect(entry); }}>{entry.host.state === "removing" ? t("重试清理") : t("从此设备移除")}</button>
       </div>
     </section>)}
@@ -796,7 +803,7 @@ function HostManager({ registry, entries, pool, close, add, settings, history }:
       <form className="network-form" onSubmit={event => { event.preventDefault(); void saveName(renameEntry); }}><label className="network-field">{t("主机名称")}<input maxLength={100} disabled={busy} value={names[renameEntry.host.id] ?? renameEntry.host.name} onChange={event => setNames(old => ({ ...old, [renameEntry.host.id]: event.target.value }))}/></label><p className="muted">{t("名称会同步到连接这台主机的其他设备。")}</p>{error && <p role="alert" className="error-text">{error}</p>}<footer className="network-actions"><button type="button" disabled={busy} onClick={closeRename}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !canRename(renameEntry) || !hostNameSchema.safeParse(names[renameEntry.host.id] ?? renameEntry.host.name).success}>{t("保存名称")}</button></footer></form>
     </CreationDialog>}
     {discardName && <CreationDialog title={t("放弃主机名称修改？")} close={() => setDiscardName(false)} showHost={false} closeLabel={t("关闭确认")}><p>{t("主机名称尚未保存。")}</p><div className="quick-actions"><button onClick={() => setDiscardName(false)}>{t("继续编辑")}</button><button onClick={clearRename}>{t("放弃修改")}</button></div></CreationDialog>}
-    {savedName && <p role="status">{t("主机名称已保存为「{0}」，其他设备连接后会同步。", savedName)}</p>}{error && !renameEntry && !removal && <p role="alert" className="error-text">{error}</p>}<button disabled={busy} onClick={add}><Plus size={16}/>{t("连接另一台主机")}</button>
+    {savedName && <p role="status">{t("主机名称已保存为「{0}」，其他设备连接后会同步。", savedName)}</p>}{error && !renameEntry && !removal && <p role="alert" className="error-text">{error}</p>}{!inventoryOnly && <button disabled={busy} onClick={add}><Plus size={16}/>{t("连接另一台主机")}</button>}
     {removal && <CreationDialog title={t("从此设备移除「{0}」？", removal.entry.host.name)} close={() => setRemoval(undefined)} closeLabel={t("关闭确认")} busy={busy} showHost={false}><p>{t("将清除此主机的 {0} 份草稿和 {1} 条待发送内容。其他主机的数据保留。", removal.drafts ?? t("未知"), removal.queued ?? t("未知"))}</p><p className="muted">{removal.entry.connection?.state.status === "online" ? t("主机上的历史记录和设备授权不会删除。将先注销此主机的推送，再清理本地连接。") : t("此主机当前离线，无法确认远端注销。只有明确选择仅移除本机连接后才会继续。")}</p><p className="muted">{t("此主机正在进行的上传会取消，未发送的附件草稿、本机笔记和白板也会移除。笔记和白板仅存于本机，请先导出需要保留的内容。")}</p>{isElectron() && <p className="muted">{t("此设备上属于该主机的工作台网页登录状态和网站缓存也会清除。其他主机的网站数据保留。")}</p>}{removal.entry.connection?.state.status !== "online" && <label className="settings-row"><input type="checkbox" checked={localOnly} onChange={(event) => setLocalOnly(event.target.checked)}/>{t("仅移除本机连接；该主机的推送与授权未撤销，恢复连接后请在主机端撤销此设备。")}</label>}{error && <p role="alert">{error}</p>}<footer className="network-actions"><button type="button" disabled={busy} onClick={() => setRemoval(undefined)}>{t("取消")}</button><button type="button" disabled={busy || removal.entry.connection?.state.status !== "online" && !localOnly} className="text-danger" onClick={() => { void remove(removal.entry); }}>{busy ? t("处理中…") : t("确认移除")}</button></footer></CreationDialog>}
   </CreationDialog>;
 }

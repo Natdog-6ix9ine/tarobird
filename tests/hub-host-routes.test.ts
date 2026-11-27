@@ -259,8 +259,22 @@ describe("owner-only host routes endpoint", () => {
     expect(workspace?.hosts[0]?.workspaceRoutes).toEqual([vps, route, tail]);
     expect((await send(legacy, "/api/network/workspace-routes")).status).toBe(403);
     expect(await (await send(local, "/api/network/workspace-routes")).json()).toEqual({ routes: [vps, route, tail] });
+    const secondLan = direct("https://192.168.20.10:8443");
+    vi.mocked(target.managedListeners).mockReturnValue([
+      listener(new URL(route.url).hostname), listener(new URL(secondLan.url).hostname), listener(new URL(tail.url).hostname),
+    ]);
+    expect((await (await send(local, "/api/network/workspace-routes")).json()).routes).toEqual([vps, route, tail, secondLan]);
+    expect((await target.network.view()).membership?.manifest.hosts[0]?.workspaceRoutes).not.toContainEqual(secondLan);
     vi.mocked(target.managedListeners).mockReturnValue([listener(new URL(route.url).hostname, false), listener(new URL(tail.url).hostname)]);
     expect(await (await send(local, "/api/network/workspace-routes")).json()).toEqual({ routes: [vps, tail] });
+  });
+  it("includes bound LAN candidates when only Tailscale was selected", async () => {
+    const target = await start();
+    const lan = listener("192.168.10.10"), bridge = listener("192.168.64.1"), tail = listener("100.64.0.7");
+    vi.spyOn(target, "managedListeners").mockReturnValue([tail, lan, bridge]);
+    await target.refreshHostRoutes();
+    expect(target.hostRoutes.workspaceRoutesFor([]).map(route => route.name)).toEqual(["Tailscale"]);
+    expect(target.hostRoutes.workspaceInvitationRoutes([]).map(route => route.name)).toEqual(["Tailscale", "Direct", "Direct"]);
   });
   it("only lets active owners select a live managed LAN, without changing shared routes", async () => {
     const target = await start(), route = direct("https://192.168.10.10:8443");

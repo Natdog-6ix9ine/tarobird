@@ -4524,7 +4524,10 @@ Chromium `multipath-routes`, `host-route-sync`, `network-manager`, `routes`,
 [evidence and limits](client/tailscale-route-sync-2026-10-21.md).
 
 Workspace invitations read the coordinator's eligible routes from authenticated
-`GET /api/network/workspace-routes`. The App and `pair --workspace-invite`
+`GET /api/network/workspace-routes`. This includes bound desktop LAN and
+Tailscale listeners independently of the selected route in the signed directory.
+The App's local preparation action can enable missing listeners after approval.
+The App and `pair --workspace-invite`
 export the same workspace v2 format, with per-origin CA references and a full
 pasteable link. `workspace-pairing.ts` races credential-free probes and cancels
 the remaining work after a verified result. Native transport verifies the TLS

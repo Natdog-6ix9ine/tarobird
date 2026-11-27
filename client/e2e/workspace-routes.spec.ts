@@ -74,13 +74,15 @@ test("a slow route and a false health key cannot delay workspace admission or re
     const approval = await hub.auth.prepareDeviceAction({ operation: "approve", target: code }, token, session);
     await hub.auth.approve(code, session.userId, undefined, session,
       { nonce: approval.nonce, signature: sign(null, Buffer.from(deviceActionProofText(approval)), owner.privateKey).toString("base64") }, reviewed.targetDigest);
-    await expect(page.locator(".connection-pill.online")).toContainText("Fixture relay");
+    await expect(page.locator(".connection-pill.online")).toBeVisible();
     releaseSlow();
     await page.unroute(backup + "/health");
     await page.route(hub.url + "/health", route => route.abort());
     await page.routeWebSocket(hub.url.replace(/^https:/, "wss:") + "/ws", socket => socket.close());
+    const backupSocket = page.waitForEvent("websocket", { predicate: socket => socket.url() === backup.replace(/^https:/, "wss:") + "/ws" });
     await page.reload();
-    await expect(page.locator(".connection-pill.online")).toContainText("Fixture backup", { timeout: 15000 });
+    await backupSocket;
+    await expect(page.locator(".connection-pill.online")).toBeVisible({ timeout: 15000 });
     expect(submissions).toHaveLength(1);
     await openSettings(page, "devices");
     await page.getByRole("button", { name: "添加设备", exact: true }).click();

@@ -535,7 +535,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           <button type="button" className="network-secondary" disabled={busy || !canManage(authority)} aria-describedby={authorityNotice ? authorityNoticeId : undefined} onClick={() => startJoin(entry)}>{t("加入网络")}</button>
         </div>)}</div>
       </section>}
-      {network.v !== 3 && !!unjoined.length && <section className="network-members" aria-label={t("未加入网络")}>
+      {(embedded || network.v !== 3) && !!unjoined.length && <section className="network-members" aria-label={t("未加入网络")}>
         <header><h3>{t("未加入网络")}</h3></header>
         <div className="network-member-list">{unjoined.map(entry => row(connectionOf(entry)?.state.network?.host ?? { publicKey: entry.host.publicKey, name: hostName(entry), routes: [], state: "active", revoked: false }, entry, joinReason(entry)))}</div>
       </section>}
@@ -553,11 +553,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     <footer className="network-overview-footer">
       {(network?.v !== 3 || modernOverview) && <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong>{otherHost.detail && <small>{otherHost.detail}</small>}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {entry && network && confirmDevice && approvalKey && <button type="button" className="network-option" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={18} aria-hidden="true"/><span>{t("访问设备")}</span><ChevronRight size={15} aria-hidden="true"/></button>}
-      {network?.v !== 3 && !needsWorkspace && <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>}
-      {(modernOverview || embedded && needsWorkspace) && <details className="network-help">
-        <summary data-disclosure-icon><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><ChevronRight size={15} aria-hidden="true"/></summary>
-        <div><button type="button" disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}>{t("查看已保存的主机")}</button></div>
-      </details>}
+      {(entry || network?.v !== 3 && !needsWorkspace) && <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>}
       {!modernOverview && <details className="network-help" key={network ? `${network.authorityKey}:${network.id}` : "standalone"}>
         <summary data-disclosure-icon><Globe size={16} aria-hidden="true"/><span>{t("网络如何工作")}</span><ChevronRight size={15} aria-hidden="true"/></summary>
         <div><p>{t("Bot、对话和文件保存在各自的电脑上，组网不会搬移数据。")}</p>{network && <p>{t("「{0}」是协调主机，负责确认新主机和新设备。添加成员时需保持它在线；已配对设备可直接连接其他在线主机。", authorityName)}</p>}</div>

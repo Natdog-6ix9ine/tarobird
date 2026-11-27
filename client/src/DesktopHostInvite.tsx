@@ -6,16 +6,16 @@ import { useDesktopHostAccess } from "./useDesktopHostAccess.js";
 import { t, useLocale } from "./i18n.js";
 import "./desktop-host.css";
 
-export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", disabled = false, busyChange, compact = false, prepareOnly = false, onReady, confirmRestart = false, automatic = false }: { compact?: boolean; prepareOnly?: boolean; onReady?: (route: Route, unavailableRouteCount?: number) => void; disabled?: boolean; busyChange?: (busy: boolean) => void; hubKey: string; connection?: HubConnection; purpose?: "pairing" | "network"; confirmRestart?: boolean; automatic?: boolean }) {
+export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", disabled = false, busyChange, compact = false, onPrepared, onReady, confirmRestart = false, automatic = false }: { compact?: boolean; onPrepared?: () => void; onReady?: (route: Route, unavailableRouteCount?: number) => void; disabled?: boolean; busyChange?: (busy: boolean) => void; hubKey: string; connection?: HubConnection; purpose?: "pairing" | "network"; confirmRestart?: boolean; automatic?: boolean }) {
   useLocale();
-  const { method, chooseMethod, routes, selected, setSelected, publishedRoute, publicationFailed, busy, publishingRoute, unavailableRouteCount, error, prepare } = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady, confirmRestart, automatic });
+  const { method, chooseMethod, routes, selected, setSelected, publishedRoute, publicationFailed, busy, publishingRoute, unavailableRouteCount, error, prepare } = useDesktopHostAccess({ hubKey, connection, purpose, disabled, busyChange, onReady, onPrepared, confirmRestart, automatic });
   const selectedRoute = routes[selected];
   // The parent replaces this preparation view after publication. Minting a
   // code here would revoke it on that automatic handoff, even after a scan.
   const handsOffInvitation = purpose === "pairing" && !!onReady;
   // A rejected publication never reaches the parent. Its code is then stable
   // here until the owner prepares, switches method or picks another address.
-  const showInvitation = purpose === "pairing" && !prepareOnly && (!handsOffInvitation || publicationFailed);
+  const showInvitation = purpose === "pairing" && !onPrepared && (!handsOffInvitation || publicationFailed);
   return <section className="desktop-host-invite">
     {!automatic && (!compact || !routes.length) && <><fieldset className="pairing-network-choice" disabled={busy || publishingRoute || disabled}><legend>{t("选择连接方式")}</legend>
       <div>{(["network", "tailscale"] as const).map(value => <button key={value} type="button" aria-pressed={method === value} onClick={() => chooseMethod(value)}>{value === "network" ? t("同一 Wi-Fi") : t("Tailscale 异地连接")}</button>)}</div>
@@ -37,7 +37,7 @@ export function DesktopHostInvite({ hubKey, connection, purpose = "pairing", dis
         : purpose === "network" ? method === "tailscale" ? t("准备 Tailscale 线路") : t("准备局域网线路") : method === "tailscale" ? t("生成 Tailscale 二维码") : t("生成局域网二维码");
       return notes.length ? <div className="desktop-host-notes"><p>{t("点「{0}」后：", action)}</p><ul>{notes.map(note => <li key={note}>{note}</li>)}</ul></div> : null;
     })()}
-    {!routes.length ? <button type="button" className="primary" disabled={busy || publishingRoute || disabled} onClick={() => void prepare()}>{busy ? <LoaderCircle className="spin" size={16}/> : <Smartphone size={16}/>}{busy ? t("正在准备连接…") : automatic ? t("准备连接") : purpose === "network" ? method === "tailscale" ? t("准备 Tailscale 线路") : t("准备局域网线路") : method === "tailscale" ? t("生成 Tailscale 二维码") : t("生成局域网二维码")}</button> : <>
+    {!routes.length ? <button type="button" className={onPrepared ? "secondary" : "primary"} disabled={busy || publishingRoute || disabled} onClick={() => void prepare()}>{busy ? <LoaderCircle className="spin" size={16}/> : <Smartphone size={16}/>}{busy ? t("正在准备连接…") : automatic ? t("准备连接") : purpose === "network" ? method === "tailscale" ? t("准备 Tailscale 线路") : t("准备局域网线路") : method === "tailscale" ? t("生成 Tailscale 二维码") : t("生成局域网二维码")}</button> : <>
       {(!selectedRoute || !automatic && routes.length > 1) && <label>{method === "tailscale" ? t("选择 Tailscale 地址") : t("选择电脑所在网络")}<select disabled={busy || publishingRoute || disabled} value={selected} onChange={(e) => setSelected(Number(e.target.value))}>{selected < 0 && <option value={-1} disabled>{t("请选择连接地址")}</option>}{routes.map((route, i) => <option key={route.url} value={i}>{new URL(route.url).hostname}</option>)}</select></label>}
       {!selectedRoute && <p className="settings-note" role="status">{t("检测到多个地址，请选择与另一台设备在同一网络的地址。")}</p>}
       {selectedRoute && <>

@@ -8,6 +8,8 @@
   "网络「{0}」": "Network: {0}",
   "在网络的邀请设备页面获取二维码或连接信息。": "Get the QR code or connection details from the network's Invite device page.",
   "网络邀请": "Network invitation",
+  "此主机已经添加。请在「设置 → 网络与连接」中打开主机详情并更新线路。": "This host is already added. Open its details in Settings → Network & connections to update its routes.",
+  "当前邀请没有局域网地址。在同一 Wi-Fi 的设备可以先在此准备连接。": "This invitation has no local network address. Prepare the connection here before inviting devices on the same Wi-Fi.",
   "正在读取网络信息…": "Loading network information…",
   "未能读取网络邀请，请重试。": "Could not load the network invitation. Try again.",
   "已确认新设备加入网络。": "The new device has been approved to join the network.",

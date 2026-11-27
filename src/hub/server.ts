@@ -1916,7 +1916,7 @@ export class HubServer {
           await this.store.requireOwner(session.userId);
           const access = await this.network.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key });
           if (!access.canInvite) throw new HubError("workspace_invitation_authority_required", 403);
-          return this.hostRoutes.workspaceRoutesFor(await this.network.sharedRoutesInTransaction());
+          return this.hostRoutes.workspaceInvitationRoutes(await this.network.sharedRoutesInTransaction());
         });
         await reply(200, { routes }); return;
       }

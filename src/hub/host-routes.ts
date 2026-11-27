@@ -244,6 +244,22 @@ export class HostRoutes {
     });
     return collectWorkspaceRoutes([...configured, ...observed]);
   }
+
+  /** An invitation may try other bound interfaces without changing the
+   * selected LAN or advertising them to the signed member directory. */
+  workspaceInvitationRoutes(shared: readonly Route[]): Route[] {
+    const known = this.workspaceRoutesFor(shared);
+    const live = this.options.listeners().flatMap(listener => {
+      const mode = managedRouteMode(listener.host);
+      return mode && listener.listening && listener.authority ? [managedRoute(mode, listener)] : [];
+    });
+    const candidates = [...known, ...live];
+    const lan = candidates.find(route => route.name === "Direct");
+    const tailscale = candidates.find(route => route.name === "Tailscale");
+    const firstByMode = [lan, tailscale].filter((route): route is Route => !!route && !known.includes(route));
+    const preferred = known.length ? [...known.filter(route => route.name === "VPS" || route === lan || route === tailscale), ...firstByMode] : firstByMode;
+    return collectWorkspaceRoutes([...preferred, ...candidates]);
+  }
   /** Owner-scoped disclosure of this host's own routes; not an authorization. */
   async view(validate?: () => Promise<unknown>): Promise<HostRoutesView> {
     const shared = await this.options.network.sharedRoutes(validate);

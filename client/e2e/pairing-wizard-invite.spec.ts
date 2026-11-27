@@ -91,6 +91,9 @@ test("a desktop creates a named workspace and its first phone invites and approv
   try {
     const existingRoute = (await fixture.hubs[0]!.network.view()).host.routes[0]!;
     await fixture.mutate(1, { operation: "routes", networkId: "", routes: [{ ...existingRoute, url: coordinator.url }] });
+    const tailscaleHost = "100.64.0.1";
+    coordinator.managedListeners = () => [{ host: tailscaleHost, port: 8443, listening: true, authority: existingRoute.certificateAuthority }];
+    for (const phone of [first!, second!]) await phone.route(`https://${tailscaleHost}:8443/**`, route => route.abort());
     await page.goto(fixture.origin + "__novice");
     await page.getByRole("button", { name: "开始连接", exact: true }).click();
     await expect(page.getByRole("heading", { name: "加入网络", exact: true })).toBeVisible();
@@ -115,13 +118,20 @@ test("a desktop creates a named workspace and its first phone invites and approv
     async function enroll(owner: Page, phone: Page, name: string) {
       const wizard = owner.getByRole("dialog", { name: "邀请设备", exact: true });
       await expect(wizard.getByRole("region", { name: "网络邀请", exact: true })).toContainText("家庭工作室");
+      await expect(wizard.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
       await expect(wizard.getByText("主机身份信息", { exact: true })).toHaveCount(0);
       await expect(wizard.getByRole("button", { name: "显示邀请二维码", exact: true })).toHaveCount(0);
       await owner.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true,
         value: { writeText: async (text: string) => { Object.assign(window, { wizardCopiedInvitation: text }); } } }));
       await wizard.getByRole("button", { name: "复制连接信息", exact: true }).click();
       const link = await owner.evaluate(() => (window as unknown as { wizardCopiedInvitation: string }).wizardCopiedInvitation);
-      expect(parsePairingLink(link)).toMatchObject({ v: 2, workspace: { authorityKey: coordinator.auth.publicKey, networkName: "家庭工作室" } });
+      expect(parsePairingLink(link)).toMatchObject({
+        v: 2, workspace: { authorityKey: coordinator.auth.publicKey, networkName: "家庭工作室" },
+        routes: expect.arrayContaining([
+          expect.objectContaining({ name: "Direct", url: coordinator.url }),
+          expect.objectContaining({ name: "Tailscale", url: `https://${tailscaleHost}:8443` }),
+        ]),
+      });
 
       await phone.goto(fixture.phoneOrigin + "__novice?phone=1");
       await phone.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
@@ -177,6 +187,11 @@ test("a desktop creates a named workspace and its first phone invites and approv
     await expect(devices.getByRole("region", { name: "其他可访问设备", exact: true })).toBeVisible();
     await expect(devices.getByRole("button", { name: "添加设备", exact: true })).toHaveCount(0);
     await devices.getByRole("button", { name: "返回网络与连接", exact: true }).click();
+    await network.getByRole("button", { name: "此设备的连接", exact: true }).click();
+    const saved = first!.getByRole("dialog", { name: "此设备的连接", exact: true });
+    await expect(saved.getByRole("button", { name: "从此设备移除", exact: true })).toBeVisible();
+    await expect(saved.getByRole("button", { name: /^(设置连接|修改名称|连接另一台主机)$/ })).toHaveCount(0);
+    await saved.getByRole("button", { name: "关闭连接管理", exact: true }).click();
     await network.getByRole("region", { name: "网络成员", exact: true }).getByRole("button").first().click();
     await expect(first!.getByRole("button", { name: "连接状态与线路", exact: true })).toBeVisible();
     await first!.getByRole("button", { name: "返回网络与连接", exact: true }).click();
