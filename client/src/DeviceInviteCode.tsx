@@ -14,7 +14,7 @@ import "./device-invite.css";
 
 /** Displaying an invite only reads existing routes. Opening a listener remains
  * an explicit action in DesktopHostInvite; never restart a host to show a QR. */
-export function DeviceInviteCode({ connection, localHost, busyChange }: { connection: HubConnection; localHost: boolean; busyChange?: (busy: boolean) => void }) {
+export function DeviceInviteCode({ connection, localHost, busyChange, workspaceOnly = false }: { connection: HubConnection; localHost: boolean; busyChange?: (busy: boolean) => void; workspaceOnly?: boolean }) {
   useLocale();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const key = connection.identity.hubPublicKey!;
@@ -39,6 +39,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
         if (!abort.signal.aborted) setRead({ key, routes, workspaceAccess });
         return;
       }
+      if (workspaceOnly) throw new Error("workspace_invitation_mismatch");
       const view = hostRoutesViewSchema.parse(await connection.http(HOST_ROUTES_PATH, { signal }));
       if (view.hostPublicKey !== key) throw new Error("invite_host_mismatch");
       const unavailableNames: Route["name"][] = [];
@@ -47,7 +48,7 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
       if (!abort.signal.aborted) setRead({ key, routes: view.routes.map(entry => entry.route), unavailable: unavailableNames.length > 0, unavailableNames, selectionRequired: view.notices.includes("lan_selection_required"), workspaceAccess });
     })().catch(() => { if (!abort.signal.aborted) setRead({ key, routes: [], failed: true }); });
     return () => abort.abort();
-  }, [connection, key, available, retry, state.workspaceInvitationsAvailable, state.workspaceRoutesAvailable, state.network?.membership?.manifest.revision]);
+  }, [connection, key, available, retry, workspaceOnly, state.workspaceInvitationsAvailable, state.workspaceRoutesAvailable, state.network?.membership?.manifest.revision]);
   const loading = available && read?.key !== key;
   const failed = available && read?.key === key && read.failed;
   const saved = read?.key === key ? [...read.routes, ...connection.identity.routes.filter(route => route.name === "VPS" && !read.routes.some(other => other.url === route.url))] : available ? [] : connection.identity.routes;
@@ -71,8 +72,8 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
   if (workspace && !state.workspaceRoutesAvailable) return <p role="status" className="settings-note">{t("请更新协调主机后再使用工作室邀请。")}</p>;
   if (workspace) {
     const availableRoutes = read?.routes ?? [];
-    return <section className="device-invite" aria-label={t("工作室邀请")}>
-      <p className="settings-note">{t("工作室「{0}」", workspace.networkName)}</p>
+    return <section className="device-invite" aria-label={workspaceOnly ? t("网络邀请") : t("工作室邀请")}>
+      {workspaceOnly ? <h3>{t("网络「{0}」", workspace.networkName)}</h3> : <p className="settings-note">{t("工作室「{0}」", workspace.networkName)}</p>}
       {availableRoutes.length ? <>
         <ConnectionInviteCode connection={connection} payload={{ v: 2, kind: "connect", hubPublicKey: key, routes: availableRoutes, workspace }}/>
         <p className="settings-note device-invite-note">{t("扫码后仍需核对 8 位配对码并确认，才会授权新设备。")}</p>
@@ -83,6 +84,10 @@ export function DeviceInviteCode({ connection, localHost, busyChange }: { connec
       </>}
     </section>;
   }
+  if (workspaceOnly) return loading ? <p role="status">{t("正在读取可用的连接二维码…")}</p> : <div role="status">
+    <p>{state.status === "online" ? t("未能读取网络邀请，请重试。") : t("连接恢复后即可操作")}</p>
+    {state.status === "online" && <button type="button" onClick={() => setRetry(value => value + 1)}>{t("重试")}</button>}
+  </div>;
   // The host's own report stays visible, next to the network choice it concerns.
   const unavailableWarning = !prepared && read?.key === key && read.unavailable && <p role="alert" className="settings-warning">{t("主机报告本地线路当前不可用。请检查网络后重新生成，或选择其他可用连接方式。")}</p>;
   return <section className="device-invite" aria-label={t("连接二维码")}>

@@ -35,9 +35,16 @@ const noopSubscribe = () => () => undefined;
 export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, localConnection, localHostReady = false }: PairingProps) {
   useLocale();
   const [preparedLocal, setPreparedLocal] = useState<Identity>();
-  const saveLocal = async (identity: Identity, name: string) => { if (save) await save(identity, name); else await cache.saveIdentity(identity); setPreparedLocal(identity); setName(name); };
+  const [preparingLocal, setPreparingLocal] = useState(false);
+  const saveLocal = async (identity: Identity, name: string) => {
+    if (save) await save(identity, name); else await cache.saveIdentity(identity);
+    if (preparingLocal) await connected(identity);
+    setPreparedLocal(identity); setName(name);
+  };
   const platform = nativePlatform(), desktop = platform === "macos" || platform === "windows", phone = platform === "ios" || platform === "android";
-  const [remote, setRemote] = useState(!!pendingConnection?.identity.pendingPairing), [manual, setManual] = useState(platform === "web");
+  const [remoteFallback, setRemoteFallback] = useState(false), [manual, setManual] = useState(platform === "web");
+  const savedRequest = !!pendingConnection?.identity.pendingPairing;
+  const remote = !preparingLocal && (localHostReady || !!preparedLocal || savedRequest || remoteFallback);
   const [hostName, setHostName] = useState(t("我的主机"));
   const [scan, setScan] = useState(false), [inputMode, setInputMode] = useState<"scan" | "text" | "image">("scan"), [optionsOpen, setOptionsOpen] = useState(false), [expectedKey, setExpectedKey] = useState<string>();
   const [invite, setInvite] = useState<string>();
@@ -97,8 +104,6 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   // Actual authenticated readiness is the only success signal. Keep the code
   // durable across backgrounding/reload, and never enter a disconnected chat.
   useEffect(() => {
-    // Returning to the start screen keeps enrollment intact, but a late host
-    // approval must not pull the user out of their newly selected setup flow.
     if (desktop && !remote) return;
     if (status.status !== "online") { completing.current = false; return; }
     if (!identity || !pending || completing.current) return;
@@ -259,22 +264,24 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     setAddress(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""); setManual(platform === "web"); setOptionsOpen(false); setHostName(t("我的主机"));
   };
   const routeHint = !workspace && expectedKey && (tailscaleRoute || lanRoute) && <p className="pairing-route-hint">{tailscaleRoute ? t("此连接使用 Tailscale。这台设备也需连接同一 Tailscale 网络，并允许访问目标主机；仅复制地址不会自动建立连接。") : t("此连接包含局域网地址。人在外面时需有可用的 Tailscale 或 VPS 线路；家里的 Wi-Fi 地址通常无法从外部直接访问。")}</p>;
-  if (desktop && !remote) return <Suspense fallback={<div className="loading-screen"><BrandMark/><LoaderCircle className="spin" size={16}/></div>}><DesktopWelcome localHostReady={localHostReady || !!preparedLocal} connected={connected} save={saveLocal} beforePair={beforePair} discard={discard} cancel={cancel ?? (preparedLocal ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => setError(String(e))); } : undefined)} pending={!!pending} remote={() => setRemote(true)}/></Suspense>;
+  const useLocal = cancel ?? (preparedLocal ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => setError(String(e))); } : undefined);
+  const canReturnToSetup = desktop && !localHostReady && !preparedLocal && (remoteFallback || savedRequest);
+  if (desktop && !remote) return <Suspense fallback={<div className="loading-screen"><BrandMark/><LoaderCircle className="spin" size={16}/></div>}><DesktopWelcome save={saveLocal} beforePair={beforePair} discard={discard} cancel={cancel} resume={preparingLocal ? () => setPreparingLocal(false) : undefined} remote={() => { setPreparingLocal(false); setRemoteFallback(true); }}/></Suspense>;
   return <main className="pairing-page"><div className="pairing-layout"><div className={`pairing-card${!pending && phone ? " pairing-phone-welcome" : ""}`}>
-    {(desktop || cancel || another && !createdIdentity && !!pendingConnection?.identity.pendingPairing) && <nav className="pairing-navigation">
-      {desktop && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setRemote(false); setError(""); }}><ChevronLeft size={16}/>{t("返回开始")}</button>}
+    {(canReturnToSetup || useLocal || another && !createdIdentity && savedRequest) && <nav className="pairing-navigation">
+      {canReturnToSetup && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setPreparingLocal(savedRequest); setRemoteFallback(false); setError(""); }}><ChevronLeft size={16}/>{t("返回开始")}</button>}
       {another && !createdIdentity && pendingConnection?.identity.pendingPairing && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setAnother(false); setError(""); }}><ChevronLeft size={16}/>{t("返回配对申请")}</button>}
-      {cancel && <button type="button" className="pairing-host-cancel pairing-return-conversations" disabled={busy} onClick={cancel}><ArrowLeft size={16} aria-hidden="true"/>{t("返回会话")}</button>}
+      {useLocal && <button type="button" className="pairing-host-cancel pairing-return-conversations" disabled={busy} onClick={useLocal}><ArrowLeft size={16} aria-hidden="true"/>{desktop && joiningDesktop && !pending ? t("暂不加入，使用本机") : t("返回会话")}</button>}
     </nav>}
-    <BrandMark/>{joiningDesktop && !workspace && !pending?.request?.workspace && <ol className="pairing-journey" aria-label={t("加入步骤")}><li>{t("准备电脑")}</li><li aria-current="step">{t("手机确认连接")}</li><li>{t("确认加入网络")}</li></ol>}<h1>{pending ? t("用已配对设备确认") : t("连接你的 TaroBird")}</h1>
+    <BrandMark/>{joiningDesktop && pending && !pendingWorkspace && <ol className="pairing-journey" aria-label={t("加入步骤")}><li>{t("准备电脑")}</li><li aria-current="step">{t("手机确认连接")}</li><li>{t("确认加入网络")}</li></ol>}<h1>{pending ? t("用已配对设备确认") : t("加入网络")}</h1>
     {sharingNotice && <p role="status">{sharingNotice}</p>}
     {pending?.request?.sharing && <p role="status">{t("设备访问和本机共享等待同一配对码的确认。")}</p>}
     {pending ? <section className="pairing-waiting">
       <p>{!pending.code ? t("正在核对这台设备的配对申请。回执丢失时会复用原申请，设备身份不会重新生成。")
         : legacyDesktopJoin ? t("打开已配对手机的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码。手机确认后，这里会继续设置本机线路并确认加入网络。")
-        : pendingWorkspace ? t("打开已授权手机或电脑的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码，然后核对并授权工作室访问。")
+        : pendingWorkspace ? t("在发送邀请的设备上打开「网络与连接 → 邀请设备」，输入下方 8 位配对码并确认。")
         : t("打开已配对手机或电脑的「设备与网络」，选择「输入配对码确认」，输入下方 8 位配对码。无需回到主机旁，确认后这里会自动进入聊天。")}</p>
-      {identity?.hubPublicKey && <p className="muted">{t("目标主机身份尾号：{0}。请与手机上显示的尾号核对。", identity.hubPublicKey.slice(-8))}</p>}
+      {pendingWorkspace ? <p className="muted">{t("网络「{0}」", pendingWorkspace.networkName)}</p> : identity?.hubPublicKey && <p className="muted">{t("目标主机身份尾号：{0}。请与手机上显示的尾号核对。", identity.hubPublicKey.slice(-8))}</p>}
       <p className="muted">{t("新设备：{0}", identity?.name ?? name)}</p>
       {pending.code && <><div className="pair-code" aria-label={t("配对码")}>{pending.code}</div>
       <p className="pairing-countdown">{remaining ? t("有效时间 {0}:{1}", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0")) : t("配对码已过期，请扫描新的限时连接码。")}</p></>}
@@ -304,7 +311,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     </section> : <>
       {/* New users look for the QR code here; say where it comes from in the eye line, not only in the side guide. */}
       {!reviewing && <div className="pairing-qr-source" role="note"><Smartphone size={20} aria-hidden="true"/><div>
-        <strong>{t("先在已连接的手机或电脑上打开「设备与网络 → 添加设备」")}</strong>
+        <strong>{t("在网络的邀请设备页面获取二维码或连接信息。")}</strong>
         <p>{t("那里会显示连接二维码，用下方「扫描连接二维码」扫它；也可以复制那里的连接信息，点「粘贴连接信息」。")}</p>
       </div></div>}
       {/* A repeated identical refusal leaves `error` unchanged, so the effect
@@ -317,7 +324,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         <button type="button" className="pairing-scan full" disabled={busy} onClick={() => { setInputMode("image"); setScan(true); }}><ImagePlus size={18}/>{t("导入二维码图片")}</button>
         <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); setInputMode("scan"); setScan(true); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>
         </div>}
-        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("工作室「{0}」", workspace.networkName) : t("已读取主机信息")}</strong>{!workspace && <p className="muted">{address ? directHost || address : t("VPS 中转")}</p>}{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
+        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("网络「{0}」", workspace.networkName) : t("已读取主机信息")}</strong>{!workspace && <p className="muted">{address ? directHost || address : t("VPS 中转")}</p>}{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
         {desktop && workspace && <div className="workspace-sharing-option">
           <label><input type="checkbox" checked={shareHost} disabled={busy || preparingSharing || !shareAvailable} onChange={event => setShareHost(event.target.checked)}/>{t("共享本机")}</label>
           <p className="muted">{t("授权设备可以使用本机的 Bot。")}</p>

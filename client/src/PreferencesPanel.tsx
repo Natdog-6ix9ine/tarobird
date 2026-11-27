@@ -13,6 +13,7 @@ import { timeoutSignal } from "./abort-signals.js";
 import { useDesktopLocalHost } from "./useDesktopLocalHost.js";
 import { nativePlatform } from "./native.js";
 import { DeviceInviteCode } from "./DeviceInviteCode.js";
+import { NetworkPage } from "./NetworkPage.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
 import { DEFAULT_MONO_ACCENT, monoAccents, colorPalettes } from "./palettes.js";
 import { ExpressivePreview } from "./ExpressivePreview.js";
@@ -108,7 +109,7 @@ function FlowDialog({ title, closeLabel, busy, back, close, returnFocus, classNa
   </dialog>;
 }
 
-export function PreferencesPanel({ connection, preferences, update, close, forget, manageNetwork, manageConnections, openWorkbenchFile, returnFocus, initialSection = "general", backLabel, initialPairingStep, singleSection = false, accessOnly = false }: { openWorkbenchFile?: (file: WorkbenchFileTarget) => Promise<void>; initialPairingStep?: 0 | 1 | "actions"; singleSection?: boolean; accessOnly?: boolean; returnFocus?: RefObject<HTMLElement | null>; initialSection?: Section; backLabel?: string; connection: HubConnection; preferences: Preferences; update: (next: Preferences) => void; close: () => void; forget: () => Promise<void>; manageNetwork?: OpenNetwork; manageConnections?: OpenNetwork }) {
+export function PreferencesPanel({ connection, preferences, update, close, forget, manageNetwork, manageConnections, openWorkbenchFile, returnFocus, initialSection = "general", backLabel, initialPairingStep, singleSection = false, accessOnly = false }: { openWorkbenchFile?: (file: WorkbenchFileTarget) => Promise<void>; initialPairingStep?: 0 | 1 | "workspace"; singleSection?: boolean; accessOnly?: boolean; returnFocus?: RefObject<HTMLElement | null>; initialSection?: Section; backLabel?: string; connection: HubConnection; preferences: Preferences; update: (next: Preferences) => void; close: () => void; forget: () => Promise<void>; manageNetwork?: OpenNetwork; manageConnections?: OpenNetwork }) {
   useLocale(); const hostName = useContext(RuntimeHostContext);
   const state = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
   const intentionalClose = useRef(false);
@@ -152,9 +153,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const [devicesLoading, setDevicesLoading] = useState(false), [devicesLoaded, setDevicesLoaded] = useState(false), [devicesReadError, setDevicesReadError] = useState(false);
   // Pairing flow. `added` outlives the flow so the approved device stays marked;
   // `reveal` lands on it once, after the flow closes and the list contains it.
-  const inviteActions = initialPairingStep === "actions";
-  const [choosing, setChoosing] = useState(inviteActions), [showQr, setShowQr] = useState(!inviteActions);
-  const inviteChoices = useRef<HTMLDivElement>(null);
+  const workspaceInvite = initialPairingStep === "workspace";
   const [wizard, setWizard] = useState(initialPairingStep !== undefined), [step, setStep] = useState<number>(initialPairingStep === 1 ? 1 : 0), [approvedHere, setApprovedHere] = useState(false), [added, setAdded] = useState<string>();
   const addButton = useRef<HTMLButtonElement>(null), stepHeading = useRef<HTMLHeadingElement>(null), deviceList = useRef<HTMLDivElement>(null), reveal = useRef(false);
   const locale = preferences.locale === "en" ? "en" : "zh-CN";
@@ -185,11 +184,24 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (dirty) { pendingNavigation.current = navigate; setConfirmation({ kind: "discard", next: "navigate" }); }
     else { close(); navigate(); }
   };
+  const showNetworkPage = (details = false) => {
+    const node = dialog.current;
+    const trigger = document.activeElement as HTMLElement | null;
+    const returnToSettings = () => {
+      if (!node?.isConnected) return;
+      node.showModal();
+      intentionalClose.current = false;
+      requestAnimationFrame(() => { if (node.open) trigger?.focus({ preventScroll: true }); });
+    };
+    intentionalClose.current = true;
+    node?.close();
+    manageNetwork?.(guardNetworkNavigation, connection.identity.hubPublicKey, { details, entry: "settings", returnToSettings });
+  };
   const openHosts = (details = false) => {
     if (settingsBusy || busy) return;
-    // This opens a child page; settings and unsaved drafts stay mounted.
     if (manageNetwork) {
-      manageNetwork(guardNetworkNavigation, connection.identity.hubPublicKey, { details, entry: "settings" });
+      setSelectedDevice(undefined);
+      showNetworkPage(details);
       return;
     }
     if (dirty) { setConfirmation({ kind: "discard", next: "hosts" }); return; }
@@ -294,7 +306,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   };
   const select = (id: Section) => {
     if (id === "network" && manageNetwork) {
-      manageNetwork(guardNetworkNavigation, connection.identity.hubPublicKey, { entry: "settings" });
+      showNetworkPage();
       return;
     }
     setSection(id); setOverview(false); setDirect(false);
@@ -318,7 +330,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     if (!busy && feedback && (active === document.body || active === dialog.current || active === feedbackNode.current?.closest("dialog"))) feedbackNode.current?.focus({ preventScroll: true });
   }, [busy, feedback]);
   // Each pairing step announces itself by its heading.
-  useLayoutEffect(() => { if (wizard) (choosing ? inviteChoices.current : stepHeading.current)?.focus(); }, [wizard, step, choosing]);
+  useLayoutEffect(() => { if (wizard) stepHeading.current?.focus(); }, [wizard, step]);
   useEffect(() => {
     if (wizard || !reveal.current || !added) return;
     const row = [...deviceList.current?.querySelectorAll<HTMLElement>("[data-device-id]") ?? []].find(element => element.dataset.deviceId === added);
@@ -382,13 +394,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   };
   const wizardBack = () => {
     if (busyRef.current || inviteBusy) return;
-    if (inviteActions && !choosing && (step === 0 || step === 1 && !showQr)) { setChoosing(true); return; }
     if (step > 0) setStep(step - 1); else closeWizard();
-  };
-  const chooseInviteAction = (firstStep: 0 | 1) => {
-    if (firstStep === 0) setShowQr(true);
-    setStep(firstStep);
-    setChoosing(false);
   };
   const approve = () => {
     const submitted = code;
@@ -402,7 +408,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
             if (details.workspace.authorityKey !== connection.identity.hubPublicKey) throw new HubHttpError(403, "workspace_invitation_mismatch");
             return { review: details };
           } catch (error) {
-            if (!(error instanceof HubHttpError && error.code === "workspace_pairing_not_found")) throw error;
+            if (workspaceInvite || !(error instanceof HubHttpError && error.code === "workspace_pairing_not_found")) throw error;
           }
         }
         const result = await connection.http<{ deviceId?: unknown } | undefined>("/api/devices/approve", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ code: submitted, targetDigest: reviewed?.targetDigest }) });
@@ -411,7 +417,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       accepted: (result) => {
         if (result.review) { setPairingReview({ code: submitted, details: result.review }); return; }
         const id = result.deviceId; setCode(""); setPairingReview(undefined); setAdded(typeof id === "string" && id ? id : undefined); setApprovedHere(true); setStep(2);
-        setFeedback({ area: "pair", text: () => hostName ? t("已在主机「{0}」上确认新设备。", hostName) : t("已在当前主机上确认新设备。"), operationKind: "approve" });
+        setFeedback({ area: "pair", text: () => workspaceInvite ? t("已确认新设备加入网络。") : hostName ? t("已在主机「{0}」上确认新设备。", hostName) : t("已在当前主机上确认新设备。"), operationKind: "approve" });
       },
       // The new device shows its connect button from the moment it shows the code,
       // so only an actual connection proves the approval.
@@ -426,6 +432,38 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       <div><dt>{t("设备 ID")}</dt><dd><code>…{idTail(device.id)}</code></dd></div>
     </dl>;
   };
+  const inviteQr = <>
+    <p className="pairing-instruction">{t("在新手机、平板或电脑打开 TaroBird，选择「扫描连接二维码」。")}</p>
+    {!workspaceInvite && localRoutes && localHostIdentity.resolved && !desktopLocalHost && <p className="settings-warning">{t("已保存的线路中有本机地址（如 127.0.0.1、localhost），只有这台设备能用，新设备无法通过它连接。")}</p>}
+    {connection.identity.hubPublicKey ? <div className="settings-invite">
+      {!localHostIdentity.resolved ? <p role="status">{t("正在确认本机身份，暂不修改连接线路。")}{localHostIdentity.failed && <button onClick={localHostIdentity.retry}>{t("重试")}</button>}</p> : <DeviceInviteCode workspaceOnly={workspaceInvite} connection={connection} localHost={desktopLocalHost} busyChange={setInviteBusy}/> }
+      {!workspaceInvite && <details><summary>{t("主机身份信息")}</summary><input aria-label={t("主机身份公钥")} readOnly value={connection.identity.hubPublicKey} onFocus={(event) => event.currentTarget.select()}/><p className="muted">{t("二维码包含主机地址、身份和 5 分钟有效的邀请；新设备仍需你确认授权。")}</p></details>}
+    </div> : <p role="alert" className="settings-warning">{t("暂时无法显示此主机的连接信息，请稍后重试。")}</p>}
+  </>;
+  const approvalForm = <>
+    <p className="pairing-instruction">{t("新设备会显示 8 位配对码和对应的二维码，5 分钟内有效，只能使用一次。扫描它，或在下面输入这 8 位数字。")}</p>
+    {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
+    {reviewed && <section className="pairing-pending" aria-label={t("核对工作室授权")}>
+      <strong>{t("工作室「{0}」", reviewed.workspace.networkName)}</strong>
+      <p>{reviewed.name} · {platformName(reviewed.platform)} · ID …{idTail(reviewed.deviceId)}</p>
+      <details><summary>{t("身份公钥尾号 {0}", idTail(reviewed.publicKey.replace(/=+$/, "")))}</summary><code>{reviewed.publicKey}</code></details>
+      {reviewed.sharing ? <><p>{t("同时授权主机「{0}」共享其全部 Bot。", reviewed.sharing.proposal.host.name)}</p>
+        <details><summary>{t("主机公钥尾号 {0}", idTail(reviewed.sharing.proposal.host.publicKey.replace(/=+$/, "")))}</summary><code>{reviewed.sharing.proposal.host.publicKey}</code></details></>
+        : <p>{t("此申请仅授权设备访问工作室。")}</p>}
+    </section>}
+    <form className="pair-approve" onSubmit={(event) => { event.preventDefault(); approve(); }}>
+      <input required inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={32} disabled={busy || !online} aria-label={t("新设备配对码")} placeholder={t("输入新设备的 8 位配对码")} pattern="[0-9]{8}" value={code} onChange={(e) => { setPairingReview(undefined); setCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }}/>
+      <button type="button" className="secondary" disabled={busy || !online} onClick={(event) => { event.currentTarget.focus(); setScan(true); }}><ScanLine size={16}/>{t("扫描新设备配对码")}</button>
+      <button className="primary" type="submit" disabled={!approving && (busy || !online || state.user?.role !== "owner" || !pairingCode.test(code))} aria-disabled={approving || undefined}>{approving ? t("正在确认…") : reviewed?.sharing ? t("授权工作室访问和主机共享") : reviewed ? t("授权访问工作室") : t("确认配对")}</button>
+    </form>
+    {message("pair")}
+    {!workspaceInvite && !reviewed && <p className="settings-note muted">{hostName ? t("正在为主机「{0}」授权。", hostName) : t("正在为当前主机授权。")}</p>}
+  </>;
+  const approvalScanner = <PairingScanner purpose="approve" close={() => setScan(false)} receive={(payload) => {
+        if (payload.kind !== "approve") throw new Error(t("这是连接二维码。请扫描新设备上显示的配对码二维码。"));
+        if (payload.hubPublicKey !== connection.identity.hubPublicKey) throw new Error(t("这个配对码属于另一台主机，不能在这里确认。"));
+        setCode(payload.code); setPairingReview(undefined); setFeedback({ area: "pair", text: () => t("已读取配对码。核对与新设备上显示的数字一致后，点「确认配对」。") });
+      }}/>;
   return <>{initialPairingStep === undefined && <dialog ref={dialog} className={`preferences-dialog is-movable ${overview ? "settings-overview" : "settings-detail"}${singleSection ? " preferences-single-section" : ""}`} aria-label={backLabel && !overview ? pageTitle : t("设置")} onClose={(event) => {
     if (event.target !== event.currentTarget || intentionalClose.current || event.currentTarget.open) return;
     if (dirty || settingsBusy || busy) {
@@ -594,12 +632,20 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       }}>{confirmation.kind === "discard" ? t("放弃修改") : confirmation.kind === "revoke" ? t("撤销授权") : t("确认断开")}</button></div>
     </CreationDialog>}
   </dialog>}
-    {wizard && <FlowDialog title={inviteActions ? t("邀请设备") : t("添加设备")} closeLabel={inviteActions ? t("关闭邀请设备") : t("关闭添加设备")} busy={busy || inviteBusy} back={wizardBack} close={closeWizard} returnFocus={addButton} className="pairing-wizard">
-      {choosing && <div ref={inviteChoices} tabIndex={-1} className="device-approval-actions">
-        <button type="button" className="primary" onClick={() => chooseInviteAction(0)}><QrCode size={18}/>{t("显示邀请二维码")}</button>
-        <button type="button" className="secondary" onClick={() => chooseInviteAction(1)}><ShieldCheck size={16}/>{t("输入配对码确认")}</button>
-      </div>}
-      <div hidden={choosing}>
+    {wizard && workspaceInvite && <NetworkPage title={t("邀请设备")} close={closeWizard} closeLabel={t("返回网络与连接")} busy={busy || inviteBusy} className="network-invite">
+      {step !== 2 ? <>
+        <div className="pairing-step">{inviteQr}</div>
+        <section className="pairing-step">
+          <h3>{t("输入新设备上的 8 位配对码")}</h3>
+          {approvalForm}
+        </section>
+      </> : <section className="pairing-step">
+        {message("pair")}
+        <button type="button" className="primary" onClick={closeWizard}>{t("完成")}</button>
+      </section>}
+      {scan && approvalScanner}
+    </NetworkPage>}
+    {wizard && !workspaceInvite && <FlowDialog title={t("添加设备")} closeLabel={t("关闭添加设备")} busy={busy || inviteBusy} back={wizardBack} close={closeWizard} returnFocus={addButton} className="pairing-wizard">
       <ol className="pairing-progress" aria-label={t("配对步骤")}>{pairingSteps.map((item, index) => <li key={index} aria-current={index === step ? "step" : undefined} data-state={index < step ? "done" : index === step ? "current" : "next"}>
         <span className="pairing-progress-mark" aria-hidden="true">{index < step ? <Check size={13}/> : index + 1}</span>
         <span className="pairing-progress-text">{item.short}<small>{item.device}</small></span>
@@ -610,34 +656,9 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           <span className="pairing-device-chip" data-device={step === 1 ? "this" : "new"}>{step === 1 ? t("在此设备上操作") : t("在新设备上操作")}</span>
         </div>
         <p className="pairing-host"><SettingsScope kind="host" host={hostName}/>{keyTail && <span>{t("身份公钥尾号 {0}", keyTail)}</span>}</p>
-        {!choosing && step < 2 && online && <PendingPairings connection={connection} confirm={step === 0 && !inviteBusy ? () => setStep(1) : undefined}/>}
-        {showQr && <div hidden={step !== 0}>
-          <p className="pairing-instruction">{t("在新手机、平板或电脑打开 TaroBird，选择「扫描连接二维码」。")}</p>
-          {localRoutes && localHostIdentity.resolved && !desktopLocalHost && <p className="settings-warning">{t("已保存的线路中有本机地址（如 127.0.0.1、localhost），只有这台设备能用，新设备无法通过它连接。")}</p>}
-          {connection.identity.hubPublicKey ? <div className="settings-invite">
-            {!localHostIdentity.resolved ? <p role="status">{t("正在确认本机身份，暂不修改连接线路。")}{localHostIdentity.failed && <button onClick={localHostIdentity.retry}>{t("重试")}</button>}</p> : <DeviceInviteCode connection={connection} localHost={desktopLocalHost} busyChange={setInviteBusy}/> }
-            <details><summary>{t("主机身份信息")}</summary><input aria-label={t("主机身份公钥")} readOnly value={connection.identity.hubPublicKey} onFocus={(event) => event.currentTarget.select()}/><p className="muted">{t("二维码包含主机地址、身份和 5 分钟有效的邀请；新设备仍需你确认授权。")}</p></details>
-          </div> : <p role="alert" className="settings-warning">{t("暂时无法显示此主机的连接信息，请稍后重试。")}</p>}
-        </div>}
-        {step === 1 && <>
-          <p className="pairing-instruction">{t("新设备会显示 8 位配对码和对应的二维码，5 分钟内有效，只能使用一次。扫描它，或在下面输入这 8 位数字。")}</p>
-          {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
-          {reviewed && <section className="pairing-pending" aria-label={t("核对工作室授权")}>
-            <strong>{t("工作室「{0}」", reviewed.workspace.networkName)}</strong>
-            <p>{reviewed.name} · {platformName(reviewed.platform)} · ID …{idTail(reviewed.deviceId)}</p>
-            <details><summary>{t("身份公钥尾号 {0}", idTail(reviewed.publicKey.replace(/=+$/, "")))}</summary><code>{reviewed.publicKey}</code></details>
-            {reviewed.sharing ? <><p>{t("同时授权主机「{0}」共享其全部 Bot。", reviewed.sharing.proposal.host.name)}</p>
-              <details><summary>{t("主机公钥尾号 {0}", idTail(reviewed.sharing.proposal.host.publicKey.replace(/=+$/, "")))}</summary><code>{reviewed.sharing.proposal.host.publicKey}</code></details></>
-              : <p>{t("此申请仅授权设备访问工作室。")}</p>}
-          </section>}
-          <form className="pair-approve" onSubmit={(event) => { event.preventDefault(); approve(); }}>
-            <input required inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={32} disabled={busy || !online} aria-label={t("新设备配对码")} placeholder={t("输入新设备的 8 位配对码")} pattern="[0-9]{8}" value={code} onChange={(e) => { setPairingReview(undefined); setCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }}/>
-            <button type="button" className="secondary" disabled={busy || !online} onClick={(event) => { event.currentTarget.focus(); setScan(true); }}><ScanLine size={16}/>{t("扫描新设备配对码")}</button>
-            <button className="primary" type="submit" disabled={!approving && (busy || !online || state.user?.role !== "owner" || !pairingCode.test(code))} aria-disabled={approving || undefined}>{approving ? t("正在确认…") : reviewed?.sharing ? t("授权工作室访问和主机共享") : reviewed ? t("授权访问工作室") : t("确认配对")}</button>
-          </form>
-          {message("pair")}
-          {!reviewed && <p className="settings-note muted">{hostName ? t("正在为主机「{0}」授权。", hostName) : t("正在为当前主机授权。")}</p>}
-        </>}
+        {step < 2 && online && <PendingPairings connection={connection} confirm={step === 0 && !inviteBusy ? () => setStep(1) : undefined}/>}
+        {(step === 0 || initialPairingStep !== 1) && <div hidden={step !== 0}>{inviteQr}</div>}
+        {step === 1 && approvalForm}
         {step === 2 && <>
           {message("pair")}
           <p className="pairing-instruction">{t("授权已确认。新设备可以连接，主机共享状态可在新电脑上查看。")}</p>
@@ -650,12 +671,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {step === 1 && approvedHere && <button type="button" className="secondary pairing-forward" disabled={busy} onClick={() => setStep(2)}>{t("下一步")}<ChevronRight size={16}/></button>}
         {step === 2 && <button type="button" className="primary pairing-forward" onClick={closeWizard}>{t("完成")}</button>}
       </div>
-      </div>
-      {scan && <PairingScanner purpose="approve" close={() => setScan(false)} receive={(payload) => {
-        if (payload.kind !== "approve") throw new Error(t("这是连接二维码。请扫描新设备上显示的配对码二维码。"));
-        if (payload.hubPublicKey !== connection.identity.hubPublicKey) throw new Error(t("这个配对码属于另一台主机，不能在这里确认。"));
-        setCode(payload.code); setPairingReview(undefined); setFeedback({ area: "pair", text: () => t("已读取配对码。核对与新设备上显示的数字一致后，点「确认配对」。") });
-      }}/>}
+      {scan && approvalScanner}
     </FlowDialog>}
   </>;
 }

@@ -18,6 +18,7 @@ import { hostNameSchema, hostProfileSchema, type HostProfileState } from "../../
 import { connectedHostName, type ConnectedHost } from "./host-connections.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
+import { NetworkPage } from "./NetworkPage.js";
 import { joinNetworkHosts, reviewedNetworkHash, type NetworkJoinAttempt } from "./network-join.js";
 import { clearNetworkJoinAttempt, loadNetworkJoinAttempt, saveNetworkJoinAttempt } from "./network-join-storage.js";
 import { t, useLocale } from "./i18n.js";
@@ -87,7 +88,7 @@ const errorText = (error: unknown) => {
   return error instanceof Error && !/^[a-z_]+$/.test(error.message) ? error.message : t("操作未完成，请重试。");
 };
 
-export function NetworkManager({ entries, close, addHost, manageConnections, confirmDevice, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, localHostKey = "", localHostStart }: {
+export function NetworkManager({ entries, close, addHost, manageConnections, confirmDevice, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, hideOverview = false, localHostKey = "", localHostStart }: {
   entries: ConnectedHost[];
   close: () => void;
   /** This device pairs with another host (the existing pairing screen). */
@@ -96,7 +97,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   manageConnections: () => void;
   /** Optional: open device approval on this host: the selected network's
    * coordinator, otherwise the opening host or the only manageable host. */
-  confirmDevice?: (hostKey: string, mode?: "invite" | "approve" | "manage") => void;
+  confirmDevice?: (hostKey: string, mode?: "invite" | "workspace" | "approve" | "manage") => void;
   joined?: () => void | Promise<void>;
   onChanged?: () => void;
   initialJoin?: { hostId: string; networkHostId: string };
@@ -105,6 +106,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   /** With initialHostKey: also open that host's details once. */
   initialHostDetails?: boolean;
   entry?: NetworkEntry;
+  hideOverview?: boolean;
   /** Set only after the desktop shell confirms its native local controller. */
   localHostKey?: string;
   /** Present only while this desktop's own host is explicitly stopped. */
@@ -112,9 +114,10 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
 }) {
   useLocale();
   const inviteOnOpen = useRef(entry === "invite");
+  const createOnOpen = useRef(entry === "create");
   const returnToNetwork = entry ? t("返回网络与连接") : t("返回设备与网络");
   const title = entry ? t("网络与连接") : t("设备与网络");
-  const overviewCloseLabel = entry === "settings" ? t("返回设置") : entry ? t("关闭网络与连接") : t("关闭设备与网络");
+  const overviewCloseLabel = entry === "settings" ? t("返回设置") : entry ? t("返回") : t("关闭设备与网络");
   const snapshot = useSyncExternalStore(notify => { const cleanups = entries.map(entry => entry.connection?.subscribe(notify)); return () => cleanups.forEach(cleanup => cleanup?.()); }, () => JSON.stringify(entries.map(entry => { const state = connectionOf(entry)?.state; return [state?.status, state?.network, state?.hostProfile, state?.networkAvailable, state?.user?.role, state?.networkChange]; })));
   const [confirmedNames, setConfirmedNames] = useState<Record<string, HostProfileState>>({});
   const hostName = (entry: ConnectedHost) => { const confirmed = confirmedNames[entry.host.publicKey], current = connectionOf(entry)?.state.hostProfile; return confirmed && (!current || current.revision < confirmed.revision) ? confirmed.name : entryName(entry); };
@@ -187,6 +190,19 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const workspaceController = ready.find(entry => entry.host.publicKey === localHostKey && connectionOf(entry)?.state.workspaceInvitationsAvailable);
   const needsWorkspace = !network && !!workspaceController;
   const workspaceCreation = workspaceController?.host.publicKey === createHost;
+  const localCreator = ready.find(entry => entry.host.publicKey === localHostKey);
+  const prepareCreation = (host: ConnectedHost) => {
+    setCreateHost(host.host.publicKey);
+    setNetworkName(defaultNetworkName(hostName(host)));
+    setShareAtCreation(true);
+    setCreate(true);
+    setError("");
+  };
+  useEffect(() => {
+    if (!createOnOpen.current || !localCreator) return;
+    createOnOpen.current = false;
+    prepareCreation(localCreator);
+  }, [localCreator]);
   const source = joining && entries.find(entry => entry.host.publicKey === joining.sourceKey);
   const joinAuthority = joining && entries.find(entry => entry.host.publicKey === joining.authorityKey);
   const joiningNetwork = networks.find(value => value.id === joining?.networkId && value.authorityKey === joining.authorityKey);
@@ -413,13 +429,14 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     if (!inviteOnOpen.current || !approvalKey || approvalReason || !confirmDevice
       || !network?.hosts.some(host => host.publicKey === initialHostKey && host.state === "active" && !host.revoked)) return;
     inviteOnOpen.current = false;
-    confirmDevice(approvalKey, "invite");
+    confirmDevice(approvalKey, network.v === 3 ? "workspace" : "invite");
   }, [approvalKey, approvalReason, confirmDevice, initialHostKey, network]);
   // On this desktop, pairing with another host continues into a request for
   // the local host to join that host's network; it still needs confirmation.
   // Same rule HostApp uses before offering a join after pairing.
   const localJoins = !!localEntry && canOfferDesktopJoin(connectionOf(localEntry)?.state.network, localHostKey, "");
-  const otherHost = needsWorkspace || network?.v === 3 && entry ? { title: entry ? t("扫码加入") : t("加入已有工作室") }
+  const otherHost = entry ? { title: network ? t("扫码加入") : t("加入网络") }
+    : needsWorkspace ? { title: t("加入已有工作室") }
     : !localEntry ? { title: t("此设备连接另一台主机"), detail: t("扫描那台主机的连接码，只为此设备添加连接，不改变组网。") }
     : localJoins ? { title: t("本机加入另一个网络"), detail: t("扫描对方主机的连接码。连接后会申请让本机及其 Bot 加入对方网络，确认后才会加入。") }
     : { title: t("连接另一台主机"), detail: t("只为本机添加连接。本机已在「{0}」中，不会因此改变组网。", localNetwork?.name ?? t("我的网络")) };
@@ -461,9 +478,9 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
 
   const inviteLabel = entry ? t("邀请设备") : t("添加设备");
   const modernOverview = !!entry && network?.v === 3;
-  return <CreationDialog mobilePage title={title} close={close} busy={busy || preparingLocal} closeLabel={overviewCloseLabel} back={entry === "settings"} showHost={false} className="network-manager">
-    {!!entries.length && !needsWorkspace && <section className="network-device-entry" aria-label={t("添加与管理设备")}>
-      <button type="button" className="primary network-invite-button" aria-label={inviteLabel} disabled={busy || preparingLocal} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setError(""); if (confirmDevice && approvalKey && !approvalReason) confirmDevice(approvalKey, "invite"); else setAdding(true); }}><span className="network-invite-icon" aria-hidden="true"><QrCode size={22}/></span><span className="network-invite-copy"><strong>{inviteLabel}</strong>{!entry && <small>{t("手机、平板或电脑 · 显示连接二维码")}</small>}</span><ChevronRight size={18} aria-hidden="true"/></button>
+  const overview = <>
+    {!!entries.length && (entry ? !!network : !needsWorkspace) && <section className="network-device-entry" aria-label={t("添加与管理设备")}>
+      <button type="button" className="primary network-invite-button" aria-label={inviteLabel} disabled={busy || preparingLocal} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setError(""); if (confirmDevice && approvalKey && !approvalReason) confirmDevice(approvalKey, entry && network?.v === 3 ? "workspace" : "invite"); else setAdding(true); }}><span className="network-invite-icon" aria-hidden="true"><QrCode size={22}/></span><span className="network-invite-copy"><strong>{inviteLabel}</strong>{!entry && <small>{t("手机、平板或电脑 · 显示连接二维码")}</small>}</span><ChevronRight size={18} aria-hidden="true"/></button>
       {approvalName && network?.v !== 3 && <p className="network-note">{network ? t("通过「{0}」为此网络添加设备。", approvalName) : t("连接主机：{0}", approvalName)}</p>}
       {!entry && confirmDevice && approvalKey && <div className="network-device-shortcuts"><button type="button" disabled={busy || !!approvalReason} onClick={() => confirmDevice(approvalKey, "approve")}><ShieldCheck size={16} aria-hidden="true"/>{t("输入配对码确认")}</button><button type="button" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={16} aria-hidden="true"/>{t("管理访问设备")}</button></div>}
     </section>}
@@ -525,7 +542,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       <section className="network-empty">
         <div className="network-empty-head"><Globe size={20} aria-hidden="true"/><h3 ref={overviewHeading} tabIndex={-1}>{standalone.length ? t("还没有组网") : t("还没有连接主机")}</h3>{!!entries.length && refreshButton}</div>
         <p>{standalone.length ? t("组网后，各主机的 Bot 会出现在同一个列表里；Bot、对话和文件仍保存在原来的电脑上。") : t("先连接一台运行 TaroBird 的电脑，再创建网络。")}</p>
-        {standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => { const preferred = workspaceController ?? (initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!); setCreateHost(preferred.host.publicKey); setNetworkName(defaultNetworkName(hostName(preferred))); setShareAtCreation(true); setCreate(true); setError(""); }}>{workspaceController ? t("创建工作室") : t("创建网络")}</button>
+        {entry ? localEntry && <button type="button" className="primary" disabled={!localCreator || busy} onClick={() => { if (localCreator) prepareCreation(localCreator); }}>{t("创建网络")}</button>
+          : standalone.length || entries.length ? <button type="button" className="primary" disabled={!ready.length || busy} onClick={() => prepareCreation(workspaceController ?? (initialTarget && ready.includes(initialTarget) ? initialTarget : ready.find(entry => entry.host.publicKey === initialHostKey) ?? ready[0]!))}>{workspaceController ? t("创建工作室") : t("创建网络")}</button>
           : <button type="button" className="primary" disabled={busy} onClick={addHost}><Plus size={16} aria-hidden="true"/>{t("连接主机")}</button>}
         {(standalone.length || entries.length) && !ready.length ? <p className="network-note">{!standalone.length ? t("先添加一台运行 TaroBird 的电脑，再创建网络。") : !standalone.some(entry => entry.connection?.state.status === "online") ? t("暂无已连接的主机，请先恢复连接。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.user && entry.connection.state.user.role !== "owner") ? t("此设备没有网络管理权限，请使用已授权的管理设备创建网络。") : standalone.some(entry => entry.connection?.state.status === "online" && entry.connection.state.networkAvailable === false) ? t("已连接的主机需要更新后才能创建网络。") : t("正在读取主机状态，请稍后刷新。")}</p> : null}
       </section>
@@ -533,7 +551,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     </>}
     <footer className="network-overview-footer">
       {(network?.v !== 3 || modernOverview) && <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong>{otherHost.detail && <small>{otherHost.detail}</small>}</span><ChevronRight size={15} aria-hidden="true"/></button>}
-      {entry && !needsWorkspace && confirmDevice && approvalKey && <button type="button" className="network-option" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={18} aria-hidden="true"/><span>{t("访问设备")}</span><ChevronRight size={15} aria-hidden="true"/></button>}
+      {entry && network && confirmDevice && approvalKey && <button type="button" className="network-option" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={18} aria-hidden="true"/><span>{t("访问设备")}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {network?.v !== 3 && !needsWorkspace && <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>}
       {modernOverview && <details className="network-help">
         <summary data-disclosure-icon><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><ChevronRight size={15} aria-hidden="true"/></summary>
@@ -544,7 +562,9 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         <div><p>{t("Bot、对话和文件保存在各自的电脑上，组网不会搬移数据。")}</p>{network && <p>{t("「{0}」是协调主机，负责确认新主机和新设备。添加成员时需保持它在线；已配对设备可直接连接其他在线主机。", authorityName)}</p>}</div>
       </details>}
     </footer>
+  </>;
 
+  const subpages = <>
     {adding && <CreationDialog mobilePage title={inviteLabel} close={() => setAdding(false)} closeLabel={returnToNetwork} back showHost={false} className="network-subpage">
       {!approvalKey && !network && manageableHosts.length > 1 ? <><p>{t("选择新设备要连接的主机。二维码会使用所选主机的身份。")}</p>{manageableHosts.map(entry => <button key={entry.host.publicKey} type="button" className="network-option" onClick={() => { setAdding(false); confirmDevice?.(entry.host.publicKey, "invite"); }}><Monitor size={18}/><span><strong>{hostName(entry)}</strong><small>{fingerprint(entry.host.publicKey)}</small></span><QrCode size={18}/></button>)}</> : <>
         <p role="status" className="network-note">{approvalReason || t("请在已连接主机的设备设置中打开「添加设备」。")}</p>
@@ -553,7 +573,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       </>}
     </CreationDialog>}
 
-    {create && <CreationDialog mobilePage title={workspaceCreation ? t("创建工作室") : t("创建网络")} busy={busy} close={() => { setCreate(false); setError(""); }} closeLabel={returnToNetwork} back showHost={false} className="network-subpage"><form className="network-form" onSubmit={event => {
+    {create && <CreationDialog mobilePage title={!entry && workspaceCreation ? t("创建工作室") : t("创建网络")} busy={busy} close={() => { setCreate(false); setError(""); }} closeLabel={returnToNetwork} back showHost={false} className="network-subpage"><form className="network-form" onSubmit={event => {
       event.preventDefault();
       void run(async () => {
         const entry = ready.find(value => value.host.publicKey === createHost), connection = connectionOf(entry);
@@ -564,16 +584,15 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         const created = result.view.membership?.manifest;
         if (created) setSelectedNetwork(`${created.authorityKey}:${created.id}`);
         setCreate(false);
-        if (workspaceCreation && created) confirmDevice?.(created.authorityKey, "invite");
         await Promise.allSettled([changed()]);
       });
     }}>
-      <label className="network-field">{workspaceCreation ? t("工作室名称") : t("网络名称")}<input value={networkName} maxLength={100} disabled={busy} onChange={event => setNetworkName(event.target.value)}/></label>
+      <label className="network-field">{!entry && workspaceCreation ? t("工作室名称") : t("网络名称")}<input value={networkName} maxLength={100} disabled={busy} onChange={event => setNetworkName(event.target.value)}/></label>
       {workspaceCreation && workspaceController?.connection?.state.workspaceSharingAvailable && <label className="network-consent"><input type="checkbox"
         checked={shareAtCreation} disabled={busy} onChange={event => setShareAtCreation(event.target.checked)}/><span>{t("共享本机")}</span></label>}
-      {!workspaceCreation && <label className="network-field">{t("协调主机")}<select value={createHost} disabled={busy} onChange={event => setCreateHost(event.target.value)}>{ready.map(entry => <option key={entry.host.publicKey} value={entry.host.publicKey}>{hostName(entry)} · {fingerprint(entry.host.publicKey)}</option>)}</select></label>}
+      {!entry && !workspaceCreation && <label className="network-field">{t("协调主机")}<select value={createHost} disabled={busy} onChange={event => setCreateHost(event.target.value)}>{ready.map(entry => <option key={entry.host.publicKey} value={entry.host.publicKey}>{hostName(entry)} · {fingerprint(entry.host.publicKey)}</option>)}</select></label>}
       <p className="network-note">{t("请选择经常在线的主机。新增成员和同步新设备时会通过它确认权限。")}</p>{error && <p role="alert" className="error-text">{error}</p>}
-      <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setCreate(false); setError(""); }}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !networkName.trim() || !ready.some(entry => entry.host.publicKey === createHost)}>{busy ? t("处理中…") : workspaceCreation ? t("创建工作室") : t("创建网络")}</button></footer>
+      <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setCreate(false); setError(""); }}>{t("取消")}</button><button type="submit" className="primary" disabled={busy || !networkName.trim() || !ready.some(entry => entry.host.publicKey === createHost)}>{busy ? t("处理中…") : !entry && workspaceCreation ? t("创建工作室") : t("创建网络")}</button></footer>
     </form></CreationDialog>}
 
     {joining && source && <CreationDialog mobilePage title={t("加入网络")} close={() => { setJoining(undefined); setError(""); }} closeLabel={returnToNetwork} back showHost={false} busy={busy || preparingLocal} className="network-subpage">
@@ -716,5 +735,10 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     </CreationDialog>}
 
     {connectionEntry && <RuntimeHostContext.Provider value={hostName(connectionEntry)}><ConnectionPanel key={connectionEntry.host.registrationId} connection={connectionEntry.connection!} close={() => setConnectionFor(undefined)} backLabel={routesFor === connectionFor ? t("返回地址同步") : t("返回主机详情")}/></RuntimeHostContext.Provider>}
-  </CreationDialog>;
+  </>;
+  if (entry) return <>
+    {!hideOverview && <NetworkPage title={title} close={close} busy={busy || preparingLocal} closeLabel={overviewCloseLabel} className="network-manager">{overview}</NetworkPage>}
+    {subpages}
+  </>;
+  return <CreationDialog mobilePage title={title} close={close} busy={busy || preparingLocal} closeLabel={overviewCloseLabel} showHost={false} className="network-manager">{overview}{subpages}</CreationDialog>;
 }
