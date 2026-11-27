@@ -8,6 +8,7 @@
   "网络「{0}」": "Network: {0}",
   "在网络的邀请设备页面获取二维码或连接信息。": "Get the QR code or connection details from the network's Invite device page.",
   "网络邀请": "Network invitation",
+  "正在读取网络信息…": "Loading network information…",
   "未能读取网络邀请，请重试。": "Could not load the network invitation. Try again.",
   "已确认新设备加入网络。": "The new device has been approved to join the network.",
   "额度": "Quota",

@@ -13,7 +13,6 @@ import { timeoutSignal } from "./abort-signals.js";
 import { useDesktopLocalHost } from "./useDesktopLocalHost.js";
 import { nativePlatform } from "./native.js";
 import { DeviceInviteCode } from "./DeviceInviteCode.js";
-import { NetworkPage } from "./NetworkPage.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
 import { DEFAULT_MONO_ACCENT, monoAccents, colorPalettes } from "./palettes.js";
 import { ExpressivePreview } from "./ExpressivePreview.js";
@@ -23,7 +22,7 @@ import { useBackAction } from "./back-navigation.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { AudioLines, Bell, Database, FolderOpen, Check, ChevronLeft, ChevronRight, Globe, Link, Monitor, Plus, QrCode, ScanLine, Settings2, ShieldCheck, Gauge, X } from "lucide-react";
 import { ConnectionPanel } from "./ConnectionPanel.js";
-import type { OpenNetwork } from "./network-navigation.js";
+import { NetworkSettingsContext, type OpenNetwork } from "./network-navigation.js";
 import "./network-settings.css";
 import { CreationDialog } from "./CreationDialog.js";
 import { useSettingsPageViewport } from "./SettingsPageHeader.js";
@@ -111,6 +110,7 @@ function FlowDialog({ title, closeLabel, busy, back, close, returnFocus, classNa
 
 export function PreferencesPanel({ connection, preferences, update, close, forget, manageNetwork, manageConnections, openWorkbenchFile, returnFocus, initialSection = "general", backLabel, initialPairingStep, singleSection = false, accessOnly = false }: { openWorkbenchFile?: (file: WorkbenchFileTarget) => Promise<void>; initialPairingStep?: 0 | 1 | "workspace"; singleSection?: boolean; accessOnly?: boolean; returnFocus?: RefObject<HTMLElement | null>; initialSection?: Section; backLabel?: string; connection: HubConnection; preferences: Preferences; update: (next: Preferences) => void; close: () => void; forget: () => Promise<void>; manageNetwork?: OpenNetwork; manageConnections?: OpenNetwork }) {
   useLocale(); const hostName = useContext(RuntimeHostContext);
+  const renderNetworkSettings = useContext(NetworkSettingsContext);
   const state = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
   const intentionalClose = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null), content = useRef<HTMLDivElement>(null), heading = useRef<HTMLHeadingElement>(null), header = useRef<HTMLElement>(null);
@@ -305,7 +305,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     </p>;
   };
   const select = (id: Section) => {
-    if (id === "network" && manageNetwork) {
+    if (id === "network" && manageNetwork && !renderNetworkSettings) {
       showNetworkPage();
       return;
     }
@@ -481,7 +481,11 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         {sections.map(({ id, title, detail, icon: Icon }) => <button key={id} type="button" data-section={id} disabled={busy || settingsBusy} aria-current={!phone && section === id ? "page" : undefined} onClick={() => select(id)}><Icon size={20}/><span><strong>{title}</strong><small>{detail}</small></span>{((id === "notifications" && notificationDirty) || (id === "devices" && deviceDirty) || (id === "botMessages" && messageGrantsDirty) || (id === "voice" && voiceDirty) || (id === "backups" && backupDirty) || (id === "engines" && engineDirty)) && <span role="img" className="settings-unsaved-dot" aria-label={t("有未保存的修改")}/>}<ChevronRight className="settings-chevron" size={17}/></button>)}
       </nav>}
       <div ref={content} className="settings-content">
-        {!manageNetwork && <section hidden={section !== "network"} aria-label={t("网络与连接")} className="network-settings">
+        {renderNetworkSettings && section === "network" && <section aria-label={t("网络与连接")} className="network-manager">
+          {!phone && <h3>{t("网络与连接")}</h3>}
+          {renderNetworkSettings(connection.identity.hubPublicKey, guardNetworkNavigation)}
+        </section>}
+        {!manageNetwork && !renderNetworkSettings && <section hidden={section !== "network"} aria-label={t("网络与连接")} className="network-settings">
           <h3>{t("网络与连接")}</h3>
           <p className="settings-lede">{t("添加手机或电脑，管理设备所属网络，或查看当前连接状态。")}</p>
           <div className="network-settings-current">
@@ -632,7 +636,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       }}>{confirmation.kind === "discard" ? t("放弃修改") : confirmation.kind === "revoke" ? t("撤销授权") : t("确认断开")}</button></div>
     </CreationDialog>}
   </dialog>}
-    {wizard && workspaceInvite && <NetworkPage title={t("邀请设备")} close={closeWizard} closeLabel={t("返回网络与连接")} busy={busy || inviteBusy} className="network-invite">
+    {wizard && workspaceInvite && <CreationDialog mobilePage back showHost={false} title={t("邀请设备")} close={closeWizard} closeLabel={t("返回网络与连接")} busy={busy || inviteBusy} className="network-invite">
       {step !== 2 ? <>
         <div className="pairing-step">{inviteQr}</div>
         <section className="pairing-step">
@@ -644,7 +648,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
         <button type="button" className="primary" onClick={closeWizard}>{t("完成")}</button>
       </section>}
       {scan && approvalScanner}
-    </NetworkPage>}
+    </CreationDialog>}
     {wizard && !workspaceInvite && <FlowDialog title={t("添加设备")} closeLabel={t("关闭添加设备")} busy={busy || inviteBusy} back={wizardBack} close={closeWizard} returnFocus={addButton} className="pairing-wizard">
       <ol className="pairing-progress" aria-label={t("配对步骤")}>{pairingSteps.map((item, index) => <li key={index} aria-current={index === step ? "step" : undefined} data-state={index < step ? "done" : index === step ? "current" : "next"}>
         <span className="pairing-progress-mark" aria-hidden="true">{index < step ? <Check size={13}/> : index + 1}</span>

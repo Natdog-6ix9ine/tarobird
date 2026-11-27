@@ -88,7 +88,7 @@ const errorText = (error: unknown) => {
   return error instanceof Error && !/^[a-z_]+$/.test(error.message) ? error.message : t("操作未完成，请重试。");
 };
 
-export function NetworkManager({ entries, close, addHost, manageConnections, confirmDevice, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, hideOverview = false, localHostKey = "", localHostStart }: {
+export function NetworkManager({ entries, close, addHost, manageConnections, confirmDevice, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, embedded = false, hideOverview = false, localHostKey = "", localHostStart }: {
   entries: ConnectedHost[];
   close: () => void;
   /** This device pairs with another host (the existing pairing screen). */
@@ -106,6 +106,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   /** With initialHostKey: also open that host's details once. */
   initialHostDetails?: boolean;
   entry?: NetworkEntry;
+  embedded?: boolean;
   hideOverview?: boolean;
   /** Set only after the desktop shell confirms its native local controller. */
   localHostKey?: string;
@@ -553,7 +554,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       {(network?.v !== 3 || modernOverview) && <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong>{otherHost.detail && <small>{otherHost.detail}</small>}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {entry && network && confirmDevice && approvalKey && <button type="button" className="network-option" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={18} aria-hidden="true"/><span>{t("访问设备")}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {network?.v !== 3 && !needsWorkspace && <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>}
-      {modernOverview && <details className="network-help">
+      {(modernOverview || embedded && needsWorkspace) && <details className="network-help">
         <summary data-disclosure-icon><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><ChevronRight size={15} aria-hidden="true"/></summary>
         <div><button type="button" disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}>{t("查看已保存的主机")}</button></div>
       </details>}
@@ -736,6 +737,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
 
     {connectionEntry && <RuntimeHostContext.Provider value={hostName(connectionEntry)}><ConnectionPanel key={connectionEntry.host.registrationId} connection={connectionEntry.connection!} close={() => setConnectionFor(undefined)} backLabel={routesFor === connectionFor ? t("返回地址同步") : t("返回主机详情")}/></RuntimeHostContext.Provider>}
   </>;
+  if (embedded) return <>{overview}{subpages}</>;
   if (entry) return <>
     {!hideOverview && <NetworkPage title={title} close={close} busy={busy || preparingLocal} closeLabel={overviewCloseLabel} className="network-manager">{overview}</NetworkPage>}
     {subpages}
