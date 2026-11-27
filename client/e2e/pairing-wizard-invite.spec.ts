@@ -124,6 +124,9 @@ test("a desktop creates a named workspace and its first phone invites and approv
     const networkEntry = settings.getByRole("button", { name: /^网络与连接/ });
     await networkEntry.click();
     const network = first!.getByRole("region", { name: "网络与连接", exact: true });
+    await network.getByRole("button", { name: "返回设置", exact: true }).click();
+    await expect(settings).toBeVisible();
+    await networkEntry.click();
     await expect(network.getByRole("button", { name: "创建网络", exact: true })).toHaveCount(0);
     await expect(network.getByRole("button", { name: "扫码加入", exact: true })).toBeVisible();
     await expect(network.getByRole("button", { name: "输入配对码确认", exact: true })).toHaveCount(0);
@@ -198,8 +201,8 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
       await expect.poll(async () => (await newcomer!.network.view()).sync).toBe("removed");
 
       const fresh = await fixture.workspaceInvite();
-      await manager.getByRole("button", { name: /本机加入另一个网络|连接另一台主机/ }).click();
-      await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
+      await manager.getByRole("button", { name: /^(扫码加入|加入网络)$/ }).click();
+      await expect(page.getByRole("heading", { name: "加入网络", exact: true })).toBeVisible();
       await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
       await page.getByLabel("配对信息", { exact: true }).fill(fresh);
       await page.getByRole("button", { name: "使用配对信息", exact: true }).click();

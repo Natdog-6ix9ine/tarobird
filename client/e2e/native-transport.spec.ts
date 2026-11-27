@@ -189,8 +189,8 @@ test("reconnect and route settings retain each verification cause, including aft
     { url: "https://primary.invalid", status: "unreachable", failure: "verification-unavailable" },
     { url: "https://backup.invalid", status: "wrong-hub", failure: "identity-mismatch" },
   ] });
-  await expect(page.getByText("主机安全验证不可用", { exact: true })).toBeVisible();
   await page.getByText("高级连接与修复", { exact: true }).click();
+  await expect(page.getByText("主机安全验证不可用", { exact: true })).toBeVisible();
   await expect(page.getByText("主机身份不匹配", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "编辑线路", exact: true }).click();
   await expect(page.getByText("主机安全验证不可用", { exact: true })).toBeVisible();
@@ -680,6 +680,7 @@ test("local VPS validation uses native pinned transport and rejects the wrong ho
     });
     f.renderConnectionPanel(connection);
   });
+  await page.getByText("高级连接与修复", { exact: true }).click();
   await page.getByRole("button", { name: "添加 VPS 中转", exact: true }).click();
   await page.getByLabel("中转地址", { exact: true }).fill("https://relay.example.com:8445");
   await page.getByRole("button", { name: "验证并保存中转", exact: true }).click();
