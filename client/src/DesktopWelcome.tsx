@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "./desktop-bridge.js";
 import { ArrowLeft, ArrowRight, LoaderCircle, Monitor, Network, ShieldCheck } from "lucide-react";
 import { BrandMark } from "./BrandScenes.js";
+import { CloudAccountEntry } from "./CloudMembershipSettings.js";
 import type { PairingProps } from "./HostApp.js";
 import { createIdentity } from "./identity.js";
 import { cache, type Identity } from "./storage.js";
@@ -73,6 +74,7 @@ export function DesktopWelcome({ remote, connected, save, beforePair, discard, c
     </div>
     {error && <><p role="alert" className="error-text">{error}</p><button type="button" disabled={busy} onClick={remote}>{t("先连接已有主机")}</button><p className="muted">{t("此方式先使用远程 Bot，本机尚未加入网络；准备好本机后可继续加入。")}</p></>}
     <p className="host-welcome-note">{t("运行 Bot 的主机需保持在线。手机和仅连接已有主机的电脑无需安装 CLI。")}</p>
+    <CloudAccountEntry/>
     <footer><ShieldCheck size={14} aria-hidden="true"/>{t("只有经过你确认的设备才能访问 Bot。")}</footer>
     {cancel && <button type="button" className="pairing-host-cancel pairing-return-conversations" disabled={busy} onClick={cancel}><ArrowLeft size={16} aria-hidden="true"/>{t("返回会话")}</button>}
   </section></main>;

@@ -20,6 +20,7 @@ import { classifyRouteKind, diagnoseRouteFailures, routeDiagnosisMessage, type R
 import { pairingInviteError } from "./pairing-invite-errors.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
 import { PairingCandidateRaceError, racePairingCandidates, type PairingProbeSuccess } from "./pairing-candidate-race.js";
+import { CloudAccountEntry } from "./CloudMembershipSettings.js";
 
 const PairingCode = lazy(() => import("./PairingCode.js").then(module => ({ default: module.PairingCode })));
 const PairingScanner = lazy(() => import("./PairingCode.js").then(module => ({ default: module.PairingScanner })));
@@ -431,6 +432,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     {!pending && displayedError && <p ref={failure} role="alert" className="error-text">{displayedError}</p>}
     {!pending && displayedError && diagnostic && <details className="pairing-options pairing-diagnostic"><summary>{t("技术诊断")}</summary><p className="muted">{t("诊断码：{0}", diagnostic)}</p></details>}
     {!pending && reviewing && !displayedError && routeHint}
+    {!pending && !reviewing && !fromBrowserLink && <CloudAccountEntry/>}
     <footer><ShieldCheck size={13} aria-hidden="true"/>{t("只有经过你确认的设备才能访问 Bot。")}</footer>
   </div>{!pending && <PairingIntro/>}</div>
   {scan && <Suspense fallback={null}><PairingScanner initialMode={inputMode} close={() => setScan(false)} receive={(payload) => {

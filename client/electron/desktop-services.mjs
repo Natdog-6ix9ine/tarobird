@@ -12,6 +12,7 @@ import { prepareDesignQuit, cancelDesignQuit } from './design-quit.mjs';
 import { resolveElectronLocale, pickElectronCopy } from './locale.mjs';
 import { windowsUnreadBadge } from './windows-unread-badge.mjs';
 import { readClipboardImage } from './clipboard-image.mjs';
+import { DesktopCloudAccount } from './cloud-account.mjs';
 
 const empty = z.object({}).strict();
 const point = z.object({ x: z.number().finite().min(-100000).max(100000), y: z.number().finite().min(-100000).max(100000) }).strict();
@@ -36,7 +37,7 @@ export function externalURL(raw) {
 /** Main-owned OS operations. No renderer-selected executable, IPC channel,
  * filesystem root, arbitrary shell, or BrowserWindow object crosses the bridge. */
 export class DesktopServices {
-  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, migration, autostart, updater, restart, reveal, devTools = false, screenService } = {}) {
+  constructor(window, electron, { platform = process.platform, launchLinks = () => [], addon, badgeChanged = () => {}, migration, autostart, updater, restart, reveal, devTools = false, screenService, cloudAccountOrigin } = {}) {
     this.window = window; this.electron = electron; this.platform = platform; this.launchLinks = launchLinks;
     this.files = new DesktopFiles(window, electron, { platform, ...(addon ? { mark: file => addon.markSavedFile(file) } : {}) });
     this.addon = addon; this.screenService = screenService; this.screenEpoch = 0;
@@ -54,6 +55,7 @@ export class DesktopServices {
     // Workbench web partitions: registry of partition→Host for Host removal, and
     // Chromium's Partitions directory to confirm a partition exists before clearing.
     const appPath = name => { try { return electron.app.getPath(name); } catch { return undefined; } }, userData = appPath('userData'), sessionData = appPath('sessionData');
+    this.cloudAccount = new DesktopCloudAccount({ origin: cloudAccountOrigin, profile: userData, safeStorage: electron.safeStorage, shell: electron.shell });
     this.browser = new WorkbenchBrowser(window, electron, { emit: payload => this.emit(BROWSER_EVENT, payload), reveal, addon, platform, devTools,
       ...(userData ? { registry: path.join(userData, 'workbench-browser-partitions.json') } : {}), ...(sessionData ? { partitionRoot: path.join(sessionData, 'Partitions') } : {}) });
     this.cleanups = []; this.menu = undefined;
@@ -81,6 +83,7 @@ export class DesktopServices {
   async request(command, input, active) {
     if (!active()) throw new Error('native_document_retired');
     if (command === 'desktop_canvas_network') return canvasNetworkRequest(input, active);
+    if (command === 'desktop_cloud_account') return this.cloudAccount.perform(input, active);
     if (command === 'desktop_clipboard_image') return readClipboardImage(this.window, this.electron.clipboard, input, active);
     if (UPDATE_COMMANDS.includes(command)) {
       if (this.migration && !this.migration.ready && ['github_update_install', 'restart_client'].includes(command)) throw new Error('migration_not_complete');

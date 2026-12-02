@@ -1,0 +1,14 @@
+.cloud-membership, .cloud-member-state, .cloud-member-actions {
+  display: grid;
+  gap: 10px;
+}
+.cloud-membership { max-width: 550px; }
+.cloud-membership p { margin: 0; }
+.cloud-membership-entry { display: grid; gap: 14px; margin-block: 14px; }
+.cloud-member-state { margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
+.cloud-member-state > div { display: flex; justify-content: space-between; gap: 10px; }
+.cloud-member-state dd { margin: 0; font-weight: 600; }
+.cloud-member-actions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), auto)); align-items: center; }
+.cloud-member-actions p, .cloud-offer { grid-column: 1 / -1; }
+.cloud-member-code { font: 600 23px/1.4 ui-monospace, monospace; letter-spacing: .12em; overflow-wrap: anywhere; }
+.cloud-offer { display: grid; gap: 9px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }

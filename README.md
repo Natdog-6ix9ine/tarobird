@@ -362,6 +362,8 @@ flowchart TB
 | **VPS relay** | Away from home, with no VPN on the phone | A cloud server (several computers can share one); we recommend letting an AI deploy it |
 | **Your own Cloudflare Tunnel** | You already use Cloudflare and want no server of your own | `cloudflared` on the computer and a Cloudflare account; TLS ends at Cloudflare's edge. [Setup and trust model](docs/client/cloudflare-tunnel-diy.md) |
 
+**TaroBird Cloud preview** adds a shared membership for phones and computers. Sign in with Apple or Google. Desktop builds show membership status. Subscription and restoration are available through the App Store on iOS and Google Play on supported Android builds. The preview requires a configured Cloud service and store sandbox verification. [Account and store architecture](docs/client/cloud-membership.md)
+
 > [!TIP]
 > **Let your own agent set up the VPS relay.** Give Codex, Claude Code or another agent the [ready-to-use setup instructions](docs/client/remote-access.en.md#ask-an-agent-to-configure-it), and ask it to follow the project documentation to deploy and verify the relay. The agent needs terminal access on your host computer and authorized SSH access to your VPS.
 

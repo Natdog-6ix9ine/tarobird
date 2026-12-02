@@ -82,9 +82,10 @@ final class InstallationDeviceStore: DeviceIdentityStore {
         return SymmetricKey(data: bytes)
     }
     private func context(_ key: String) -> Data { Data(("tarobot/device-installation/v2\0" + key).utf8) }
+    private func installationBound(_ key: String) -> Bool { key.hasPrefix("device_") || key.hasPrefix("cloud-session-v1-") }
     func read(_ key: String, legacy: Bool) throws -> String? {
         guard let value = try backing.read(key, legacy: legacy) else { return nil }
-        guard key.hasPrefix("device_") else { return value }
+        guard installationBound(key) else { return value }
         let wrapping = try wrappingKey()
         guard !legacy, let bound = try? JSONDecoder().decode(BoundValue.self, from: Data(value.utf8)), bound.version == 2,
               let encrypted = Data(base64Encoded: bound.sealed), let sealed = try? AES.GCM.SealedBox(combined: encrypted),
@@ -96,7 +97,7 @@ final class InstallationDeviceStore: DeviceIdentityStore {
     }
     func write(_ key: String, value: String) throws {
         var stored = value
-        if key.hasPrefix("device_") {
+        if installationBound(key) {
             let sealed = try AES.GCM.seal(Data(value.utf8), using: wrappingKey(), authenticating: context(key))
             guard let bytes = sealed.combined else { throw DeviceIdentityError("device_key_write_failed") }
             stored = String(decoding: try JSONEncoder().encode(BoundValue(version: 2, sealed: bytes.base64EncodedString())), as: UTF8.self)

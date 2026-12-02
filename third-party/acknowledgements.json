@@ -558,6 +558,28 @@
       "licenseFile": "third-party/licenses/capacitor-mit.txt",
       "usage": "iOS Capacitor and Cordova native runtime bridge",
       "location": "client/ios/App/CapApp-SPM/Package.swift"
+    },
+    {
+      "id": "ios-revenuecat-purchases",
+      "name": "RevenueCat Purchases iOS",
+      "category": "ios",
+      "repository": "https://github.com/RevenueCat/purchases-ios",
+      "version": "5.102.3",
+      "license": "MIT",
+      "licenseFile": "third-party/licenses/revenuecat-ios-mit.txt",
+      "usage": "App Store subscription and restoration SDK",
+      "location": "client/ios/App/App.xcodeproj/project.pbxproj"
+    },
+    {
+      "id": "android-revenuecat-purchases",
+      "name": "RevenueCat Purchases Android",
+      "category": "android",
+      "repository": "https://github.com/RevenueCat/purchases-android",
+      "version": "10.15.1",
+      "license": "MIT",
+      "licenseFile": "third-party/licenses/revenuecat-android-mit.txt",
+      "usage": "Google Play subscription and restoration SDK for Play builds",
+      "location": "client/android/app/build.gradle"
     }
   ]
 }

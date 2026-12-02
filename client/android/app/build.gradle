@@ -6,6 +6,10 @@ apply plugin: 'com.android.application'
 def distribution = providers.gradleProperty('tarobotDistribution').getOrElse('github')
 if (!(distribution in ['github', 'play'])) throw new GradleException('tarobotDistribution must be github or play')
 def inAppUpdates = distribution == 'github'
+def cloudOrigin = providers.gradleProperty('tarobirdCloudOrigin').orElse(providers.environmentVariable('TAROBIRD_CLOUD_ORIGIN')).getOrElse('')
+if (cloudOrigin && !(cloudOrigin ==~ /https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?\/?/)) {
+    throw new GradleException('TAROBIRD_CLOUD_ORIGIN must be an HTTPS origin')
+}
 
 android {
     buildFeatures { buildConfig true }
@@ -30,6 +34,7 @@ android {
         buildConfigField 'String', 'TAROBOT_UPDATE_REPOSITORY', '"' + updateRepository + '"'
         buildConfigField 'String', 'TAROBOT_UPDATE_CLIENT_ID', '"' + updateClientId + '"'
         buildConfigField 'boolean', 'TAROBOT_IN_APP_UPDATES', String.valueOf(inAppUpdates)
+        buildConfigField 'String', 'TAROBIRD_CLOUD_ORIGIN', '"' + cloudOrigin + '"'
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -38,6 +43,7 @@ android {
     }
     sourceSets {
         androidTest.assets.srcDir("../../e2e/fixtures/media")
+        main.java.srcDir "src/${distribution}/java"
         // Build-type manifests outrank main, so this overlay's tools:node="remove"
         // drops the install permission from every Play variant.
         if (!inAppUpdates) { debug.manifest.srcFile 'src/play/AndroidManifest.xml'; release.manifest.srcFile 'src/play/AndroidManifest.xml' }
@@ -75,6 +81,7 @@ dependencies {
     implementation "org.bouncycastle:bcprov-jdk15to18:1.86"
     implementation "org.unifiedpush.android:connector:3.3.5"
     implementation "com.google.firebase:firebase-messaging:26.0.1"
+    if (distribution == 'play') implementation "com.revenuecat.purchases:purchases:10.15.1"
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.activity:activity:$androidxActivityVersion"
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"

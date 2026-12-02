@@ -120,11 +120,15 @@ public class AndroidUpdaterDistributionTest {
     @Test public void bridgeStatusFollowsThisBuildsDistribution() throws Exception {
         String[] requested = target().getPackageManager().getPackageInfo(target().getPackageName(), PackageManager.GET_PERMISSIONS).requestedPermissions;
         boolean gitHub = requested != null && Arrays.asList(requested).contains("android.permission.REQUEST_INSTALL_PACKAGES");
+        boolean billing = requested != null && Arrays.asList(requested).contains("com.android.vending.BILLING");
+        assertEquals("Only Play packages request billing", !gitHub, billing);
         seed(true, true); var instrument = InstrumentationRegistry.getInstrumentation();
         activity = (MainActivity) instrument.startActivitySync(new Intent(target(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
         try {
             long until = System.currentTimeMillis() + 30000;
-            while (!"true".equals(js("!!window.Capacitor?.nativePromise")) && System.currentTimeMillis() < until) Thread.sleep(100);
+            while (!"true".equals(js("!!window.Capacitor?.isPluginAvailable?.('CloudAccount')")) && System.currentTimeMillis() < until) Thread.sleep(100);
+            assertEquals("true", js("!!window.Capacitor?.isPluginAvailable?.('CloudAccount')"));
+            assertEquals(String.valueOf(!gitHub), js("!!window.Capacitor?.isPluginAvailable?.('CloudStore')"));
             js("window.distributionStatus=null;Capacitor.nativePromise('TaroBotAndroidUpdater','status',{}).then(r=>window.distributionStatus={ok:true,...r},e=>window.distributionStatus={error:e.message})");
             until = System.currentTimeMillis() + 15000;
             while ("null".equals(js("window.distributionStatus")) && System.currentTimeMillis() < until) Thread.sleep(100);

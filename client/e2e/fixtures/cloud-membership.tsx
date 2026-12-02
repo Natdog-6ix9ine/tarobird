@@ -1,0 +1,56 @@
+import { createRoot } from "react-dom/client";
+import { CloudMembershipSettings } from "../../src/CloudMembershipSettings.js";
+import type { CloudAccountSurface } from "../../src/cloud-account.js";
+import { setLocale } from "../../src/i18n.js";
+
+setLocale("en");
+const phone = new URL(location.href).searchParams.get("platform") === "ios";
+const id = "62b62ca8-96c7-4ecc-910c-66a4a366f840";
+const session = { accessToken: `tb_device_${"X".repeat(43)}`, expiresAt: new Date(Date.now() + 120_000).toISOString() };
+let credits = phone ? "none" : "active";
+let purchases = 0;
+let bound = false;
+let catalog = false;
+const state = () => ({ id,
+  entitlement: { status: credits, expiresAt: credits === "active" ? session.expiresAt : null },
+  subscription: { status: credits, expiresAt: credits === "active" ? session.expiresAt : null,
+    store: credits === "active" ? "app_store" : null },
+});
+const account: CloudAccountSurface["account"] = {
+  capabilities: async () => ({ available: true }),
+  loadSession: async () => ({ session }),
+  clearSession: async () => {},
+  saveSession: async () => {},
+  openMemberSite: async () => {},
+  request: async ({ operation }) => {
+    document.body.dataset.lastAccountOperation = operation;
+    if (operation === "logout") return { status: 204, body: null };
+    if (operation === "refresh" && purchases > 1) credits = "active";
+    return { status: 200, body: state() };
+  },
+};
+const store: NonNullable<CloudAccountSurface["store"]> = { name: "app_store", bridge: {
+  capabilities: async () => ({ available: true, store: "app_store" }),
+  bind: async () => { bound = true; catalog = false; return { store: "app_store", appUserId: id }; },
+  offerings: async () => {
+    if (!bound) throw new Error("missing account");
+    catalog = true;
+    return { packages: [{ id: "monthly", productId: "cloud.monthly", title: "TaroBird Cloud Monthly", price: "$8.00", period: "P1M" }] };
+  },
+  purchase: async ({ packageId }) => {
+    if (!bound || !catalog || packageId !== "monthly") throw new Error("missing package");
+    document.body.dataset.storeOperation = "purchase";
+    purchases++;
+    return { status: "submitted" };
+  },
+  restore: async () => {
+    if (!bound) throw new Error("missing account");
+    document.body.dataset.storeOperation = "restore";
+    purchases++;
+    return { status: "submitted" };
+  },
+  manage: async () => {},
+  clear: async () => { bound = false; },
+} };
+
+createRoot(document.getElementById("root")!).render(<CloudMembershipSettings surface={{ account, ...(phone ? { store } : {}) }}/>);

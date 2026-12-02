@@ -62,6 +62,8 @@ class TaroCubBridgeViewController: CAPBridgeViewController, UIGestureRecognizerD
         bridge?.registerPluginInstance(DeviceIdentityPlugin())
         bridge?.registerPluginInstance(NotificationSettingsPlugin())
         bridge?.registerPluginInstance(QrPhotoSaverPlugin())
+        bridge?.registerPluginInstance(CloudAccountPlugin())
+        bridge?.registerPluginInstance(CloudStorePlugin())
     }
 
     override func viewDidLayoutSubviews() {

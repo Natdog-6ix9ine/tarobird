@@ -27,6 +27,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShareInboxPlugin.class);
         registerPlugin(HubTransportPlugin.class);
         registerPlugin(DeviceIdentityPlugin.class);
+        registerPlugin(CloudAccountPlugin.class);
+        CloudStoreRegistration.register(this);
         super.onCreate(savedInstanceState);
         // Bridge has already captured intentUri and dispatched onNewIntent for cold launch.
         // Clear the consumed notification link so later Activity recreation never replays it.

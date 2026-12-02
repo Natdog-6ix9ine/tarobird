@@ -34,6 +34,9 @@
 		AA1200000000000000000003 /* DeviceIdentityPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000003 /* DeviceIdentityPlugin.swift */; };
 		AA1200000000000000000007 /* NotificationSettingsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000007 /* NotificationSettingsPlugin.swift */; };
 		AA1200000000000000000008 /* QrPhotoSaverPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000008 /* QrPhotoSaverPlugin.swift */; };
+		AA1200000000000000000009 /* CloudAccountPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000009 /* CloudAccountPlugin.swift */; };
+		AA1200000000000000000010 /* CloudStorePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000010 /* CloudStorePlugin.swift */; };
+		AA1200000000000000000011 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = AA1300000000000000000001 /* RevenueCat */; };
 		AA1200000000000000000005 /* WidgetMessageGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000005 /* WidgetMessageGuard.swift */; };
 		AA1200000000000000000006 /* KeyboardInsets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1100000000000000000006 /* KeyboardInsets.swift */; };
 /* End PBXBuildFile section */
@@ -69,6 +72,8 @@
 		AA1100000000000000000003 /* DeviceIdentityPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceIdentityPlugin.swift; sourceTree = "<group>"; };
 		AA1100000000000000000007 /* NotificationSettingsPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSettingsPlugin.swift; sourceTree = "<group>"; };
 		AA1100000000000000000008 /* QrPhotoSaverPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QrPhotoSaverPlugin.swift; sourceTree = "<group>"; };
+		AA1100000000000000000009 /* CloudAccountPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudAccountPlugin.swift; sourceTree = "<group>"; };
+		AA1100000000000000000010 /* CloudStorePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorePlugin.swift; sourceTree = "<group>"; };
 		AA1100000000000000000005 /* WidgetMessageGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetMessageGuard.swift; sourceTree = "<group>"; };
 		AA1100000000000000000006 /* KeyboardInsets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardInsets.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -79,6 +84,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
+				AA1200000000000000000011 /* RevenueCat in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -126,6 +132,8 @@
 				AA1100000000000000000003 /* DeviceIdentityPlugin.swift */,
 				AA1100000000000000000007 /* NotificationSettingsPlugin.swift */,
 				AA1100000000000000000008 /* QrPhotoSaverPlugin.swift */,
+				AA1100000000000000000009 /* CloudAccountPlugin.swift */,
+				AA1100000000000000000010 /* CloudStorePlugin.swift */,
 				AA1100000000000000000004 /* AttachmentSaverPlugin.swift */,
 				AA1100000000000000000005 /* WidgetMessageGuard.swift */,
 				AA1100000000000000000006 /* KeyboardInsets.swift */,
@@ -164,6 +172,7 @@
 			name = App;
 			packageProductDependencies = (
 				4D22ABE82AF431CB00220026 /* CapApp-SPM */,
+				AA1300000000000000000001 /* RevenueCat */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -215,6 +224,7 @@
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
 				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
+				AA1300000000000000000002 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -262,6 +272,8 @@
 				AA1200000000000000000003 /* DeviceIdentityPlugin.swift in Sources */,
 				AA1200000000000000000007 /* NotificationSettingsPlugin.swift in Sources */,
 				AA1200000000000000000008 /* QrPhotoSaverPlugin.swift in Sources */,
+				AA1200000000000000000009 /* CloudAccountPlugin.swift in Sources */,
+				AA1200000000000000000010 /* CloudStorePlugin.swift in Sources */,
 				AA1200000000000000000004 /* AttachmentSaverPlugin.swift in Sources */,
 				AA1200000000000000000005 /* WidgetMessageGuard.swift in Sources */,
 				AA1200000000000000000006 /* KeyboardInsets.swift in Sources */,
@@ -557,11 +569,27 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		AA1300000000000000000002 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/RevenueCat/purchases-ios-spm.git";
+			requirement = {
+				kind = exactVersion;
+				version = 5.102.3;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */;
 			productName = "CapApp-SPM";
+		};
+		AA1300000000000000000001 /* RevenueCat */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA1300000000000000000002 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */;
+			productName = RevenueCat;
 		};
 /* End XCSwiftPackageProductDependency section */
 

@@ -362,6 +362,8 @@ flowchart TB
 | **VPS リレー** | 外出先で、スマートフォンで VPN を使わない場合 | クラウドサーバー 1 台（複数のコンピュータで共有できます）。AI にデプロイさせることをおすすめします |
 | **自前の Cloudflare Tunnel** | すでに Cloudflare を使っていて、自前のサーバーを持ちたくない場合 | コンピュータ上の `cloudflared` と Cloudflare アカウント。TLS は Cloudflare のエッジで終端されます。[設定と信頼モデル](docs/client/cloudflare-tunnel-diy.md) |
 
+**TaroBird Cloud プレビュー**では、Apple または Google でサインインすると、スマートフォンとコンピュータで会員資格を共有できます。デスクトップ版では会員資格を確認できます。登録と購入の復元は、iOS の App Store または対応する Android 版の Google Play で行います。プレビューにはクラウドサービスの設定とストアのサンドボックス検証が必要です。[アカウントとストアの構成](docs/client/cloud-membership.md)
+
 > [!TIP]
 > **VPS リレーの構築は自分のエージェントに任せられます。** Codex、Claude Code などのエージェントに[そのまま使えるセットアップ手順](docs/client/remote-access.en.md#ask-an-agent-to-configure-it)を渡し、プロジェクトのドキュメントに従ってリレーをデプロイ・検証するよう依頼してください。エージェントには、ホストコンピュータ上のターミナルへのアクセスと、VPS への許可済みの SSH アクセスが必要です。
 

@@ -219,6 +219,11 @@ jobs:
         with:
           name: android-development-apk
           path: client/android/app/build/outputs/apk/debug/*.apk
+      - name: Compile and test the Google Play distribution
+        working-directory: client/android
+        env:
+          TAROBIRD_CLOUD_ORIGIN: https://cloud.example.test
+        run: ./gradlew -PtarobotDistribution=play assembleDebug testDebugUnitTest lintDebug
   ios-compile:
     if: inputs.scope == 'all' || inputs.scope == 'native' || inputs.scope == 'ios'
     runs-on: macos-latest
@@ -236,6 +241,8 @@ jobs:
       - run: npm run test:ios-release --prefix client
       - name: Build iOS Simulator app without an Apple account
         working-directory: client
+        env:
+          TAROBIRD_CLOUD_ORIGIN: https://cloud.example.test
         run: npm run ios:build -- --mode simulator --output "$RUNNER_TEMP/tarobot-ios"
       - name: Exercise shared inbox storage and retry boundaries
         run: |

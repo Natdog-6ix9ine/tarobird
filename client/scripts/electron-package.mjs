@@ -11,6 +11,7 @@ import { isolatedRoot } from '../electron/isolation.mjs';
 import { ELECTRON_RIGHTS, electronSigningRole, credentialCodeIdentifier, electronSignable } from './electron-signing-policy.mjs';
 import { entitlementsPlist } from './macos-signing.mjs';
 import { verifyElectronShell } from './verify-electron-shell.mjs';
+import { cloudAccountOrigin } from '../electron/cloud-account.mjs';
 
 const exec = promisify(execFile), client = fileURLToPath(new URL('..', import.meta.url));
 // ESM main also bundles CommonJS dependencies such as ws. Give esbuild's
@@ -25,6 +26,7 @@ export async function packageDesktop(options) {
   if (!['darwin', 'win32'].includes(platform) || !['arm64', 'x64'].includes(arch)) throw new Error('unsupported_desktop_target');
   if (platform === 'darwin' && process.platform !== 'darwin') throw new Error('macos_packaging_requires_macos');
   const production = options.production === true;
+  const accountOrigin = cloudAccountOrigin(process.env.TAROBIRD_CLOUD_ORIGIN);
   const developerSigned = production || options.signedAcceptance === true;
   if (developerSigned && platform === 'darwin' && (!options.identity || options.identity === '-')) throw new Error('developer_signing_identity_required');
   if (production && (platform === 'darwin' && !options.identity || !options.sourceCommit)) throw new Error('production_signing_and_source_required');
@@ -58,7 +60,7 @@ export async function packageDesktop(options) {
     cp(await realpath(options.host), host, { recursive: true, dereference: true }),
   ]);
   await writeFile(path.join(source, 'package.json'), JSON.stringify({ name: 'tarobot-desktop', productName: 'TaroBird', author: nativeConfig.bundle.publisher, version: pkg.version, main: 'main.mjs', type: 'module' }));
-  await writeFile(path.join(source, 'desktop.json'), JSON.stringify({ format: 1, mode: production ? 'production' : 'development', sourceCommit: head, dirty }));
+  await writeFile(path.join(source, 'desktop.json'), JSON.stringify({ format: 1, mode: production ? 'production' : 'development', sourceCommit: head, dirty, cloudAccountOrigin: accountOrigin }));
   if (options.updater) {
     const binary = await readFile(await realpath(options.updater));
     if (binary.includes(Buffer.from('TAROBOT_UPDATER_LAB'))) throw new Error('updater_lab_binary_forbidden');

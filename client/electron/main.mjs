@@ -60,7 +60,7 @@ else {
       assets: path.join(application, 'dist'), preload: path.join(application, 'preload.cjs'),
       nativeConfig: { ...paths, executable: helper,
         keyringService: production ? 'com.tarobot.client.device' : `com.tarobot.client.device.dev-${createHash('sha256').update(paths.profile).digest('hex').slice(0, 20)}` },
-      partition: 'persist:desktop-v1', owners, addon, screenService, migration, updater, production, quitting: () => lifecycle.quitting,
+      partition: 'persist:desktop-v1', owners, addon, screenService, migration, updater, production, cloudAccountOrigin: metadata.cloudAccountOrigin, quitting: () => lifecycle.quitting,
       restart: () => lifecycle.restart(), autostart: (autostart ??= new DesktopAutostart(app, { production, addon })),
     }),
   });

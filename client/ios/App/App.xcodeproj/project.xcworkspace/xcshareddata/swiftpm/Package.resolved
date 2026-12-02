@@ -1,5 +1,4 @@
 {
-  "originHash" : "a28de5651573909f5b1ae4bea11d377be1bdbfa05402cadcf03018e783ddd85e",
   "pins" : [
     {
       "identity" : "capacitor-swift-pm",
@@ -18,7 +17,16 @@
         "revision" : "549c18ad9d9bb70d05df37cc3f6f7aa7f5d0ee52",
         "version" : "2.0.1"
       }
+    },
+    {
+      "identity" : "purchases-ios-spm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/RevenueCat/purchases-ios-spm.git",
+      "state" : {
+        "revision" : "cbeb5bba52560757295beabed38d0c396ca2180d",
+        "version" : "5.102.3"
+      }
     }
   ],
-  "version" : 3
+  "version" : 2
 }
