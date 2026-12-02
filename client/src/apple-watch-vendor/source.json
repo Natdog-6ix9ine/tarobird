@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/cloveric/tarobird-watch",
-  "commit": "c39158d496e1f9b626a3f323d8e1b2612b22d7d5",
+  "commit": "8f8eeaca71876328d4ff93ab44e25ac450e438a4",
   "files": {
     "client/ios/App/WatchVendor/Config/Watch-Info.plist": {
       "source": "Config/Watch-Info.plist",
@@ -136,7 +136,7 @@
     },
     "client/ios/App/WatchVendor/WatchApp/ConversationDirectory.swift": {
       "source": "WatchApp/ConversationDirectory.swift",
-      "sha256": "917d761ed751d0f270d60e1f4a2e2d406facb4e0394986292c403c9140e0c365"
+      "sha256": "9c8597a11bfa899165fb43ad3ca920c7419e424037993fad6f36719844831494"
     },
     "client/ios/App/WatchVendor/WatchApp/QuestionView.swift": {
       "source": "WatchApp/QuestionView.swift",
@@ -144,11 +144,11 @@
     },
     "client/ios/App/WatchVendor/WatchApp/TaroBirdWatchApp.swift": {
       "source": "WatchApp/TaroBirdWatchApp.swift",
-      "sha256": "6665bb676c7ae544ba8e4859003725cabfd0c496f723161e8c33a173b6d10dca"
+      "sha256": "9732dd24f30215d6a92cc87f55a3bd1a80f27b704e3bbb911e5debb25b8aca42"
     },
     "client/ios/App/WatchVendor/WatchApp/WatchPreview.swift": {
       "source": "WatchApp/WatchPreview.swift",
-      "sha256": "6fdff48e63c412ec8b02ca2eaff7e59f7db7f249b3551da18cbff1704312ad56"
+      "sha256": "70bdc9c95765872f32dbfb2df2477372a5c5d11ddee1ae2c40c164a3c1ef2c59"
     },
     "client/ios/App/WatchVendor/WatchApp/WatchStore.swift": {
       "source": "WatchApp/WatchStore.swift",

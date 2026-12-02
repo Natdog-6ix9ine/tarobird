@@ -5,12 +5,18 @@ import TaroBirdWatchCore
 struct TaroBirdWatchApp: App {
     @StateObject private var store = WatchStore()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var deepLinkNonce = 0
     var body: some Scene {
         WindowGroup {
-            WatchRootContent().environmentObject(store).tint(BirdTheme.accent)
+            WatchRootContent(deepLinkNonce: deepLinkNonce).environmentObject(store).tint(BirdTheme.accent)
                 .onChange(of: scenePhase) { _, phase in store.setActive(phase == .active) }
                 .onAppear { store.setActive(true) }
-                .onOpenURL { url in if url.scheme == "tarobirdwatch" { store.tab = url.host == "inbox" ? 1 : 0 } }
+                .onOpenURL { url in
+                    if url.scheme == "tarobirdwatch" {
+                        store.tab = url.host == "inbox" ? 1 : 0
+                        deepLinkNonce += 1
+                    }
+                }
                 .task {
                     while !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -22,11 +28,12 @@ struct TaroBirdWatchApp: App {
 }
 
 struct WatchRootContent: View {
+    var deepLinkNonce = 0
     var body: some View {
 #if DEBUG
-        if WatchPreview.enabled { WatchPreviewRoot() } else { RootView() }
+        if WatchPreview.enabled { WatchPreviewRoot(deepLinkNonce: deepLinkNonce) } else { RootView(deepLinkNonce: deepLinkNonce) }
 #else
-        RootView()
+        RootView(deepLinkNonce: deepLinkNonce)
 #endif
     }
 }
@@ -128,20 +135,76 @@ private extension WatchStore {
     }
 }
 
+enum WatchRoute: Hashable {
+    case inbox(Int)
+    case settings(Int)
+}
+
 struct RootView: View {
     @EnvironmentObject var store: WatchStore
+    var deepLinkNonce = 0
+    @State private var path = NavigationPath()
+
+    private func syncNavigation(for tab: Int, animated: Bool = true) {
+        guard store.snapshot?.enabled == true else {
+            if !path.isEmpty { path = NavigationPath() }
+            return
+        }
+        let target: NavigationPath
+        switch tab {
+        case 1: target = NavigationPath([WatchRoute.inbox(deepLinkNonce)])
+        case 2: target = NavigationPath([WatchRoute.settings(deepLinkNonce)])
+        default: target = NavigationPath()
+        }
+        if animated {
+            path = target
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { path = target }
+        }
+    }
+
     var body: some View {
-        // Keep root NavigationStack outside vertical TabView so scrolling pushed pages never switches tabs.
-        NavigationStack {
-            if store.snapshot?.enabled == true {
-                TabView(selection: $store.tab) {
-                    HomeView().tag(0)
-                    InboxView().tag(1)
-                    SettingsView().tag(2)
+        // Hierarchical NavigationStack without a verticalPage TabView avoids page-gesture conflicts on long lists.
+        NavigationStack(path: $path) {
+            Group {
+                if store.snapshot?.enabled == true {
+                    HomeView()
+                } else {
+                    SetupView()
                 }
-                .tabViewStyle(.verticalPage)
+            }
+            .navigationDestination(for: WatchRoute.self) { route in
+                switch route {
+                case .inbox: InboxView()
+                case .settings: SettingsView()
+                }
+            }
+        }
+        .onAppear {
+            if store.tab != 0 {
+                syncNavigation(for: store.tab, animated: false)
+            }
+        }
+        .onChange(of: store.tab) { _, newTab in
+            if newTab == 0 && path.isEmpty { return }
+            syncNavigation(for: newTab)
+        }
+        .onChange(of: deepLinkNonce) { _, _ in
+            syncNavigation(for: store.tab)
+        }
+        .onChange(of: store.snapshot?.enabled) { _, enabled in
+            if enabled == true {
+                if store.tab != 0 { syncNavigation(for: store.tab, animated: false) }
             } else {
-                SetupView()
+                path = NavigationPath()
+                if store.tab != 0 { store.tab = 0 }
+            }
+        }
+        .onChange(of: path) { _, newPath in
+            if newPath.isEmpty && store.tab != 0 {
+                store.tab = 0
             }
         }
         .alert(L("TaroBird 提示", "TaroBird"), isPresented: Binding(
@@ -360,12 +423,12 @@ struct HomeView: View {
                     }
                 }
 
-                // Quick discoverable navigation for Conversations & Outbox.
+                // Explicit hierarchical navigation for Conversations, Outbox, and Settings.
                 if !store.conversations.isEmpty {
                     let showUnread = !dimmed && !store.hidePreview && (store.snapshot?.unread ?? 0) > 0
                     let unreadValue = store.snapshot?.unread ?? 0
                     let unreadText = unreadValue > 99 ? "99+" : "\(unreadValue)"
-                    Button { store.tab = 1 } label: {
+                    NavigationLink(value: WatchRoute.inbox(0)) {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 6) {
                                 Image(systemName: "bubble.left.and.bubble.right")
@@ -436,6 +499,8 @@ struct HomeView: View {
                 if !promoteOutbox {
                     outboxLinkCard(highlighted: false)
                 }
+
+                settingsLinkCard
 
                 if let date = store.snapshot?.generatedAt {
                     HStack(spacing: 4) {
@@ -668,6 +733,58 @@ struct HomeView: View {
         ))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(L("待发箱，", "Outbox, ") + statusSubtitle)
+    }
+
+    private var settingsLinkCard: some View {
+        NavigationLink(value: WatchRoute.settings(0)) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Image(systemName: "gearshape")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(BirdTheme.accent)
+                        .accessibilityHidden(true)
+                    Text(L("设置", "Settings"))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(BirdTheme.accent)
+                        .fixedSize()
+                    Spacer(minLength: 6)
+                    if store.isConnectionDegraded {
+                        Circle()
+                            .fill(BirdTheme.orange)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(BirdTheme.muted)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gearshape")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(BirdTheme.accent)
+                            .accessibilityHidden(true)
+                        Text(L("设置", "Settings"))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(BirdTheme.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(BirdTheme.muted)
+                            .accessibilityHidden(true)
+                    }
+                    Text(L("同步与隐私", "Sync & privacy"))
+                        .font(.caption2)
+                        .foregroundStyle(BirdTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .buttonStyle(BirdCardButtonStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(L("设置，同步与隐私", "Settings, sync and privacy"))
     }
 }
 
@@ -1486,6 +1603,10 @@ struct SettingsView: View {
     @EnvironmentObject var store: WatchStore
     @State private var clear = false
 
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 9) {
@@ -1510,17 +1631,19 @@ struct SettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(BirdTheme.mark)
                         .lineLimit(2)
-                    HStack(spacing: 4) {
-                        Text(L("\(store.conversations.count) 个会话 · \(store.pending) 条待发", "\(store.conversations.count) chats · \(store.pending) pending"))
-                            .monospacedDigit()
-                        if let date = store.snapshot?.generatedAt {
-                            Text("·")
+                    Text(L("\(store.conversations.count) 个会话 · \(store.pending) 条待发", "\(store.conversations.count) chats · \(store.pending) pending"))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(BirdTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let date = store.snapshot?.generatedAt {
+                        HStack(spacing: 4) {
+                            Text(L("更新于", "Updated"))
                             Text(date, style: .relative)
                         }
+                        .font(.caption2)
+                        .foregroundStyle(BirdTheme.muted)
                     }
-                    .font(.caption2)
-                    .foregroundStyle(BirdTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Button { store.refresh() } label: {
@@ -1572,7 +1695,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(BirdButtonStyle(destructive: true, compact: true))
 
-                Text("TaroBird Watch · 0.1.0")
+                Text("TaroBird Watch · \(appVersion)")
                     .font(.caption2)
                     .foregroundStyle(BirdTheme.muted)
                     .frame(maxWidth: .infinity, alignment: .center)

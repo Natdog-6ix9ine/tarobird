@@ -135,10 +135,12 @@ struct ConversationDirectory: View {
                     Text(query.isEmpty ? L("语音查找", "Find by voice") : query)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(BirdTheme.accent)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background(BirdTheme.elevated, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay {

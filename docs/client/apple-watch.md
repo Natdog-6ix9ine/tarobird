@@ -73,6 +73,23 @@ Watch UI and reviewed 65 native synthetic screenshots across small/regular/Ultra
 large text and edge cases. Native operational recordings use actual transport;
 the deterministic question/table Bot is distinguished from the actual AI Bot.
 
+The final UI vendor pin is `8f8eeaca71876328d4ff93ab44e25ac450e438a4`.
+Neon replaced the root vertical page container with hierarchical navigation after
+native fast scrolling exposed blank-page/page-stealing behavior. A focused native
+XCUITest covered a twelve-conversation list, repeated fast scrolls, Settings and
+first/repeated inbox/home routing. Twelve additional size/large-text screenshots
+were reviewed. The production companion was then exercised against the real Host
+for duplicate-name selection, unread filters, system search and conversation
+navigation. Its settings version now reads the installed bundle; `1.7.0` was
+observed in the final simulator App. Final embedded Debug/Release builds and
+eight iOS release-plan checks passed. Core and phone protocol files were unchanged.
+Generic watchOS `simctl openurl` returned error 115; the focused routing test is
+not evidence that physical widgets or notification taps have been accepted.
+
+Per the owner's explicit visibility decision, the independent Watch repository
+remains private and this main repository remains public. Reviewed vendored source
+is intentionally present here. CLI behavior is unaffected by these UI-only edits.
+
 No physical devices were available. Real speech recognition, wrist behavior,
 VoiceOver, haptics, mirrored notifications, long-running background scheduling,
 power use, device switching/reinstall and production signing remain unverified.

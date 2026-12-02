@@ -34,6 +34,57 @@ enum WatchPreview {
             value.questions = []
             for i in value.conversations.indices { value.conversations[i].state = .complete }
         }
+        if screen == "conversations-long" {
+            let now = Date()
+            let bots = [
+                L("日常助手", "Daily assistant"),
+                L("设计助手", "Design assistant"),
+                L("研究助手", "Research assistant"),
+                L("工程助手", "Code assistant")
+            ]
+            let titles = [
+                L("今日安排", "Today"),
+                L("新产品方案", "Product plan"),
+                L("周末出行", "Weekend plans"),
+                L("迭代评审清单", "Sprint checklist"),
+                L("接口联调记录", "API integration"),
+                L("发布前核对", "Release check"),
+                L("用户反馈整理", "User feedback"),
+                L("性能压测报告", "Perf report"),
+                L("周报草稿", "Weekly draft"),
+                L("文档同步进度", "Doc sync"),
+                L("安全扫描复核", "Security review"),
+                L("下周日程确认", "Next week plan")
+            ]
+            let states: [RunState] = [.complete, .working, .needsAttention, .idle, .failed, .complete]
+            value.conversations = (0..<12).map { index in
+                WatchConversation(
+                    id: String(format: "demo_long_%02d_%04x", index + 1, 0x4a10 + index),
+                    title: titles[index],
+                    botName: bots[index % bots.count],
+                    preview: L("第 \(index + 1) 条同步会话摘要，用于长列表滚动验证。", "Synced summary #\(index + 1) for long-list scroll check."),
+                    unread: index % 3 == 0 ? (index / 3 + 1) : 0,
+                    state: states[index % states.count],
+                    updatedAt: now.addingTimeInterval(Double(-index * 180)),
+                    canSend: true,
+                    messages: [
+                        WatchMessage(
+                            id: "demo_long_msg_\(index)",
+                            role: "bot",
+                            text: L("这是第 \(index + 1) 个会话的最近消息。", "Latest message in conversation #\(index + 1)."),
+                            createdAt: now.addingTimeInterval(Double(-index * 180))
+                        )
+                    ]
+                )
+            }
+            value.questions = [WatchQuestionForm(
+                id: "demo_long_q1",
+                conversationId: value.conversations[2].id,
+                messageId: "demo_long_qm1",
+                actionId: "demo_submit",
+                questions: Demo.question.questions
+            )]
+        }
         if screen == "picker-duplicates" || screen == "compose-duplicate" {
             value.conversations[1].botName = value.conversations[0].botName
             value.conversations[1].title = value.conversations[0].title
@@ -81,9 +132,9 @@ enum WatchPreview {
         if ["question-delivered", "question-phone-accepted", "question-rejected-closed", "question-changed"].contains(screen) {
             value.questions = []
         }
-        if Locale.preferredLanguages.first?.hasPrefix("en") == true {
+        if screen != "conversations-long", Locale.preferredLanguages.first?.hasPrefix("en") == true {
             let names = [("Today", "Daily assistant"), ("Product plan", "Design assistant"), ("Weekend plans", "Research assistant")]
-            for i in value.conversations.indices {
+            for i in value.conversations.indices where i < names.count {
                 value.conversations[i].title = names[i].0
                 value.conversations[i].botName = names[i].1
                 value.conversations[i].preview = "Open on iPhone for the full conversation."
@@ -95,6 +146,7 @@ enum WatchPreview {
 
 struct WatchPreviewRoot: View {
     @EnvironmentObject var store: WatchStore
+    var deepLinkNonce = 0
     @ViewBuilder private var content: some View {
         switch WatchPreview.screen {
         case "detail", "dimmed", "rich-text", "rich-table", "rich-table-long", "rich-table-dimmed", "rich-code", "rich-more", "rich-attachment-only", "rich-error":
@@ -129,7 +181,7 @@ struct WatchPreviewRoot: View {
         case "empty":
             NavigationStack { InboxView() }
         default:
-            RootView()
+            RootView(deepLinkNonce: deepLinkNonce)
         }
     }
     var body: some View {
