@@ -1914,8 +1914,31 @@ export class HubConnection {
     try { signature = await signDeviceAction(this.identity, statement); }
     catch { throw new HubHttpError(403, "device_action_signing_failed"); }
     current();
+    const body = JSON.stringify({ ...input, proof: { nonce: statement.nonce, signature } });
+    if ("deviceId" in input && input.deviceId === this.identity.deviceId && this.state.route) {
+      // Revoking this device can close its authenticated socket before the
+      // Host returns its committed acknowledgement. Keep that one request
+      // independent of the socket epoch, bounded and cancelled on reset.
+      const departure = new AbortController();
+      this.departureRequest?.abort();
+      this.departureRequest = departure;
+      const signal = anySignal([departure.signal, init.signal ?? timeoutSignal(20_000)]);
+      try {
+        const response = await hubFetch(this.state.route.url, route, this.identity.hubPublicKey, {
+          method: "POST", body, headers: { Authorization: "Bearer " + token }, signal,
+        });
+        if (signal.aborted || this.departureRequest !== departure) throw new HubHttpError(409, "device_action_cancelled");
+        if (!response.ok) {
+          const failure = await response.json().catch(() => ({})) as { error?: string };
+          throw new HubHttpError(response.status, failure.error ?? t("请求失败"));
+        }
+        return z.object({ ok: z.literal(true) }).parse(await response.json()) as T;
+      } finally {
+        if (this.departureRequest === departure) this.departureRequest = undefined;
+      }
+    }
     // Never replay after token renewal, route replacement, cancellation or reset.
-    return this.httpRequest<T>(route, { ...init, body: JSON.stringify({ ...input, proof: { nonce: statement.nonce, signature } }) });
+    return this.httpRequest<T>(route, { ...init, body });
   }
   /** `bound` (screen calls only): a shorter timeout whose expiry, like any
    * abort, also ends the transport and body awaits here, so this request's own
