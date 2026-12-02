@@ -61,9 +61,14 @@ VPS 需要完整 TaroCub 构建、客户端静态文件、所选引擎 CLI 及�
 仅安装 `tarocub-relay` 不会得到运行 Bot 的主机。CLI 登录、MCP、语音转写依赖
 需在 VPS 自己配置；桌面专有工具不能因此在无桌面的 Linux 上运行。
 
-先以运行服务的非 root 账号显式初始化同一状态目录（不启动第二个 Hub）：
+新装的 Linux Hub 使用[专用 systemd 单元](../../deploy/hub/tarocub.service)。用部署账号把完整构建、依赖和静态资源安装到 `/opt/tarocub`，由 `root` 持有，服务账号只读。为 Hub 单独创建不可登录的 `tarocub` 系统账号，组也使用 `tarocub`。只把真正需要的证书从 `/etc/tarocub/tls` 交给此服务读取，私钥用 `root:tarocub` 和 `0640`。不要在客户端静态目录放配置、证书或备份。
+
+以专用账号初始化状态。在已有 Hub 上，先安排停机并备份已有身份和状态目录，再按实际路径配单元。
 
 ```sh
+sudo useradd --system --user-group --no-create-home --home-dir /var/lib/tarocub --shell /usr/sbin/nologin tarocub
+sudo install -d -o tarocub -g tarocub -m 0700 /var/lib/tarocub
+sudo install -d -o root -g tarocub -m 0750 /etc/tarocub /etc/tarocub/tls
 sudo -u tarocub env HOME=/var/lib/tarocub node /opt/tarocub/dist/src/index.js init --name "Cloud host" --state-dir /var/lib/tarocub/hub
 ```
 
@@ -94,34 +99,17 @@ DNS 指向主机，放行 HTTPS 8443 和受控的 SSH 管理入口；不要对�
 公网监听必须逐个声明 `exposure: "public"`；默认仍拒绝公网和通配监听。
 主监听若声明 public 而未配置 TLS，会拒绝启动，不会退回明文。
 
-专用非 root 账号的 systemd 运维模板如下，路径需匹配实际安装：
+安装 unit 后先校验，再启动。`StateDirectory=tarocub` 给 Hub 与它运行的引擎提供 `/var/lib/tarocub` 作为持久可写目录，其他系统目录按只读处理。Bot 工作区可以放在该目录下。已有的外部工作区应逐个授权到准确路径，`/home` 和 `/root` 默认对服务隐藏。
 
-```ini
-[Unit]
-Description=TaroCub Bot host
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=tarocub
-Group=tarocub
-Environment=HOME=/var/lib/tarocub
-Environment=PATH=/var/lib/tarocub/.local/bin:/usr/local/bin:/usr/bin:/bin
-WorkingDirectory=/opt/tarocub
-ExecStart=/usr/bin/node /opt/tarocub/dist/src/index.js hub run --state-dir /var/lib/tarocub/hub
-Restart=on-failure
-RestartSec=5
-KillMode=control-group
-TimeoutStopSec=45
-UMask=0077
-NoNewPrivileges=true
-
-[Install]
-WantedBy=multi-user.target
+```sh
+sudo install -o root -g root -m 0644 deploy/hub/tarocub.service /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/tarocub.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now tarocub.service
 ```
 
 引擎登录与服务必须使用同一账号和 HOME，CLI 必须在服务 PATH 内。
+完整 Hub 的 Bot 进程与该 Hub 的状态同属一个账号。审核环境应使用单独的 Hub、测试用引擎凭据和工作区。
 使用此单元时通过 systemctl 管理生命周期，不同时用 `hub service start`
 启动另一个管理进程。模板不是已部署或已验证的云端服务。
 

@@ -53,6 +53,16 @@ export async function updateRelay(root: string, configInput: unknown, hooks: Rel
   const releases = await realpath(path.join(root, "releases")); const previous = await realpath(path.join(root, "current"));
   if (path.dirname(previous) !== releases) throw new Error("relay_update_current_path_invalid");
   const metadata = await lstat(previous); const originalLink = await readlink(path.join(root, "current"));
+  const separated = await lstat(path.join(previous, ".separated-layout")).then(
+    stat => {
+      if (!stat.isFile()) throw new Error("relay_update_layout_marker_not_regular");
+      return true;
+    },
+    (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return false; throw error; },
+  );
+  const required = separated ? ["node", "relay.json", ".separated-layout"] : ["node", "relay.json", "ca.pem", "server.pem", "server.key"];
+  const companions = ["ntfy", "tailscale", "tailscaled", "peer-relay.json", "companion-health.json"];
+  if (!separated) companions.push("ntfy.json", "ntfy-cert.pem", "ntfy-key.pem");
   const bundle = await boundedDownload(manifest.artifact.url, manifest.artifact.size, fetcher);
   if (bundle.length !== manifest.artifact.size || createHash("sha256").update(bundle).digest("hex") !== manifest.artifact.sha256) throw new Error("relay_update_hash_mismatch");
   const destination = path.join(releases, `update-${manifest.release}-${manifest.artifact.sha256.slice(0, 24)}`);
@@ -64,14 +74,20 @@ export async function updateRelay(root: string, configInput: unknown, hooks: Rel
   const restart = hooks.restart ?? (async () => { await exec("systemctl", ["restart", "tarocub-relay.service"], { timeout: 30_000 }); });
   const swap = async (target: string) => { const link = path.join(root, "update-next"); await rm(link, { force: true }); await symlink(target, link); await rename(link, path.join(root, "current")); };
   try {
-    await chmod(staging, 0o750); await chown(staging, metadata.uid, metadata.gid);
-    for (const name of ["node", "relay.json", "ca.pem", "server.pem", "server.key", "ntfy", "ntfy.json", "ntfy-cert.pem", "ntfy-key.pem", "tailscale", "tailscaled", "peer-relay.json", "companion-health.json"]) {
-      const source = path.join(previous, name); const stat = await lstat(source).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT" && !["node", "relay.json", "ca.pem", "server.pem", "server.key"].includes(name)) return undefined; throw error; });
+    await chmod(staging, separated ? 0o755 : 0o750); await chown(staging, metadata.uid, metadata.gid);
+    for (const name of [...required, ...companions]) {
+      const source = path.join(previous, name); const stat = await lstat(source).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT" && !required.includes(name)) return undefined; throw error; });
       if (!stat) continue;
       if (!stat.isFile()) throw new Error("relay_update_source_not_regular");
-      await copyFile(source, path.join(staging, name)); await chmod(path.join(staging, name), ["node", "ntfy", "tailscale", "tailscaled"].includes(name) ? 0o750 : 0o640); await chown(path.join(staging, name), metadata.uid, metadata.gid);
+      const target = path.join(staging, name);
+      const mode = ["node", "ntfy", "tailscale", "tailscaled"].includes(name) ? 0o750 : 0o640;
+      if (separated && (stat.mode & 0o022) !== 0) throw new Error("relay_update_source_not_immutable");
+      await copyFile(source, target);
+      await chown(target, separated ? stat.uid : metadata.uid, separated ? stat.gid : metadata.gid);
+      await chmod(target, separated ? stat.mode & 0o777 : mode);
     }
-    await writeFile(path.join(staging, "relay.mjs"), bundle, { mode: 0o640, flush: true }); await chmod(path.join(staging, "relay.mjs"), 0o640); await chown(path.join(staging, "relay.mjs"), metadata.uid, metadata.gid);
+    const bundleGroup = separated ? (await lstat(path.join(previous, "node"))).gid : metadata.gid;
+    await writeFile(path.join(staging, "relay.mjs"), bundle, { mode: 0o640, flush: true }); await chmod(path.join(staging, "relay.mjs"), 0o640); await chown(path.join(staging, "relay.mjs"), metadata.uid, bundleGroup);
     await (hooks.checkBundle ?? (async (node, bundle) => { await exec(node, ["--check", bundle], { timeout: 20_000 }); }))(path.join(staging, "node"), path.join(staging, "relay.mjs"));
     const relayConfig = z.object({ healthPort: z.number().int().min(1).max(65535) }).parse(JSON.parse(await readFile(path.join(staging, "relay.json"), "utf8")));
     const healthy = hooks.healthy ?? (async () => {

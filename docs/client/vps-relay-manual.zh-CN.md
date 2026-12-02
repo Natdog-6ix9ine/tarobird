@@ -216,14 +216,14 @@ scp "$TARO_RELAY_DIR/tunnel-ca.pem" "$TARO_RELAY_DIR/tunnel-server.pem" \
 
 ```sh
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin tarobot-relay
-sudo install -d -o root -g tarobot-relay -m 0750 /opt/tarobot-relay
-sudo install -o root -g tarobot-relay -m 0640 ~/tarobot-stage/relay.mjs \
-  ~/tarobot-stage/tunnel-ca.pem ~/tarobot-stage/tunnel-server.pem \
-  ~/tarobot-stage/tunnel-server.key /opt/tarobot-relay/
+sudo install -d -o root -g tarobot-relay -m 0750 /opt/tarobot-relay /etc/tarobot-relay
+sudo install -o root -g tarobot-relay -m 0640 ~/tarobot-stage/relay.mjs /opt/tarobot-relay/
+sudo install -o root -g tarobot-relay -m 0640 ~/tarobot-stage/tunnel-ca.pem \
+  ~/tarobot-stage/tunnel-server.pem ~/tarobot-stage/tunnel-server.key /etc/tarobot-relay/
 rm ~/tarobot-stage/tunnel-server.key
 ```
 
-创建 `/opt/tarobot-relay/relay.json`，文件由 root 所有、组为 `tarobot-relay`、权限
+创建 `/etc/tarobot-relay/relay.json`，文件由 root 所有、组为 `tarobot-relay`、权限
 0640。替换公网 IP 和客户端指纹；指纹只填冒号分隔的十六进制部分，去掉 OpenSSL 输出
 中的 `sha256 Fingerprint=` 前缀：
 
@@ -236,9 +236,9 @@ rm ~/tarobot-stage/tunnel-server.key
   "maxConnections": 128,
   "clientFingerprint256": "REPLACE_WITH_COLON_SEPARATED_SHA256_FINGERPRINT",
   "tls": {
-    "ca": "/opt/tarobot-relay/tunnel-ca.pem",
-    "cert": "/opt/tarobot-relay/tunnel-server.pem",
-    "key": "/opt/tarobot-relay/tunnel-server.key"
+    "ca": "/etc/tarobot-relay/tunnel-ca.pem",
+    "cert": "/etc/tarobot-relay/tunnel-server.pem",
+    "key": "/etc/tarobot-relay/tunnel-server.key"
   }
 }
 ```
@@ -277,7 +277,7 @@ Wants=network-online.target
 Type=simple
 User=tarobot-relay
 Group=tarobot-relay
-ExecStart=/absolute/path/to/node /opt/tarobot-relay/relay.mjs --config /opt/tarobot-relay/relay.json
+ExecStart=/absolute/path/to/node /opt/tarobot-relay/relay.mjs --config /etc/tarobot-relay/relay.json
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

@@ -116,14 +116,20 @@ an exact runtime, add a `runtime` object with `version`, `x64` and `arm64`; the 
 architecture values are archive SHA-256 hashes from the official release
 `SHASUMS256.txt`. The installer verifies the chosen archive before extracting Node.
 
-The installer creates a dedicated unprivileged service user, a hardened systemd
-unit, a health timer, and content-addressed releases under `/opt/tarocub-relay`.
-Unchanged application/configuration content does not restart the service. A failed
-new process health check restores the previous release, managed unit/config files,
-service enablement/running states, firewall and previous peer-relay port settings. Old releases remain for
-operator inspection. Only a successful systemd check plus health response produces
-the deployment receipt. `connected: false` means the relay process is healthy but
-the Mac has not established its tunnel; it does not claim end-to-end connectivity.
+The installer creates the unprivileged `tarocub-relay` account, a hardened systemd
+unit and health timer. Root owns its versioned program files under `/opt/tarocub-relay`.
+Tunnel credentials are versioned separately under `/etc/tarocub-relay/relay`.
+Optional ntfy runs as `tarocub-ntfy` with its own settings under
+`/etc/tarocub-relay/ntfy` and writable state under `/var/lib/tarocub-ntfy`.
+Existing ports, certificates and routes carry over when you redeploy with the
+same configuration.
+
+Unchanged application and configuration content does not restart services. A
+failed health check restores the previous managed files, program, service states,
+firewall and peer-relay settings. After a successful migration, historical releases
+with bundled credentials are retained with root-only access. The deployment
+receipt requires a healthy service. `connected: false` means the relay is healthy
+and is still waiting for its Host tunnel.
 
 ### Relay process recovery
 
@@ -232,8 +238,12 @@ storage also rolls back. The active and immediately previous automatic releases
 are retained; explicit SSH deployment revisions are kept for operator inspection.
 An update briefly reconnects the TLS tunnel, so the client replay protocol still
 applies. The update retains the already installed Node runtime, tunnel settings and optional
-companion binaries/configuration; it restarts only the TLS relay. Manual update
-invocations use the same lock as the timer and installer.
+companion binaries and their individual permissions; it restarts only the TLS
+relay. In the isolated layout the timer calls the root-owned `updater.mjs`
+installed by SSH deploy, independent of `current/relay.mjs`. Update that tool
+and Node through SSH redeploy. To run the installed updater manually, use
+`sudo systemctl start tarocub-relay-update.service`. The signed release number
+continues across changes to the program layout.
 
 Prepare a signed feed locally after testing a bundle:
 
@@ -324,6 +334,14 @@ forwarding headers, so rate limits are deliberately shared across this small
 private instance. Cached encrypted notifications and account state live under
 `/var/lib/tarocub-ntfy`. Both ntfy ports bind only to loopback.
 
+When migrating from a release that shared the relay UID, keep the ntfy version
+and authentication settings fixed for the first rollout. Stop ntfy and back up
+its state, including SQLite sidecar files, before the maintenance window.
+systemd transfers ownership of `/var/lib/tarocub-ntfy` to the new UID on startup.
+If the initial deployment rolls back to the old service unit, systemd restores
+ownership for the old UID and the previous shared-account boundary returns.
+After a successful migration use the isolated layout for subsequent releases.
+
 For Tailscale, prepare an enrollment auth key in a 0600 file and create the
 appropriate **tailnet relay capability grant** during deployment. The key is
 transferred into a private temporary file, used only when the daemon needs login,
@@ -346,10 +364,11 @@ explicit decommissioning and data handling are separate operations. Rollback
 restores managed program/configuration files, not third-party database migrations
 or tailnet enrollment. Back up their state before a third-party version upgrade.
 
-Local verification uses real TLS sockets for SNI separation, actual Bash and
-filesystem changes with mock systemd/network commands for installer rollback,
-and redacted health/status tests. Full Linux service startup, actual ntfy auth/
-delivery and Tailscale tailnet access are not yet verified.
+Local verification covers real TLS sockets for SNI separation and installer
+rollback. In an isolated Ubuntu 24.04 guest, the legacy relay and ntfy started,
+the existing ntfy queue survived the service-account migration, and the two
+accounts could read only their own credentials. Public Tailscale tailnet access
+requires a separate acceptance test.
 
 Configuration sources: [ntfy server options](https://docs.ntfy.sh/config/),
 [official ntfy packages](https://docs.ntfy.sh/install/),

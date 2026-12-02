@@ -1,0 +1,18 @@
+{
+  "controlOrigin": "https://control.example.test",
+  "nodeId": "bf727b7c-1894-4fe1-9bd0-324c00b46002",
+  "credentialFile": "/run/tarobird-managed-relay/node.token",
+  "stateDirectory": "/var/lib/tarobird-managed-relay",
+  "signingKeys": [
+    { "id": "test-1", "publicKeyFile": "manifest-public.pem" }
+  ],
+  "tls": {
+    "ca": "tunnel-ca.pem",
+    "cert": "tunnel-node.pem",
+    "key": "/run/credentials/tarobird-managed-relay.service/tunnel-node.key"
+  },
+  "publicPort": 443,
+  "tunnelPort": 7443,
+  "maxConnections": 4096,
+  "maxConnectionsPerHost": 128
+}

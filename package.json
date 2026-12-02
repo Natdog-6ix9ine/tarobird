@@ -112,6 +112,8 @@
     "dist/src",
     "dist/deepseek-harness-plugin/src",
     "dist/relay-runtime.mjs",
+    "deploy/managed-relay",
+    "deploy/hub",
     "dist/licenses/claude-agent-sdk",
     "dist/standalone-graph.json",
     "client/dist",
