@@ -24,6 +24,58 @@ async function switchPluginTestLocale(page: Page, locale: "zh" | "ja") {
 }
 
 test.describe("Plugin System E2E Regressions (#101)", () => {
+  test("Calculator installs from the marketplace and opens the built-in panel", async ({ page }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "plugins-calculator-"));
+    const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+    try {
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('fixture','助手','fixture',1)");
+      await hub.store.createConversation("owner", ["fixture"], "计算器测试对话", "calculator-chat");
+      await page.goto(hub.url);
+      await preparePairing(page, hub);
+      await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+      await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+      await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+      await expect(page.locator(".connection-pill.online")).toHaveCount(1);
+      await expect(page.getByRole("heading", { name: "计算器测试对话", level: 1 })).toBeVisible();
+
+      await openWorkspacePage(page, "插件市场");
+      const modal = page.locator("dialog.plugins-modal-dialog[open]");
+      const card = modal.locator('[data-plugin-id="tarobird.calculator"]').first();
+      await card.getByRole("button", { name: "安装", exact: true }).click();
+      await modal.getByRole("button", { name: "确认并安装" }).click();
+      await card.getByRole("button", { name: "打开", exact: true }).click();
+
+      const panel = page.getByRole("complementary", { name: "计算器" });
+      await expect(panel.locator("iframe")).toHaveCount(0);
+      const expression = panel.getByRole("textbox", { name: "算式" });
+      const result = panel.locator("output");
+      await expression.fill("(0.1 + 0.2) × 200%");
+      await expression.press("Enter");
+      await expect(result).toHaveText("0.6");
+      await panel.getByRole("button", { name: "复制", exact: true }).click();
+      const consent = page.getByRole("dialog", { name: "允许「计算器」写入剪贴板？" });
+      await expect(consent).toContainText("0.6");
+      await consent.getByRole("button", { name: "取消", exact: true }).click();
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      await panel.getByRole("button", { name: "复制", exact: true }).click();
+      await consent.getByRole("button", { name: "复制一次", exact: true }).click();
+      await expect(panel.locator("[data-calculator-part=status]")).toHaveText("已复制");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("0.6");
+
+      await expression.fill("1 ÷ 0");
+      await panel.locator('button[data-key="Enter"]').click();
+      await expect(panel.locator("[data-calculator-part=status]")).toContainText("除数不能为零");
+      await expect(expression).toHaveAttribute("aria-invalid", "true");
+      await panel.getByRole("button", { name: "清空", exact: true }).click();
+      await expect(expression).toHaveValue("");
+      await expect(panel.getByRole("button", { name: "复制", exact: true })).toBeDisabled();
+    } finally {
+      await page.close();
+      await hub.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("desktop welcome screen: Escape step-back, clean third-party section, and localized prompt when opening workbench plugin without active conversation", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const root = await mkdtemp(path.join(os.tmpdir(), "plugins-welcome-"));

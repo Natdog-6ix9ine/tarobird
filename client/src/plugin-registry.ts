@@ -2,6 +2,8 @@ import "./plugin-crypto.js";
 import { isElectron } from "./desktop-bridge.js";
 import canvasArtifact from "./infinite-canvas-artifact.json";
 import canvasCatalog from "./infinite-canvas-catalog.json";
+import calculatorManifest from "../../integrations/calculator/manifest.json";
+import calculatorHtml from "../../integrations/calculator/index.html?raw";
 import { canvasDataStore, OFFICIAL_CANVAS_PLUGIN_ID, type CanvasDataStore } from "./canvas-data-store.js";
 import { canvasNodeRegistry } from "./canvas-node-registry.js";
 import { createSystemCanvasCredentialVault } from "./canvas-credential-vault.js";
@@ -34,6 +36,11 @@ export const PLUGIN_STORE_KEY = "tarobird.plugins.v1";
 export type PluginCatalogEntry = {
   manifest: PluginManifest;
   bundleHtml?: string;
+};
+
+const calculatorCatalogEntry = {
+  manifest: pluginManifestSchema.parse(calculatorManifest),
+  bundleHtml: calculatorHtml,
 };
 
 export const OFFICIAL_PLUGIN_CATALOG: readonly PluginCatalogEntry[] = [
@@ -70,6 +77,7 @@ export const OFFICIAL_PLUGIN_CATALOG: readonly PluginCatalogEntry[] = [
     }),
     bundleHtml: QUICK_SCRATCHPAD_BUNDLE_HTML,
   },
+  calculatorCatalogEntry,
 ];
 
 /** Clean empty third-party catalog — no fabricated public community listings.
@@ -96,6 +104,13 @@ function matchesPinnedCanvas(record: InstalledPluginRecord, pinned: PluginManife
 
 export function isPinnedCanvas(record: InstalledPluginRecord): boolean {
   return record.enabled && record.bundleHtml !== "" && matchesPinnedCanvas(record, pinnedCanvasManifest(OFFICIAL_PLUGIN_CATALOG));
+}
+
+export function isPinnedCalculator(record: InstalledPluginRecord): boolean {
+  return record.enabled && record.sourceKind === "official"
+    && record.manifest.id === calculatorCatalogEntry.manifest.id
+    && record.bundleHtml === calculatorCatalogEntry.bundleHtml
+    && JSON.stringify(record.manifest) === JSON.stringify(calculatorCatalogEntry.manifest);
 }
 
 export type PreparedLocalDevPlugin = {

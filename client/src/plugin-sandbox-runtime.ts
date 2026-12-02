@@ -14,7 +14,7 @@ import { canvasNetworkRequest, type CanvasNetworkInput } from "../electron/canva
 import { isDesktop, isElectron, invoke } from "./desktop-bridge.js";
 
 /** Launch reviewed HTML only in the validated desktop engine families. Only the
- * two built-in SHA-256-pinned plugins pass `isReviewedPlugin` in
+ * two built-in SHA-256-pinned HTML plugins pass `isReviewedPlugin` in
  * PluginSandboxFrame.tsx; see the note there on what admitting another plugin
  * would need. */
 export function supportsPluginEngine(runtime: "electron" | "native-desktop" | "native-mobile" | "web", userAgent: string): boolean {

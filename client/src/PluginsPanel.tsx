@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import {
   AlertTriangle,
   BadgeCheck,
+  Calculator,
   CheckCircle2,
   ChevronLeft,
   Clock,
@@ -66,6 +67,7 @@ export {
 export function PluginGlyph({ icon, size = 18 }: { icon: PluginIcon; size?: number }) {
   switch (icon) {
     case "canvas": return <LayoutGrid size={size} aria-hidden="true"/>;
+    case "calculator": return <Calculator size={size} aria-hidden="true"/>;
     case "notes": return <NotebookPen size={size} aria-hidden="true"/>;
     case "clock": return <Clock size={size} aria-hidden="true"/>;
     case "sparkles": return <Sparkles size={size} aria-hidden="true"/>;
