@@ -9,12 +9,14 @@ const phone = query.has("platform");
 const scenario = query.get("scenario");
 const source = query.get("platform") === "android" ? "play_store" : "app_store";
 const id = "62b62ca8-96c7-4ecc-910c-66a4a366f840";
-const session = { accessToken: `tb_device_${"X".repeat(43)}`, expiresAt: new Date(Date.now() + 120_000).toISOString() };
+const startedAt = Date.now();
+const session = { accessToken: `tb_device_${"X".repeat(43)}`, expiresAt: new Date(startedAt + 120_000).toISOString() };
 let credits = phone ? "none" : "active";
 let purchases = 0;
 let bound = false;
 let catalog = false;
 const state = () => ({ id,
+  checkoutReviewRequired: scenario === "pending" && purchases === 1 && Date.now() >= startedAt + 72 * 3_600_000,
   entitlement: { status: credits, expiresAt: credits === "active" ? session.expiresAt : null },
   subscription: { status: credits, expiresAt: credits === "active" ? session.expiresAt : null,
     store: credits === "active" ? "app_store" : null },

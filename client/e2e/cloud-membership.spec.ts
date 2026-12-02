@@ -83,6 +83,8 @@ for (const [platform, store] of [["ios", "App Store"], ["android", "Google Play"
     await expect(page.getByRole("button", {name: "Restore purchases"})).toBeEnabled();
     await page.clock.setSystemTime(now + 73 * 3_600_000);
     await page.getByRole("button", {name: "Refresh membership"}).click();
-    await expect(page.getByRole("button", {name: "View subscription plans"})).toBeVisible();
+    await expect(page.getByText("Your previous purchase needs review.", { exact: false })).toBeVisible();
+    await expect(page.getByRole("button", {name: "View subscription plans"})).toHaveCount(0);
+    await expect(page.getByRole("button", {name: "Restore purchases"})).toBeEnabled();
   });
 }

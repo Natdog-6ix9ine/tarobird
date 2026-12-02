@@ -197,7 +197,7 @@ export function CloudMembershipSettings({ surface }: { surface: CloudAccountSurf
       setMember(checkout.account);
       if (!checkout.allowed || active(checkout.account)) {
         setOffers(undefined);
-        if (!active(checkout.account)) setNotice({key: !checkout.allowed && checkout.reason === "checkout_in_progress"
+        if (!active(checkout.account) && !checkout.account.checkoutReviewRequired) setNotice({key: !checkout.allowed && checkout.reason === "checkout_in_progress"
           ? "此账号已有购买请求正在处理，请稍后再试。" : "此账号暂时无法订阅，请核对云账号和原购买商店。"});
         return;
       }
@@ -255,6 +255,9 @@ export function CloudMembershipSettings({ surface }: { surface: CloudAccountSurf
         {sources.length > 0 && <div><dt>{t("购买来源")}</dt><dd>{sources.map(storeLabel).join(" · ")}</dd></div>}
       </dl>}
       {member && active(member) && <p className="settings-note">{t("这份订阅可在同一云账号的 iPhone、Android 和电脑上使用。")}</p>}
+      {member?.checkoutReviewRequired && <p className="settings-note" role="status">
+        {t("上一笔购买仍待核对。请查看原商店订单，必要时联系 TaroBird 支持。")}
+      </p>}
       {sources.length > 1 && <>
         <p>{t("两个商店都有有效订阅，请分别检查自动续费。")}</p>
         <dl className="cloud-member-state">{member?.storeSubscriptions?.map(item => <div key={item.store}>
@@ -265,11 +268,11 @@ export function CloudMembershipSettings({ surface }: { surface: CloudAccountSurf
         </div>)}</dl>
       </>}
       {store && member && <div className="cloud-member-actions">
-        {!active(member) && !awaitingStore && !offers && <button type="button" className="primary" disabled={busy} onClick={() => { void run(async () => {
+        {!active(member) && !member.checkoutReviewRequired && !awaitingStore && !offers && <button type="button" className="primary" disabled={busy} onClick={() => { void run(async () => {
           const next = await read(session);
-          if (!active(next)) setOffers(await getCloudOffers(await bindCloudStore(store, session, next)));
+          if (!active(next) && !next.checkoutReviewRequired) setOffers(await getCloudOffers(await bindCloudStore(store, session, next)));
         }); }}>{t("查看订阅方案")}</button>}
-        {!active(member) && !awaitingStore && offers?.map(offer => {
+        {!active(member) && !member.checkoutReviewRequired && !awaitingStore && offers?.map(offer => {
           const period = periodText(offer.period, localeIntlTag(locale));
           return period && <div key={offer.id} className="cloud-offer">
             <strong>{offer.title}</strong><span>{offer.price} / {period}</span>
@@ -295,7 +298,7 @@ export function CloudMembershipSettings({ surface }: { surface: CloudAccountSurf
             }
             setPendingReport(undefined);
           }
-          const next = await read(session, Boolean(store && awaitingStore));
+          const next = await read(session, Boolean(store && (awaitingStore || member?.checkoutReviewRequired)));
           if (awaitingStore) {
             if (active(next) || Date.now() >= retryCheckoutAt.current) setAwaitingStore(false);
             else setNotice({ key: "商店已受理，请稍后刷新会员状态。" });

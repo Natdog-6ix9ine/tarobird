@@ -16,6 +16,7 @@ const pollSchema = z.discriminatedUnion("status", [
 ]);
 const membershipSchema = z.object({
   id: z.uuid(),
+  checkoutReviewRequired: z.boolean().optional(),
   entitlement: z.object({ status: z.string(), expiresAt: z.iso.datetime().nullable() }),
   storeSubscriptions: z.array(z.object({ store: storeName, expiresAt: z.iso.datetime(), state: z.enum(["active", "grace"]) })).max(2).optional(),
   subscription: z.object({ status: z.enum(["none", "active", "grace", "expired", "revoked"]), expiresAt: z.iso.datetime().nullable(), store: storeName.nullable() }).optional(),
