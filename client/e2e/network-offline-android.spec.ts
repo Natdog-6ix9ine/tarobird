@@ -69,3 +69,52 @@ test("a phone can leave an offline network, restart, and join another network", 
     await fixture.close();
   }
 });
+
+test("a phone automatically leaves a dissolved network and can scan the same coordinator's new network", async ({ browser }) => {
+  test.setTimeout(140_000);
+  const oldName = "待解散网络", newName = "重建后的网络", phoneName = "测试手机";
+  const fixture = await noviceNetworkFixture(undefined, { workspace: oldName });
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN", serviceWorkers: "block",
+  });
+  const phone = await context.newPage();
+  const shortcuts = phone.getByRole("dialog", { name: "网络与连接", exact: true });
+  const scan = async () => {
+    await phone.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+    await phone.getByLabel("配对信息", { exact: true }).fill(await fixture.workspaceInvite());
+    await phone.getByRole("button", { name: "使用配对信息", exact: true }).click();
+  };
+  const approve = async () => {
+    await phone.getByRole("button", { name: "配对此设备", exact: true }).click();
+    return fixture.approveWorkspace(await phone.getByLabel("配对码", { exact: true }).innerText());
+  };
+  try {
+    const host = fixture.hubs[0]!;
+    await phone.goto(fixture.phoneOrigin + "__novice?phone=1");
+    await scan();
+    await phone.getByLabel("设备名称", { exact: true }).fill(phoneName);
+    const previous = await approve();
+    await expect(phone.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
+    await openWorkspacePage(phone, "网络与连接");
+    await expect(shortcuts).toContainText(oldName, { timeout: 20_000 });
+
+    const original = (await host.network.view()).membership!.manifest.id;
+    await fixture.mutate(0, { operation: "dissolve-workspace", networkId: original });
+    expect((await host.network.view()).sync).toBe("standalone");
+    await fixture.mutate(0, { operation: "create-workspace", name: newName });
+    await expect(shortcuts).toContainText("尚未加入网络", { timeout: 25_000 });
+    await expect(shortcuts).not.toContainText(oldName);
+    await shortcuts.getByRole("button", { name: "加入网络", exact: true }).click();
+    await scan();
+    await expect(phone.getByLabel("设备名称", { exact: true })).toHaveValue(phoneName);
+    const replacement = await approve();
+    expect(replacement.deviceId).not.toBe(previous.deviceId);
+    await expect(phone.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
+    await openWorkspacePage(phone, "网络与连接");
+    await expect(shortcuts).toContainText(newName);
+    expect((await host.store.devices("owner")).find(device => device.id === previous.deviceId)?.revoked).toBe(1);
+  } finally {
+    await context.close();
+    await fixture.close();
+  }
+});

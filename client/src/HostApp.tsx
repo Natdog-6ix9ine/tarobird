@@ -843,9 +843,13 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     if (existing.networkLeft) return true;
     const previous = pool.connection(existing.id);
     const previousManifest = previous?.networkKnown?.manifest;
-    const sameWorkspace = existing.networkId === workspace.networkId && existing.networkAuthority === workspace.authorityKey
-      || previousManifest?.v === 3 && previousManifest.id === workspace.networkId && previousManifest.authorityKey === workspace.authorityKey;
-    if (sameWorkspace && (existing.networkBlocked || previous?.isNetworkBlocked || previous?.isRevoked)) return true;
+    const priorWorkspace = !!existing.networkId && existing.networkAuthority === workspace.authorityKey
+      || previousManifest?.v === 3 && previousManifest.authorityKey === workspace.authorityKey;
+    const current = previous?.state.networkChange?.membership?.manifest;
+    // A dissolved network can be recreated under the same Host key with a
+    // new directory ID. Its invalidated access may use the normal re-pair path.
+    if (priorWorkspace && (existing.networkBlocked || previous?.isNetworkBlocked || previous?.isRevoked
+      || current?.v === 3 && current.id === workspace.networkId && current.authorityKey === workspace.authorityKey)) return true;
     const local = state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
     const directory = local?.state.network?.membership?.manifest;
     return directory?.v === 3 && directory.id === workspace.networkId && directory.authorityKey === workspace.authorityKey
@@ -858,7 +862,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     if (!entry?.connection || !canReplaceWorkspacePairing(entry.host, workspace)) return;
     const connection = entry.connection;
     const directory = connection.state.network?.membership?.manifest ?? connection.networkKnown?.manifest;
-    const binding = directory?.id === workspace.networkId && directory.authorityKey === workspace.authorityKey
+    const binding = directory?.authorityKey === workspace.authorityKey
       ? directory.devices.find(device => device.host === workspace.authorityKey && device.id === connection.identity.deviceId && device.publicKey === connection.identity.publicKey)
       : undefined;
     return binding?.name ?? connection.identity.name;
@@ -924,6 +928,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const beforePair = async (publicKey: string, workspace?: WorkspacePairingScope) => {
     const existing = (await registry.list()).find(host => host.publicKey === publicKey);
     if (!existing || canReplaceWorkspacePairing(existing, workspace)) return;
+    if (workspace) {
+      await pool.connection(existing.id)?.refreshNetwork().catch(() => undefined);
+      if (canReplaceWorkspacePairing(existing, workspace)) return;
+    }
     if (workspace && pool.localHostKey && pool.localHostKey !== publicKey) {
       const local = pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
       await local?.refreshNetwork().catch(() => undefined);
