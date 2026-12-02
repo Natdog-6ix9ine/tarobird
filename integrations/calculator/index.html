@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Calculator</title>
+<style>
+body { margin: 0; min-height: 100dvh; background: #f3f5f8; }
+:root[data-theme="dark"] body { background: #0d1117; color-scheme: dark; }
+/* Scoped styles shared by the App and standalone calculator. */
+.calculator-layout {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 12px;
+}
+
+.calculator {
+  color-scheme: light;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas,
+    "PingFang SC", "Microsoft YaHei", monospace;
+
+  --bg-surface: light-dark(#ffffff, #161b22);
+  --bg-display: light-dark(#f8f9fc, #10151c);
+  --bg-input: light-dark(#ffffff, #0d1117);
+
+  --border-subtle: light-dark(rgba(15, 23, 42, 0.08), rgba(240, 246, 252, 0.08));
+  --border-default: light-dark(rgba(15, 23, 42, 0.13), rgba(240, 246, 252, 0.14));
+  --border-strong: light-dark(rgba(15, 23, 42, 0.22), rgba(240, 246, 252, 0.24));
+
+  --text-primary: light-dark(#0f172a, #f1f5f9);
+  --text-secondary: light-dark(#475569, #94a3b8);
+  --text-muted: light-dark(#64748b, #8b9bb0);
+  --text-placeholder: light-dark(#94a3b8, #64748b);
+
+  --accent: #2563eb;
+  --accent-hover: light-dark(#1d4ed8, #3b82f6);
+  --accent-active: light-dark(#1e40af, #1d4ed8);
+  --on-accent: #ffffff;
+
+  --op-bg: light-dark(#eff6ff, rgba(59, 130, 246, 0.15));
+  --op-bg-hover: light-dark(#dbeafe, rgba(59, 130, 246, 0.24));
+  --op-bg-active: light-dark(#bfdbfe, rgba(59, 130, 246, 0.32));
+  --op-border: light-dark(rgba(37, 99, 235, 0.16), rgba(96, 165, 250, 0.24));
+  --op-text: light-dark(#1d4ed8, #93c5fd);
+
+  --key-bg: light-dark(#ffffff, #1f2630);
+  --key-bg-hover: light-dark(#f8fafc, #28313e);
+  --key-bg-active: light-dark(#edf2f7, #181e27);
+  --key-border: light-dark(rgba(15, 23, 42, 0.10), rgba(240, 246, 252, 0.09));
+  --key-shadow: 0 1px 0 rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+
+  --util-bg: light-dark(#f1f4f8, #19202a);
+  --util-bg-hover: light-dark(#e5eaf1, #232c39);
+  --util-bg-active: light-dark(#d9e1ec, #141a22);
+  --util-border: light-dark(rgba(15, 23, 42, 0.07), rgba(240, 246, 252, 0.07));
+  --util-text: light-dark(#334155, #cbd5e1);
+
+  --clear-hover-bg: light-dark(#fef2f2, rgba(239, 68, 68, 0.16));
+  --clear-hover-border: light-dark(rgba(185, 28, 28, 0.22), rgba(248, 113, 113, 0.34));
+  --clear-hover-text: light-dark(#b91c1c, #fca5a5);
+
+  --copy-bg: light-dark(#ffffff, #1c232d);
+  --copy-bg-hover: light-dark(#f1f5f9, #26303d);
+  --copy-bg-active: light-dark(#e2e8f0, #151b23);
+
+  --status-dot: light-dark(#94a3b8, #64748b);
+
+  --danger: light-dark(#b91c1c, #fca5a5);
+  --danger-dot: light-dark(#dc2626, #f87171);
+  --danger-bg: light-dark(#fef2f2, rgba(239, 68, 68, 0.12));
+  --danger-border: light-dark(rgba(220, 38, 38, 0.34), rgba(248, 113, 113, 0.38));
+
+  --success: light-dark(#15803d, #86efac);
+  --success-dot: light-dark(#16a34a, #4ade80);
+  --success-bg: light-dark(#f0fdf4, rgba(34, 197, 94, 0.14));
+  --success-border: light-dark(rgba(21, 128, 61, 0.30), rgba(74, 222, 128, 0.34));
+
+  --focus-ring: light-dark(#2563eb, #60a5fa);
+  --focus-halo: light-dark(rgba(37, 99, 235, 0.18), rgba(96, 165, 250, 0.24));
+
+  --shadow-shell: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.05);
+
+  --radius-shell: 16px;
+  --radius-panel: 12px;
+  --radius-input: 10px;
+  --radius-key: 10px;
+  --radius-pill: 8px;
+}
+
+:root[data-theme="dark"] .calculator {
+  color-scheme: dark;
+  --key-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-shell: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.30);
+}
+
+:root[data-theme="system"] .calculator {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .calculator {
+    --key-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-shell: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.30);
+  }
+}
+
+@scope (.calculator-layout) {
+  :scope *, :scope *::before, :scope *::after {
+    box-sizing: border-box;
+  }
+
+  .calculator {
+    width: 100%;
+    max-width: 380px;
+    margin-inline: auto;
+    min-width: 0;
+    container-type: inline-size;
+    font: 14px/1.4 var(--font-sans);
+    color: var(--text-primary);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-shell);
+    box-shadow: var(--shadow-shell);
+  }
+
+  /* Expression field */
+  .expression-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .field-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--text-secondary);
+    user-select: none;
+  }
+
+  .expression-input {
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    padding: 9px 11px;
+    font-family: var(--font-mono);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-input);
+    outline: none;
+    appearance: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  }
+
+  .expression-input::placeholder {
+    color: var(--text-placeholder);
+    font-family: var(--font-sans);
+    font-weight: 400;
+  }
+
+  .expression-input:hover {
+    border-color: var(--border-strong);
+  }
+
+  .expression-input:focus,
+  .expression-input:focus-visible {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 3px var(--focus-halo);
+  }
+
+  /* Result & status panel */
+  .display-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    padding: 10px 12px;
+    background-color: var(--bg-display);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-panel);
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .display-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .result-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--text-secondary);
+    user-select: none;
+    white-space: nowrap;
+  }
+
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 4px 9px;
+    font-family: inherit;
+    font-size: 0.75rem;
+    font-weight: 550;
+    line-height: 1;
+    color: var(--text-secondary);
+    background-color: var(--copy-bg);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
+  }
+
+  .copy-btn svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+
+  .copy-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background-color: var(--copy-bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .copy-btn:active:not(:disabled) {
+    background-color: var(--copy-bg-active);
+    transform: translateY(1px);
+  }
+
+  .copy-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .copy-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .copy-btn[data-state="copied"] {
+    color: var(--success);
+    background-color: var(--success-bg);
+    border-color: var(--success-border);
+  }
+
+  .result-value {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    min-height: 1.2em;
+    padding: 2px 0;
+    font-family: var(--font-sans);
+    font-size: clamp(1.5rem, 8.2cqi, 2.05rem);
+    font-weight: 650;
+    line-height: 1.18;
+    letter-spacing: -0.025em;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    direction: ltr;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+    user-select: text;
+    transition: color 140ms ease, opacity 140ms ease;
+  }
+
+  .status {
+    margin: 0;
+    padding-top: 6px;
+    min-height: 1.35em;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--text-muted);
+    border-top: 1px solid var(--border-subtle);
+    overflow-wrap: anywhere;
+    transition: color 140ms ease;
+  }
+
+  .status::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: var(--status-dot);
+    flex-shrink: 0;
+    transition: background-color 140ms ease;
+  }
+
+  .status:empty::before {
+    opacity: 0;
+  }
+
+  .status[data-state="copied"] {
+    color: var(--success);
+  }
+
+  .status[data-state="copied"]::before {
+    background-color: var(--success-dot);
+  }
+
+  .status[data-state="error"] {
+    color: var(--danger);
+  }
+
+  .status[data-state="error"]::before {
+    background-color: var(--danger-dot);
+  }
+
+  .expression-input[aria-invalid="true"] {
+    border-color: var(--danger-border);
+  }
+
+  .display-panel:has(.status[data-state="error"]) {
+    border-color: var(--danger-border);
+    background-color: var(--danger-bg);
+  }
+
+  /* 6 rows x 4 columns keypad */
+  .keypad {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .key {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    min-height: 42px;
+    padding: 0 8px;
+    font-family: var(--font-sans);
+    font-size: 1.0625rem;
+    font-weight: 550;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    background-color: var(--key-bg);
+    border: 1px solid var(--key-border);
+    border-radius: var(--radius-key);
+    box-shadow: var(--key-shadow);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 110ms ease, border-color 110ms ease,
+      color 110ms ease, transform 80ms ease, box-shadow 110ms ease;
+  }
+
+  .key svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+
+  .key:hover:not(:disabled) {
+    background-color: var(--key-bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .key:active:not(:disabled) {
+    background-color: var(--key-bg-active);
+    transform: translateY(1px) scale(0.985);
+    box-shadow: none;
+  }
+
+  .key:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    z-index: 1;
+  }
+
+  .key:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .key-span-2 {
+    grid-column: span 2;
+  }
+
+  .key-util {
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--util-text);
+    background-color: var(--util-bg);
+    border-color: var(--util-border);
+    box-shadow: none;
+  }
+
+  .key-util:hover:not(:disabled) {
+    background-color: var(--util-bg-hover);
+    border-color: var(--border-default);
+  }
+
+  .key-util:active:not(:disabled) {
+    background-color: var(--util-bg-active);
+  }
+
+  .key-clear:hover:not(:disabled) {
+    color: var(--clear-hover-text);
+    background-color: var(--clear-hover-bg);
+    border-color: var(--clear-hover-border);
+  }
+
+  .key-clear:active:not(:disabled) {
+    color: var(--clear-hover-text);
+    background-color: var(--clear-hover-bg);
+    border-color: var(--clear-hover-border);
+  }
+
+  .key-fn {
+    font-size: 0.9375rem;
+    font-weight: 550;
+    color: var(--util-text);
+    background-color: var(--util-bg);
+    border-color: var(--util-border);
+    box-shadow: none;
+  }
+
+  .key-fn:hover:not(:disabled) {
+    background-color: var(--util-bg-hover);
+    border-color: var(--border-default);
+  }
+
+  .key-fn:active:not(:disabled) {
+    background-color: var(--util-bg-active);
+  }
+
+  .key-op {
+    font-size: 1.1875rem;
+    font-weight: 550;
+    color: var(--op-text);
+    background-color: var(--op-bg);
+    border-color: var(--op-border);
+    box-shadow: none;
+  }
+
+  .key-op:hover:not(:disabled) {
+    background-color: var(--op-bg-hover);
+    border-color: var(--op-border);
+  }
+
+  .key-op:active:not(:disabled) {
+    background-color: var(--op-bg-active);
+  }
+
+  .key-equals {
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: var(--on-accent);
+    background-color: var(--accent);
+    border-color: transparent;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(37, 99, 235, 0.28);
+  }
+
+  .key-equals:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+    border-color: transparent;
+  }
+
+  .key-equals:active:not(:disabled) {
+    background-color: var(--accent-active);
+  }
+
+  @container (max-width: 270px) {
+    .expression-input {
+      min-height: 38px;
+      padding: 7px 9px;
+      font-size: 0.875rem;
+    }
+
+    .display-panel {
+      padding: 8px 10px;
+      gap: 5px;
+    }
+
+    .keypad {
+      gap: 5px;
+    }
+
+    .key {
+      min-height: 40px;
+      font-size: 1rem;
+      border-radius: 9px;
+    }
+
+    .key-util {
+      font-size: 0.8125rem;
+    }
+
+    .key-op {
+      font-size: 1.125rem;
+    }
+  }
+
+  /* Touch devices */
+  @media (pointer: coarse) {
+    .key {
+      min-height: 46px;
+    }
+
+    .copy-btn {
+      min-height: 32px;
+      padding: 5px 10px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition: none !important;
+      animation: none !important;
+    }
+
+    .key:active,
+    .copy-btn:active {
+      transform: none !important;
+    }
+  }
+}
+</style>
+</head>
+<body>
+<div class="calculator-layout"><section class="calculator" lang="en" data-calculator="" aria-label="Calculator" data-i18n-label="title"><div class="expression-field"><label class="field-label" for="expression" data-i18n="expression">Expression</label><input id="expression" class="expression-input" data-calculator-part="expression" type="text" placeholder="e.g. (12 + 8) × 15%" aria-describedby="status" enterKeyHint="done" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck="false"/></div><section class="display-panel" aria-label="Result" data-i18n-label="result"><div class="display-header"><span class="result-label" data-i18n="result">Result</span><button type="button" class="copy-btn" data-calculator-part="copy" disabled=""><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"></path></svg><span data-i18n="copy">Copy</span></button></div><output class="result-value" for="expression" data-calculator-part="result" aria-live="polite" aria-atomic="true">—</output><p class="status" role="status" id="status" data-calculator-part="status" aria-atomic="true"></p></section><div class="keypad" role="group" aria-label="Keypad" data-i18n-label="keypad"><button type="button" class="key key-util key-clear key-span-2" data-key="Escape" aria-label="Clear" data-i18n-label="clear"><span data-i18n="clear">Clear</span></button><button type="button" class="key key-util key-span-2" data-key="Backspace" aria-label="Backspace" data-i18n-label="backspace"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4.5h8.25A1.75 1.75 0 0 1 17.5 6.25v7.5a1.75 1.75 0 0 1-1.75 1.75H7.5L2.75 10 7.5 4.5Z"></path><path d="m10 8 4 4m0-4-4 4"></path></svg><span data-i18n="backspace">Backspace</span></button><button type="button" class="key key-fn" data-key="(" aria-label="Open parenthesis" data-i18n-label="openParenthesis">(</button><button type="button" class="key key-fn" data-key=")" aria-label="Close parenthesis" data-i18n-label="closeParenthesis">)</button><button type="button" class="key key-fn" data-key="%" aria-label="Percent" data-i18n-label="percent">%</button><button type="button" class="key key-op" data-key="/" aria-label="Divide" data-i18n-label="divide">÷</button><button type="button" class="key" data-key="7">7</button><button type="button" class="key" data-key="8">8</button><button type="button" class="key" data-key="9">9</button><button type="button" class="key key-op" data-key="*" aria-label="Multiply" data-i18n-label="multiply">×</button><button type="button" class="key" data-key="4">4</button><button type="button" class="key" data-key="5">5</button><button type="button" class="key" data-key="6">6</button><button type="button" class="key key-op" data-key="-" aria-label="Subtract" data-i18n-label="subtract">−</button><button type="button" class="key" data-key="1">1</button><button type="button" class="key" data-key="2">2</button><button type="button" class="key" data-key="3">3</button><button type="button" class="key key-op" data-key="+" aria-label="Add" data-i18n-label="add">+</button><button type="button" class="key key-span-2" data-key="0">0</button><button type="button" class="key" data-key="." aria-label="Decimal point" data-i18n-label="decimal">.</button><button type="button" class="key key-equals" data-key="Enter" aria-label="Equals" data-i18n-label="equals">=</button></div></section></div>
+<script>
+"use strict";
+(() => {
+  // calculator.mjs
+  var MAX_EXPRESSION_LENGTH = 256;
+  var MAX_EXPONENT = 1e3;
+  var MAGNITUDE_LIMIT = 10n ** BigInt(MAX_EXPONENT);
+  var SIGNIFICANT_DIGITS = 16;
+  var CalculatorError = class extends Error {
+    constructor(code) {
+      super(code);
+      this.code = code;
+    }
+  };
+  function absolute(value) {
+    return value < 0n ? -value : value;
+  }
+  function fraction(numerator, denominator = 1n) {
+    if (denominator === 0n) throw new CalculatorError("divideByZero");
+    let a = absolute(numerator);
+    let b = absolute(denominator);
+    while (b !== 0n) {
+      [a, b] = [b, a % b];
+    }
+    if (denominator < 0n) a = -a;
+    numerator /= a;
+    denominator /= a;
+    if (absolute(numerator) > MAGNITUDE_LIMIT || denominator > MAGNITUDE_LIMIT) {
+      throw new CalculatorError("outOfRange");
+    }
+    return { numerator, denominator };
+  }
+  function decimal(token) {
+    const [coefficient, exponent = "0"] = token.toLowerCase().split("e");
+    const [whole, places = ""] = coefficient.split(".");
+    const scale = Number(exponent) - places.length;
+    if (Math.abs(scale) > MAX_EXPONENT) throw new CalculatorError("outOfRange");
+    const digits = BigInt(whole + places);
+    if (scale >= 0) return fraction(digits * 10n ** BigInt(scale));
+    return fraction(digits, 10n ** BigInt(-scale));
+  }
+  function combine(left, operator, right) {
+    const { numerator: a, denominator: b } = left;
+    const { numerator: c, denominator: d } = right;
+    switch (operator) {
+      case "+":
+        return fraction(a * d + c * b, b * d);
+      case "-":
+        return fraction(a * d - c * b, b * d);
+      case "*":
+        return fraction(a * c, b * d);
+      case "/":
+        return fraction(a * d, b * c);
+    }
+  }
+  function format({ numerator, denominator }) {
+    if (numerator === 0n) return "0";
+    const sign = numerator < 0n ? "-" : "";
+    numerator = absolute(numerator);
+    let exponent = String(numerator).length - String(denominator).length;
+    const exponentPower = 10n ** BigInt(Math.abs(exponent));
+    if (exponent < 0 ? numerator * exponentPower < denominator : numerator < denominator * exponentPower) {
+      exponent--;
+    }
+    const shift = SIGNIFICANT_DIGITS - 1 - exponent;
+    const power = 10n ** BigInt(Math.abs(shift));
+    const scaledNumerator = shift >= 0 ? numerator * power : numerator;
+    const scaledDenominator = shift < 0 ? denominator * power : denominator;
+    const rounded = (2n * scaledNumerator + scaledDenominator) / (2n * scaledDenominator);
+    const rawDigits = String(rounded);
+    if (rawDigits.length > SIGNIFICANT_DIGITS) exponent++;
+    const digits = rawDigits.replace(/0+$/, "");
+    if (exponent < -6 || exponent >= SIGNIFICANT_DIGITS) {
+      const mantissa = digits.length > 1 ? digits[0] + "." + digits.slice(1) : digits;
+      return sign + mantissa + "e" + exponent;
+    }
+    const point = exponent + 1;
+    if (point <= 0) return sign + "0." + "0".repeat(-point) + digits;
+    if (point >= digits.length) return sign + digits.padEnd(point, "0");
+    return sign + digits.slice(0, point) + "." + digits.slice(point);
+  }
+  var NUMBER = /(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/iy;
+  var WHITESPACE = /\s*/y;
+  var PRECEDENCE = { "+": 1, "-": 1, "*": 2, "/": 2 };
+  function calculate(expression) {
+    if (expression.length > MAX_EXPRESSION_LENGTH) throw new CalculatorError("tooLong");
+    const source = expression.replace(/×/g, "*").replace(/÷/g, "/").replace(/[−–]/g, "-");
+    let position = 0;
+    function peek() {
+      WHITESPACE.lastIndex = position;
+      position += WHITESPACE.exec(source)[0].length;
+      return source[position];
+    }
+    function readOperand() {
+      const next = peek();
+      if (next === "+" || next === "-") {
+        position++;
+        const value3 = readOperand();
+        return next === "-" ? { ...value3, numerator: -value3.numerator } : value3;
+      }
+      let value2;
+      if (next === "(") {
+        position++;
+        value2 = readExpression(1);
+        if (peek() !== ")") throw new CalculatorError("invalidExpression");
+        position++;
+      } else {
+        NUMBER.lastIndex = position;
+        const number = NUMBER.exec(source);
+        if (!number) throw new CalculatorError("invalidExpression");
+        position = NUMBER.lastIndex;
+        value2 = decimal(number[0]);
+      }
+      while (peek() === "%") {
+        position++;
+        value2 = fraction(value2.numerator, value2.denominator * 100n);
+      }
+      return value2;
+    }
+    function readExpression(minimumPrecedence) {
+      let left = readOperand();
+      for (let operator = peek(); PRECEDENCE[operator] >= minimumPrecedence; operator = peek()) {
+        position++;
+        left = combine(left, operator, readExpression(PRECEDENCE[operator] + 1));
+      }
+      return left;
+    }
+    const value = readExpression(1);
+    if (peek() !== void 0) throw new CalculatorError("invalidExpression");
+    return format(value);
+  }
+
+  // messages.mjs
+  var messages = {
+    en: {
+      title: "Calculator",
+      expression: "Expression",
+      result: "Result",
+      copy: "Copy",
+      clear: "Clear",
+      backspace: "Backspace",
+      keypad: "Keypad",
+      placeholder: "e.g. (12 + 8) \xD7 15%",
+      openParenthesis: "Open parenthesis",
+      closeParenthesis: "Close parenthesis",
+      percent: "Percent",
+      divide: "Divide",
+      multiply: "Multiply",
+      subtract: "Subtract",
+      add: "Add",
+      decimal: "Decimal point",
+      equals: "Equals",
+      invalidExpression: "Check the expression and try again.",
+      divideByZero: "Cannot divide by zero.",
+      outOfRange: "Number is out of range.",
+      tooLong: "Expression is too long.",
+      copied: "Copied",
+      copyFailed: "Copy unavailable. Select the result to copy it."
+    },
+    zh: {
+      title: "\u8BA1\u7B97\u5668",
+      expression: "\u7B97\u5F0F",
+      result: "\u7ED3\u679C",
+      copy: "\u590D\u5236",
+      clear: "\u6E05\u7A7A",
+      backspace: "\u9000\u683C",
+      keypad: "\u6570\u5B57\u952E\u76D8",
+      placeholder: "\u4F8B\u5982 (12 + 8) \xD7 15%",
+      openParenthesis: "\u5DE6\u62EC\u53F7",
+      closeParenthesis: "\u53F3\u62EC\u53F7",
+      percent: "\u767E\u5206\u53F7",
+      divide: "\u9664",
+      multiply: "\u4E58",
+      subtract: "\u51CF",
+      add: "\u52A0",
+      decimal: "\u5C0F\u6570\u70B9",
+      equals: "\u7B49\u4E8E",
+      invalidExpression: "\u8BF7\u68C0\u67E5\u7B97\u5F0F\u540E\u91CD\u8BD5\u3002",
+      divideByZero: "\u9664\u6570\u4E0D\u80FD\u4E3A\u96F6\u3002",
+      outOfRange: "\u8D85\u51FA\u53EF\u8BA1\u7B97\u7684\u6570\u503C\u8303\u56F4\u3002",
+      tooLong: "\u7B97\u5F0F\u592A\u957F\u3002",
+      copied: "\u5DF2\u590D\u5236",
+      copyFailed: "\u590D\u5236\u4E0D\u53EF\u7528\uFF0C\u8BF7\u9009\u4E2D\u7ED3\u679C\u540E\u624B\u52A8\u590D\u5236\u3002"
+    },
+    ja: {
+      title: "\u96FB\u5353",
+      expression: "\u5F0F",
+      result: "\u7D50\u679C",
+      copy: "\u30B3\u30D4\u30FC",
+      clear: "\u30AF\u30EA\u30A2",
+      backspace: "\u4E00\u6587\u5B57\u524A\u9664",
+      keypad: "\u30AD\u30FC\u30D1\u30C3\u30C9",
+      placeholder: "\u4F8B (12 + 8) \xD7 15%",
+      openParenthesis: "\u958B\u304D\u62EC\u5F27",
+      closeParenthesis: "\u9589\u3058\u62EC\u5F27",
+      percent: "\u30D1\u30FC\u30BB\u30F3\u30C8",
+      divide: "\u5272\u308B",
+      multiply: "\u639B\u3051\u308B",
+      subtract: "\u5F15\u304F",
+      add: "\u8DB3\u3059",
+      decimal: "\u5C0F\u6570\u70B9",
+      equals: "\u30A4\u30B3\u30FC\u30EB",
+      invalidExpression: "\u5F0F\u3092\u78BA\u8A8D\u3057\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+      divideByZero: "\u30BC\u30ED\u3067\u306F\u5272\u308C\u307E\u305B\u3093\u3002",
+      outOfRange: "\u6570\u5024\u304C\u7BC4\u56F2\u5916\u3067\u3059\u3002",
+      tooLong: "\u5F0F\u304C\u9577\u3059\u304E\u307E\u3059\u3002",
+      copied: "\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F",
+      copyFailed: "\u30B3\u30D4\u30FC\u3067\u304D\u307E\u305B\u3093\u3002\u7D50\u679C\u3092\u9078\u629E\u3057\u3066\u30B3\u30D4\u30FC\u3057\u3066\u304F\u3060\u3055\u3044\u3002"
+    }
+  };
+
+  // controller.mjs
+  var operatorKeys = /* @__PURE__ */ new Set(["+", "-", "*", "/", "%"]);
+  var visualKeys = { "*": "\xD7", "/": "\xF7", "-": "\u2212" };
+  function bindCalculator(root2, { locale, writeResult, keyboardTarget = root2 }) {
+    const abort = new AbortController();
+    const listener = { signal: abort.signal };
+    const expression = root2.querySelector("[data-calculator-part=expression]");
+    const result = root2.querySelector("[data-calculator-part=result]");
+    const status = root2.querySelector("[data-calculator-part=status]");
+    const copy = root2.querySelector("[data-calculator-part=copy]");
+    let language = "en";
+    let feedback = "";
+    let answer = null;
+    let copying = false;
+    let editVersion = 0;
+    function render() {
+      const invalid = feedback !== "" && feedback !== "copied" && feedback !== "copyFailed";
+      result.textContent = answer ?? "\u2014";
+      copy.disabled = answer === null || copying;
+      status.textContent = messages[language][feedback] ?? "";
+      status.dataset.state = invalid ? "error" : feedback === "copied" ? "copied" : "normal";
+      copy.dataset.state = feedback === "copied" ? "copied" : "normal";
+      expression.setAttribute("aria-invalid", String(invalid));
+    }
+    function setLocale(locale2) {
+      const prefix = locale2?.toLowerCase().split("-")[0];
+      language = Object.hasOwn(messages, prefix) ? prefix : "en";
+      root2.lang = language === "zh" ? "zh-CN" : language;
+      const translations = messages[language];
+      for (const element of root2.querySelectorAll("[data-i18n]")) {
+        if (Object.hasOwn(translations, element.dataset.i18n)) {
+          element.textContent = translations[element.dataset.i18n];
+        }
+      }
+      for (const element of root2.querySelectorAll("[data-i18n-label]")) {
+        if (Object.hasOwn(translations, element.dataset.i18nLabel)) {
+          element.setAttribute("aria-label", translations[element.dataset.i18nLabel]);
+        }
+      }
+      expression.placeholder = translations.placeholder;
+      render();
+      return translations.title;
+    }
+    function onEdit() {
+      editVersion++;
+      answer = null;
+      feedback = "";
+      render();
+    }
+    function evaluate() {
+      if (!expression.value.trim()) return;
+      editVersion++;
+      try {
+        answer = calculate(expression.value);
+        feedback = "";
+      } catch (error) {
+        answer = null;
+        feedback = Object.hasOwn(messages.en, error?.code) ? error.code : "invalidExpression";
+      }
+      render();
+    }
+    function press(key) {
+      if (key === "Enter") {
+        evaluate();
+        return;
+      }
+      if (key === "Escape") {
+        expression.value = "";
+        onEdit();
+        return;
+      }
+      let start = expression.selectionStart;
+      let end = expression.selectionEnd;
+      if (key === "Backspace") {
+        if (start === end) start = Math.max(start - 1, 0);
+        if (start === end) return;
+        expression.setRangeText("", start, end, "end");
+      } else {
+        if (answer !== null && start === end && end === expression.value.length) {
+          expression.value = operatorKeys.has(key) ? answer : "";
+          start = end = expression.value.length;
+        }
+        if (expression.value.length - (end - start) >= MAX_EXPRESSION_LENGTH) {
+          feedback = "tooLong";
+          render();
+          return;
+        }
+        expression.setRangeText(visualKeys[key] ?? key, start, end, "end");
+      }
+      onEdit();
+    }
+    expression.maxLength = MAX_EXPRESSION_LENGTH;
+    expression.addEventListener("input", onEdit, listener);
+    expression.form?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      evaluate();
+    }, listener);
+    for (const button of root2.querySelectorAll("button[data-key]")) {
+      button.addEventListener("pointerdown", (event) => {
+        if (document.activeElement === expression && event.pointerType === "mouse") event.preventDefault();
+      }, listener);
+      button.addEventListener("click", () => press(button.dataset.key), listener);
+    }
+    keyboardTarget.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+      const editing = event.target === expression;
+      const key = { "=": "Enter", "\xD7": "*", "\xF7": "/", "\u2212": "-" }[event.key] ?? event.key;
+      if (key === "Enter" && !editing && event.target instanceof HTMLButtonElement && event.key === "Enter") return;
+      const printableKey = /^[0-9.+*%/()-]$/.test(key);
+      const chaining = editing && answer !== null && expression.selectionStart === expression.value.length && expression.selectionEnd === expression.value.length;
+      if (key === "Enter" || key === "Escape" || key === "Backspace" && !editing || printableKey && (!editing || chaining)) {
+        event.preventDefault();
+        event.stopPropagation();
+        press(key);
+      }
+    }, listener);
+    copy.addEventListener("click", async () => {
+      if (answer === null || copying) return;
+      const text = answer;
+      const version = editVersion;
+      copying = true;
+      render();
+      let copied = false;
+      try {
+        copied = await writeResult(text);
+      } catch {
+      } finally {
+        if (!abort.signal.aborted) {
+          copying = false;
+          if (editVersion === version) feedback = copied ? "copied" : "copyFailed";
+          render();
+        }
+      }
+    }, listener);
+    setLocale(locale);
+    return { setLocale, dispose: () => abort.abort() };
+  }
+
+  // app.mjs
+  var root = document.querySelector("[data-calculator]");
+  var calculator = bindCalculator(root, {
+    locale: navigator.language,
+    keyboardTarget: document,
+    async writeResult(text) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  });
+  document.title = calculator.setLocale(navigator.language);
+  document.documentElement.lang = root.lang;
+  var dark = matchMedia("(prefers-color-scheme: dark)");
+  function updateTheme() {
+    document.documentElement.dataset.theme = dark.matches ? "dark" : "light";
+  }
+  dark.addEventListener("change", updateTheme);
+  updateTheme();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,545 @@
+/* Scoped styles shared by the App and standalone calculator. */
+.calculator-layout {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 12px;
+}
+
+.calculator {
+  color-scheme: light;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas,
+    "PingFang SC", "Microsoft YaHei", monospace;
+
+  --bg-surface: light-dark(#ffffff, #161b22);
+  --bg-display: light-dark(#f8f9fc, #10151c);
+  --bg-input: light-dark(#ffffff, #0d1117);
+
+  --border-subtle: light-dark(rgba(15, 23, 42, 0.08), rgba(240, 246, 252, 0.08));
+  --border-default: light-dark(rgba(15, 23, 42, 0.13), rgba(240, 246, 252, 0.14));
+  --border-strong: light-dark(rgba(15, 23, 42, 0.22), rgba(240, 246, 252, 0.24));
+
+  --text-primary: light-dark(#0f172a, #f1f5f9);
+  --text-secondary: light-dark(#475569, #94a3b8);
+  --text-muted: light-dark(#64748b, #8b9bb0);
+  --text-placeholder: light-dark(#94a3b8, #64748b);
+
+  --accent: #2563eb;
+  --accent-hover: light-dark(#1d4ed8, #3b82f6);
+  --accent-active: light-dark(#1e40af, #1d4ed8);
+  --on-accent: #ffffff;
+
+  --op-bg: light-dark(#eff6ff, rgba(59, 130, 246, 0.15));
+  --op-bg-hover: light-dark(#dbeafe, rgba(59, 130, 246, 0.24));
+  --op-bg-active: light-dark(#bfdbfe, rgba(59, 130, 246, 0.32));
+  --op-border: light-dark(rgba(37, 99, 235, 0.16), rgba(96, 165, 250, 0.24));
+  --op-text: light-dark(#1d4ed8, #93c5fd);
+
+  --key-bg: light-dark(#ffffff, #1f2630);
+  --key-bg-hover: light-dark(#f8fafc, #28313e);
+  --key-bg-active: light-dark(#edf2f7, #181e27);
+  --key-border: light-dark(rgba(15, 23, 42, 0.10), rgba(240, 246, 252, 0.09));
+  --key-shadow: 0 1px 0 rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+
+  --util-bg: light-dark(#f1f4f8, #19202a);
+  --util-bg-hover: light-dark(#e5eaf1, #232c39);
+  --util-bg-active: light-dark(#d9e1ec, #141a22);
+  --util-border: light-dark(rgba(15, 23, 42, 0.07), rgba(240, 246, 252, 0.07));
+  --util-text: light-dark(#334155, #cbd5e1);
+
+  --clear-hover-bg: light-dark(#fef2f2, rgba(239, 68, 68, 0.16));
+  --clear-hover-border: light-dark(rgba(185, 28, 28, 0.22), rgba(248, 113, 113, 0.34));
+  --clear-hover-text: light-dark(#b91c1c, #fca5a5);
+
+  --copy-bg: light-dark(#ffffff, #1c232d);
+  --copy-bg-hover: light-dark(#f1f5f9, #26303d);
+  --copy-bg-active: light-dark(#e2e8f0, #151b23);
+
+  --status-dot: light-dark(#94a3b8, #64748b);
+
+  --danger: light-dark(#b91c1c, #fca5a5);
+  --danger-dot: light-dark(#dc2626, #f87171);
+  --danger-bg: light-dark(#fef2f2, rgba(239, 68, 68, 0.12));
+  --danger-border: light-dark(rgba(220, 38, 38, 0.34), rgba(248, 113, 113, 0.38));
+
+  --success: light-dark(#15803d, #86efac);
+  --success-dot: light-dark(#16a34a, #4ade80);
+  --success-bg: light-dark(#f0fdf4, rgba(34, 197, 94, 0.14));
+  --success-border: light-dark(rgba(21, 128, 61, 0.30), rgba(74, 222, 128, 0.34));
+
+  --focus-ring: light-dark(#2563eb, #60a5fa);
+  --focus-halo: light-dark(rgba(37, 99, 235, 0.18), rgba(96, 165, 250, 0.24));
+
+  --shadow-shell: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.05);
+
+  --radius-shell: 16px;
+  --radius-panel: 12px;
+  --radius-input: 10px;
+  --radius-key: 10px;
+  --radius-pill: 8px;
+}
+
+:root[data-theme="dark"] .calculator {
+  color-scheme: dark;
+  --key-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-shell: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.30);
+}
+
+:root[data-theme="system"] .calculator {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .calculator {
+    --key-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.28);
+    --shadow-shell: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.30);
+  }
+}
+
+@scope (.calculator-layout) {
+  :scope *, :scope *::before, :scope *::after {
+    box-sizing: border-box;
+  }
+
+  .calculator {
+    width: 100%;
+    max-width: 380px;
+    margin-inline: auto;
+    min-width: 0;
+    container-type: inline-size;
+    font: 14px/1.4 var(--font-sans);
+    color: var(--text-primary);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-shell);
+    box-shadow: var(--shadow-shell);
+  }
+
+  /* Expression field */
+  .expression-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .field-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--text-secondary);
+    user-select: none;
+  }
+
+  .expression-input {
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    padding: 9px 11px;
+    font-family: var(--font-mono);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-input);
+    outline: none;
+    appearance: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  }
+
+  .expression-input::placeholder {
+    color: var(--text-placeholder);
+    font-family: var(--font-sans);
+    font-weight: 400;
+  }
+
+  .expression-input:hover {
+    border-color: var(--border-strong);
+  }
+
+  .expression-input:focus,
+  .expression-input:focus-visible {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 3px var(--focus-halo);
+  }
+
+  /* Result & status panel */
+  .display-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    padding: 10px 12px;
+    background-color: var(--bg-display);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-panel);
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+
+  .display-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .result-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--text-secondary);
+    user-select: none;
+    white-space: nowrap;
+  }
+
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 4px 9px;
+    font-family: inherit;
+    font-size: 0.75rem;
+    font-weight: 550;
+    line-height: 1;
+    color: var(--text-secondary);
+    background-color: var(--copy-bg);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
+  }
+
+  .copy-btn svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+
+  .copy-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background-color: var(--copy-bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .copy-btn:active:not(:disabled) {
+    background-color: var(--copy-bg-active);
+    transform: translateY(1px);
+  }
+
+  .copy-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .copy-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .copy-btn[data-state="copied"] {
+    color: var(--success);
+    background-color: var(--success-bg);
+    border-color: var(--success-border);
+  }
+
+  .result-value {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    min-height: 1.2em;
+    padding: 2px 0;
+    font-family: var(--font-sans);
+    font-size: clamp(1.5rem, 8.2cqi, 2.05rem);
+    font-weight: 650;
+    line-height: 1.18;
+    letter-spacing: -0.025em;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    direction: ltr;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+    user-select: text;
+    transition: color 140ms ease, opacity 140ms ease;
+  }
+
+  .status {
+    margin: 0;
+    padding-top: 6px;
+    min-height: 1.35em;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--text-muted);
+    border-top: 1px solid var(--border-subtle);
+    overflow-wrap: anywhere;
+    transition: color 140ms ease;
+  }
+
+  .status::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: var(--status-dot);
+    flex-shrink: 0;
+    transition: background-color 140ms ease;
+  }
+
+  .status:empty::before {
+    opacity: 0;
+  }
+
+  .status[data-state="copied"] {
+    color: var(--success);
+  }
+
+  .status[data-state="copied"]::before {
+    background-color: var(--success-dot);
+  }
+
+  .status[data-state="error"] {
+    color: var(--danger);
+  }
+
+  .status[data-state="error"]::before {
+    background-color: var(--danger-dot);
+  }
+
+  .expression-input[aria-invalid="true"] {
+    border-color: var(--danger-border);
+  }
+
+  .display-panel:has(.status[data-state="error"]) {
+    border-color: var(--danger-border);
+    background-color: var(--danger-bg);
+  }
+
+  /* 6 rows x 4 columns keypad */
+  .keypad {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .key {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    min-height: 42px;
+    padding: 0 8px;
+    font-family: var(--font-sans);
+    font-size: 1.0625rem;
+    font-weight: 550;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    background-color: var(--key-bg);
+    border: 1px solid var(--key-border);
+    border-radius: var(--radius-key);
+    box-shadow: var(--key-shadow);
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 110ms ease, border-color 110ms ease,
+      color 110ms ease, transform 80ms ease, box-shadow 110ms ease;
+  }
+
+  .key svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+
+  .key:hover:not(:disabled) {
+    background-color: var(--key-bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .key:active:not(:disabled) {
+    background-color: var(--key-bg-active);
+    transform: translateY(1px) scale(0.985);
+    box-shadow: none;
+  }
+
+  .key:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    z-index: 1;
+  }
+
+  .key:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .key-span-2 {
+    grid-column: span 2;
+  }
+
+  .key-util {
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--util-text);
+    background-color: var(--util-bg);
+    border-color: var(--util-border);
+    box-shadow: none;
+  }
+
+  .key-util:hover:not(:disabled) {
+    background-color: var(--util-bg-hover);
+    border-color: var(--border-default);
+  }
+
+  .key-util:active:not(:disabled) {
+    background-color: var(--util-bg-active);
+  }
+
+  .key-clear:hover:not(:disabled) {
+    color: var(--clear-hover-text);
+    background-color: var(--clear-hover-bg);
+    border-color: var(--clear-hover-border);
+  }
+
+  .key-clear:active:not(:disabled) {
+    color: var(--clear-hover-text);
+    background-color: var(--clear-hover-bg);
+    border-color: var(--clear-hover-border);
+  }
+
+  .key-fn {
+    font-size: 0.9375rem;
+    font-weight: 550;
+    color: var(--util-text);
+    background-color: var(--util-bg);
+    border-color: var(--util-border);
+    box-shadow: none;
+  }
+
+  .key-fn:hover:not(:disabled) {
+    background-color: var(--util-bg-hover);
+    border-color: var(--border-default);
+  }
+
+  .key-fn:active:not(:disabled) {
+    background-color: var(--util-bg-active);
+  }
+
+  .key-op {
+    font-size: 1.1875rem;
+    font-weight: 550;
+    color: var(--op-text);
+    background-color: var(--op-bg);
+    border-color: var(--op-border);
+    box-shadow: none;
+  }
+
+  .key-op:hover:not(:disabled) {
+    background-color: var(--op-bg-hover);
+    border-color: var(--op-border);
+  }
+
+  .key-op:active:not(:disabled) {
+    background-color: var(--op-bg-active);
+  }
+
+  .key-equals {
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: var(--on-accent);
+    background-color: var(--accent);
+    border-color: transparent;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(37, 99, 235, 0.28);
+  }
+
+  .key-equals:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+    border-color: transparent;
+  }
+
+  .key-equals:active:not(:disabled) {
+    background-color: var(--accent-active);
+  }
+
+  @container (max-width: 270px) {
+    .expression-input {
+      min-height: 38px;
+      padding: 7px 9px;
+      font-size: 0.875rem;
+    }
+
+    .display-panel {
+      padding: 8px 10px;
+      gap: 5px;
+    }
+
+    .keypad {
+      gap: 5px;
+    }
+
+    .key {
+      min-height: 40px;
+      font-size: 1rem;
+      border-radius: 9px;
+    }
+
+    .key-util {
+      font-size: 0.8125rem;
+    }
+
+    .key-op {
+      font-size: 1.125rem;
+    }
+  }
+
+  /* Touch devices */
+  @media (pointer: coarse) {
+    .key {
+      min-height: 46px;
+    }
+
+    .copy-btn {
+      min-height: 32px;
+      padding: 5px 10px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition: none !important;
+      animation: none !important;
+    }
+
+    .key:active,
+    .copy-btn:active {
+      transform: none !important;
+    }
+  }
+}
