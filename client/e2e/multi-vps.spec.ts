@@ -88,15 +88,21 @@ test("pairs using a backup, persists route edits and refuses a different Hub on 
     await openSettings(page, "connection");
     await page.getByRole("button", { name: "添加备用 VPS 地址", exact: true }).click(); await page.getByLabel("备用中转 2 地址", { exact: true }).fill(other.url); await page.getByLabel("中转线路 3 名称", { exact: true }).fill("错误 Hub");
     await page.getByRole("button", { name: "上移中转 3", exact: true }).click(); await page.getByRole("button", { name: "上移中转 2", exact: true }).click();
-    // A prior background sweep can still be waiting on the blackholed route;
-    // allow it to drain and the next sweep to inspect the newly saved route.
-    const healthDeadline = 2 * connectionTiming({ name: "VPS", url: primary.url }, false).probeMs + 3000;
+    await page.bringToFront();
+    await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe("visible");
+    const healthDeadline = connectionTiming({ name: "VPS", url: primary.url }, false).probeMs + 3000;
     await page.getByRole("button", { name: "保存线路", exact: true }).click(); await expect(page.locator(".vps-route").first()).toContainText("主机身份不匹配", { timeout: healthDeadline });
     await expect(page.locator(".connection-pill")).toContainText("备用 VPS"); expect(await other.store.devices("owner")).toHaveLength(0);
     await page.getByLabel("中转地址", { exact: true }).fill("not-a-url"); await page.getByRole("button", { name: "保存线路", exact: true }).click(); await expect(page.getByText("请输入有效 Hub HTTPS 地址", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "移除中转 1", exact: true }).click(); await page.getByRole("button", { name: "上移中转 2", exact: true }).click();
-    await page.getByLabel("备用中转 1 地址", { exact: true }).fill(backup.url); await page.getByRole("button", { name: "保存线路", exact: true }).click(); await expect(page.getByText("线路地址不能重复；局域网与 Tailscale 合计最多 4 条，中转最多 8 条。", { exact: true })).toBeVisible();
-    await page.getByLabel("备用中转 1 地址", { exact: true }).fill(primary.url); await page.getByRole("button", { name: "保存线路", exact: true }).click(); await expect(page.getByText("线路已保存。将自动检测可用性，并在合适时机选择更稳定的线路。", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "移除中转 1", exact: true }).click();
+    const first = page.getByLabel("中转地址", { exact: true });
+    const second = page.getByLabel("备用中转 1 地址", { exact: true });
+    // Pairing saves the successful backup first when the configured primary
+    // is blackholed. Removing the wrong Hub restores that saved ordering.
+    await expect(first).toHaveValue(backup.url);
+    await expect(second).toHaveValue(primary.url);
+    await second.fill(backup.url); await page.getByRole("button", { name: "保存线路", exact: true }).click(); await expect(page.getByText("线路地址不能重复；局域网与 Tailscale 合计最多 4 条，中转最多 8 条。", { exact: true })).toBeVisible();
+    await second.fill(primary.url); await page.getByRole("button", { name: "保存线路", exact: true }).click(); await expect(page.getByText("线路已保存。将自动检测可用性，并在合适时机选择更稳定的线路。", { exact: true })).toBeVisible();
     await page.reload(); await expect(page.locator(".connection-pill.online")).toContainText("备用 VPS"); await openSettings(page, "connection");
     await expect(page.getByLabel("中转地址", { exact: true })).toHaveValue(backup.url); await expect(page.getByLabel("备用中转 1 地址", { exact: true })).toHaveValue(primary.url);
     await page.setViewportSize({ width: 390, height: 844 }); await page.locator(".routes-editor").scrollIntoViewIfNeeded(); await page.screenshot({ path: info.outputPath("multi-vps-phone-settings.png") });

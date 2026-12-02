@@ -41,6 +41,8 @@ Tailscale 路由名称不证明其内部使用 P2P、DERP 或 peer relay；这�
 
 `HubConnection.updateRoutes` 串行化配置写入，并用调用时的路线数组作为比较条件。自动同步遇到人工编辑冲突时延后，下次重新合并。相同配置不重复写入、不清空稳定性记录。
 
+新配置成功保存后停止旧配置的探测。正在使用且信任未改变的线路继续服务，新一轮探测使用已保存的地址。
+
 `ClientCache.saveIdentityRoutes` 在 IndexedDB 事务中只修改 routes / deployment，检查身份、吊销状态和旧配置，保留新产生的配对进度和其他身份字段。界面仅在存储确认后显示成功。旧编辑页面检测到后台线路更新时提示重新核对。
 
 ## 验证记录

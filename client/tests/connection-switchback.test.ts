@@ -306,14 +306,24 @@ it.each([true, false])("gives a slower backup time before retrying a cooled rout
   await vi.advanceTimersByTimeAsync(5500);
 });
 
-it("stops dispatching queued probes after the configured routes are replaced", async () => {
-  const { connection, identity } = fixture();
-  identity.routes = Array.from({ length: 8 }, (_, i) => ({ name: "VPS" as const, url: `https://relay${i}.example` }));
-  const pending: (() => void)[] = [];
-  io.fetch.mockImplementation(async () => { await new Promise<void>(resolve => pending.push(resolve)); return Response.json({ ok: true, publicKey: "trusted" }); });
-  const selecting = (Reflect.get(connection, "selectRoute") as () => Promise<unknown>).call(connection);
-  identity.routes = [relay]; pending.forEach(resolve => resolve()); await selecting;
-  expect(io.fetch).toHaveBeenCalledTimes(4); expect(connection.state.routeHealth).toBeUndefined();
+it("aborts the old probe batch after saving routes and keeps the live socket", async () => {
+  const { connection, identity, probe, ws } = fixture();
+  identity.routes = [relay, ...Array.from({ length: 7 }, (_, i) => ({ name: "VPS" as const, url: `https://relay${i}.example` }))];
+  const signals: AbortSignal[] = [];
+  io.fetch.mockImplementation(async (_url, _path, _key, { signal }: { signal: AbortSignal }) => {
+    signals.push(signal);
+    return new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  const old = probe();
+  await connection.updateRoutes([relay, direct]);
+  await old;
+  expect(signals).toHaveLength(4);
+  expect(signals.every(signal => signal.aborted)).toBe(true);
+  expect(connection.state.routeHealth).toBeUndefined();
+  expect(ws.close).not.toHaveBeenCalled();
+  io.fetch.mockImplementation(async () => Response.json({ ok: true, publicKey: "trusted" }));
+  await probe();
+  expect(connection.state.routeHealth?.map(route => route.url)).toEqual([direct.url, relay.url]);
 });
 
 it("does not hand off a live HTTP mutation, and never replays it to another route", async () => {

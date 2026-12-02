@@ -1541,6 +1541,9 @@ export class HubConnection {
         this.identity.pendingPairing = options.pairing.next;
       } else await this.cache.saveIdentityRoutes({ ...this.identity }, routes, deployment);
       this.identity.routes = routes; this.identity.deployment = deployment;
+      // A replaced route can be stalled until the probe deadline. Release
+      // its transport slot so the new configuration is checked promptly.
+      this.probeAbort?.abort();
       rememberRouteTrust(routes, this.identity.hubPublicKey);
       this.routeHandoff = undefined;
       this.routePerformance.retain(routes.map(route => route.url));
