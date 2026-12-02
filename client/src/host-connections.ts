@@ -62,11 +62,11 @@ export class HostConnections {
     try {
       const hosts = await this.registry.list(); if (!this.running || revision !== this.revision) return;
       for (const [id, live] of this.live) {
-        if (!hosts.some((host) => host.id === id && host.state === "ready" && host.registrationId === live.handle.host.registrationId)
+        if (!hosts.some((host) => host.id === id && host.state === "ready" && host.registrationId === live.handle.host.registrationId && !!host.networkLeavePending === !!live.handle.host.networkLeavePending)
           || this.localControllerPending && live.handle.host.publicKey === this.localHostKey) {
           this.live.delete(id); live.unsubscribe(); live.connection.close(); live.handle.cache.close();
         }
-        else if (hosts.some(host => host.id === id && host.networkBlocked && host.publicKey !== this.localHostKey) && !live.connection.isNetworkBlocked) live.connection.suspendNetwork();
+        else if (hosts.some(host => host.id === id && host.networkBlocked && !host.networkLeavePending && host.publicKey !== this.localHostKey) && !live.connection.isNetworkBlocked) live.connection.suspendNetwork();
       }
       for (const [id, failure] of this.failed) if (!hosts.some((host) => host.id === id && host.registrationId === failure.registrationId)) this.failed.delete(id);
       this.publish({ loading: false, error: undefined, hosts: hosts.map((host) => ({ host, connection: this.live.get(host.id)?.connection, error: this.failed.get(host.id)?.error })) });
@@ -80,12 +80,14 @@ export class HostConnections {
           const { HubConnection } = await import("./connection.js");
           if (!this.running || revision !== this.revision) return;
           handle = await this.registry.open(host.id);
-          if (!this.running || revision !== this.revision || handle.host.registrationId !== host.registrationId) { handle.cache.close(); return; }
+          if (!this.running || revision !== this.revision || handle.host.registrationId !== host.registrationId
+            || !!handle.host.networkLeavePending !== !!host.networkLeavePending) { handle.cache.close(); return; }
           if (this.localControllerPending && host.publicKey === this.localHostKey) { handle.cache.close(); return; }
           connection = new HubConnection(handle.identity, handle.cache, () =>
-            this.state.hosts.find(entry => entry.host.id === host.id && entry.host.registrationId === host.registrationId)?.host.name ?? host.name);
+            this.state.hosts.find(entry => entry.host.id === host.id && entry.host.registrationId === host.registrationId)?.host.name ?? host.name,
+            host.networkLeavePending ? () => this.registry.finishNetworkLeave(host.id, host.registrationId) : undefined);
           if (host.networkId && host.networkAuthority) connection.pinNetwork(host.networkId, host.networkAuthority);
-          if (host.networkBlocked && host.publicKey !== this.localHostKey) connection.suspendNetwork();
+          if (host.networkBlocked && !host.networkLeavePending && host.publicKey !== this.localHostKey) connection.suspendNetwork();
           let observedState = connection.state;
           const live = { handle, connection, unsubscribe: connection.subscribe(() => {
             const current = this.state.hosts.find(entry => entry.host.id === host.id && entry.host.registrationId === host.registrationId)?.host;

@@ -253,7 +253,7 @@ export class HubConnection {
   suspendNetwork(): void { this.networkBlocked = true; this.close(true); this.update({error:t("网络授权已失效"), routeDiagnosis: undefined}); }
   get isNetworkBlocked(): boolean { return this.networkBlocked; }
   get isRevoked(): boolean { return this.deviceRevoked; }
-  get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired; }
+  get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired || !!this.workspaceDepartureComplete; }
   get isClosed(): boolean { return this.closed; }
   workspaceSharingControlAvailable = false;
   workspaceRejoinAvailable = false;
@@ -326,7 +326,8 @@ export class HubConnection {
   }>();
   private readonly canvasAgentStarts = new Map<string, { cancelled: boolean }>();
   private readonly canvasAgentHelloWaiters = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  constructor(readonly identity: Identity, readonly cache: ClientCache = legacyCache, private readonly hostName?: () => string | undefined) { rememberRouteTrust(identity.routes, identity.hubPublicKey); }
+  constructor(readonly identity: Identity, readonly cache: ClientCache = legacyCache, private readonly hostName?: () => string | undefined,
+    private readonly workspaceDepartureComplete?: () => Promise<void>) { rememberRouteTrust(identity.routes, identity.hubPublicKey); }
   private authenticatedSessionEpoch = 0;
   /** Monotonic local identity for each successfully authenticated WS session.
    * Session-scoped registrations must renew even when their content is unchanged. */
@@ -421,7 +422,12 @@ export class HubConnection {
       }
       this.activeMessages = new Set(active); this.update({ ...profiles, conversationFolders, conversationPins, crossHostFolderOrder, outbox: outbox.length, ...(cachedNetwork ? { network: cachedNetwork } : {}) }, true);
       if (this.networkBlocked) { this.suspendNetwork(); return; }
-      if (revoked) { this.deviceRevoked = true; if (this.networkPin) this.networkBlocked = true; this.close(); this.update({ error: t("此设备已被吊销，请重新配对"), routeDiagnosis: undefined }); return; }
+      if (revoked) {
+        this.deviceRevoked = true; if (this.networkPin) this.networkBlocked = true; this.close();
+        this.update({ error: t("此设备已被吊销，请重新配对"), routeDiagnosis: undefined });
+        await this.workspaceDepartureComplete?.();
+        return;
+      }
       void this.downloadCheckpoints.sweep().catch(() => undefined);
       void sweepTemporaryDownloads().catch(() => undefined);
       await this.connect();
@@ -655,7 +661,7 @@ export class HubConnection {
         if (frame.type === "auth.denied") {
           if (handshakeState === "ready") throw new Error(t("Hub 身份验证顺序异常，已断开连接。"));
           verifyRevocation(this.identity, nonce, frame);
-          await this.acceptRevocation(); return;
+          await this.acceptRevocation(); await this.workspaceDepartureComplete?.(); return;
         }
         if (frame.type === "challenge") {
           if (handshakeState !== "hello") throw new Error(t("Hub 身份验证顺序异常，已断开连接。"));
@@ -676,6 +682,13 @@ export class HubConnection {
           if (ws.readyState !== WebSocket.OPEN) return;
           if (this.handshake) clearTimeout(this.handshake);
           const ready = readySchema.parse(frame);
+          if (this.workspaceDepartureComplete) {
+            handshakeState = "ready";
+            this.token = ready.sessionToken;
+            await this.leaveWorkspaceDevice();
+            await this.workspaceDepartureComplete();
+            return;
+          }
           const canvasAgentAvailable = ready.serverCapabilities.includes(CANVAS_AGENT_HOST_CAPABILITY);
           this.update({ canvasAgentAvailable });
           if (!canvasAgentAvailable) this.closeCanvasAgentSessions("canvas_agent_unavailable");
@@ -1593,6 +1606,7 @@ export class HubConnection {
     try { return await work(); } finally { this.httpMutations--; this.lastTraffic = Date.now(); }
   }
   async http<T = unknown>(route: string, init: RequestInit = {}): Promise<T> {
+    if (this.workspaceDepartureComplete) throw new HubHttpError(409, "device_action_cancelled");
     if (init.method?.toUpperCase() === "POST" && ["/api/devices/approve", "/api/devices/revoke"].includes(route)) return this.duringMutation(() => this.deviceAction<T>(route, init));
     const epoch = this.httpEpoch, generation = this.generation;
     const wireRoute = dispatchWireRoute(route, this.state.crossHostDispatchAvailable);
@@ -1885,7 +1899,9 @@ export class HubConnection {
 
   async leaveWorkspaceDevice(): Promise<void> {
     try {
-      await this.http("/api/devices/revoke", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId: this.identity.deviceId }) });
+      await this.duringMutation(() => this.deviceAction("/api/devices/revoke", {
+        method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId: this.identity.deviceId }),
+      }));
     } catch (error) {
       // The committed revocation may reach the authenticated socket first.
       if (!this.isRevoked && !this.isNetworkBlocked) throw error;

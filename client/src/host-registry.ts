@@ -35,6 +35,8 @@ export type RuntimeHost = {
   /** Host-published routes last applied by self-route sync (merge base). */
   hostRoutes?: { base: Route[]; manual?: string[]; at: number };
   networkBlocked?: boolean;
+  networkLeft?: boolean;
+  networkLeavePending?: boolean;
   origin?: "paired" | "network";
 };
 export type NetworkCandidate = { id: string; networkId: string; authorityKey: string; host: NetworkHost; identity: Identity; replacing?: { networkId: string; authorityKey: string; admissionNonce?: string } };
@@ -270,7 +272,34 @@ export class HostRegistry {
     });
   }
   async clearNetworkMetadata(id:string):Promise<void> {
-    await this.locked(id, async () => { const db = await this.db, record = await db.get("hosts", id); if (!record || !record.networkId) return; const {networkId:_id, networkAuthority:_key, networkAdmissionNonce:_admission, networkRoutes:_routes, networkManualRoutes:_manual, networkBlocked:_blocked, ...next} = record; await db.put("hosts",next); this.changed(); });
+    await this.locked(id, async () => { const db = await this.db, record = await db.get("hosts", id); if (!record || !record.networkId || record.networkLeft) return; const {networkId:_id, networkAuthority:_key, networkAdmissionNonce:_admission, networkRoutes:_routes, networkManualRoutes:_manual, networkBlocked:_blocked, ...next} = record; await db.put("hosts",next); this.changed(); });
+  }
+  async leaveNetwork(scope: { id: string; authorityKey: string }, registrations: readonly RuntimeHost[], authorityRegistration?: string): Promise<void> {
+    const ids = [...new Set(registrations.map(host => host.id))].sort();
+    const byId = new Map(registrations.map(host => [host.id, host.registrationId]));
+    const commit = async () => {
+      const db = await this.db, tx = db.transaction("hosts", "readwrite");
+      const current = await Promise.all(ids.map(id => tx.store.get(id)));
+      const targets = current.filter(host => host?.state === "ready" && byId.get(host.id) === host.registrationId
+        && (!host.networkId || host.networkId === scope.id && host.networkAuthority === scope.authorityKey));
+      if (!targets.length || authorityRegistration && !targets.some(host => host!.registrationId === authorityRegistration && host!.publicKey === scope.authorityKey)) {
+        throw new Error("network_host_state_changed");
+      }
+      for (const host of targets) await tx.store.put({ ...host!, networkId: scope.id, networkAuthority: scope.authorityKey,
+        networkBlocked: true, networkLeft: true,
+        networkLeavePending: host!.registrationId === authorityRegistration || undefined });
+      await tx.done;
+    };
+    const lock = (index: number): Promise<void> => index === ids.length ? commit() : this.locked(ids[index]!, () => lock(index + 1));
+    await lock(0);
+    this.changed();
+  }
+  async finishNetworkLeave(id: string, registrationId: string): Promise<void> {
+    await this.locked(id, async () => {
+      const db = await this.db, host = await db.get("hosts", id);
+      if (host?.registrationId !== registrationId || !host.networkLeavePending) return;
+      await db.put("hosts", { ...host, networkLeavePending: undefined }); this.changed();
+    });
   }
   async blockNetworkHost(id:string, networkId:string, registrationId?:string): Promise<void> {
     await this.locked(id, async () => { const db = await this.db, record = await db.get("hosts", id); if (!record || record.networkId !== networkId || registrationId && record.registrationId !== registrationId || record.networkBlocked) return; await db.put("hosts", {...record, networkBlocked:true}); this.changed(); });

@@ -99,11 +99,12 @@ const errorText = (error: unknown) => {
   return error instanceof Error && !/^[a-z_]+$/.test(error.message) ? error.message : t("操作未完成，请重试。");
 };
 
-export function NetworkManager({ entries, close, addHost, manageConnections, confirmDevice, renderDeviceDetail, renderSavedConnection, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, embedded = false, hideOverview = false, localHostKey = "", localHostStart }: {
+export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, manageConnections, confirmDevice, renderDeviceDetail, renderSavedConnection, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, embedded = false, hideOverview = false, localHostKey = "", localHostStart }: {
   entries: ConnectedHost[];
   close: () => void;
   /** This device pairs with another host (the existing pairing screen). */
   addHost: () => void;
+  leaveAccessNetwork?: (network: NetworkManifest) => Promise<void>;
   /** All host connections saved on this device, including their removal. */
   manageConnections: () => void;
   /** Optional: open device approval on this host: the selected network's
@@ -578,10 +579,11 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const localNetwork = localEntry && currentNetwork(localEntry);
   const localMember = network?.hosts.find(host => host.publicKey === localHostKey && host.state === "active" && !host.revoked);
   const authorityConnection = connectionOf(authority);
-  const accessMember = network?.v === 3 && !localMember && !!authorityConnection && network.devices.some(device =>
+  const authorityAccess = network?.v === 3 && !localMember && !!authorityConnection && network.devices.some(device =>
     device.host === network.authorityKey && device.id === authorityConnection.identity.deviceId
     && device.publicKey === authorityConnection.identity.publicKey && device.scope !== "host"
     && !device.revoked && !network.revokedMembers.includes(device.memberId));
+  const accessMember = authorityAccess || !!leaveAccessNetwork && !!network && !localMember;
   const canLeaveLocalHost = !!localMember && localMember.publicKey !== network?.authorityKey && canManage(localEntry);
   // New devices are approved on the selected network's coordinator. Without a
   // network, use the opening host or the only manageable one; never guess.
@@ -810,7 +812,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         <div><p>{t("Bot、对话和文件保存在各自的电脑上，组网不会搬移数据。")}</p>{network && <p>{t("「{0}」是协调主机，负责确认新主机和新设备。添加成员时需保持它在线；已配对设备可直接连接其他在线主机。", authorityName)}</p>}</div>
       </details>}
       {entry && network?.v === 3 && localMember && localMember.publicKey !== network.authorityKey && dangerRow(t("退出网络"), t("退出后，其他设备将无法访问本机。"), t("退出网络"), () => confirmLeave(localMember.publicKey, localMember.name, "active"), !canLeaveLocalHost)}
-      {entry && accessMember && network && dangerRow(t("退出网络"), t("退出后，此设备将失去访问权限。"), t("退出网络"), () => { setError(""); setLeavingDevice({ networkId: network.id, authorityKey: network.authorityKey }); }, !canManage(authority))}
+      {entry && accessMember && network && dangerRow(t("退出网络"), t("退出后，此设备将失去访问权限。"), t("退出网络"), () => { setError(""); setLeavingDevice({ networkId: network.id, authorityKey: network.authorityKey }); }, !leaveAccessNetwork && !canManage(authority))}
       {embedded && network && localHostKey === network.authorityKey && <div className="network-danger network-dissolve">
         <p className="muted">{authorityHasPeers ? t("请先让其他主机退出网络，或等待未完成的主机加入申请结束。") : !canManage(authority) ? authorityNotice : t("其他设备对此网络的访问授权将撤销。")}</p>
         <button type="button" className="text-danger" disabled={busy || authorityHasPeers || !canManage(authority)} onClick={() => confirmLeave(network.authorityKey, network.name, "active", true)}>{t("解散网络")}</button>
@@ -1010,11 +1012,17 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     </CreationDialog>}
 
     {leavingDevice && <CreationDialog title={t("退出网络？")} close={() => { setLeavingDevice(undefined); setError(""); }} closeLabel={t("关闭退出确认")} showHost={false} busy={busy} className="network-subpage network-confirm">
-      <p>{t("退出后，此设备将从网络的设备列表移除。需要再次访问时，请扫描新的邀请。")}</p>
+      <p>{leaveAccessNetwork && !canManage(authority)
+        ? authorityAccess ? t("本机会立即退出。协调主机恢复连接后会同步到其他设备。") : t("本机会立即退出。此网络的其他成员仍可管理旧的授权。")
+        : t("退出后，此设备将从网络的设备列表移除。需要再次访问时，请扫描新的邀请。")}</p>
       {error && <p role="alert" className="error-text">{error}</p>}
       <footer className="network-actions"><button type="button" className="text-danger" disabled={busy} onClick={() => void run(async () => {
-        if (!accessMember || !canManage(authority) || !authorityConnection || network?.id !== leavingDevice.networkId || network.authorityKey !== leavingDevice.authorityKey) throw new Error("network_host_unavailable");
-        await authorityConnection.leaveWorkspaceDevice();
+        if (!accessMember || network?.id !== leavingDevice.networkId || network.authorityKey !== leavingDevice.authorityKey) throw new Error("network_host_unavailable");
+        if (leaveAccessNetwork) await leaveAccessNetwork(network);
+        else {
+          if (!canManage(authority) || !authorityConnection) throw new Error("network_host_unavailable");
+          await authorityConnection.leaveWorkspaceDevice();
+        }
         setLeavingDevice(undefined);
         await changed();
       })}>{busy ? t("处理中…") : t("退出网络")}</button></footer>

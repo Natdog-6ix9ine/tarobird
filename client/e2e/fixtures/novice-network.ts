@@ -90,15 +90,15 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
     await mutate(0, { operation: "routes", networkId: "", routes: [{ name: "Direct", url: hubs[0]!.url, certificateAuthority },
       ...(alternate ? [{ name: "VPS" as const, url: alternate }] : [])] });
     await mutate(0, options?.workspace ? { operation: "create-workspace", name: options.workspace } : { operation: "create", name: "家里的网络" });
-    const workspaceInvite = async () => {
-      const hub = hubs[0]!, actor = actors[0]!, manifest = (await hub.network.view()).membership!.manifest;
+    const workspaceInvite = async (index = 0) => {
+      const hub = hubs[index]!, actor = actors[index]!, manifest = (await hub.network.view()).membership!.manifest;
       const workspace = { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey };
       const issued = await hub.auth.issuePairingInvite(await hub.auth.authorize(actor.token), { workspace, requestId: randomBytes(32).toString("base64url") });
       const authority = manifest.hosts.find(host => host.publicKey === manifest.authorityKey)!;
       return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: hub.auth.publicKey, workspace, routes: authority.workspaceRoutes?.length ? authority.workspaceRoutes : authority.routes }, issued.invite);
     };
-    const approveWorkspace = async (code: string) => {
-      const hub = hubs[0]!, actor = actors[0]!, session = await hub.auth.authorize(actor.token);
+    const approveWorkspace = async (code: string, index = 0) => {
+      const hub = hubs[index]!, actor = actors[index]!, session = await hub.auth.authorize(actor.token);
       const review = await hub.auth.reviewWorkspacePairing(code, session);
       const statement = await hub.auth.prepareDeviceAction({ operation: "approve", target: code }, actor.token, session);
       await hub.auth.approve(code, "owner", "owner", session, {
