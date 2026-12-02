@@ -212,14 +212,26 @@ jobs:
       - run: ./gradlew assembleDebug testDebugUnitTest lintDebug
         working-directory: client/android
       - name: Native pinned transport and screen loopback regressions
+        id: android_transport
         run: node client/scripts/android-transport-audit.mjs "$RUNNER_TEMP/android-transport-audit"
         env:
           TAROCUB_JVM_CACHE: ${{ runner.temp }}/android-transport-jars
+      - name: Show synthetic Android audit errors
+        if: ${{ failure() && steps.android_transport.outcome == 'failure' }}
+        shell: bash
+        run: |
+          for log in "$RUNNER_TEMP/android-transport-audit/"*.log; do
+            if [[ -f "$log" ]]; then
+              printf '%s\n' "${log##*/}"
+              grep -E '^(Exception in thread |Caused by:|AssertionError|[[:space:]]+at com\.tarobot\.|[^ ]+\.java:[0-9]+: error:)' "$log" | head -20 || true
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: android-development-apk
           path: client/android/app/build/outputs/apk/debug/*.apk
       - name: Compile and test the Google Play distribution
+        if: ${{ !cancelled() && (success() || steps.android_transport.outcome == 'failure') }}
         working-directory: client/android
         env:
           TAROBIRD_CLOUD_ORIGIN: https://cloud.example.test
