@@ -91,6 +91,7 @@ import { z } from "zod";
 import { AUDIO_RECORDING_CAPABILITY, CAPABILITIES, REQUEST_LOCALES_CAPABILITY, MAX_FRAME_BYTES, MAX_FILE_BYTES, uploadLimitsSchema, clientFrameSchema, conversationSchema, eventSchema, type ClientFrame, type Conversation, type Json } from "../../src/client-protocol/index.js";
 import { CONVERSATION_SYNC_CAPABILITY, SNAPSHOT_ACTIVITY_CAPABILITY, SYNC_LINEAGE_CAPABILITY, snapshotFrameSchema } from "../../src/client-protocol/snapshot.js";
 import { cache as legacyCache, type ClientCache, type OutboxEntry, type Identity, type Route, type PendingPairing, type PendingPinChange } from "./storage.js";
+import type { WatchEnqueue } from "./apple-watch-contract.js";
 import { screenQualityProfile } from "../../src/client-protocol/screen-quality.js";
 import { screenRtcOfferText } from "../../src/client-protocol/screen-rtc.js";
 import { screenViewerRtcAvailable } from "./mobile-screen-viewer-transport.js";
@@ -875,7 +876,7 @@ export class HubConnection {
           }
           return;
         }
-        if (frame.type === "interaction.ack" && typeof frame.clientActionId === "string") { await this.ack(frame.clientActionId); return; }
+        if (frame.type === "interaction.ack" && typeof frame.clientActionId === "string") { if (!receiveFailed) await this.ack(frame.clientActionId, false, undefined, true); return; }
         if (frame.type === "notifications.changed") { void this.refreshNotificationPreferences().catch(() => undefined); return; }
         if (frame.type === "avatar.updated") { this.acceptAvatar(avatarSchema.parse(frame.avatar)); return; }
         if (frame.type === "bot.status") { this.acceptBot(botSchema.parse(frame.bot)); return; }
@@ -1409,7 +1410,7 @@ export class HubConnection {
     const conversation = conversationSchema.parse(await this.http("/api/conversations", { method: "POST", body: JSON.stringify(frame), signal: timeoutSignal(20_000) }));
     const current = await this.cache.seedConversation(conversation); this.update({}, true); return current;
   }
-  async send(frame: ClientFrame, designComments?: WorkbenchDraft): Promise<void> {
+  async send(frame: ClientFrame, designComments?: WorkbenchDraft, watch?: WatchEnqueue): Promise<void> {
     if (this.pairingRequired) throw new Error(connectionErrorMessage("device_pairing_required"));
     if (this.deviceRevoked) throw new Error(t("此设备已被吊销，请重新配对"));
     if (this.networkBlocked) throw new Error(t("网络授权已失效"));
@@ -1424,7 +1425,8 @@ export class HubConnection {
     if (new TextEncoder().encode(JSON.stringify(frame)).byteLength > MAX_FRAME_BYTES) throw new Error(t("消息过大，请作为文件发送"));
     if ("clientMsgId" in frame || "clientActionId" in frame) {
       if (this.cache.isClosed) { this.cacheUnavailable(); throw new Error(connectionErrorMessage("local_cache_unavailable")); }
-      await this.cache.enqueue(frame, designComments ? { identity: this.identity, userId: this.state.user?.id ?? "", draft: designComments } : undefined); markSendTimingByClientMsgId(frame, "enqueueDoneAt"); this.outboxQueued.forEach(listener => listener(frame)); this.outboxChanged(); this.update({ outbox: (await this.cache.outbox()).length }); await this.flush();
+      if (watch && (watch.identity !== this.identity || watch.userId !== this.state.user?.id)) throw new Error("watch_identity_changed");
+      await this.cache.enqueue(frame, designComments ? { identity: this.identity, userId: this.state.user?.id ?? "", draft: designComments } : undefined, watch); markSendTimingByClientMsgId(frame, "enqueueDoneAt"); this.outboxQueued.forEach(listener => listener(frame)); this.outboxChanged(); this.update({ outbox: (await this.cache.outbox()).length }); await this.flush();
     }
     else { if (this.ws?.readyState !== WebSocket.OPEN || this.state.status !== "online") throw new Error(t("连接恢复后即可操作")); this.ws.send(JSON.stringify(frame)); }
   }
@@ -1494,10 +1496,10 @@ export class HubConnection {
     if (removed && this.inflightEntry?.id === removed.id && this.inflightEntry.order === removed.order) this.inflightEntry = undefined;
     this.settleOutbox(removed, false); if (removed) this.outboxChanged(); await this.flush();
   }
-  private async ack(id: string, messageAccepted = false, acceptance?: DesignCommentAcceptance): Promise<void> {
+  private async ack(id: string, messageAccepted = false, acceptance?: DesignCommentAcceptance, watchAccepted = messageAccepted): Promise<void> {
     const settled = typeof this.cache.acknowledgeReceipt === "function"
-      ? await this.cache.acknowledgeReceipt(id, messageAccepted, acceptance)
-      : { entry: await this.cache.acknowledge(id, messageAccepted, acceptance), alreadyDeleted: false };
+      ? await this.cache.acknowledgeReceipt(id, messageAccepted, acceptance, watchAccepted)
+      : { entry: await this.cache.acknowledge(id, messageAccepted, acceptance, watchAccepted), alreadyDeleted: false };
     // Another window sharing this cache may have committed the deletion first.
     // Our own sent entry still proves what this authenticated ACK confirms.
     // An already-committed deletion tombstone retires immediately without

@@ -20,7 +20,7 @@ or use dates as semantic versions.
 Mac, Windows, Android, iOS, the bundled Host and standalone CLI share the product
 version and source commit. `scripts/release-version.mjs` synchronizes root/client
 package manifests and locks, the native App manifest/Cargo package and lock,
-Android defaults, and all iOS App/share-extension build configurations.
+Android defaults, and all iOS App/share-extension and embedded Watch/widget build configurations.
 The pre-commit/pre-push and GitHub privacy workflow reject drift.
 
 ```sh

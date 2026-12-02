@@ -251,7 +251,7 @@ it("retires an already-deleted message ACK without bridging a phantom sent recei
   connection.subscribeOutboxSettlement(receipt => receipts.push(receipt));
 
   await receive({ type: "message.ack", clientMsgId: "client_deleted_1", messageId: "msg_deleted_1" });
-  expect(cache.acknowledgeReceipt).toHaveBeenCalledWith("client_deleted_1", true, { messageId: "msg_deleted_1" });
+  expect(cache.acknowledgeReceipt).toHaveBeenCalledWith("client_deleted_1", true, { messageId: "msg_deleted_1" }, true);
   expect(connection.state.cacheRevision).toBe(cacheBefore);
   expect(connection.state.outbox).toBe(0);
   expect(connection.outboxRevision).toBe(queueBefore + 2);

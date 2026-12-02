@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { iosReleasePlan, validateIOSBundleMetadata, validateIOSEntitlements } from './ios-release-plan.mjs';
+import { iosReleasePlan, validateIOSBundleMetadata, validateIOSEntitlements, validateWatchBundleMetadata, validateWatchEntitlements } from './ios-release-plan.mjs';
 
 const base = { version: '1.0.90', buildNumber: '1', output: '/tmp/ios build' };
 test('simulator builds use local ad-hoc signing without a team, preserving Keychain entitlements', () => {
@@ -61,4 +61,19 @@ test('renaming the App changes display labels without changing native identities
   assert.doesNotThrow(() => validateIOSBundleMetadata(bundle, extension, base));
   assert.throws(() => validateIOSBundleMetadata({ ...bundle, CFBundleDisplayName: 'TaroBot' }, extension, base), /display name/);
   assert.throws(() => validateIOSBundleMetadata(bundle, { ...extension, CFBundleDisplayName: 'TaroBot' }, base), /display name/);
+});
+
+
+test('embedded Watch, widgets and companion must agree on versions, platform and container', () => {
+  const watch = { ...bundle, CFBundleIdentifier: 'com.tarobot.client.watchkitapp', CFBundleSupportedPlatforms: ['WatchOS'], TaroBirdAppGroup: 'group.com.tarobot.client', WKApplication: true, WKCompanionAppBundleIdentifier: bundle.CFBundleIdentifier, WKRunsIndependentlyOfCompanionApp: false };
+  const widgets = { ...watch, CFBundleIdentifier: 'com.tarobot.client.watchkitapp.widgets', NSExtension: { NSExtensionPointIdentifier: 'com.apple.widgetkit-extension' } };
+  validateWatchBundleMetadata(watch, widgets, base);
+  for (const patch of [{ CFBundleVersion: '2' }, { CFBundleShortVersionString: '0.1.0' }, { WKCompanionAppBundleIdentifier: 'com.example.lab' }, { CFBundleSupportedPlatforms: ['WatchSimulator'] }, { TaroBirdAppGroup: 'group.com.example.lab' }]) assert.throws(() => validateWatchBundleMetadata({ ...watch, ...patch }, widgets, base));
+  assert.throws(() => validateWatchBundleMetadata(watch, { ...widgets, CFBundleVersion: '2' }, base));
+  validateWatchBundleMetadata({ ...watch, CFBundleSupportedPlatforms: ['WatchSimulator'] }, { ...widgets, CFBundleSupportedPlatforms: ['WatchSimulator'] }, { ...base, mode: 'simulator' });
+  const watchRights = { ...appRights, 'application-identifier': 'ABCD123456.com.tarobot.client.watchkitapp' };
+  const widgetRights = { ...watchRights, 'application-identifier': 'ABCD123456.com.tarobot.client.watchkitapp.widgets' };
+  validateWatchEntitlements(watchRights, widgetRights, 'ABCD123456');
+  assert.throws(() => validateWatchEntitlements(watchRights, { ...widgetRights, 'com.apple.security.application-groups': [] }, 'ABCD123456'));
+  assert.throws(() => validateWatchEntitlements({ ...watchRights, 'get-task-allow': true }, widgetRights, 'ABCD123456'));
 });

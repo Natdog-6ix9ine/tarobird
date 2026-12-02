@@ -1,0 +1,162 @@
+{
+  "repository": "https://github.com/cloveric/tarobird-watch",
+  "commit": "c39158d496e1f9b626a3f323d8e1b2612b22d7d5",
+  "files": {
+    "client/ios/App/WatchVendor/Config/Watch-Info.plist": {
+      "source": "Config/Watch-Info.plist",
+      "sha256": "b39734d3c240e0afa7a3cb4a583ab150acee17a6eccd6d491b9ddedf531cc1bc"
+    },
+    "client/ios/App/WatchVendor/Config/Watch.entitlements": {
+      "source": "Config/Watch.entitlements",
+      "sha256": "81feb6e1c05c35b987113f12dd2f35fc7cfbb1eeb4aa161798ec007a8d84e788"
+    },
+    "client/ios/App/WatchVendor/Config/Widgets-Info.plist": {
+      "source": "Config/Widgets-Info.plist",
+      "sha256": "ba6004cb9444802fc106f4b2ccba1579fa1a959a77d436263d2ff1e2eb3d0893"
+    },
+    "client/ios/App/WatchVendor/Config/Widgets.entitlements": {
+      "source": "Config/Widgets.entitlements",
+      "sha256": "81feb6e1c05c35b987113f12dd2f35fc7cfbb1eeb4aa161798ec007a8d84e788"
+    },
+    "client/ios/App/WatchVendor/Integration/Capacitor/TaroBirdWatchPlugin.swift": {
+      "source": "Integration/Capacitor/TaroBirdWatchPlugin.swift",
+      "sha256": "4aae37432ea69bbc2546781861c5b2cb641d60429e16a922c9e84dd82a7e8141"
+    },
+    "client/src/apple-watch-vendor/project-snapshot.mjs": {
+      "source": "Integration/Client/project-snapshot.mjs",
+      "sha256": "ca7248a11c160bf91a49b1f6b30b0b64a33f0bfefca5594d15929356f6199798"
+    },
+    "client/src/apple-watch-vendor/questions.mjs": {
+      "source": "Integration/Client/questions.mjs",
+      "sha256": "07d76a0512023846b609d661d2c9129f1afd334496a6bf1d8f5fecf1c1983296"
+    },
+    "client/src/apple-watch-vendor/watch-bridge.mjs": {
+      "source": "Integration/Client/watch-bridge.mjs",
+      "sha256": "d5474b5bfebe65e7f386bd2dba87a9cb481027e8917c1f6921ce767cb8fd0c9d"
+    },
+    "client/ios/App/WatchVendor/Package.swift": {
+      "source": "Package.swift",
+      "sha256": "2cbd78708b48c9e0963584a4c4ec97d8b77944ea265c2d75126e8fa7d7bd72bf"
+    },
+    "client/ios/App/WatchVendor/Resources/PrivacyInfo.xcprivacy": {
+      "source": "Resources/PrivacyInfo.xcprivacy",
+      "sha256": "9df50662866d2678cb80acdea96d2b19298099188b1e8a802af8bdda017ece04"
+    },
+    "client/ios/App/WatchVendor/Resources/WatchAssets.xcassets/AppIcon.appiconset/Bird.png": {
+      "source": "Resources/WatchAssets.xcassets/AppIcon.appiconset/Bird.png",
+      "sha256": "d24c9d1218e1604e078fee2d12aa63ce1665e84c3dc39e4170dfff3c83909476"
+    },
+    "client/ios/App/WatchVendor/Resources/WatchAssets.xcassets/AppIcon.appiconset/Contents.json": {
+      "source": "Resources/WatchAssets.xcassets/AppIcon.appiconset/Contents.json",
+      "sha256": "731dd041ae3dcba8922baede17612d4a424e5b6db523d837363f89169d18caa8"
+    },
+    "client/ios/App/WatchVendor/Resources/WatchAssets.xcassets/BirdMark.imageset/Bird.png": {
+      "source": "Resources/WatchAssets.xcassets/BirdMark.imageset/Bird.png",
+      "sha256": "146d70e11431879dd026e8273be04cd57b1da24157eacbbc5a621b6e18062127"
+    },
+    "client/ios/App/WatchVendor/Resources/WatchAssets.xcassets/BirdMark.imageset/Contents.json": {
+      "source": "Resources/WatchAssets.xcassets/BirdMark.imageset/Contents.json",
+      "sha256": "a0b9b3a17a44587db2f7bd61665b61357dd37f075359ae292401666706b07567"
+    },
+    "client/ios/App/WatchVendor/Resources/WatchAssets.xcassets/Contents.json": {
+      "source": "Resources/WatchAssets.xcassets/Contents.json",
+      "sha256": "f5fb0e1f3a8142892ed092efb5955c1c2cc537003a89ad7bbdb9dade7fe8985f"
+    },
+    "client/ios/App/WatchVendor/Shared/LocalStore.swift": {
+      "source": "Shared/LocalStore.swift",
+      "sha256": "f2673834ce609d88246f748d289ce865184776c1fd23b39c08172616385b9392"
+    },
+    "client/ios/App/WatchVendor/Shared/PhoneRelay.swift": {
+      "source": "Shared/PhoneRelay.swift",
+      "sha256": "c995e0973fbc8020e62485d587f48ca801445943f03a64d7278ae110100bf684"
+    },
+    "client/ios/App/WatchVendor/Shared/WidgetSummary.swift": {
+      "source": "Shared/WidgetSummary.swift",
+      "sha256": "1435faca69fd55177ccea786a716a0306a512e75791da467ceffc0b354848345"
+    },
+    "client/ios/App/WatchVendor/Sources/TaroBirdWatchCore/ConversationSearch.swift": {
+      "source": "Sources/TaroBirdWatchCore/ConversationSearch.swift",
+      "sha256": "8897e0408e5cc650f6481361c717c3a8e0d085f042f99d59a12008eecc4b4c24"
+    },
+    "client/ios/App/WatchVendor/Sources/TaroBirdWatchCore/Demo.swift": {
+      "source": "Sources/TaroBirdWatchCore/Demo.swift",
+      "sha256": "77632e3b4f970bba3ed55748ea00f4e0e8ae0a8100da78b0db704d10c9d05f44"
+    },
+    "client/ios/App/WatchVendor/Sources/TaroBirdWatchCore/Models.swift": {
+      "source": "Sources/TaroBirdWatchCore/Models.swift",
+      "sha256": "18764eb1d06aec3d90ff7282fa04e6387c25dc59db5a3f3cb948f74af14ccee1"
+    },
+    "client/ios/App/WatchVendor/Sources/TaroBirdWatchCore/Outbox.swift": {
+      "source": "Sources/TaroBirdWatchCore/Outbox.swift",
+      "sha256": "1a9937edbcd9fc7ab094a6e46965a786ef1022af7d4d94f0486dc0e156dfa5fe"
+    },
+    "client/ios/App/WatchVendor/Sources/TaroBirdWatchCore/Questions.swift": {
+      "source": "Sources/TaroBirdWatchCore/Questions.swift",
+      "sha256": "24a9191ac0fc2bbfa99199d86b00726c612563b3a4e6a53f5412b51a72f04301"
+    },
+    "client/ios/App/WatchVendor/Sources/TaroBirdWatchCore/ReceiptRecovery.swift": {
+      "source": "Sources/TaroBirdWatchCore/ReceiptRecovery.swift",
+      "sha256": "989408d4f9b8e6daa45c68a9a95fc8e9016916427f7c715235143fc2203a7722"
+    },
+    "client/ios/App/WatchVendor/Sources/TaroBirdWatchCore/WatchRichText.swift": {
+      "source": "Sources/TaroBirdWatchCore/WatchRichText.swift",
+      "sha256": "bc613aa7f800c38656fba301405270651668e59c45429ac04243db8c04db457d"
+    },
+    "client/ios/App/WatchVendor/Tests/TaroBirdWatchCoreTests/ContractTests.swift": {
+      "source": "Tests/TaroBirdWatchCoreTests/ContractTests.swift",
+      "sha256": "5159f3d2075c074e9dbaf7392701e88d28244142a71ca9d06b69f0be6537aa7b"
+    },
+    "client/ios/App/WatchVendor/Tests/TaroBirdWatchCoreTests/QuestionTests.swift": {
+      "source": "Tests/TaroBirdWatchCoreTests/QuestionTests.swift",
+      "sha256": "223e9c09081350d16a7a25b50a203ce7d424f8a6cade1c81e822b67aa85b4070"
+    },
+    "client/ios/App/WatchVendor/Tests/TaroBirdWatchCoreTests/ReceiptRecoveryTests.swift": {
+      "source": "Tests/TaroBirdWatchCoreTests/ReceiptRecoveryTests.swift",
+      "sha256": "44a399802856f8817dbfbe1ce7342abfc817e19aaf3555a28bab63c08541c484"
+    },
+    "client/ios/App/WatchVendor/Tests/TaroBirdWatchCoreTests/SearchTests.swift": {
+      "source": "Tests/TaroBirdWatchCoreTests/SearchTests.swift",
+      "sha256": "e7605fdf4fc3fc32be020454e6a8103cef6245451f1fa48301ef36298911330b"
+    },
+    "client/ios/App/WatchVendor/Tests/TaroBirdWatchCoreTests/WatchRichTextTests.swift": {
+      "source": "Tests/TaroBirdWatchCoreTests/WatchRichTextTests.swift",
+      "sha256": "f015dba40d9e06ef4520caa739a34fca666249fbb437e6e92aa4545c134e2b63"
+    },
+    "client/ios/App/WatchVendor/Tools/CoreVerification/main.swift": {
+      "source": "Tools/CoreVerification/main.swift",
+      "sha256": "a161dffc39f1a571990b6bbea0240f8d5735e7b3f31702ca8465689bb49e6da1"
+    },
+    "client/ios/App/WatchVendor/WatchApp/BirdRichText.swift": {
+      "source": "WatchApp/BirdRichText.swift",
+      "sha256": "10ceb75a22c2c614f96004adad5dcabd3f9e8dfb2894e882e650c8fa22880a41"
+    },
+    "client/ios/App/WatchVendor/WatchApp/BirdTheme.swift": {
+      "source": "WatchApp/BirdTheme.swift",
+      "sha256": "b7e303bb5481b317d5b70a689c9be2005835e6133d131ce321cd277d7830bf36"
+    },
+    "client/ios/App/WatchVendor/WatchApp/ConversationDirectory.swift": {
+      "source": "WatchApp/ConversationDirectory.swift",
+      "sha256": "917d761ed751d0f270d60e1f4a2e2d406facb4e0394986292c403c9140e0c365"
+    },
+    "client/ios/App/WatchVendor/WatchApp/QuestionView.swift": {
+      "source": "WatchApp/QuestionView.swift",
+      "sha256": "5c46008942d6db8290aabcf8873b0d498da5c3bc1a2de6b80fa7a3fb22ded72b"
+    },
+    "client/ios/App/WatchVendor/WatchApp/TaroBirdWatchApp.swift": {
+      "source": "WatchApp/TaroBirdWatchApp.swift",
+      "sha256": "6665bb676c7ae544ba8e4859003725cabfd0c496f723161e8c33a173b6d10dca"
+    },
+    "client/ios/App/WatchVendor/WatchApp/WatchPreview.swift": {
+      "source": "WatchApp/WatchPreview.swift",
+      "sha256": "6fdff48e63c412ec8b02ca2eaff7e59f7db7f249b3551da18cbff1704312ad56"
+    },
+    "client/ios/App/WatchVendor/WatchApp/WatchStore.swift": {
+      "source": "WatchApp/WatchStore.swift",
+      "sha256": "cf09ac370fe006a44ad7b9c678f49563203128ee6f97d9e03686818cef6336ec"
+    },
+    "client/ios/App/WatchVendor/WatchWidgets/TaroBirdWidgets.swift": {
+      "source": "WatchWidgets/TaroBirdWidgets.swift",
+      "sha256": "6962e43cf12212b00ee3a6782a4c4f6055e1cb20df0950b718919e46ea224829"
+    }
+  }
+}

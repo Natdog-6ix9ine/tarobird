@@ -819,11 +819,22 @@ and the existing network/run/delete suites listed in that audit.
   Presentation only; Host and headless CLI are unchanged.
 
 - iOS packaging: `client/scripts/ios-build.mjs` and `ios-release-plan.mjs` build
-  fresh Capacitor assets, synchronize App/share-extension versions, and validate
+  fresh Capacitor assets, synchronize App/share/Watch/widget versions, and validate
   simulator bundles or exported TestFlight IPA signatures/entitlements. Tests:
   `npm run test:ios-release --prefix client`; native compilation remains the
   `ios-compile` workflow gate. [Build and acceptance guide](client/ios-build.md).
   Client distribution only; no host API or headless CLI behavior changes.
+
+- Apple Watch: `AppleWatch.tsx` binds the active phone Host to
+  `apple-watch-session.ts`; `storage.ts` atomically journals immutable commands
+  with the existing outbox, and `connection.ts` persists authoritative ACKs.
+  `client/scripts/watch-vendor.mjs` pins native/portable bridge source hashes;
+  the iOS project embeds Watch and widgets and registers the native plugin.
+  Tests: `apple-watch-contract`, `apple-watch-session`, `apple-watch-storage`,
+  `connection-revision-scope`, `connection-independent-sync`,
+  `storage-incremental-cache`, `connection-foreground-recovery`, iOS release-plan.
+  [Behavior, integration, validation and hardware limits](client/apple-watch.md).
+  Existing Host/CLI protocols remain authoritative and unchanged.
 
 - Windows full desktop hosting: `client/scripts/windows-build.mjs` and
   `scripts/prepare-desktop-host.mjs` bundle Windows Node/SQLite and the standalone

@@ -8,7 +8,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/pr
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { iosReleasePlan, validateIOSBundleMetadata, validateIOSEntitlements } from './ios-release-plan.mjs';
+import { iosReleasePlan, validateIOSBundleMetadata, validateIOSEntitlements, validateWatchBundleMetadata, validateWatchEntitlements } from './ios-release-plan.mjs';
 import { MOBILE_CSP } from './mobile-csp.mjs';
 import { cloudAccountOrigin } from '../electron/cloud-account.mjs';
 
@@ -63,6 +63,10 @@ async function checkBundle(app, plan) {
   if (!html.includes(`content="${MOBILE_CSP}"`)) throw new Error('Bundled mobile CSP is missing or incorrect.');
   await access(path.join(app, 'PrivacyInfo.xcprivacy'));
   await access(path.join(share, 'PrivacyInfo.xcprivacy'));
+  const watch = path.join(app, 'Watch/TaroBirdWatch.app'), widgets = path.join(watch, 'PlugIns/TaroBirdWatchWidgets.appex');
+  validateWatchBundleMetadata(plist(path.join(watch, 'Info.plist')), plist(path.join(widgets, 'Info.plist')), plan);
+  await access(path.join(watch, 'PrivacyInfo.xcprivacy'));
+  await access(path.join(widgets, 'PrivacyInfo.xcprivacy'));
   return share;
 }
 async function rights(bundle, output, name) {
@@ -116,6 +120,9 @@ try {
       const finalShare = await checkBundle(finalApp, plan);
       for (const bundle of [finalApp, finalShare]) run('codesign', ['--verify', '--deep', '--strict', bundle]);
       validateIOSEntitlements(await rights(finalApp, output, 'app'), await rights(finalShare, output, 'share'), plan.teamId);
+      const finalWatch = path.join(finalApp, 'Watch/TaroBirdWatch.app'), finalWidgets = path.join(finalWatch, 'PlugIns/TaroBirdWatchWidgets.appex');
+      for (const bundle of [finalWatch, finalWidgets]) run('codesign', ['--verify', '--deep', '--strict', bundle]);
+      validateWatchEntitlements(await rights(finalWatch, output, 'watch'), await rights(finalWidgets, output, 'watch-widgets'), plan.teamId);
       const digest = createHash('sha256');
       for await (const chunk of createReadStream(ipa)) digest.update(chunk);
       receipt.ipa = path.relative(output, ipa);

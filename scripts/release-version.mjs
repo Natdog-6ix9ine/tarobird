@@ -37,8 +37,8 @@ export function versionFiles(directory, manifest, readFile) {
   replace('client/src-tauri/Cargo.lock', /(\[\[package\]\]\nname = "tarocub-client"\nversion = ")[^"]+("\n)/g, `$1${manifest.version}$2`, 1);
   replace('client/android/app/build.gradle', /(versionName providers\.gradleProperty\('tarobotVersionName'\)\.orElse\(')[^']+('\))/g, `$1${manifest.version}$2`, 1);
   replace('client/android/app/build.gradle', /(versionCode providers\.gradleProperty\('tarobotVersionCode'\)\.orElse\(')[^']+('\))/g, `$1${manifest.androidVersionCode}$2`, 1);
-  replace('client/ios/App/App.xcodeproj/project.pbxproj', /(MARKETING_VERSION = )[^;]+;/g, `$1${manifest.version};`, 4);
-  replace('client/ios/App/App.xcodeproj/project.pbxproj', /(CURRENT_PROJECT_VERSION = )[^;]+;/g, `$1${manifest.iosBuild};`, 4);
+  replace('client/ios/App/App.xcodeproj/project.pbxproj', /(MARKETING_VERSION = )[^;]+;/g, `$1${manifest.version};`, 8);
+  replace('client/ios/App/App.xcodeproj/project.pbxproj', /(CURRENT_PROJECT_VERSION = )[^;]+;/g, `$1${manifest.iosBuild};`, 8);
   return files;
 }
 export function syncVersions(directory, write = false) {

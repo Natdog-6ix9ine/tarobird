@@ -1,0 +1,21 @@
+.apple-watch-heading{display:flex;align-items:center;gap:12px;margin:4px 0 16px}
+.apple-watch-heading h3,.apple-watch-heading p{margin:0}
+.apple-watch-heading p{color:var(--muted);margin-top:4px}
+.apple-watch-settings fieldset{border:0;padding:0;margin:24px 0 0;min-width:0}
+.apple-watch-settings legend{font-weight:600;display:flex;gap:8px}
+.apple-watch-settings .apple-watch-refresh{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border:1px solid var(--border);border-radius:10px}
+.apple-watch-search{display:block;margin:12px 0}
+.apple-watch-search input{width:100%;min-height:44px;box-sizing:border-box}
+.apple-watch-choices{border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.apple-watch-choice{display:flex;align-items:center;gap:12px;padding:14px;min-height:48px;cursor:pointer}
+.apple-watch-choice+.apple-watch-choice{border-top:1px solid var(--border)}
+.apple-watch-choice input{width:20px;height:20px;flex:none;accent-color:var(--text)}
+.apple-watch-choice span{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}
+.apple-watch-choice small{color:var(--muted)}
+.apple-watch-choice:has(input:checked){background:var(--selected)}
+.apple-watch-confirm{padding:14px;border:1px solid var(--border);border-radius:12px;margin-top:16px;background:var(--surface)}
+.apple-watch-confirm>div{display:flex;gap:12px;justify-content:flex-end}
+.apple-watch-confirm button{min-height:44px;padding:0 14px;border:1px solid var(--border);border-radius:8px}
+.apple-watch-help{margin-top:24px;color:var(--muted);line-height:1.6}
+.apple-watch-help summary{min-height:44px;color:var(--text);cursor:pointer}
+.apple-watch-settings input:focus-visible,.apple-watch-settings button:focus-visible{outline:2px solid var(--focus);outline-offset:3px}

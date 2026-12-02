@@ -3,7 +3,7 @@ import path from 'node:path';
 
 // These are persisted native identities, not product display names.
 export const iosIdentity = Object.freeze({
-  app: 'com.tarobot.client', share: 'com.tarobot.client.share', group: 'group.com.tarobot.client',
+  app: 'com.tarobot.client', share: 'com.tarobot.client.share', watch: 'com.tarobot.client.watchkitapp', widgets: 'com.tarobot.client.watchkitapp.widgets', group: 'group.com.tarobot.client',
 });
 
 export function iosReleasePlan({ mode = 'simulator', version, buildNumber = '1', teamId, output }) {
@@ -57,4 +57,30 @@ export function validateIOSEntitlements(app, share, teamId) {
     assert.deepEqual(rights['com.apple.security.application-groups'], [iosIdentity.group], 'missing or unexpected App Group');
   }
   assert.equal(app['aps-environment'], 'production', 'TestFlight must use production APNs');
+}
+
+
+export function validateWatchBundleMetadata(watch, widgets, { version, buildNumber, mode = 'testflight' }) {
+  for (const [metadata, id] of [[watch, iosIdentity.watch], [widgets, iosIdentity.widgets]]) {
+    assert.equal(metadata.CFBundleIdentifier, id, 'Watch bundle identity changed');
+    assert.equal(metadata.CFBundleDisplayName, 'TaroBird', 'incorrect Watch display name');
+    assert.equal(metadata.CFBundleShortVersionString, version, 'Watch version differs from iPhone');
+    assert.equal(metadata.CFBundleVersion, String(buildNumber), 'Watch build differs from iPhone');
+    assert.deepEqual(metadata.CFBundleSupportedPlatforms, [mode === 'simulator' ? 'WatchSimulator' : 'WatchOS'], 'wrong Watch platform artifact');
+    assert.equal(metadata.TaroBirdAppGroup, iosIdentity.group, 'Watch shared container differs');
+  }
+  assert.equal(watch.WKApplication, true, 'missing watchOS application marker');
+  assert.equal(watch.WKCompanionAppBundleIdentifier, iosIdentity.app, 'wrong Watch companion');
+  assert.equal(watch.WKRunsIndependentlyOfCompanionApp, false, 'Watch requires the authenticated phone');
+  assert.equal(widgets.NSExtension?.NSExtensionPointIdentifier, 'com.apple.widgetkit-extension', 'wrong Watch widget extension');
+}
+
+export function validateWatchEntitlements(watch, widgets, teamId) {
+  assert.match(teamId ?? '', /^[A-Z0-9]{10}$/);
+  for (const [rights, id] of [[watch, iosIdentity.watch], [widgets, iosIdentity.widgets]]) {
+    assert.equal(rights['application-identifier'], `${teamId}.${id}`, 'wrong Watch signing identity');
+    assert.equal(rights['com.apple.developer.team-identifier'], teamId, 'wrong Watch development team');
+    assert.notEqual(rights['get-task-allow'], true, 'Watch debugging entitlement must not ship');
+    assert.deepEqual(rights['com.apple.security.application-groups'], [iosIdentity.group], 'wrong Watch App Group');
+  }
 }

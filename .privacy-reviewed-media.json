@@ -3864,6 +3864,20 @@
       "reviewer": "claude",
       "method": "visual-review",
       "note": "Thumbnail for the Japanese explainer video link in README.ja.md: the 16:9 cover of the published film (synthetic product UI with fictional demo data and preset Bot avatars) plus a play button and duration badge; visually reviewed, no personal account, device or path data."
+    },
+    {
+      "path": "client/ios/App/WatchVendor/Resources/WatchAssets.xcassets/BirdMark.imageset/Bird.png",
+      "sha256": "146d70e11431879dd026e8273be04cd57b1da24157eacbbc5a621b6e18062127",
+      "reviewer": "codex",
+      "method": "visual-review",
+      "note": "Exact original TaroBird phoenix asset inspected; no account, conversation, pairing or credential data."
+    },
+    {
+      "path": "client/ios/App/WatchVendor/Resources/WatchAssets.xcassets/AppIcon.appiconset/Bird.png",
+      "sha256": "d24c9d1218e1604e078fee2d12aa63ce1665e84c3dc39e4170dfff3c83909476",
+      "reviewer": "codex",
+      "method": "visual-review",
+      "note": "Exact original TaroBird phoenix asset inspected; no account, conversation, pairing or credential data."
     }
   ]
 }
