@@ -1,5 +1,4 @@
 import { hasScreenViewer } from './mobile-screen-viewer-transport.js';
-import { pairingState, pairingStateLabel } from './pairing-state.js';
 import { AgentAvatar } from "./AgentAvatar.js";
 import { isDispatcher, useTicketConversationsVisible } from "./dispatcher.js";
 import { restorePinFocus } from "./conversation-pin-focus.js";
@@ -681,7 +680,7 @@ const EMPTY_MOBILE_PLUGIN_STORE: PluginStoreState = { allowThirdParty: false, de
 const noopMobilePluginSubscribe = () => () => {};
 const emptyMobilePluginSnapshot = () => EMPTY_MOBILE_PLUGIN_STORE;
 
-function MePane({ hosts, activeHost, selectHost, open, hasNetwork, openPluginContribution, locale }: PaneProps) {
+function MePane({ hosts, activeHost, open, hasNetwork, openPluginContribution, locale }: PaneProps) {
   const resourcesAvailable = useAnyHostResourcesAvailable(hosts);
   const userId = activeHost?.connection.state.user?.id;
   const pluginScope = activeHost
@@ -693,21 +692,6 @@ function MePane({ hosts, activeHost, selectHost, open, hasNetwork, openPluginCon
     activePluginRegistry ? activePluginRegistry.getSnapshot : emptyMobilePluginSnapshot,
   );
   const phoneSidePlugins = activePluginRegistry ? activePluginRegistry.enabledContributions('phone', 'side-panel') : [];
-  const computerNames = hosts.map((host) => {
-    const state = host.connection.state;
-    // Shared names identify the computer; older pairings may only have the
-    // generic local alias. The shell already resolves the newest acknowledged
-    // name; strip only the registry's own disambiguation suffix.
-    const suffix = ` · ${host.id.slice(4, 12)}`;
-    const savedName = host.name.endsWith(suffix) ? host.name.slice(0, -suffix.length) : host.name;
-    // A host that has not approved this device is identified by its key, never as a paired computer.
-    if (pairingState(host.connection.identity) && ['我的主机', 'My host'].includes(savedName)) return t('公钥尾号 {0}', (host.connection.identity.hubPublicKey ?? '').slice(-8));
-    return ['我的主机', 'My host'].includes(savedName)
-      ? state.hostProfile?.name ?? state.network?.host.name ?? t('已配对电脑') : savedName;
-  });
-  const nameCounts = new Map<string, number>();
-  for (const name of computerNames) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  const computerLabels = computerNames.map((name, index) => nameCounts.get(name)! > 1 ? `${name} · ${hosts[index]!.id.slice(4, 12)}` : name);
   return (
     <div className="mh-me">
       <button type="button" className="mh-me-card" data-settings-entry="profile" aria-label={t("个人头像")} onClick={(event) => { event.currentTarget.focus(); open("settings"); }}>
@@ -729,41 +713,11 @@ function MePane({ hosts, activeHost, selectHost, open, hasNetwork, openPluginCon
         <span className="mh-cell-chevron" aria-hidden="true"><ChevronIcon size={18} /></span>
       </button>
 
-      {hosts.length > 0 && (
-        <section>
-          <h2 className="mh-group-title">{t('运行 Bot 的电脑')}</h2>
-          <p className="mh-group-description">{t('选择一台电脑，查看它的文件、能力与运行状态。')}</p>
-          <ul className="mh-group">
-            {hosts.map((host, index) => {
-              const current = host.id === activeHost?.id;
-              const pairing = pairingState(host.connection.identity);
-              const status = pairing ? { label: pairingStateLabel(pairing), tone: pairing === 'waiting' ? 'pending' as const : 'unknown' as const } : hostStatus(host.connection.state.status);
-              const label = computerLabels[index]!;
-              return (
-                <li key={host.id}>
-                  <button
-                    type="button"
-                    className="mh-cell"
-                    aria-pressed={current}
-                    onClick={() => selectHost(host.id)}
-                  >
-                    <span className="mh-cell-icon" aria-hidden="true"><MonitorIcon /></span>
-                    <span className="mh-cell-label">{label}</span>
-                    <span className="mh-status" data-tone={status.tone}>{status.label}</span>
-                    <span className="mh-cell-check" aria-hidden="true">{current && <CheckIcon size={18} />}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
       <section><ul className="mh-group">
           {hasNetwork
             ? <Cell settingsEntry="network" icon={<Wifi size={20}/>} label={t('网络与连接')} onClick={() => open('hosts')} />
-            : <Cell settingsEntry="connection" icon={<Wifi size={20}/>} label={t('连接状态与线路')} description={computerLabels[hosts.findIndex(host => host.id === activeHost?.id)]} disabled={!activeHost} onClick={() => open('connection')} />}
-          {hasScreenViewer() && <Cell settingsEntry="screen" icon={<MonitorCog size={20}/>} label={t('屏幕控制设置')} description={computerLabels[hosts.findIndex(host => host.id === activeHost?.id)]} disabled={!activeHost} onClick={() => open('screen')} />}
+            : <Cell settingsEntry="connection" icon={<Wifi size={20}/>} label={t('连接状态与线路')} disabled={!activeHost} onClick={() => open('connection')} />}
+          {hasScreenViewer() && <Cell settingsEntry="screen" icon={<MonitorCog size={20}/>} label={t('屏幕控制设置')} disabled={!activeHost} onClick={() => open('screen')} />}
       </ul></section>
 
       <section>
@@ -1091,9 +1045,6 @@ function ChevronIcon(props: IconProps) {
   return <Icon {...props} name="chevron"><path d="m9 6 6 6-6 6" /></Icon>;
 }
 
-function CheckIcon(props: IconProps) {
-  return <Icon {...props} name="check"><path d="M5 12.5 10 17 19 7" /></Icon>;
-}
 
 function MessageIcon(props: IconProps) {
   return <Icon {...props} name="message"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" /></Icon>;

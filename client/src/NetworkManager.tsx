@@ -64,7 +64,7 @@ const networkState = (entry: ConnectedHost | undefined): { label: string; tone: 
 };
 const fingerprint = (key: string) => t("公钥尾号 {0}", key.slice(-8));
 const hostGen = (host: { generation?: number }) => host.generation ?? 1;
-const currentNetwork = (entry: ConnectedHost) => { if (entry.host.networkBlocked) return undefined; const view = connectionOf(entry)?.state.network; return view && view.sync !== "removed" ? view.membership?.manifest : undefined; };
+const currentNetwork = (entry: ConnectedHost) => { const connection = connectionOf(entry); if (entry.host.networkBlocked || connection?.isNetworkBlocked || connection?.isRevoked) return undefined; const view = connection?.state.network; return view && view.sync !== "removed" ? view.membership?.manifest : undefined; };
 const entryName = (entry: ConnectedHost) => connectedHostName(entry);
 const newJoinAttempt = (manifest: NetworkManifest, sourceKey: string, recover?: { generation: number }): NetworkJoinAttempt => ({ networkId: manifest.id, authorityKey: manifest.authorityKey, sourceKey, seenManifestHash: reviewedNetworkHash(manifest), ...(recover ? { recover: true, generation: recover.generation } : {}), reviewedManifest: structuredClone(manifest) });
 const eligibleRoutes = (entry: ConnectedHost) => {
@@ -127,7 +127,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   localHostStart?: LocalHostStartControl;
 }) {
   useLocale();
-  const snapshot = useSyncExternalStore(notify => { const cleanups = entries.map(entry => entry.connection?.subscribe(notify)); return () => cleanups.forEach(cleanup => cleanup?.()); }, () => JSON.stringify(entries.map(entry => { const state = connectionOf(entry)?.state; return [state?.status, state?.network, state?.hostProfile, state?.networkAvailable, state?.networkRecoveryAvailable, state?.user?.role, state?.networkChange]; })));
+  const snapshot = useSyncExternalStore(notify => { const cleanups = entries.map(entry => entry.connection?.subscribe(notify)); return () => cleanups.forEach(cleanup => cleanup?.()); }, () => JSON.stringify(entries.map(entry => { const state = connectionOf(entry)?.state; return [state?.status, state?.network, state?.hostProfile, state?.networkAvailable, state?.networkRecoveryAvailable, state?.user?.role, state?.networkChange, entry.connection?.isNetworkBlocked, entry.connection?.isRevoked]; })));
   const inviteOnOpen = useRef(entry === "invite");
   const createOnOpen = useRef(entry === "create");
   const returnToNetwork = embedded ? t("返回网络与设备") : entry ? t("返回网络与连接") : t("返回设备与网络");
@@ -180,6 +180,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const [changeConsent, setChangeConsent] = useState(false);
   const [confirm, setConfirm] = useState<{ operation: "leave" | "remove"; publicKey: string; networkId: string; authorityKey: string; name: string; state: "pending" | "active"; expectedAdmissionNonce?: string; dissolve?: boolean }>();
   const [confirmConsent, setConfirmConsent] = useState(false);
+  const [leavingDevice, setLeavingDevice] = useState<{ networkId: string; authorityKey: string }>();
   const [reinstateConfirm, setReinstateConfirm] = useState<{ publicKey: string; networkId: string; name: string; generation: number }>();
   const [reinstateConsent, setReinstateConsent] = useState(false);
   const networkMap = new Map<string, NetworkManifest>();
@@ -495,7 +496,10 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const hostFallback = (entry: ConnectedHost): NetworkHost => ({ publicKey: entry.host.publicKey, name: hostName(entry), routes: [], state: "active", revoked: false });
   const memberKeys = new Set(visibleHosts.map(host => host.publicKey));
   const otherDevices = entries.filter(item => !memberKeys.has(item.host.publicKey)
-    && (networkHostBlocked(item, localHostKey) || item.host.publicKey === localHostKey || !network || !currentNetwork(item)));
+    && (network?.v === 3
+      ? item.host.publicKey === localHostKey && !network.hosts.some(host => host.publicKey === localHostKey && host.revoked)
+      : !(item.host.networkId && networkHostBlocked(item, localHostKey)) && !item.connection?.isRevoked
+        && (item.host.publicKey === localHostKey || !network || !currentNetwork(item))));
   const deviceValue = (row: NetworkDeviceRow) => {
     const receipt = deviceReceipts[network?.id + ":" + row.hostKey + ":" + row.device.id];
     return receipt ? { ...receipt, revoked: Number(!!receipt.revoked || !!row.device.revoked) } : row.device;
@@ -545,7 +549,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     // A sibling, not nested in the row button: the same explicit start as the banner.
     return localStopped && !embedded ? <Fragment key={host.publicKey}>{member}<div className="network-local-start"><LocalHostStartButton control={localHostStart!} className="network-secondary"/><LocalHostStartError control={localHostStart!} live/></div></Fragment> : member;
   };
-  const accessRows = deviceRows.filter(item => !item.hostPublicKey);
+  const accessRows = deviceRows.filter(item => !item.hostPublicKey && !deviceValue(item).revoked);
   const nameCounts = new Map<string, number>();
   for (const item of accessRows) {
     const name = comparableName(deviceDisplayName(deviceValue(item)));
@@ -556,7 +560,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     return <button type="button" className="network-member" key={row.key} onClick={() => openAccessDevice(row)}>
       <span className="network-member-icon"><PlatformIcon platform={device.platform}/></span>
       <span className="network-member-name"><strong>{deviceDisplayName(device)}</strong><small>{platformName(device.platform)}{row.current ? " · " + t("你正在使用") : ""}{(nameCounts.get(comparableName(deviceDisplayName(device))) ?? 0) > 1 ? " · ID …" + device.id.slice(-8) : ""}</small></span>
-      <span className="network-member-status" data-tone={device.revoked ? "bad" : "muted"}>{device.revoked ? t("已撤销授权") : t("已授权")}</span><ChevronRight size={15} aria-hidden="true"/>
+      <span className="network-member-status" data-tone="ok">{t("已授权")}</span><ChevronRight size={15} aria-hidden="true"/>
     </button>;
   };
   const unifiedDevices = <section className="network-members" aria-label={t("设备")}>
@@ -564,17 +568,21 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     <div className="network-member-list">
       {visibleHosts.map(host => row(host, entryOf(host.publicKey)))}
       {otherDevices.map(item => row(hostFallback(item), item))}
-      {accessRows.filter(item => !deviceValue(item).revoked).map(renderAccessRow)}
+      {accessRows.map(renderAccessRow)}
     </div>
-    {accessRows.some(item => deviceValue(item).revoked) && <details className="device-revoked"><summary>{t("已撤销记录")}</summary>
-      <div className="network-member-list">{accessRows.filter(item => deviceValue(item).revoked).map(renderAccessRow)}</div>
-    </details>}
   </section>;
   const refreshButton = <button type="button" className="icon-button network-refresh" aria-disabled={busy || refreshing} aria-busy={refreshing} aria-label={t("刷新网络")} title={t("刷新网络")} onClick={() => void refreshOverview()}><RefreshCw size={16} className={refreshing ? "spin" : undefined} aria-hidden="true"/></button>;
   // The desktop that owns its local host can join it into another network; a
   // phone or companion desktop only adds a connection for itself.
   const localEntry = localHostKey ? entryOf(localHostKey) : undefined;
   const localNetwork = localEntry && currentNetwork(localEntry);
+  const localMember = network?.hosts.find(host => host.publicKey === localHostKey && host.state === "active" && !host.revoked);
+  const authorityConnection = connectionOf(authority);
+  const accessMember = network?.v === 3 && !localMember && !!authorityConnection && network.devices.some(device =>
+    device.host === network.authorityKey && device.id === authorityConnection.identity.deviceId
+    && device.publicKey === authorityConnection.identity.publicKey && device.scope !== "host"
+    && !device.revoked && !network.revokedMembers.includes(device.memberId));
+  const canLeaveLocalHost = !!localMember && localMember.publicKey !== network?.authorityKey && canManage(localEntry);
   // New devices are approved on the selected network's coordinator. Without a
   // network, use the opening host or the only manageable one; never guess.
   const manageableHosts = entries.filter(entry => canManage(entry));
@@ -599,7 +607,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   // the local host to join that host's network; it still needs confirmation.
   // Same rule HostApp uses before offering a join after pairing.
   const localJoins = !!localEntry && canOfferDesktopJoin(connectionOf(localEntry)?.state.network, localHostKey, "");
-  const otherHost = entry ? { title: network ? t("扫码加入") : t("加入网络") }
+  const otherHost = entry ? { title: t("加入网络") }
     : needsWorkspace ? { title: t("加入已有工作室") }
     : !localEntry ? { title: t("此设备连接另一台主机"), detail: t("扫描那台主机的连接码，只为此设备添加连接，不改变组网。") }
     : localJoins ? { title: t("本机加入另一个网络"), detail: t("扫描对方主机的连接码。连接后会申请让本机及其 Bot 加入对方网络，确认后才会加入。") }
@@ -793,7 +801,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
     </>}
     {embedded && (visibleHosts.length > 0 || otherDevices.length > 0 || accessRows.length > 0) && unifiedDevices}
     <footer className="network-overview-footer">
-      {(network?.v !== 3 || modernOverview) && <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong>{otherHost.detail && <small>{otherHost.detail}</small>}</span><ChevronRight size={15} aria-hidden="true"/></button>}
+      {(!network || !entry && network.v !== 3) && <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong>{otherHost.detail && <small>{otherHost.detail}</small>}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {!embedded && entry && network && confirmDevice && approvalKey && <button type="button" className="network-option" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={18} aria-hidden="true"/><span>{t("访问设备")}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {!embedded && network?.v !== 3 && (entry || !needsWorkspace) && <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>}
       {!!revocationPending.length && <p role="status" className="network-note">{t("撤销已确认，等待主机同步：{0}。", revocationPending.map(key => network?.hosts.find(host => host.publicKey === key)?.name ?? key.slice(-8)).join("、"))}</p>}
@@ -801,8 +809,10 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         <summary data-disclosure-icon><Globe size={16} aria-hidden="true"/><span>{t("网络如何工作")}</span><ChevronRight size={15} aria-hidden="true"/></summary>
         <div><p>{t("Bot、对话和文件保存在各自的电脑上，组网不会搬移数据。")}</p>{network && <p>{t("「{0}」是协调主机，负责确认新主机和新设备。添加成员时需保持它在线；已配对设备可直接连接其他在线主机。", authorityName)}</p>}</div>
       </details>}
-      {embedded && network && (network.v === 3 || localHostKey === network.authorityKey) && <div className="network-danger network-dissolve">
-        <p className="muted">{authorityHasPeers ? t("请先让其他主机退出网络。") : t("其他设备对此网络的访问授权将撤销。")}</p>
+      {entry && network?.v === 3 && localMember && localMember.publicKey !== network.authorityKey && dangerRow(t("退出网络"), t("退出后，其他设备将无法访问本机。"), t("退出网络"), () => confirmLeave(localMember.publicKey, localMember.name, "active"), !canLeaveLocalHost)}
+      {entry && accessMember && network && dangerRow(t("退出网络"), t("退出后，此设备将失去访问权限。"), t("退出网络"), () => { setError(""); setLeavingDevice({ networkId: network.id, authorityKey: network.authorityKey }); }, !canManage(authority))}
+      {embedded && network && localHostKey === network.authorityKey && <div className="network-danger network-dissolve">
+        <p className="muted">{authorityHasPeers ? t("请先让其他主机退出网络，或等待未完成的主机加入申请结束。") : !canManage(authority) ? authorityNotice : t("其他设备对此网络的访问授权将撤销。")}</p>
         <button type="button" className="text-danger" disabled={busy || authorityHasPeers || !canManage(authority)} onClick={() => confirmLeave(network.authorityKey, network.name, "active", true)}>{t("解散网络")}</button>
       </div>}
     </footer>
@@ -925,6 +935,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
 
     {deviceDetail && (renderDeviceDetail?.(deviceDetail, () => setDeviceDetail(undefined), device => {
       setDeviceReceipts(old => ({ ...old, [network?.id + ":" + deviceDetail.hostKey + ":" + device.id]: device }));
+      if (device.revoked) setDeviceDetail(undefined);
       void changed();
     }) ?? <CreationDialog mobilePage title={deviceDisplayName(deviceDetail.device)} close={() => setDeviceDetail(undefined)} closeLabel={returnToNetwork} back showHost={false} className="network-subpage">
       <label className="network-consent"><input type="checkbox" disabled checked={false}/>{t("作为主机加入网络")}</label><p className="muted">{platformName(deviceDetail.device.platform)} · {deviceDetail.device.revoked ? t("已撤销授权") : t("已授权")}</p>
@@ -998,7 +1009,18 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       })}>{busy ? t("处理中…") : t("允许重新加入")}</button></footer>
     </CreationDialog>}
 
-    {confirm && <CreationDialog title={confirm.dissolve ? t("解散「{0}」？", confirm.name) : confirm.state === "pending" ? t("取消「{0}」的加入申请？", confirm.name) : confirm.operation === "remove" ? t("将「{0}」移出网络？", confirm.name) : t("让「{0}」退出网络？", confirm.name)} close={() => { setConfirm(undefined); setConfirmConsent(false); setError(""); }} closeLabel={t("返回")} showHost={false} busy={busy} className="network-subpage network-confirm">
+    {leavingDevice && <CreationDialog title={t("退出网络？")} close={() => { setLeavingDevice(undefined); setError(""); }} closeLabel={t("关闭退出确认")} showHost={false} busy={busy} className="network-subpage network-confirm">
+      <p>{t("退出后，此设备将从网络的设备列表移除。需要再次访问时，请扫描新的邀请。")}</p>
+      {error && <p role="alert" className="error-text">{error}</p>}
+      <footer className="network-actions"><button type="button" className="text-danger" disabled={busy} onClick={() => void run(async () => {
+        if (!accessMember || !canManage(authority) || !authorityConnection || network?.id !== leavingDevice.networkId || network.authorityKey !== leavingDevice.authorityKey) throw new Error("network_host_unavailable");
+        await authorityConnection.leaveWorkspaceDevice();
+        setLeavingDevice(undefined);
+        await changed();
+      })}>{busy ? t("处理中…") : t("退出网络")}</button></footer>
+    </CreationDialog>}
+
+    {confirm && <CreationDialog title={confirm.dissolve ? t("解散「{0}」？", confirm.name) : confirm.state === "pending" ? t("取消「{0}」的加入申请？", confirm.name) : confirm.operation === "remove" ? t("将「{0}」移出网络？", confirm.name) : t("让「{0}」退出网络？", confirm.name)} close={() => { setConfirm(undefined); setConfirmConsent(false); setError(""); }} closeLabel={confirm.dissolve ? t("关闭解散确认") : t("返回")} showHost={false} busy={busy} className="network-subpage network-confirm">
       {confirm.dissolve ? <>
         <p className="network-warning-lead">{t("解散后，当前网络将永久失效且无法恢复。如果以后需要组网，只能重新创建网络。")}</p>
         <ul className="network-departure-effects">
@@ -1024,18 +1046,16 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         {troubleshootEntry && <button type="button" className="network-text-button" disabled={busy} onClick={() => { setError(""); setConnectionFor(troubleshootEntry.host.publicKey); }}>{t("检查连接状态与线路")}</button>}
         {!confirm.dissolve && <button type="button" className="network-text-button" disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}>{t("只想从此设备移除这台主机的连接？")}</button>}
       </div>}
-      {(confirm.state === "active" || confirm.dissolve) && <label className="network-consent network-danger-consent">
+      {confirm.state === "active" && !confirm.dissolve && <label className="network-consent network-danger-consent">
         <input type="checkbox" checked={confirmConsent} disabled={busy} onChange={event => setConfirmConsent(event.target.checked)}/>
-        <span>{confirm.dissolve
-          ? t("我已知晓解散后原网络无法恢复，仍要解散「{0}」", confirm.name)
-          : network?.v === 3
+        <span>{network?.v === 3
             ? t("我已知晓「{0}」的网络访问和共享授权会失效", confirm.name)
             : confirm.operation === "remove"
               ? t("我已知晓移出后需要协调主机重新允许才能恢复，仍要将「{0}」移出网络", confirm.name)
             : t("我已知晓退出后需要协调主机重新允许才能恢复，仍要让「{0}」退出网络", confirm.name)}</span>
       </label>}
       {error && <p role="alert" className="error-text">{error}</p>}
-      <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setConfirm(undefined); setConfirmConsent(false); setError(""); }}>{t("返回")}</button><button type="button" className="text-danger" disabled={busy || ((confirm.state === "active" || !!confirm.dissolve) && !confirmConsent)} onClick={() => void run(async () => {
+      <footer className="network-actions">{!confirm.dissolve && <button type="button" disabled={busy} onClick={() => { setConfirm(undefined); setConfirmConsent(false); setError(""); }}>{t("返回")}</button>}<button type="button" className="text-danger" disabled={busy || (confirm.state === "active" && !confirm.dissolve && !confirmConsent)} onClick={() => void run(async () => {
         const owner = entries.find(entry => entry.host.publicKey === (confirm.operation === "remove" ? confirm.authorityKey : confirm.publicKey));
         if (!canManage(owner) || currentNetwork(owner!)?.id !== confirm.networkId) throw new Error("network_host_unavailable");
         if (confirm.dissolve) {

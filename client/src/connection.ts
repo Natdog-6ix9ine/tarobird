@@ -1883,6 +1883,16 @@ export class HubConnection {
     current(); return result;
   }
 
+  async leaveWorkspaceDevice(): Promise<void> {
+    try {
+      await this.http("/api/devices/revoke", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId: this.identity.deviceId }) });
+    } catch (error) {
+      // The committed revocation may reach the authenticated socket first.
+      if (!this.isRevoked && !this.isNetworkBlocked) throw error;
+    }
+    if (!this.isRevoked) await this.acceptRevocation();
+  }
+
   private async deviceAction<T>(route: string, init: RequestInit): Promise<T> {
     const token = this.token, epoch = this.httpEpoch;
     const current = () => {

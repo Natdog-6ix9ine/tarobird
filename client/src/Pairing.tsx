@@ -40,7 +40,7 @@ class PairingDiagnosticError extends Error {
 }
 const idle = { status: "offline" as const, error: undefined as string | undefined, awaitingApproval: false, routeDiagnosis: undefined };
 const noopSubscribe = () => () => undefined;
-export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, localConnection, manageConnections, existingHostStatus, browserImport, consumeBrowserImport, localHostReady = false }: PairingProps) {
+export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, localConnection, manageConnections, existingHostStatus, existingWorkspaceDeviceName, browserImport, consumeBrowserImport, localHostReady = false }: PairingProps) {
   useLocale();
   const [preparedLocal, setPreparedLocal] = useState<Identity>();
   const [preparingLocal, setPreparingLocal] = useState(false);
@@ -69,7 +69,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [manualKey, setManualKey] = useState(""); const trustedKey = expectedKey ?? (manualKey.replace(/\s/g, "") || undefined);
   const [deployment, setDeployment] = useState<Deployment>(), [legacyDirect, setLegacyDirect] = useState<Route>(), [importedDirects, setImportedDirects] = useState<Route[]>([]), [importedRoutes, setImportedRoutes] = useState<Route[]>([]);
   const [address, setAddress] = useState(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""), [relays, setRelays] = useState<Route[]>([]);
-  const [name, setName] = useState(() => defaultDeviceName(platform));
+  const [editedName, setName] = useState<string>();
+  const name = editedName ?? (workspace && existingWorkspaceDeviceName?.(workspace)) ?? defaultDeviceName(platform);
   const [fromBrowserLink, setFromBrowserLink] = useState(false);
   const pairButton = useRef<HTMLButtonElement>(null), imported = useRef(false), failure = useRef<HTMLParagraphElement>(null);
   const handledBrowserImport = useRef(0);
