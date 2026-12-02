@@ -37,7 +37,10 @@ export function certificateAuthorityFromChain(chain: unknown): string | undefine
   if (blocks.length < 2) return;
   try {
     const leaf = new X509Certificate(blocks[0]!), authority = new X509Certificate(blocks.at(-1)!);
-    if (!authority.ca || !leaf.checkIssued(authority) || !leaf.verify(authority.publicKey)) return;
+    // A public fullchain often ends at an intermediate. Publishing it as a
+    // custom root would replace the caller's system roots and break TLS.
+    if (!authority.ca || !authority.checkIssued(authority) || !authority.verify(authority.publicKey)
+      || !leaf.checkIssued(authority) || !leaf.verify(authority.publicKey)) return;
     return authority.raw.toString("base64");
   } catch { return; }
 }

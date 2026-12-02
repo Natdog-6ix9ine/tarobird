@@ -128,7 +128,8 @@ import { AUTH_STATUS_CAPABILITY } from "../client-protocol/auth-status.js";
 import { desktopControllerEnrollmentSchema, desktopControllerMarkerKey } from "./local-controller.js";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { createServer as createTlsServer, type ServerOptions as TlsOptions } from "node:https";
+import { createServer as createTlsServer } from "node:https";
+import type { HubTlsOptions as TlsOptions } from "./tls.js";
 import { isIP, type Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import path from "node:path";
@@ -231,7 +232,7 @@ export class HubServer {
   private readonly networkAbort = new AbortController();
   private networkTick?: Promise<void>;
   private readonly networkSources = new Map<string, { remaining: number; updatedAt: number; until: number }>();
-  private readonly listeners: { server: Server; host: string; port: number; tls: boolean; instance: boolean; edgeProxy?: boolean; managed?: boolean; retired?: boolean; authority?: string }[] = [];
+  private readonly listeners: { server: Server; host: string; port: number; tls: boolean; instance: boolean; edgeProxy?: boolean; managed?: boolean; retired?: boolean; authority?: string; sniAuthorities?: TlsOptions["sniAuthorities"] }[] = [];
   private readonly listenerStarts = new Map<Server, Promise<void>>();
   readonly remoteScreen: HubRemoteScreen;
   private readonly screenSockets: RemoteScreenSockets;
@@ -661,14 +662,14 @@ export class HubServer {
       deviceId => [...this.clients].some(c => c.session?.deviceId === deviceId && c.foreground && c.ws.readyState === WebSocket.OPEN && Date.now() - c.lastSeenAt <= foregroundTimeoutMs), Date.now,
       async device => (await this.network.workspaceSessionInTransaction(device)).scope === "full");
     this.http = options.tls ? createTlsServer(options.tls) : createServer();
-    this.attachListener(this.http, options.host ?? "127.0.0.1", options.port ?? 0, !!options.tls, !options.tls, options.exposure, false, certificateAuthorityFromChain(options.tls?.cert));
+    this.attachListener(this.http, options.host ?? "127.0.0.1", options.port ?? 0, !!options.tls, !options.tls, options.exposure, false, options.tls);
     if (options.tls) this.attachListener(createServer(), "127.0.0.1", options.instancePort ?? 0, false, true);
     // Dedicated non-instance loopback listener exclusively for edge-terminated
     // tunnels (e.g. DIY Cloudflare Tunnel). Local vs remote trust and instance
     // privileges are enforced by listener boundary, never by HTTP headers.
     this.edgeHttp = createServer();
     this.attachListener(this.edgeHttp, "127.0.0.1", options.edgePort ?? 0, false, false, "private", false, undefined, true);
-    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, certificateAuthorityFromChain(listener.tls.cert));
+    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, listener.tls);
     this.disposers.push(store.subscribe((event) => {
       this.trackTask(this.broadcast(event).catch(() => options.onWarning?.("broadcast_failed")));
       // The input is already committed. App projection/read latency or failure
@@ -698,9 +699,10 @@ export class HubServer {
       void this.sweep().catch(() => options.onWarning?.("hub_sweep_failed")).finally(() => { checking = false; });
     }, 500); sweep.unref(); this.disposers.push(() => clearInterval(sweep));
   }
-  private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, authority?: string, edgeProxy = false): void {
+  private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, tlsOptions?: TlsOptions, edgeProxy = false): void {
     assertSafeBind(host, tls, exposure);
-    const listener: HubServer["listeners"][number] = { server, host, port, tls, instance, ...(edgeProxy ? { edgeProxy: true } : {}), managed, ...(authority ? { authority } : {}) };
+    const listener: HubServer["listeners"][number] = { server, host, port, tls, instance, edgeProxy, managed,
+      authority: certificateAuthorityFromChain(tlsOptions?.cert), sniAuthorities: tlsOptions?.sniAuthorities };
     this.listeners.push(listener);
     server.on("connection", (socket) => {
       this.connections.add(socket);
@@ -785,9 +787,13 @@ export class HubServer {
       if (this.stopping) return;
       let listener = this.listeners.find(value => value.managed && !value.retired && key(value) === key(spec));
       if (!listener) {
-        const server = createTlsServer(spec.tls); this.attachListener(server, spec.host, spec.port, true, false, spec.exposure, true, certificateAuthorityFromChain(spec.tls.cert));
+        const server = createTlsServer(spec.tls); this.attachListener(server, spec.host, spec.port, true, false, spec.exposure, true, spec.tls);
         listener = this.listeners.at(-1)!;
-      } else { (listener.server as import("node:https").Server).setSecureContext(spec.tls); listener.authority = certificateAuthorityFromChain(spec.tls.cert); }
+      } else {
+        (listener.server as import("node:https").Server).setSecureContext(spec.tls);
+        listener.authority = certificateAuthorityFromChain(spec.tls.cert);
+        listener.sniAuthorities = spec.tls.sniAuthorities;
+      }
       await this.bindListener(listener);
     }
   }
@@ -2211,7 +2217,10 @@ export class HubServer {
         || !(isIP(hostname) ? req.socket.localAddress && sourceAddress(req.socket.localAddress) === sourceAddress(hostname) && certificate.checkIP(hostname)
           : req.socket.servername === hostname && certificate.checkHost(hostname)))
         throw new HubError("workspace_route_proof_invalid", 403);
-      const candidate = { name: "Direct" as const, url: address.origin, ...(listener.authority ? { certificateAuthority: listener.authority } : {}) };
+      const configuredAuthority = listener.sniAuthorities?.get(hostname) ?? listener.authority;
+      const authority = configuredAuthority ? new X509Certificate(Buffer.from(configuredAuthority, "base64")) : undefined;
+      const certificateAuthority = authority && certificate.checkIssued(authority) && certificate.verify(authority.publicKey) ? configuredAuthority : undefined;
+      const candidate = { name: "Direct" as const, url: address.origin, ...(certificateAuthority ? { certificateAuthority } : {}) };
       this.json(res, 200, await this.network.attestWorkspaceRoute(signed, candidate)); return;
     }
     if (route === "/api/network/peer" && req.method === "POST") {

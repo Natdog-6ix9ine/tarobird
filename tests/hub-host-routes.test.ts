@@ -8,7 +8,7 @@ import { HubServer } from "../src/hub/server.js";
 import { deviceProof, hashSecret } from "../src/hub/auth.js";
 import * as desktopTls from "../src/hub/desktop-tls.js";
 import { loadHubTls } from "../src/hub/tls.js";
-import { CAPABILITIES } from "../src/client-protocol/index.js";
+import { CAPABILITIES, SERVER_CAPABILITIES } from "../src/client-protocol/index.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, hostRoutesViewSchema } from "../src/client-protocol/host-routes.js";
 import { automaticWorkspaceRoutes, routesSchema, type Route } from "../src/client-protocol/routes.js";
 import { networkCanonical, networkViewSchema, sharedRoutesSchema } from "../src/client-protocol/private-network.js";
@@ -18,6 +18,33 @@ import {
   certificateAuthorityFromChain, lanInterfaceKey, emptyHostRoutesRecord, HOST_ROUTE_COOLDOWN_MS, HOST_ROUTES_KEY, HostRoutes, observeHostRoutes, sharedRouteReplacement,
   type HostRoutesRecord, type ManagedListener,
 } from "../src/hub/host-routes.js";
+
+it("keeps system trust for a chain whose last certificate is an intermediate", async () => {
+  const { BasicConstraintsExtension, X509CertificateGenerator } = await import("@peculiar/x509");
+  const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+  const createKeys = () => crypto.subtle.generateKey(algorithm, false, ["sign", "verify"]) as Promise<CryptoKeyPair>;
+  const [root, issuing, leaf] = await Promise.all([createKeys(), createKeys(), createKeys()]);
+  const intermediate = await X509CertificateGenerator.create({
+    subject: "CN=Issuing CA", issuer: "CN=System CA", publicKey: issuing.publicKey, signingKey: root.privateKey,
+    signingAlgorithm: algorithm, extensions: [new BasicConstraintsExtension(true)],
+  });
+  const host = await X509CertificateGenerator.create({
+    subject: "CN=Host", issuer: "CN=Issuing CA", publicKey: leaf.publicKey, signingKey: issuing.privateKey, signingAlgorithm: algorithm,
+  });
+  expect(certificateAuthorityFromChain(host.toString("pem") + "\n" + intermediate.toString("pem"))).toBeUndefined();
+});
+
+it("records the private root selected by an SNI name", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "host-route-sni-"));
+  try {
+    const fallback = await desktopTls.desktopTls(path.join(root, "default"), ["default.example.invalid"]);
+    const selected = await desktopTls.desktopTls(path.join(root, "selected"), ["member.example.invalid"]);
+    const tls = await loadHubTls({ cert: fallback.cert, key: fallback.key, sni: { "member.example.invalid": { cert: selected.cert, key: selected.key } } });
+    expect(certificateAuthorityFromChain(tls.cert)).toBe(fallback.certificateAuthority);
+    expect(tls.sniAuthorities?.get("member.example.invalid")).toBe(selected.certificateAuthority);
+    expect(selected.certificateAuthority).not.toBe(fallback.certificateAuthority);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 const CA = "A".repeat(120), OTHER_CA = "B".repeat(120);
 it("prefers one verified LAN plus Tailscale without guessing between LAN interfaces", () => {
@@ -279,7 +306,7 @@ describe("owner-only host routes endpoint", () => {
   it("only lets active owners select a live managed LAN, without changing shared routes", async () => {
     const target = await start(), route = direct("https://192.168.10.10:8443");
     vi.spyOn(target, "managedListeners").mockReturnValue([listener("192.168.10.10"), listener("192.168.64.1")]);
-    expect(CAPABILITIES).toContain(HOST_LAN_SELECTION_CAPABILITY);
+    expect(SERVER_CAPABILITIES).toContain(HOST_LAN_SELECTION_CAPABILITY);
     const send = (headers?: Record<string, string>, value: unknown = { route }) => fetch(target.url + HOST_LAN_SELECTION_PATH, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(value) });
     expect((await send()).status).toBe(401);
     const owner = await enroll(target);
