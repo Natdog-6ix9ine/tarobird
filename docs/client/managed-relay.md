@@ -65,11 +65,35 @@ existing local identity. All paths in the JSON resolve beside the file. The CLI
 checks the scoped service response against the local identity, current tunnel
 certificate, configured target listener and both assigned TLS route names.
 `--apply` adds or updates the managed entries with an ownership check. The
-output reports whether the Host should restart to use the new configuration.
+output reports whether the running Host reloads the tunnel configuration.
+An updated Hub applies tunnel changes on its maintenance tick, retaining
+unchanged tunnels. Install the business certificate for any new name on the
+running loopback HTTPS listener before testing its route.
+
+Add `--watch` to `--apply` to let the running Hub retrieve assignments and
+verify staged replacements using this profile. The Host pins the profile to
+its configured HTTPS control origin and identity. `--stop-watch` turns off
+assignment polling and leaves the last applied local tunnels available.
+
+```sh
+tarobird host managed-relay --config cloud-host.json --apply --watch --json
+tarobird host managed-relay --stop-watch --json
+```
+
+During an operator-staged replacement, the CLI adds a temporary candidate
+tunnel while retaining the assigned routes. Automatic verification, or a
+manual `--verify-replacement`, checks the public HTTPS name, the business
+certificate configured on the Host, and the original Hub public key. The
+verification request goes to the control origin. Run a manual verification
+again if the new tunnel has yet to attach. After promotion, the next
+assignment update publishes the new active route and removes the old
+tunnel. A verified candidate keeps the same tunnel ID.
 
 The `routes` array in the JSON result uses the existing VPS route format. Write
 that array to a file and pass it to `tarobird host pair --routes FILE` to share
-a new pairing code with the phone App. For a device already paired to the Host,
-update its existing connection routes while retaining the trusted Hub identity.
+a new pairing code with the phone App. Once a paired owner device connects to
+the Hub, it can discover the active routes through authenticated route sync.
+If all of its cached routes are unreachable, restore a known route through
+the device's route settings first.
 Use the optional Hub CA only when the phone needs a private trust root for the
 Host's business certificate. The tunnel CA covers the separate mTLS service.

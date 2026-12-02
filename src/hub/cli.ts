@@ -22,6 +22,8 @@ import { HubServer } from "./server.js";
 import { HubStore } from "./store.js";
 import { hubServiceCommand, inspectHubService, startHubControl } from "./service.js";
 import { RelayTunnels } from "../relay/tunnels.js";
+import { isManagedRelayId } from "../relay/managed-config.js";
+import { managedRelayRefresh } from "./managed-relays.js";
 import { RelaySources } from "../relay/sources.js";
 import { loadHubTls } from "./tls.js";
 import { openGoogleDocs } from "../gdocs/cli.js";
@@ -133,7 +135,9 @@ export async function runHubCli(argv: string[]): Promise<void> {
     const mainPort = args.values.port ? z.coerce.number().int().min(1).max(65535).parse(args.values.port) : config.port;
     const edgePort = await resolveEdgePort(directory, config, mainPort);
     const relaySources = new RelaySources();
-    const relay = await RelayTunnels.load({ ...config, host: args.values.host ?? config.host, port: mainPort }, (code) => console.error(`[${new Date().toISOString()}] Hub relay: ${code}`), relaySources);
+    const runtimeConfig = { ...config, host: args.values.host ?? config.host, port: mainPort };
+    const custom = config.relays?.filter(route => !isManagedRelayId(route.id));
+    const relay = await RelayTunnels.load({ ...runtimeConfig, relays: custom }, (code) => console.error(`[${new Date().toISOString()}] Hub relay: ${code}`), relaySources);
     const lock = await acquireInstanceLock(directory).catch(error => { if (error instanceof Error && error.message.startsWith("Instance lock already held")) Object.assign(error, { exitCode: 78 }); throw error; });
     let packageRoot = path.dirname(fileURLToPath(import.meta.url));
     while (!await stat(path.join(packageRoot, "package.json")).then(() => true, () => false)) { const parent = path.dirname(packageRoot); if (parent === packageRoot) throw new Error("TaroBird package root not found"); packageRoot = parent; }
@@ -145,11 +149,41 @@ export async function runHubCli(argv: string[]): Promise<void> {
     }, managedBots: { entrypoint: fileURLToPath(new URL("../index.js", import.meta.url)), env: hostProcessEnvironment() }, stateDir: directory, exposure: config.exposure, host: args.values.host ?? config.host, port: mainPort, origins: config.origins, maxFileBytes: config.maxFileBytes, push: config.push, instancePort: config.instancePort, edgePort, tlsListeners: await Promise.all(config.tlsListeners.map(async (listener) => ({ ...listener, managed: listener.tls.cert === path.join(directory, "desktop-tls/server.pem"), tls: await loadHubTls(listener.tls) }))), googleDocs: () => openGoogleDocs(directory), clientDir: config.clientDir ?? path.join(packageRoot, "client", "dist"), pluginArtifactsDir: path.join(packageRoot, "dist", "plugins"), ...(config.tls ? { tls: await loadHubTls(config.tls) } : {}), onWarning: (code) => console.error(`[${new Date().toISOString()}] Hub: ${code}`) }).catch(async (error: unknown) => { await lock.release(); throw error; });
     retainAdmission = true;
     const stopCrashMonitor = monitorServiceCrashes(directory, "hub", "hub");
-    let networkRefresh: Promise<void> | undefined, refreshingStopped = false;
+    let networkRefresh: Promise<void> | undefined, managedRefresh: Promise<void> | undefined, refreshingStopped = false;
+    const applyManagedRelays = managedRelayRefresh(relay, () => hub.urls, () => refreshingStopped);
+    const managedRelayAbort = new AbortController();
+    let managedRelayWarning = false, managedAssignmentWarning = false;
+    async function refreshManagedRelays() {
+      try {
+        let latest = await readHubConfig(directory);
+        const profile = latest.managedRelayProfile;
+        if (profile && !managedRelayAbort.signal.aborted) {
+          try {
+            const { managedRelay } = await import("../host-cli/managed-relay.js");
+            await managedRelay(directory, profile.configFile, { mode: "background", signal: managedRelayAbort.signal });
+            managedAssignmentWarning = false;
+          } catch {
+            if (!managedAssignmentWarning && !refreshingStopped) console.error(`[${new Date().toISOString()}] Hub: managed_relay_assignment_refresh_failed`);
+            managedAssignmentWarning = true;
+          }
+          latest = await readHubConfig(directory);
+        }
+        await applyManagedRelays({ ...latest, host: args.values.host ?? latest.host, port: args.values.port ? mainPort : latest.port });
+        managedRelayWarning = false;
+      } catch {
+        if (!managedRelayWarning && !refreshingStopped) console.error(`[${new Date().toISOString()}] Hub: managed_relay_refresh_failed`);
+        managedRelayWarning = true;
+      }
+    }
+    function refreshManaged() {
+      if (refreshingStopped || managedRefresh) return;
+      managedRefresh = refreshManagedRelays().finally(() => { managedRefresh = undefined; });
+    }
     // Route observation/publication is database-only and runs after the
     // desktop mutex is released, so a UI start/stop never waits on it.
     const refreshRoutes = () => refreshingStopped ? undefined : hub.refreshHostRoutes().catch(() => console.error(`[${new Date().toISOString()}] Hub: host_routes_refresh_failed`));
     const refreshNetworks = () => {
+      refreshManaged();
       if (refreshingStopped || networkRefresh) return;
       networkRefresh = refreshDesktopHostNetworks(directory, async listeners => {
         await hub.refreshTlsListeners(await Promise.all(listeners.map(async listener => ({ ...listener, tls: await loadHubTls(listener.tls) }))));
@@ -157,7 +191,8 @@ export async function runHubCli(argv: string[]): Promise<void> {
     };
     networkRefresh = Promise.resolve(refreshRoutes()).finally(() => { networkRefresh = undefined; });
     const networkTimer = setInterval(refreshNetworks, 30_000); networkTimer.unref();
-    relay?.start();
+    relay.start();
+    refreshManaged();
     const routeMonitor = config.routeMonitor ? new RouteMonitor(hub.store, config.routeMonitor, hub.auth.publicKey, (botId, alert) => hub.notifyRouteAlert(botId, alert), undefined, undefined, (code) => console.error(`[${new Date().toISOString()}] Hub: ${code}`)) : undefined;
     routeMonitor?.start();
     console.log(`[${new Date().toISOString()}] TaroBird Hub listening at ${hub.urls.join(", ")}; instances: ${hub.instanceUrl}; edge-proxy: ${hub.edgeListenerError ? "unavailable" : hub.edgeUrl}`);
@@ -183,12 +218,12 @@ export async function runHubCli(argv: string[]): Promise<void> {
       });
       const manifest = JSON.parse(await readFile(path.join(packageRoot, "package.json"), "utf8"));
       const runtimeId = await (await import("../host-cli/update.js")).identifyHostRuntime(directory, fileURLToPath(new URL("../index.js", import.meta.url)));
-      stopControl = await startHubControl(directory, () => ({ running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey, relay: relay.status, version: String(manifest.version), ...(runtimeId ? { runtimeId } : {}), ...(supervisor ? { supervisor } : {}), ...hub.hostDrainStatus() }), () => stop?.(), { screenServiceTicket: desktopId => hub.remoteScreen.serviceTicket(desktopId), drain: id => hub.drainHost(id), cancelDrain: id => hub.cancelHostDrain(id), renewDrain: id => hub.renewHostDrain(id), stopDrained: id => hub.stopDrainedHost(id), enrollController: controller => hub.enrollLocalController(controller), desktopControllerChallenge: controller => hub.prepareLocalDesktopController(controller), enrollDesktopController: enrollment => hub.enrollLocalDesktopController(enrollment) });
+      stopControl = await startHubControl(directory, () => ({ running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey, relay: { ...relay.status, managedReload: true }, version: String(manifest.version), ...(runtimeId ? { runtimeId } : {}), ...(supervisor ? { supervisor } : {}), ...hub.hostDrainStatus() }), () => stop?.(), { screenServiceTicket: desktopId => hub.remoteScreen.serviceTicket(desktopId), drain: id => hub.drainHost(id), cancelDrain: id => hub.cancelHostDrain(id), renewDrain: id => hub.renewHostDrain(id), stopDrained: id => hub.stopDrainedHost(id), enrollController: controller => hub.enrollLocalController(controller), desktopControllerChallenge: controller => hub.prepareLocalDesktopController(controller), enrollDesktopController: enrollment => hub.enrollLocalDesktopController(enrollment) });
       await shutdown;
     } finally {
       try {
-        refreshingStopped = true; clearInterval(networkTimer);
-        await networkRefresh; stopCrashMonitor();
+        refreshingStopped = true; managedRelayAbort.abort(); clearInterval(networkTimer);
+        await Promise.all([networkRefresh, managedRefresh]); stopCrashMonitor();
         clearInterval(tick); clearInterval(historyTick);
         await closeHubRuntime({ hub, stopRelay: () => relay?.stop(), stopRoutes: () => routeMonitor?.stop() ?? Promise.resolve(),
           finishMaintenance: () => Promise.all([maintenanceTask, eventHistoryTask, stopLogRotation()]), stopControl, releaseLock: async () => { await lock.release(); await releaseAdmission(); retainAdmission = false; } });

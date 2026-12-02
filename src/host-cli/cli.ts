@@ -74,7 +74,9 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
 
 日常管理（也可写为 tarobot host <命令>）
   run | start | stop | restart | status | logs | doctor | enroll [--reset --yes]
-  managed-relay --config FILE [--apply]  校验已登记主机并预览云中转主备线路。--apply 保存隧道配置，重启主机后生效。
+  managed-relay --config FILE [--apply [--watch] | --verify-replacement]
+  managed-relay --stop-watch
+      校验已登记主机并预览线路。--apply 保存配置；--watch 启用后台同步；--verify-replacement 验证公网替补线路。
   name <名称>                           修改本机在网络内的名称
   stop | restart [--wait SECONDS] [--force]
   drain | drain-cancel                  收尾等待 / 恢复接收新工作（租约 30 秒）
@@ -336,7 +338,8 @@ async function packageDirectory(entry: string): Promise<string> {
 export async function runHostCli(argv: string[]): Promise<void> {
   const { values: v, positionals: p, tokens } = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options: {
     "state-dir": { type: "string" }, name: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
-    config: { type: "string" }, apply: { type: "boolean" },
+    config: { type: "string" }, apply: { type: "boolean" }, "verify-replacement": { type: "boolean" },
+    watch: { type: "boolean" }, "stop-watch": { type: "boolean" },
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
     action: { type: "string" }, anchor: { type: "string" }, cursor: { type: "string" }, "request-id": { type: "string" }, "expected-name": { type: "string" }, yes: { type: "boolean" }, force: { type: "boolean" }, abandon: { type: "boolean" },
     wait: { type: "string" }, from: { type: "string" }, out: { type: "string" }, routes: { type: "string" },
@@ -367,7 +370,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   const commands = ["managed-relay", "history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
   if (!commands.includes(command)) throw new Error(`未知命令：${command}。请执行 tarobot --help。`);
   const allowed: Record<string, string[]> = {
-    "managed-relay": ["config", "apply"],
+    "managed-relay": ["config", "apply", "verify-replacement", "watch", "stop-watch"],
     history: ["bot", "anchor", "message", "cursor", "revision", "request-id", "title", "action"],
     screens: ["from", "yes", "permission", "request-id"],
     cloudflare: ["mode", "protocol", "origins", "clear-origins", "from", "yes"],
@@ -651,8 +654,16 @@ export async function runHostCli(argv: string[]): Promise<void> {
   await requireInitialized(directory);
   checkCancelled();
   if (command === "managed-relay") {
-    const { managedRelay } = await import("./managed-relay.js");
-    await output(await managedRelay(directory, required(v.config, "缺少 --config FILE。"), v.apply === true));
+    const { managedRelay, stopManagedRelayWatch } = await import("./managed-relay.js");
+    if (v["stop-watch"]) {
+      if (v.config || v.apply || v.watch || v["verify-replacement"]) throw new Error("--stop-watch 必须单独使用。");
+      await output(await stopManagedRelayWatch(directory));
+      return;
+    }
+    if (v.watch && !v.apply) throw new Error("--watch 需要 --apply。");
+    if (v.apply && v["verify-replacement"]) throw new Error("请选择 --apply 或 --verify-replacement。");
+    await output(await managedRelay(directory, required(v.config, "缺少 --config FILE。"),
+      { mode: v["verify-replacement"] ? "verify" : v.apply ? "apply" : "preview", watch: v.watch }));
     return;
   }
   if (command === "start") { await output(await start()); return; }

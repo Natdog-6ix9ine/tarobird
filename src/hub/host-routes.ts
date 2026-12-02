@@ -7,8 +7,11 @@ import { z } from "zod";
 import { hostRoutesViewSchema, type HostRouteNotice, type HostRoutesView } from "../client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../client-protocol/loopback-address.js";
 import { networkCanonical, sharedRoutesSchema } from "../client-protocol/private-network.js";
-import { isDirectRoute, routeSchema, type Route } from "../client-protocol/routes.js";
+import { isDirectRoute, isRelayRoute, MAX_VPS_ROUTES, routeSchema, type Route } from "../client-protocol/routes.js";
 import { isTailscaleAddress } from "./network.js";
+import { readHubConfig } from "./config.js";
+import { configuredRelays } from "../relay/tunnels.js";
+import { verifyManagedRelayEntries } from "../relay/managed-config.js";
 import type { PrivateNetwork } from "./private-network.js";
 import { HubError, type HubStore } from "./store.js";
 
@@ -232,6 +235,14 @@ export class HostRoutes {
     for (const mode of MODES) {
       const entry = record.modes[mode];
       if (enabled[mode] && entry && !routes.some(item => item.route.url === entry.route.url)) routes.push({ source: "managed", route: entry.route });
+    }
+    const config = await readHubConfig(this.options.stateDir);
+    if (config.managedRelayOwner && config.managedRelayPublicRoutes) {
+      verifyManagedRelayEntries(config.managedRelayOwner, configuredRelays(config));
+      for (const route of config.managedRelayPublicRoutes) {
+        if (routes.filter(item => isRelayRoute(item.route)).length >= MAX_VPS_ROUTES) break;
+        if (!routes.some(item => item.route.url === route.url)) routes.push({ source: "managed", route });
+      }
     }
     const listening = (mode: HostRouteMode) => listeners.some(listener => listener.listening && managedRouteMode(listener.host) === mode);
     return hostRoutesViewSchema.parse({ v: 1, hostPublicKey: this.options.publicKey, routes,

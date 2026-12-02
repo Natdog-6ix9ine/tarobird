@@ -5596,6 +5596,12 @@ support are negotiated separately. Focused tests include `hub-conversation-histo
   Host tunnels against the signed tenant policies and configured TLS chain.
   Policy expiry and tenant replacement close the affected sessions. Existing
   device pairing and verification remain on the Host path.
+- `tarobird host managed-relay` applies assigned and staged tunnels through
+  `src/host-cli/managed-relay.ts`. `src/hub/managed-relays.ts` and
+  `RelayTunnels.reconcileManaged` update the running Hub's managed tunnels.
+  `managed-relay-probe.ts` verifies the staged route's public TLS and Hub key.
+  Paired owner devices discover promoted routes through the host routes view.
 - Regressions: `managed-control`, `managed-relay`, `relay`,
-  `relay-client-hello`, `relay-socket-lifecycle`, `multi-relay`.
+  `relay-client-hello`, `relay-socket-lifecycle`, `multi-relay`,
+  `host-cli-managed-relay`, `hub-host-routes`.
   Configuration and the portable node contract are in [Managed TLS relay](client/managed-relay.md).

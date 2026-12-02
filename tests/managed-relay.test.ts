@@ -6,9 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, type TLSSocket } from "node:tls";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { hubConfigSchema } from "../src/hub/config.js";
+import { managedRelayRefresh } from "../src/hub/managed-relays.js";
+import { managedRelayDigest } from "../src/relay/managed-config.js";
 import { startManaged, type ManagedTenant } from "../src/relay/managed-server.js";
 import { CONTROL_ALPN, readFrames, type RelayFrame } from "../src/relay/protocol.js";
+import { RelaySources } from "../src/relay/sources.js";
 import { RelayTunnel } from "../src/relay/tunnel.js";
+import { RelayTunnels, type NamedRelayTunnel } from "../src/relay/tunnels.js";
 
 type Pair = { cert: Buffer; key: Buffer };
 let root: string, ca: Buffer, relayPair: Pair, firstClient: Pair, secondClient: Pair, firstHub: Pair, secondHub: Pair;
@@ -67,6 +72,71 @@ function downstream(port: number, servername: string) {
 function closed(socket: TLSSocket) {
   return new Promise<void>(resolve => { if (socket.closed) resolve(); else socket.once("close", () => resolve()); });
 }
+
+test("the running Host stages and retires managed tunnels while a retained stream and custom tunnel stay live", async () => {
+  const sources = new RelaySources();
+  const local = createServer(firstHub, (request, response) => response.end(sources.source(request.socket)));
+  await new Promise<void>(resolve => local.listen(0, "127.0.0.1", resolve));
+  const targetPort = (local.address() as { port: number }).port;
+  const assigned = tenant("first.test", firstClient.cert);
+  const hostId = assigned.hostId;
+  const nodes = await Promise.all(Array.from({ length: 4 }, () => startManaged(base())));
+  const ids = ["manual", `cloud-${hostId}-primary`, `cloud-${hostId}-backup`, `cloud-${hostId}-${randomUUID()}`];
+  const tls = { ca: join(root, "pki/ca.pem"), cert: join(root, "pki/first-client.test.pem"), key: join(root, "pki/first-client.test.key") };
+  const [custom, primary, backup, candidate] = nodes.map((node, index): NamedRelayTunnel => ({
+    id: ids[index]!, host: "127.0.0.1", port: node.status.tunnelPort, servername: "relay.test", targetHost: "127.0.0.1", targetPort, tls,
+  })) as [NamedRelayTunnel, NamedRelayTunnel, NamedRelayTunnel, NamedRelayTunnel];
+  const runtime = { port: targetPort, tls: { cert: join(root, "pki/first.test.pem"), key: join(root, "pki/first.test.key") } };
+  const fleet = await RelayTunnels.load(hubConfigSchema.parse({ ...runtime, relays: [custom] }), undefined, sources);
+  const apply = managedRelayRefresh(fleet, () => [`https://127.0.0.1:${targetPort}`], () => false);
+  const config = (managed: NamedRelayTunnel[]) => hubConfigSchema.parse({
+    ...runtime, relays: [custom, ...managed], managedRelayOwner: { hostId, digest: managedRelayDigest(managed) },
+  });
+  let surviving: TLSSocket | undefined;
+  try {
+    for (const node of nodes) node.applyManagedTenants([assigned]);
+    fleet.start();
+    await apply(config([primary, backup]));
+    await expect.poll(() => nodes.slice(0, 3).every(node => node.presence.length === 1)).toBe(true);
+    const retained = fleet.entries.find(entry => entry.id === backup.id)!.tunnel;
+    const manual = fleet.entries.find(entry => entry.id === custom.id)!.tunnel;
+    surviving = downstream(nodes[2]!.status.publicPort, assigned.serverName);
+    await new Promise<void>((resolve, reject) => { surviving!.once("secureConnect", resolve); surviving!.once("error", reject); });
+    expect((await get(nodes[2]!.status.publicPort, assigned.serverName)).toString()).toBe(`relay:${backup.id}:127.0.0.1`);
+
+    const tampered = config([primary, backup, candidate]);
+    tampered.managedRelayOwner!.digest = "0".repeat(64);
+    await expect(apply(tampered)).rejects.toThrow("managed_relay_local_config_conflict");
+    const brokenCandidate = { ...candidate, tls: { ...tls, key: join(root, "missing.key") } };
+    await expect(apply(config([primary, backup, brokenCandidate]))).rejects.toThrow();
+    expect(fleet.entries).toHaveLength(3);
+    const wrongTarget = config([primary, backup, { ...candidate, targetPort: 65534 }]);
+    wrongTarget.tlsListeners.push({ host: "127.0.0.1", port: 65534, exposure: "private", tls: runtime.tls });
+    await expect(apply(wrongTarget)).rejects.toThrow("managed_relay_restart_required_for_listener");
+
+    await apply(config([primary, backup, candidate]));
+    await expect.poll(() => nodes[3]!.presence.length).toBe(1);
+    expect((await get(nodes[3]!.status.publicPort, assigned.serverName)).toString()).toBe(`relay:${candidate.id}:127.0.0.1`);
+    const staged = fleet.entries.find(entry => entry.id === candidate.id)!.tunnel;
+    await apply(config([candidate, backup]));
+    await expect.poll(() => nodes[1]!.presence.length).toBe(0);
+    expect(fleet.entries.find(entry => entry.id === backup.id)!.tunnel).toBe(retained);
+    expect(fleet.entries.find(entry => entry.id === candidate.id)!.tunnel).toBe(staged);
+    expect(fleet.entries.find(entry => entry.id === custom.id)!.tunnel).toBe(manual);
+    expect(surviving.closed).toBe(false);
+    expect((await get(nodes[0]!.status.publicPort, assigned.serverName)).toString()).toBe(`relay:${custom.id}:127.0.0.1`);
+    await expect(get(nodes[1]!.status.publicPort, assigned.serverName)).rejects.toThrow();
+    await apply(config([backup]));
+    expect(fleet.entries.find(entry => entry.id === backup.id)!.tunnel).toBe(retained);
+    expect(surviving.closed).toBe(false);
+  } finally {
+    surviving?.destroy();
+    fleet.stop();
+    await Promise.all(nodes.map(node => node.close()));
+    local.closeAllConnections();
+    await new Promise<void>(resolve => local.close(() => resolve()));
+  }
+}, 15_000);
 
 test("one shared port passes TLS to two independent Hubs, meters both directions, expires live routes and enforces Host rate", async () => {
   const bytes = new Map<string, { up: number; down: number }>();
