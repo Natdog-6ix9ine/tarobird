@@ -105,18 +105,35 @@ function parseHelloName(hello: Buffer, allowNoServerName: boolean): string {
   need(1); const compression = body[i++]!; need(compression); i += compression;
   if (i === body.length && allowNoServerName) return "";
   need(2); const extensions = body.readUInt16BE(i); i += 2; need(extensions); const end = i + extensions;
+  let serverName: string | undefined;
+  let seenNames = false;
   while (i + 4 <= end) {
     const type = body.readUInt16BE(i); const size = body.readUInt16BE(i + 2); i += 4;
     if (i + size > end) throw new Error("invalid_tls_extension");
     if (type === 0) {
-      if (size < 5 || body.readUInt16BE(i) !== size - 2) throw new Error("invalid_server_name");
+      if (seenNames || size < 5 || body.readUInt16BE(i) !== size - 2) throw new Error("invalid_server_name");
+      seenNames = true;
       let j = i + 2;
-      while (j + 3 <= i + size) { const kind = body[j++]!; const n = body.readUInt16BE(j); j += 2; if (j + n > i + size) throw new Error("invalid_server_name"); if (kind === 0) { const name = body.subarray(j, j + n).toString("ascii").toLowerCase(); if (!/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(name)) throw new Error("invalid_server_name"); return name; } j += n; }
-      throw new Error("server_name_required");
+      while (j < i + size) {
+        if (j + 3 > i + size) throw new Error("invalid_server_name");
+        const kind = body[j++], n = body.readUInt16BE(j); j += 2;
+        if (!n || j + n > i + size) throw new Error("invalid_server_name");
+        if (kind === 0) {
+          // latin1 preserves high bits so invalid wire bytes cannot alias ASCII DNS names.
+          const name = body.subarray(j, j + n).toString("latin1");
+          if (serverName !== undefined || !/^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$/.test(name)) {
+            throw new Error("invalid_server_name");
+          }
+          serverName = name.toLowerCase();
+        }
+        j += n;
+      }
+      if (!serverName) throw new Error("server_name_required");
     }
     i += size;
   }
   if (i !== end || end !== body.length) throw new Error("invalid_tls_extension");
+  if (serverName !== undefined) return serverName;
   if (allowNoServerName) return "";
   throw new Error("server_name_required");
 }

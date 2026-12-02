@@ -5585,3 +5585,17 @@ conversation. Unknown native results stay fenced and receipt reads never replay
 the mutation. Schema 26 requires the corresponding runtime; capability and native
 support are negotiated separately. Focused tests include `hub-conversation-history`,
 `gateway-conversation-history`, `history-gateway-roundtrip` and `host-cli-history`.
+
+### Managed relay
+
+- `tarobird relay managed --config` uses `src/relay/managed-cli.ts`.
+  `managed-control.ts` authenticates the node to the issuer, verifies and
+  persists signed snapshots and reports live presence. `managed-usage.ts`
+  durably seals minute usage reports.
+- `managed-server.ts` selects an exact SNI on one public listener and authenticates
+  Host tunnels against the signed tenant policies and configured TLS chain.
+  Policy expiry and tenant replacement close the affected sessions. Existing
+  device pairing and verification remain on the Host path.
+- Regressions: `managed-control`, `managed-relay`, `relay`,
+  `relay-client-hello`, `relay-socket-lifecycle`, `multi-relay`.
+  Configuration and the portable node contract are in [Managed TLS relay](client/managed-relay.md).
