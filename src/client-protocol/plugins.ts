@@ -21,8 +21,6 @@ export type PluginCapability = z.infer<typeof pluginCapabilitySchema>;
 
 export const pluginIconSchema = z.enum([
   "canvas",
-  "calculator",
-  "currency",
   "notes",
   "clock",
   "puzzle",

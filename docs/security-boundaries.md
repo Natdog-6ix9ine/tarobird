@@ -1119,16 +1119,6 @@ a frame has not been shown to be blocked. Before any other HTML plugin is
 admitted, three things are needed: an Electron WebRTC policy, refusal of
 guest-created frames, and a real TURN probe.
 
-Calculator has a pinned catalog package and renders through a built-in App panel.
-The panel never executes installed HTML. Its standalone download runs directly
-in a browser and makes no network requests.
-
-Currency Converter also renders through a pinned built-in panel. A refresh can
-read a single fixed HTTPS rate-table endpoint with redirects and credentials
-disabled. The Electron main process handles that request for the trusted App
-document. The request carries no amounts or currency selections. Only public
-rate tables are cached in the plugin's device storage.
-
 Calls to the App use a capability-checked message bridge. Its hello reply
 contains the plugin ID, theme, language, and granted capabilities and domains.
 The registry and storage remain scoped to the device, full Host identity and
