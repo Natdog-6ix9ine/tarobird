@@ -33,6 +33,42 @@ Use a dedicated control origin with HTTPS, a private node credential file, and a
 
 Issue one node credential per node and provision the manifest public keys through an authenticated deployment channel. Store signing private keys at the issuer. Restrict filesystem and network access around the managed process. Run the process as an unprivileged account with permission to bind its configured ports.
 
+## Linux VPS installation
+
+Use the checked-in [systemd unit](../../deploy/managed-relay/tarobird-managed-relay.service) and [deployment config](../../deploy/managed-relay/managed-relay.example.json) with a systemd version that supports `LoadCredential=` (for example, Ubuntu 22.04 or later). This layout keeps the existing device and tunnel addresses.
+
+| Location | Ownership and purpose |
+| --- | --- |
+| `/opt/tarobird-managed-relay/releases/<revision>` | Root-owned program. The service can read the selected release via `current`. |
+| `/etc/tarobird-managed-relay` | Root-owned configuration and public verification material. `secrets` is root-only. systemd exposes the node token and tunnel key only to this service while it runs. |
+| `/var/lib/tarobird-managed-relay` | Mode `0700`, writable by the dedicated account. Keep the identity, signed snapshot cache and pending usage journal here across releases. |
+
+On startup the unit applies mode `0400` to a copy of the node token in its private `/run/tarobird-managed-relay` directory. This satisfies the CLI's private-file check on systemd versions that present credentials with group ACLs. systemd removes this runtime directory when the unit stops.
+
+Install a trusted Node.js 24 runtime at `/usr/bin/node` and build or obtain the matching standalone `relay-runtime.mjs` (`npm run build`). Stage the unit, edited example, bundle and the issued credential files in a root-only directory. Run the following from that directory on a new node. Replace `install-1` with the release identifier you intend to use.
+
+```sh
+sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin tarobird-managed-relay
+sudo install -d -o root -g root -m 0755 /opt/tarobird-managed-relay/releases/install-1
+sudo install -o root -g root -m 0644 relay-runtime.mjs /opt/tarobird-managed-relay/releases/install-1/relay-runtime.mjs
+sudo /usr/bin/node --check /opt/tarobird-managed-relay/releases/install-1/relay-runtime.mjs
+sudo ln -s releases/install-1 /opt/tarobird-managed-relay/current
+sudo install -d -o root -g tarobird-managed-relay -m 0750 /etc/tarobird-managed-relay
+sudo install -d -o root -g root -m 0700 /etc/tarobird-managed-relay/secrets
+sudo install -o root -g root -m 0600 node.token tunnel-node.key /etc/tarobird-managed-relay/secrets/
+sudo install -o root -g tarobird-managed-relay -m 0640 managed-relay.json manifest-public.pem tunnel-ca.pem tunnel-node.pem /etc/tarobird-managed-relay/
+sudo install -o root -g root -m 0644 tarobird-managed-relay.service /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/tarobird-managed-relay.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now tarobird-managed-relay.service
+```
+
+For a node already in service, prepare the new paths first and keep its node ID, token, certificates, host names and ports. Stop the old process before transferring the complete state directory to the dedicated account. Retain a root-only backup and confirm the old service stays stopped while the new unit is active. In a redundant deployment, confirm the sibling route is healthy, migrate one node at a time, and verify its Cloud heartbeat, attached tunnels and a device connection before moving to the next node.
+
+During a program update, stage a fresh root-owned release, verify it and replace the `current` symlink with a same-directory atomic rename (`mv -Tf`). Restart the service to load it. On failure, switch back to the previous program and restart using the current credentials and state. A credential rotation also requires a service restart to refresh the systemd credential copies. Successful starts are visible in the unit journal. Confirm the Cloud heartbeat and a paired device connection before retiring the previous release.
+
+The checked-in unit was tested on Ubuntu 24.04 for startup, low-port binding, read-only releases, credential scope and state retention through a service restart. The node contract and mTLS path have separate loopback integration tests.
+
 ## Node contract
 
 - `POST /v1/node/snapshot` returns `{snapshot}`. The compact EdDSA JWT has type `tarobird-relay-snapshot+jwt`, issuer `tarobird-cloud`, audience of the node UUID, a 120-second lifetime, contract version 1, and an increasing decimal-string `generation`. Each tenant gives a Host UUID, exact SNI, tunnel certificate fingerprint, grant epoch, individual expiry in Unix seconds, and an optional rate limit represented by a positive integer or `null`.

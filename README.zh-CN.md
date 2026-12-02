@@ -371,6 +371,8 @@ flowchart TB
 
 采用上述任一种方式，Bot 都运行在你的电脑上，聊天记录、文件与登录信息也保存在电脑上，因此电脑需保持开机联网。**这里的 VPS 只做中转，不运行 Bot。** 如需在电脑关机后继续运行 Bot，请参阅[在 VPS 上运行完整主机](docs/client/host-deployment.md)。
 
+在 Linux 上，[自建中转安装器](docs/client/relay-deployment.md)与[托管中转 systemd 单元](docs/client/managed-relay.md#linux-vps-installation)使用独立服务账号，节点密钥与程序版本分开存放。
+
 **方式一 · Tailscale**
 
 1. 在电脑和手机上安装 [Tailscale](https://tailscale.com/download)，登录并加入同一个 Tailscale 网络。

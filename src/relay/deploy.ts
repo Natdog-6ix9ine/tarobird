@@ -5,6 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import { RELAY_MAX_HOSTS, relayHosts, relayScreenUdpSchema, relayServerSchema } from "./config.js";
 import { ntfyDeploymentSchema, peerRelayDeploymentSchema, prepareCompanions } from "./companions.js";
+import { relaySettings, settingsRoot } from "./deploy-settings.js";
 import { companionStatusSchema } from "./health.js";
 import { relayUpdateConfigSchema } from "./update.js";
 import { relayWatchdog } from "./watchdog.js";
@@ -111,9 +112,10 @@ export async function prepareRelayDeployment(configFile: string, bundleFile: str
   const blocks = ca.toString("latin1").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
   const authorities = blocks ? blocks.map(block => new X509Certificate(block)) : [new X509Certificate(ca)]; const server = new X509Certificate(cert);
   if (authorities.some(authority => !authority.ca) || server.ca || !authorities.some(authority => server.verify(authority.publicKey)) || !server.checkPrivateKey(createPrivateKey(key)) || [...authorities, server].some((cert) => Date.parse(cert.validTo) <= Date.now() || Date.parse(cert.validFrom) > Date.now())) throw new Error("Invalid, expired or mismatched tunnel credentials");
-  const remote = { ...relay, healthPort, ...(config.ntfy ? { localTls: { serverName: config.ntfy.serverName, targetPort: config.ntfy.tlsPort } } : {}), tls: { ca: `${root}/current/ca.pem`, cert: `${root}/current/server.pem`, key: `${root}/current/server.key` } };
-  const files = { "relay.mjs": bundle, "relay.json": JSON.stringify(remote, null, 2) + "\n", "ca.pem": ca, "server.pem": cert, "server.key": key, ...companions.files };
-  const revision = hash(Buffer.concat([...Object.values(files).map((v) => Buffer.from(v)), Buffer.from(JSON.stringify(runtime)), Buffer.from(JSON.stringify(config.updates ?? null)), Buffer.from(JSON.stringify(config.ntfy?.archive ?? null)), Buffer.from(JSON.stringify(config.peerRelay?.archive ?? null))])).slice(0, 24);
+  const settings = relaySettings("relay", { "ca.pem": ca, "server.pem": cert, "server.key": key });
+  const remote = { ...relay, healthPort, ...(config.ntfy ? { localTls: { serverName: config.ntfy.serverName, targetPort: config.ntfy.tlsPort } } : {}), tls: { ca: `${settings.directory}/ca.pem`, cert: `${settings.directory}/server.pem`, key: `${settings.directory}/server.key` } };
+  const files = { "relay.mjs": bundle, "relay.json": JSON.stringify(remote, null, 2) + "\n", ...companions.files };
+  const revision = hash(JSON.stringify({ layout: 2, files: Object.entries(files).map(([name, value]) => [name, hash(value)]), ntfySettings: companions.ntfySettings?.directory, runtime, updates: config.updates, ntfy: config.ntfy?.archive, peerRelay: config.peerRelay?.archive })).slice(0, 24);
   const unit = `[Unit]
 Description=TaroBird TLS passthrough relay
 After=network-online.target
@@ -130,6 +132,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+InaccessiblePaths=-${settingsRoot}/ntfy -/var/lib/tarocub-ntfy
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -143,7 +146,7 @@ WantedBy=multi-user.target
 `;
   const watchdog = relayWatchdog("tarocub-relay.service", healthPort,
     { name: "tarocub-relay-health", script: `${root}/check-health`, lock: `${root}/deploy.lock` }, companions.health);
-  const updateUnit = `[Unit]\nDescription=Install a signed TaroBird relay release\nAfter=network-online.target\n[Service]\nType=oneshot\nExecStart=${root}/current/node ${root}/current/relay.mjs update --config ${root}/updates.json\nTimeoutStartSec=180\nSuccessExitStatus=75\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=${root}\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n`;
+  const updateUnit = `[Unit]\nDescription=Install a signed TaroBird relay release\nAfter=network-online.target\n[Service]\nType=oneshot\nExecStart=${root}/current/node ${root}/updater.mjs update --config ${root}/updates.json\nTimeoutStartSec=180\nSuccessExitStatus=75\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=${root}\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n`;
   const updateTimer = "[Unit]\nDescription=Daily signed TaroBird relay updates\n[Timer]\nOnBootSec=15min\nOnUnitActiveSec=24h\nRandomizedDelaySec=1h\nPersistent=true\n[Install]\nWantedBy=timers.target\n";
   const firewallService = "[Unit]\nDescription=TaroBird dedicated relay firewall\nBefore=tarocub-relay.service\nAfter=network-pre.target\nWants=network-pre.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/opt/tarocub-relay/apply-firewall\n[Install]\nWantedBy=multi-user.target\n";
   // Atomic nft transaction replaces only our own table. It never flushes the host ruleset.
@@ -165,19 +168,55 @@ ${companions.preflight}test -d /run/systemd/system || { echo 'systemd must be ru
 ssh_port="$TAROCUB_SSH_PORT"
 case "$ssh_port" in ''|*[!0-9]*) echo 'Cannot determine current SSH port' >&2; exit 1;; esac
 test "$ssh_port" -ge 1 && test "$ssh_port" -le 65535
-if ! test -d ${root}; then mkdir -p -m 0755 ${root}; fi
+if test -L ${root} || test -L ${root}/releases || test -L ${root}/deploy.lock || test -L ${settingsRoot}; then echo 'Unexpected relay installation symlink' >&2; exit 1; fi
+if ! test -d ${root}; then install -d -o root -g root -m 0755 ${root}; fi
 exec 9>>${root}/deploy.lock
 flock -n 9 || { echo 'Another relay deployment is running' >&2; exit 1; }
 ${checkInstalledTransport}stage=$(mktemp -d)
-trap 'rm -rf -- "$stage"' EXIT
+settings_stage=
+trap 'if test -n "$settings_stage"; then rm -rf -- "$settings_stage"; fi; rm -rf -- "$stage"' EXIT
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl iproute2 xz-utils nftables unattended-upgrades util-linux
-install -d -m 0755 ${root}/releases
-if ! id tarocub-relay >/dev/null 2>&1; then useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin tarocub-relay; fi
-test "$(id -u tarocub-relay)" != 0
-test "$(getent passwd tarocub-relay | cut -d: -f6,7)" = '/nonexistent:/usr/sbin/nologin' || { echo 'Existing tarocub-relay account is not a dedicated service account' >&2; exit 1; }
+install -d -o root -g root -m 0755 ${root} ${root}/releases ${settingsRoot}
+service_account() {
+ local account="$1"
+ if ! id "$account" >/dev/null 2>&1; then useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"; fi
+ if ! test "$(id -u "$account")" != 0 || ! test "$(id -g "$account")" != 0 ||
+    ! test "$(id -gn "$account")" = "$account" || ! test "$(id -G "$account")" = "$(id -g "$account")" ||
+    ! test "$(getent passwd "$account" | cut -d: -f6,7)" = '/nonexistent:/usr/sbin/nologin'; then
+  echo "Existing $account is not a dedicated service account" >&2; exit 1
+ fi
+}
+service_account tarocub-relay
+${config.ntfy ? `service_account tarocub-ntfy
+test "$(id -u tarocub-relay)" != "$(id -u tarocub-ntfy)"
+test "$(id -g tarocub-relay)" != "$(id -g tarocub-ntfy)"` : ""}
+stage_settings() {
+ local directory="$1" group="$2" parent file
+ shift 2
+ parent=$(dirname "$directory")
+ test ! -L "$parent" && test ! -L "$directory" || { echo 'Settings directory must not be a symlink' >&2; exit 1; }
+ install -d -o root -g root -m 0755 "$parent"
+ if test -d "$directory"; then
+  for file; do
+   test ! -L "$directory/$file" && test -f "$directory/$file" && cmp -s "$stage/$file" "$directory/$file" || { echo 'Existing settings revision differs' >&2; exit 1; }
+   chown root:"$group" "$directory/$file"
+   chmod 0640 "$directory/$file"
+  done
+  install -d -o root -g "$group" -m 0750 "$directory"
+  return
+ fi
+ settings_stage=$(mktemp -d "$parent/.stage.XXXXXXXX")
+ for file; do install -o root -g "$group" -m 0640 "$stage/$file" "$settings_stage/$file"; done
+ install -d -o root -g "$group" -m 0750 "$settings_stage"
+ mv -T "$settings_stage" "$directory"
+ settings_stage=
+}
 ${Object.entries(files).map(([name, value]) => encodedFile(name, value)).join("")}
+${Object.entries({ ...settings.files, ...companions.ntfySettings?.files }).map(([name, value]) => encodedFile(name, value)).join("")}
+${settings.install}
+${companions.ntfySettings?.install ?? ""}
 ${encodedFile("relay.service", unit)}${encodedFile("health", watchdog.check)}${encodedFile("health.service", watchdog.service)}${encodedFile("health.timer", watchdog.timer)}${encodedFile("firewall.service", firewallService)}${encodedFile("firewall-apply", firewallApply)}
 ${Object.entries(companions.transient).map(([name, value]) => encodedFile(name, value)).join("")}
 ${Object.entries(companions.units).map(([name, value]) => encodedFile(name, value)).join("")}
@@ -195,10 +234,11 @@ if ! test -f "$release/.complete"; then
   tar -xJf "$stage/node.tar.xz" -C "$stage" --strip-components=2 "node-v$version-linux-$arch/bin/node"
   test "$("$stage/node" --version)" = "v$version"
   "$stage/node" --check "$stage/relay.mjs"
-  install -d -o root -g tarocub-relay -m 0750 "$release"
+  install -d -o root -g root -m 0755 "$release"
   for file in ${Object.keys(files).join(" ")}; do install -o root -g tarocub-relay -m 0640 "$stage/$file" "$release/$file"; done
   install -o root -g tarocub-relay -m 0750 "$stage/node" "$release/node"
   ${companions.stage}
+  touch "$release/.separated-layout"
   touch "$release/.complete"
   if test -e "$final_release"; then echo 'Incomplete existing release requires operator inspection' >&2; exit 1; fi
   mv "$release" "$final_release"
@@ -207,11 +247,11 @@ fi
 previous=$(readlink ${root}/current || true)
 if test -n "$previous"; then
  case "$previous" in ${root}/releases/*) test "$(dirname "$previous")" = ${root}/releases;; *) echo 'Unexpected current release path' >&2; exit 1;; esac
- ${!config.ntfy ? `test ! -f "$previous/ntfy.json" || { echo 'Existing ntfy must stay in the deployment configuration; decommission it separately' >&2; exit 1; }` : ""}
+ ${!config.ntfy ? `test ! -f "$previous/ntfy" && test ! -f "$previous/ntfy.json" || { echo 'Existing ntfy must stay in the deployment configuration; decommission it separately' >&2; exit 1; }` : ""}
  ${!config.peerRelay ? `test ! -f "$previous/peer-relay.json" || { echo 'Existing peer relay must stay in the deployment configuration; decommission it separately' >&2; exit 1; }` : ""}
  test -f "$previous/.complete" || { echo 'Previous release is incomplete' >&2; exit 1; }
 fi
-managed_files='${["/etc/systemd/system/tarocub-relay.service", "/etc/systemd/system/tarocub-relay-health.service", "/etc/systemd/system/tarocub-relay-health.timer", "/etc/systemd/system/tarocub-relay-firewall.service", "/etc/systemd/system/tarocub-relay-update.service", "/etc/systemd/system/tarocub-relay-update.timer", "/etc/systemd/system/tarocub-ntfy.service", "/etc/systemd/system/tarocub-tailscaled.service", `${root}/check-health`, `${root}/apply-firewall`, `${root}/firewall.nft`, `${root}/updates.json`].join(" ")}'
+managed_files='${["/etc/systemd/system/tarocub-relay.service", "/etc/systemd/system/tarocub-relay-health.service", "/etc/systemd/system/tarocub-relay-health.timer", "/etc/systemd/system/tarocub-relay-firewall.service", "/etc/systemd/system/tarocub-relay-update.service", "/etc/systemd/system/tarocub-relay-update.timer", "/etc/systemd/system/tarocub-ntfy.service", "/etc/systemd/system/tarocub-tailscaled.service", `${root}/check-health`, `${root}/apply-firewall`, `${root}/firewall.nft`, `${root}/updates.json`, `${root}/updater.mjs`].join(" ")}'
 managed_services='tarocub-relay.service tarocub-relay-health.timer tarocub-relay-firewall.service tarocub-relay-update.timer tarocub-ntfy.service tarocub-tailscaled.service'
 new_health_timer=0
 if ! test -e /etc/systemd/system/tarocub-relay-health.timer; then new_health_timer=1; fi
@@ -249,13 +289,13 @@ rollback() {
 trap 'code=$?; rollback; exit "$code"' ERR
 ${companions.services.map((service, i) => `companion_changed_${i}=0
 if ! cmp -s "$stage/${service}" /etc/systemd/system/${service}; then companion_changed_${i}=1; fi
-for file in ${service === "tarocub-ntfy.service" ? "ntfy ntfy.json ntfy-cert.pem ntfy-key.pem" : "tailscale tailscaled"}; do if ! cmp -s "$release/$file" "$previous/$file"; then companion_changed_${i}=1; fi; done`).join("\n")}
+for file in ${service === "tarocub-ntfy.service" ? "ntfy" : "tailscale tailscaled"}; do if ! cmp -s "$release/$file" "$previous/$file"; then companion_changed_${i}=1; fi; done`).join("\n")}
 changed=0
 install_changed() { if ! cmp -s "$1" "$2"; then install -o root -g root -m "$3" "$1" "$2"; changed=1; fi; }
 install_changed "$stage/relay.service" /etc/systemd/system/tarocub-relay.service 0644
 install_changed "$stage/firewall.service" /etc/systemd/system/tarocub-relay-firewall.service 0644
 install_changed "$stage/firewall-apply" ${root}/apply-firewall 0755
-${config.updates ? `install_changed "$stage/updates.json" ${root}/updates.json 0600\ninstall_changed "$stage/update.service" /etc/systemd/system/tarocub-relay-update.service 0644\ninstall_changed "$stage/update.timer" /etc/systemd/system/tarocub-relay-update.timer 0644` : "systemctl disable --now tarocub-relay-update.timer >/dev/null 2>&1 || true"}
+${config.updates ? `install_changed "$stage/updates.json" ${root}/updates.json 0600\ninstall_changed "$stage/relay.mjs" ${root}/updater.mjs 0600\ninstall_changed "$stage/update.service" /etc/systemd/system/tarocub-relay-update.service 0644\ninstall_changed "$stage/update.timer" /etc/systemd/system/tarocub-relay-update.timer 0644` : "systemctl disable --now tarocub-relay-update.timer >/dev/null 2>&1 || true"}
 ${Object.keys(companions.units).map((name) => `install_changed "$stage/${name}" /etc/systemd/system/${name} 0644`).join("\n")}
 cat > "$stage/firewall.nft" <<NFT
 table inet tarocub_relay {
@@ -293,6 +333,11 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do if systemctl is-active --quiet tarocub-r
 test "$healthy" = 1
 ${companions.verify}
 trap - ERR
+# Old revisions may still contain credentials readable by the former shared
+# account. Keep them for recovery, accessible only through the root operator.
+for old in ${root}/releases/*; do
+ if test -d "$old" && test ! -L "$old" && test -f "$old/.complete" && test ! -f "$old/.separated-layout"; then chmod 0700 "$old"; fi
+done
 # Distribution security updates use the OS-signed repositories. Application
 # updates use an optional pinned Ed25519 release feed; Node updates use redeploy.
 printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' > /etc/apt/apt.conf.d/52tarocub-security-updates

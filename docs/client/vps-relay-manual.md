@@ -225,14 +225,14 @@ instead of overwriting it with these first-install commands.
 
 ```sh
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin tarobot-relay
-sudo install -d -o root -g tarobot-relay -m 0750 /opt/tarobot-relay
-sudo install -o root -g tarobot-relay -m 0640 ~/tarobot-stage/relay.mjs \
-  ~/tarobot-stage/tunnel-ca.pem ~/tarobot-stage/tunnel-server.pem \
-  ~/tarobot-stage/tunnel-server.key /opt/tarobot-relay/
+sudo install -d -o root -g tarobot-relay -m 0750 /opt/tarobot-relay /etc/tarobot-relay
+sudo install -o root -g tarobot-relay -m 0640 ~/tarobot-stage/relay.mjs /opt/tarobot-relay/
+sudo install -o root -g tarobot-relay -m 0640 ~/tarobot-stage/tunnel-ca.pem \
+  ~/tarobot-stage/tunnel-server.pem ~/tarobot-stage/tunnel-server.key /etc/tarobot-relay/
 rm ~/tarobot-stage/tunnel-server.key
 ```
 
-Create `/opt/tarobot-relay/relay.json` with root ownership, group `tarobot-relay`,
+Create `/etc/tarobot-relay/relay.json` with root ownership, group `tarobot-relay`,
 mode 0640. Replace the public IP and fingerprint (omit OpenSSL's `sha256 Fingerprint=` prefix):
 
 ```json
@@ -244,9 +244,9 @@ mode 0640. Replace the public IP and fingerprint (omit OpenSSL's `sha256 Fingerp
   "maxConnections": 128,
   "clientFingerprint256": "REPLACE_WITH_COLON_SEPARATED_SHA256_FINGERPRINT",
   "tls": {
-    "ca": "/opt/tarobot-relay/tunnel-ca.pem",
-    "cert": "/opt/tarobot-relay/tunnel-server.pem",
-    "key": "/opt/tarobot-relay/tunnel-server.key"
+    "ca": "/etc/tarobot-relay/tunnel-ca.pem",
+    "cert": "/etc/tarobot-relay/tunnel-server.pem",
+    "key": "/etc/tarobot-relay/tunnel-server.key"
   }
 }
 ```
@@ -294,7 +294,7 @@ Wants=network-online.target
 Type=simple
 User=tarobot-relay
 Group=tarobot-relay
-ExecStart=/absolute/path/to/node /opt/tarobot-relay/relay.mjs --config /opt/tarobot-relay/relay.json
+ExecStart=/absolute/path/to/node /opt/tarobot-relay/relay.mjs --config /etc/tarobot-relay/relay.json
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

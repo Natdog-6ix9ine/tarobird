@@ -814,8 +814,7 @@ test.skipIf(process.platform === "win32")("fresh and in-place screen relay insta
     const installed = relayServerSchema.parse(JSON.parse(await readFile(path.join(box.root, "current/relay.json"), "utf8")));
     expect(installed).toMatchObject({ publicPort, tunnelPort, clientFingerprint256: fingerprint });
     expect(installed.additionalHosts).toBeUndefined();
-    const { ca: installedCa, cert, key } = await loadRelayTls({ ca: path.join(box.root, "current/ca.pem"),
-      cert: path.join(box.root, "current/server.pem"), key: path.join(box.root, "current/server.key") });
+    const { ca: installedCa, cert, key } = await loadRelayTls(installed.tls);
     expect(cert.equals(relayPair.cert)).toBe(true);
     expect(installedCa.equals(ca)).toBe(true);
     const relay = await RelayServer.start({ ...installed, publicHost: "127.0.0.1", tunnelHost: "127.0.0.1", tls: { ca: installedCa, cert, key } });
@@ -1303,11 +1302,23 @@ test("companion deployment installs once, preserves credentials and restores fai
   expect(plan.script).toContain("udp dport 443 accept"); expect(plan.script).not.toContain(config.ntfy.passwordHash);
   execFileSync("bash", ["-n"], { input: plan.script });
   const harness = await installerHarness(await mkdtemp(path.join(root, "installer-")));
+  const legacy = path.join(harness.root, "releases", "legacy");
+  await mkdir(legacy, { recursive: true, mode: 0o750 });
+  await writeFile(path.join(legacy, ".complete"), "");
+  await writeFile(path.join(legacy, "ntfy-key.pem"), "previous credential");
   const first = await harness.run(plan.script); expect(first.stdout).toContain("TAROCUB_DEPLOYED");
   const original = await readlink(path.join(harness.root, "current"));
-  const ntfy = JSON.parse(await readFile(path.join(original, "ntfy.json"), "utf8"));
+  const ntfyUnit = await readFile(path.join(harness.box, "etc/systemd/system/tarocub-ntfy.service"), "utf8");
+  expect(ntfyUnit).toContain("User=tarocub-ntfy");
+  const ntfyConfig = /--config (.*\/ntfy\.json)/.exec(ntfyUnit)![1];
+  const ntfy = JSON.parse(await readFile(ntfyConfig, "utf8"));
   expect(ntfy).toMatchObject({ "auth-default-access": "deny-all", "behind-proxy": false, "listen-https": "127.0.0.1:8443", "auth-access": ["*:up*:write-only", "phone:up*:read-write"] });
-  expect((await stat(path.join(original, "ntfy-key.pem"))).mode & 0o777).toBe(0o640);
+  expect((await stat(ntfy["key-file"])).mode & 0o777).toBe(0o640);
+  expect((await stat(path.dirname(ntfyConfig))).mode & 0o777).toBe(0o750);
+  expect((await stat(legacy)).mode & 0o777).toBe(0o700);
+  await expect(stat(path.join(original, "ntfy-key.pem"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(path.join(original, "server.key"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await harness.commands()).some(({ tool, args }) => tool === "install" && args.includes("tarocub-ntfy") && args.at(-1)?.endsWith("/ntfy-key.pem"))).toBe(true);
   const beforeCommands = await harness.commands();
   const again = await harness.run(plan.script); expect(again.stdout).toContain("changed=0");
   expect((await harness.commands()).slice(beforeCommands.length).filter((c) => c.tool === "systemctl" && c.args[0] === "restart")).toEqual([]);

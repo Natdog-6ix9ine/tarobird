@@ -18,13 +18,16 @@ const save=()=>fs.writeFileSync(statePath,JSON.stringify(state));
 const log=()=>fs.appendFileSync(logPath,JSON.stringify({tool,args})+'\\n');
 const fail=(name)=>{const f=box+'/'+name;if(fs.existsSync(f)){fs.unlinkSync(f);process.exit(1)}};
 function copy(src,dst){fs.mkdirSync(p.dirname(dst),{recursive:true});fs.copyFileSync(src,dst);fs.chmodSync(dst,fs.statSync(src).mode&0o777)}
-if(tool==='id'){if(args.includes('tarocub-relay'))console.log(args.includes('-u')?'999':'fixture');else console.log('0')}
-else if(tool==='getent')console.log('tarocub-relay:x:999:999::/nonexistent:/usr/sbin/nologin');
+if(tool==='id'){
+ const account=args.at(-1);
+ if(['tarocub-relay','tarocub-ntfy'].includes(account))console.log(args.includes('-gn')?account:account==='tarocub-relay'?'999':'998');else console.log('0')
+}
+else if(tool==='getent')console.log(args.at(-1)+':x:999:999::/nonexistent:/usr/sbin/nologin');
 else if(tool==='uname')console.log('x86_64');
-else if(['apt-get','useradd','flock','sleep','sha256sum'].includes(tool)){}
+else if(['apt-get','useradd','flock','sleep','sha256sum','chown'].includes(tool)){}
 else if(tool==='install'){
  log();let mode='755',dirs=false,files=[];for(let i=0;i<args.length;i++){if(args[i]==='-m')mode=args[++i];else if(['-o','-g'].includes(args[i]))i++;else if(args[i]==='-d')dirs=true;else files.push(args[i])}
- if(dirs){for(const f of files)fs.mkdirSync(f,{recursive:true,mode:parseInt(mode,8)})}else{fail('fail-install-'+p.basename(files[1]));copy(files[0],files[1]);fs.chmodSync(files[1],parseInt(mode,8))}
+ if(dirs){for(const f of files){fs.mkdirSync(f,{recursive:true,mode:parseInt(mode,8)});fs.chmodSync(f,parseInt(mode,8))}}else{fail('fail-install-'+p.basename(files[1]));copy(files[0],files[1]);fs.chmodSync(files[1],parseInt(mode,8))}
 }
 else if(tool==='cp'){let files=args.filter(a=>!a.startsWith('-'));let [src,dst]=files;if(args.includes('--parents'))dst+=src;copy(src,dst)}
 else if(tool==='mv'){
@@ -53,7 +56,7 @@ else if(tool==='tar'){
 }else{console.error('Unexpected harness command',tool);process.exit(1)}
 `;
   const script = path.join(bin, "mock-tool"); await writeFile(script, program); await chmod(script, 0o755);
-  for (const name of ["id", "getent", "uname", "apt-get", "useradd", "flock", "sleep", "sha256sum", "install", "cp", "mv", "nft", "curl", "systemctl", "tar"]) await symlink(script, path.join(bin, name));
+  for (const name of ["id", "getent", "uname", "apt-get", "useradd", "flock", "sleep", "sha256sum", "install", "chown", "cp", "mv", "nft", "curl", "systemctl", "tar"]) await symlink(script, path.join(bin, name));
   function relocate(value: string): string { return value.replaceAll("/opt/tarocub-relay", `${box}/opt/tarocub-relay`).replaceAll("/etc/", `${box}/etc/`).replaceAll("/run/systemd/system", `${box}/run/systemd/system`).replaceAll("/run/lock/", `${box}/run/lock/`).replaceAll("/proc/", `${box}/proc/`).replaceAll("test -c /dev/net/tun", `test -f ${box}/dev/net/tun`); }
   return {
     box, bin, root: `${box}/opt/tarocub-relay`,

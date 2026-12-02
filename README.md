@@ -371,6 +371,8 @@ When you save multiple relays for a host, TaroBird can probe two of them in its 
 
 With every option above, Bots run on your computer, and chats, files and sign-ins stay there, so keep the computer on and online. **The VPS relay only forwards connections; it does not run your Bots.** To keep Bots working while the computer is off, see [running a full host on a VPS](docs/client/host-deployment.md).
 
+On Linux, the [self-hosted relay installer](docs/client/relay-deployment.md) and the [managed relay systemd unit](docs/client/managed-relay.md#linux-vps-installation) use separate service accounts and keep node credentials out of program releases.
+
 **Option 1 · Tailscale**
 
 1. Install [Tailscale](https://tailscale.com/download) on the computer and the phone, sign in, and join the same Tailscale network.

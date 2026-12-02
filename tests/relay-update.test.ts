@@ -86,3 +86,25 @@ it("preserves companion files through relay-only updates and redacts companion s
   expect(JSON.stringify(status)).not.toContain("must-not-be-returned");
   expect(await inspectRelayCompanions(root, { fetcher: async () => { throw new Error("offline"); }, command: async () => { throw new Error("offline"); } })).toEqual({ ntfy: { healthy: false, running: false }, peerRelay: { running: false, backend: "Unknown", port: null, policy: "verify in tailnet" } });
 });
+
+it("keeps isolated program permissions and external credentials through signed updates and rollback", async () => {
+  for (const name of ["ca.pem", "server.pem", "server.key"]) await rm(path.join(previous, name));
+  for (const [name, mode] of [[".separated-layout", 0o600], ["ntfy", 0o750], ["tailscaled", 0o700]] as const) {
+    await writeFile(path.join(previous, name), "", { mode });
+  }
+  const privateFile = path.join(root, "private-server.key");
+  await writeFile(privateFile, "external credential", { mode: 0o640 });
+  const relayConfig = JSON.stringify({ healthPort: 9877, tls: { key: privateFile } });
+  await writeFile(path.join(previous, "relay.json"), relayConfig);
+  for (const release of [10, 11]) await updateRelay(root, config, hooks(manifest(release)));
+  const active = await readlink(path.join(root, "current"));
+  expect((await stat(active)).mode & 0o777).toBe(0o755);
+  expect((await stat(path.join(active, "ntfy"))).mode & 0o777).toBe(0o750);
+  expect((await stat(path.join(active, "tailscaled"))).mode & 0o777).toBe(0o700);
+  await expect(readFile(path.join(active, "server.key"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(path.join(active, "relay.json"), "utf8")).toBe(relayConfig);
+  expect(await readFile(privateFile, "utf8")).toBe("external credential");
+  const failed = hooks(manifest(12)); failed.healthy = async () => false;
+  await expect(updateRelay(root, config, failed)).rejects.toThrow("health_failed");
+  expect(await readlink(path.join(root, "current"))).toBe(active);
+});

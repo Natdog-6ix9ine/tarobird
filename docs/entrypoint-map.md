@@ -5603,6 +5603,10 @@ support are negotiated separately. Focused tests include `hub-conversation-histo
   `managed-control.ts` authenticates the node to the issuer, verifies and
   persists signed snapshots and reports live presence. `managed-usage.ts`
   durably seals minute usage reports.
+- The Linux unit and sample config in `deploy/managed-relay/` keep releases,
+  service credentials and durable state separate. The self-hosted installer
+  in `src/relay/deploy.ts` provisions its own release and settings layout and
+  preserves the old layout reader in `update.ts` for existing nodes.
 - `managed-server.ts` selects an exact SNI on one public listener and authenticates
   Host tunnels against the signed tenant policies and configured TLS chain.
   Policy expiry and tenant replacement close the affected sessions. Existing

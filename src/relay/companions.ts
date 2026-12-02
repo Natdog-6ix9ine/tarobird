@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { z } from "zod";
 import { localTlsRouteSchema } from "./config.js";
+import { relaySettings, settingsPath, settingsRoot } from "./deploy-settings.js";
 
 const root = "/opt/tarocub-relay";
 const archive = z.object({ version: z.string().regex(/^\d+\.\d+\.\d+$/), x64: z.string().regex(/^[a-f0-9]{64}$/), arm64: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
@@ -30,6 +31,7 @@ export const peerRelayDeploymentSchema = z.object({
 export type CompanionInput = { ntfy?: z.infer<typeof ntfyDeploymentSchema>; peerRelay?: z.infer<typeof peerRelayDeploymentSchema> };
 export type CompanionPlan = {
   files: Record<string, string | Buffer>; transient: Record<string, string | Buffer>; units: Record<string, string>;
+  ntfySettings?: ReturnType<typeof relaySettings>;
   stage: string; preflight: string; activate: string; verify: string; health: string; services: string[];
   summary: Record<string, unknown>;
 };
@@ -40,8 +42,8 @@ function downloadBinary(kind: "ntfy" | "tailscale", version: string, sums: { x64
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 300 --max-filesize 104857600 --output "$stage/${kind}.tgz" "${location}"
 printf '%s  %s\\n' "$pkg_sum" "$stage/${kind}.tgz" | sha256sum --check --status
 tar -xzf "$stage/${kind}.tgz" -C "$stage" --strip-components=1 "${prefix}/${kind}"${kind === "tailscale" ? ` "${prefix}/tailscaled"` : ""}
-install -o root -g tarocub-relay -m 0750 "$stage/${kind}" "$release/${kind}"
-${kind === "tailscale" ? 'install -o root -g tarocub-relay -m 0750 "$stage/tailscaled" "$release/tailscaled"\n' : ""}`;
+install -o root -g ${kind === "ntfy" ? "tarocub-ntfy -m 0750" : "root -m 0700"} "$stage/${kind}" "$release/${kind}"
+${kind === "tailscale" ? 'install -o root -g root -m 0700 "$stage/tailscaled" "$release/tailscaled"\n' : ""}`;
 }
 export async function prepareCompanions(input: CompanionInput, configFile: string): Promise<CompanionPlan> {
   const plan: CompanionPlan = { files: {}, transient: {}, units: {}, stage: "", preflight: "", activate: "", verify: "", health: "", services: [], summary: {} };
@@ -51,11 +53,10 @@ export async function prepareCompanions(input: CompanionInput, configFile: strin
     if (cert.length > 64 * 1024 || key.length > 64 * 1024) throw new Error("ntfy TLS credentials too large");
     const certificate = new X509Certificate(cert);
     if (certificate.ca || !certificate.checkHost(n.serverName) || !certificate.checkPrivateKey(createPrivateKey(key)) || Date.parse(certificate.validTo) <= Date.now() || Date.parse(certificate.validFrom) > Date.now()) throw new Error("Invalid, expired or mismatched ntfy TLS credentials");
-    plan.files["ntfy-cert.pem"] = cert; plan.files["ntfy-key.pem"] = key;
     // JSON is a YAML subset. Never interpolate credentials into shell commands.
-    plan.files["ntfy.json"] = JSON.stringify({
+    const ntfyConfig = JSON.stringify({
       "base-url": `https://${n.serverName}`, "listen-http": `127.0.0.1:${n.healthPort}`, "listen-https": `127.0.0.1:${n.tlsPort}`,
-      "cert-file": `${root}/current/ntfy-cert.pem`, "key-file": `${root}/current/ntfy-key.pem`,
+      "cert-file": `${settingsPath}/ntfy-cert.pem`, "key-file": `${settingsPath}/ntfy-key.pem`,
       "cache-file": "/var/lib/tarocub-ntfy/cache.db", "cache-duration": "12h", "auth-file": "/var/lib/tarocub-ntfy/auth.db",
       "auth-default-access": "deny-all", "auth-users": [`${n.username}:${n.passwordHash}:user`],
       "auth-access": ["*:up*:write-only", `${n.username}:up*:read-write`],
@@ -63,13 +64,14 @@ export async function prepareCompanions(input: CompanionInput, configFile: strin
       "behind-proxy": false, "attachment-cache-dir": "", "log-level": "warn", "message-size-limit": "4K",
       "visitor-subscription-limit": 128, "visitor-request-limit-burst": 120, "visitor-request-limit-replenish": "1s",
     }, null, 2) + "\n";
+    plan.ntfySettings = relaySettings("ntfy", { "ntfy.json": ntfyConfig, "ntfy-cert.pem": cert, "ntfy-key.pem": key });
     plan.units["tarocub-ntfy.service"] = `[Unit]
 Description=TaroBird encrypted UnifiedPush distributor
 After=network-online.target
 [Service]
-User=tarocub-relay
-Group=tarocub-relay
-ExecStart=${root}/current/ntfy serve --config ${root}/current/ntfy.json
+User=tarocub-ntfy
+Group=tarocub-ntfy
+ExecStart=${root}/current/ntfy serve --config ${plan.ntfySettings.directory}/ntfy.json
 Restart=always
 RestartSec=3
 StateDirectory=tarocub-ntfy
@@ -79,6 +81,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+InaccessiblePaths=-${settingsRoot}/relay
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

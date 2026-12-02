@@ -1,0 +1,31 @@
+[Unit]
+Description=TaroBird headless Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tarocub
+Group=tarocub
+Environment=HOME=/var/lib/tarocub
+Environment=PATH=/var/lib/tarocub/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/opt/tarocub
+ExecStart=/usr/bin/node /opt/tarocub/dist/src/index.js hub run --state-dir /var/lib/tarocub/hub
+StateDirectory=tarocub
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+TimeoutStopSec=45s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
