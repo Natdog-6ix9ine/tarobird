@@ -302,10 +302,25 @@ export class PrivateNetwork {
       sync: !state.membership ? "standalone" : removed ? "removed" : state.waiting || pending || own?.state === "pending" ? "waiting" : "current", lastSyncedAt: state.lastSyncedAt,
       ...(includeCapabilities ? { hostCapabilities: this.hostCapabilities(state) } : {}) };
   }
-  async view(validate?: () => Promise<unknown>, options: { includeCapabilities?: boolean } = {}): Promise<NetworkView> {
+  currentWorkspaceId(): Promise<string | undefined> {
+    return this.store.db.serial(async () => {
+      this.checkOpen();
+      const manifest = (await this.load()).membership?.manifest;
+      return manifest?.v === 3 && manifest.authorityKey === this.auth.publicKey ? manifest.id : undefined;
+    });
+  }
+  async view(validate?: () => Promise<unknown>, options: { includeCapabilities?: boolean; includePendingHostApproval?: boolean } = {}): Promise<NetworkView> {
     this.checkOpen();
     const { name } = await this.profile.read();
-    return this.store.db.serial(async () => { this.checkOpen(); await validate?.(); return this.asView(await this.load(), name, options.includeCapabilities); });
+    return this.store.db.serial(async () => {
+      this.checkOpen(); await validate?.();
+      const state = await this.load(), view = this.asView(state, name, options.includeCapabilities);
+      const manifest = state.membership?.manifest;
+      if (options.includePendingHostApproval && manifest?.authorityKey === this.auth.publicKey && await this.hasPendingHostApproval(manifest)) {
+        view.workspacePendingHostApproval = true;
+      }
+      return view;
+    });
   }
   /** An unshared workspace Host can authenticate a valid workspace device for
    * coordination alone. Pending or removed membership never exposes resources. */
@@ -1307,10 +1322,15 @@ export class PrivateNetwork {
     const continued = new Set(manifest.devices.filter(device => !device.revoked && remaining.has(device.host)).map(device => device.memberId));
     for (const device of manifest.devices) if (device.host === departing && !device.revoked && (device.scope === undefined || device.scope === "network" && !continued.has(device.memberId))) throw new HubError("network_devices_not_ready", 409);
   }
+  private async hasPendingHostApproval(manifest: NetworkManifest): Promise<boolean> {
+    return manifest.v === 3 && this.auth.hasPendingWorkspaceHostInTransaction({
+      networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey,
+    });
+  }
   private async requireSingletonDeparture(manifest: NetworkManifest): Promise<void> {
     if (manifest.hosts.some(host => host.publicKey !== this.auth.publicKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > this.now())))
       throw new HubError("network_authority_has_peers", 409);
-    if (manifest.v === 3 && await this.auth.hasPendingWorkspaceHostInTransaction({ networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey }))
+    if (await this.hasPendingHostApproval(manifest))
       throw new HubError("workspace_pending_host_approval", 409);
   }
   private async leave(state: NetworkState, revoked: string[]): Promise<void> {

@@ -1625,7 +1625,10 @@ export class HubConnection {
   async refreshNetwork(): Promise<NetworkView | undefined> {
     if (!this.state.networkAvailable || this.state.status !== "online" || this.state.user?.role !== "owner") return;
     const epoch = this.httpEpoch, generation = this.generation, networkRevision = this.networkRevision;
-    const networkRoute = this.state.networkRecoveryAvailable ? "/api/network?capabilities=1" : "/api/network";
+    const networkOptions = new URLSearchParams();
+    if (this.state.networkRecoveryAvailable) networkOptions.set("capabilities", "1");
+    if (this.state.workspaceInvitationsAvailable) networkOptions.set("pendingHostApproval", "1");
+    const networkRoute = networkOptions.size ? "/api/network?" + networkOptions : "/api/network";
     const [view] = await Promise.all([
       this.httpRequest<NetworkView>(networkRoute).then(value => { if (value.membership) verifyNetworkMembership(value.membership, this.identity.hubPublicKey); return networkViewSchema.parse(value); }),
       this.state.workspaceControl ? undefined : this.http("/api/host-profile"),

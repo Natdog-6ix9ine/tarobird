@@ -50,6 +50,8 @@ function sameCandidateIdentity(candidate: NetworkCandidate, identity: Identity, 
     && candidate.identity.deviceId === identity.deviceId && candidate.identity.publicKey === identity.publicKey
     && candidate.identity.keyRef === identity.keyRef && candidate.identity.hubPublicKey === identity.hubPublicKey;
 }
+const retiredRegistrationKey = (id: string) => "retired-registration:" + id;
+
 type StoredHost = RuntimeHost & { pendingIdentity?: Identity; cleaned?: Partial<Record<ResetStep, true>>; cacheOwned?: boolean };
 interface Registry extends DBSchema {
   hosts: { key: string; value: StoredHost };
@@ -199,7 +201,7 @@ export class HostRegistry {
         databaseName: `tarocub-host-${id}-${registrationId}`, registrationId, createdAt: Date.now(), state: "preparing", pendingIdentity: identity };
       const tx = db.transaction(["hosts", "meta"], "readwrite");
       void tx.done.catch(() => undefined);
-      if (existing) await tx.objectStore("meta").put(JSON.stringify(publicRecord(existing)), `retired-registration:${existing.registrationId}`);
+      if (existing) await tx.objectStore("meta").put(JSON.stringify(publicRecord(existing)), retiredRegistrationKey(existing.registrationId));
       await tx.objectStore("hosts").put(record);
       if (!network) await tx.objectStore("meta").delete(`dismissed:${id}`);
       await tx.done;
@@ -237,21 +239,38 @@ export class HostRegistry {
     }));
     return failures;
   }
+  async retiredRegistrations(): Promise<RuntimeHost[]> {
+    const db = await this.db;
+    const prefix = retiredRegistrationKey("");
+    const values = await db.getAll("meta", IDBKeyRange.bound(prefix, prefix + "\uffff"));
+    return values.map(value => JSON.parse(value) as RuntimeHost).sort((a, b) => b.createdAt - a.createdAt);
+  }
+  async openRetired(registrationId: string): Promise<RuntimeHostHandle> {
+    const value = await (await this.db).get("meta", retiredRegistrationKey(registrationId));
+    if (!value) throw new Error("host_not_ready");
+    return this.openRecord(JSON.parse(value) as RuntimeHost);
+  }
+  private async openRecord(record: RuntimeHost): Promise<RuntimeHostHandle> {
+    const cache = new ClientCache(record.databaseName);
+    try {
+      const identity = await cache.identity();
+      if (await cache.pendingReset()) throw new Error("host_removal_in_progress");
+      if (!identity || identity.deviceId !== record.deviceId || identity.hubPublicKey !== record.publicKey || runtimeHostId(identity.hubPublicKey) !== record.id) throw new Error("host_cache_identity_mismatch");
+      return { host: record, cache, identity };
+    } catch (error) { cache.close(); throw error; }
+  }
   async open(id: string): Promise<RuntimeHostHandle> {
     const read = async () => {
       const db = await this.db, record = await db.get("hosts", id);
       if (!record || record.state !== "ready") throw new Error("host_not_ready");
       if ((await this.migrationRepairHosts()).includes(id)) throw new Error("host_cache_identity_mismatch");
-      const cache = new ClientCache(record.databaseName);
+      const handle = await this.openRecord(publicRecord(record));
       try {
-        const identity = await cache.identity();
-        if (await cache.pendingReset()) throw new Error("host_removal_in_progress");
-        if (!identity || identity.deviceId !== record.deviceId || identity.hubPublicKey !== record.publicKey || runtimeHostId(identity.hubPublicKey) !== record.id) throw new Error("host_cache_identity_mismatch");
         // Also protect read-only fallback on platforms without Web Locks.
         const current = await db.get("hosts", id);
         if (current?.state !== "ready" || current.registrationId !== record.registrationId) throw new Error("host_not_ready");
-        return { host: publicRecord(record), cache, identity };
-      } catch (error) { cache.close(); throw error; }
+        return handle;
+      } catch (error) { handle.cache.close(); throw error; }
     };
     return navigator.locks ? this.locked(id, read, "shared") : read();
   }
@@ -296,9 +315,19 @@ export class HostRegistry {
   }
   async finishNetworkLeave(id: string, registrationId: string): Promise<void> {
     await this.locked(id, async () => {
-      const db = await this.db, host = await db.get("hosts", id);
-      if (host?.registrationId !== registrationId || !host.networkLeavePending) return;
-      await db.put("hosts", { ...host, networkLeavePending: undefined }); this.changed();
+      const db = await this.db, tx = db.transaction(["hosts", "meta"], "readwrite");
+      const hosts = tx.objectStore("hosts"), meta = tx.objectStore("meta");
+      const host = await hosts.get(id);
+      if (host?.registrationId === registrationId && host.networkLeavePending) {
+        await hosts.put({ ...host, networkLeavePending: undefined });
+      } else {
+        const key = retiredRegistrationKey(registrationId), encoded = await meta.get(key);
+        const old = encoded && JSON.parse(encoded) as RuntimeHost;
+        if (!old || old.id !== id || !old.networkLeavePending) return;
+        await meta.put(JSON.stringify({ ...old, networkLeavePending: undefined }), key);
+      }
+      await tx.done;
+      this.changed();
     });
   }
   async blockNetworkHost(id:string, networkId:string, registrationId?:string): Promise<void> {

@@ -4,15 +4,17 @@ import { pairingRequestIdSchema } from "./pairing-invites.js";
 export const WORKSPACE_PAIRING_PROOF_PATH = "/api/network/workspace-pairing-proof";
 export const WORKSPACE_PAIRING_SUBMIT_PATH = "/api/network/workspace-pair";
 const encryptionKey = z.string().regex(/^[A-Za-z0-9+/]{122}==$/);
+export const workspacePairingNetworkIdSchema = z.string().regex(/^net_[a-f0-9]{64}$/);
 export const workspacePairingProofSchema = z.object({
   nonce: pairingRequestIdSchema,
   hubPublicKey: z.string().regex(/^[A-Za-z0-9+/]{59}=$/),
   encryptionKey,
+  networkId: workspacePairingNetworkIdSchema.optional(),
   signature: z.string().regex(/^[A-Za-z0-9+/]{86}==$/),
 }).strict();
 export type WorkspacePairingProof = z.infer<typeof workspacePairingProofSchema>;
-export function workspacePairingProofText({ nonce, hubPublicKey, encryptionKey }: Omit<WorkspacePairingProof, "signature">): string {
-  return JSON.stringify(["tarocub/workspace-pairing-proof/v1", nonce, hubPublicKey, encryptionKey]);
+export function workspacePairingProofText({ nonce, hubPublicKey, encryptionKey, networkId }: Omit<WorkspacePairingProof, "signature">): string {
+  return JSON.stringify(["tarocub/workspace-pairing-proof/v1", nonce, hubPublicKey, encryptionKey, ...(networkId ? [networkId] : [])]);
 }
 
 // The existing pairing body remains inside the envelope. Cap the encoded

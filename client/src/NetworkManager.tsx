@@ -21,7 +21,7 @@ import { ArrowRight, Check, ChevronRight, Globe, Link, Monitor, MonitorSmartphon
 import type { NetworkHost, NetworkManifest, NetworkView } from "../../src/client-protocol/private-network.js";
 import { PRIVATE_NETWORK_RECOVERY_CAPABILITY, sharedRoutesSchema, unreadyRecoveryHosts } from "../../src/client-protocol/private-network.js";
 import { hostNameSchema, hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
-import { connectedHostName, networkHostBlocked, type ConnectedHost } from "./host-connections.js";
+import { connectedHostName, networkAccessBinding, networkHostBlocked, type ConnectedHost } from "./host-connections.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { isOnlyReinstatementChange, joinNetworkHosts, reviewedNetworkHash, type NetworkJoinAttempt } from "./network-join.js";
@@ -99,7 +99,7 @@ const errorText = (error: unknown) => {
   return error instanceof Error && !/^[a-z_]+$/.test(error.message) ? error.message : t("操作未完成，请重试。");
 };
 
-export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, manageConnections, confirmDevice, renderDeviceDetail, renderSavedConnection, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, embedded = false, hideOverview = false, localHostKey = "", localHostStart }: {
+export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, manageConnections, confirmDevice, renderDeviceDetail, renderSavedConnection, openRetiredHistory, joined, onChanged, initialJoin, initialHostKey, initialHostDetails = false, entry, embedded = false, hideOverview = false, localHostKey = "", localHostStart }: {
   entries: ConnectedHost[];
   close: () => void;
   /** This device pairs with another host (the existing pairing screen). */
@@ -112,6 +112,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
   confirmDevice?: (hostKey: string, mode?: "invite" | "workspace" | "approve" | "manage") => void;
   renderDeviceDetail?: (target: ManagedNetworkDevice, close: () => void, changed: (device: Device) => void) => ReactNode;
   renderSavedConnection?: (entry: ConnectedHost, name: string, close: () => void) => ReactNode;
+  openRetiredHistory?: () => void;
   joined?: () => void | Promise<void>;
   onChanged?: () => void;
   initialJoin?: { hostId: string; networkHostId: string };
@@ -187,6 +188,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
   const networkMap = new Map<string, NetworkManifest>();
   for (const entry of entries) {
     const manifest = currentNetwork(entry); if (!manifest) continue;
+    if (leaveAccessNetwork && !networkAccessBinding(manifest, entry.connection?.identity)) continue;
     const key = `${manifest.authorityKey}:${manifest.id}`, old = networkMap.get(key);
     if (!old || old.revision < manifest.revision) networkMap.set(key, manifest);
   }
@@ -269,6 +271,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
   const detailHost = network?.hosts.find(host => host.publicKey === details && !host.revoked);
   const detailRevokedHost = !detailHost ? network?.hosts.find(host => host.publicKey === details && host.revoked) : undefined;
   const authorityHasPeers = !!network?.hosts.some(host => host.publicKey !== network.authorityKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > Date.now()));
+  const pendingHostApproval = !!authority?.connection?.state.network?.workspacePendingHostApproval;
   const singletonAuthority = !!network && details === network.authorityKey && !authorityHasPeers;
   const routesEntry = entries.find(entry => entry.host.publicKey === routesFor);
   const routesNetwork = routesOverview && networks.find(value => value.id === routesOverview.id && value.authorityKey === routesOverview.authorityKey);
@@ -579,11 +582,10 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
   const localNetwork = localEntry && currentNetwork(localEntry);
   const localMember = network?.hosts.find(host => host.publicKey === localHostKey && host.state === "active" && !host.revoked);
   const authorityConnection = connectionOf(authority);
-  const authorityAccess = network?.v === 3 && !localMember && !!authorityConnection && network.devices.some(device =>
-    device.host === network.authorityKey && device.id === authorityConnection.identity.deviceId
-    && device.publicKey === authorityConnection.identity.publicKey && device.scope !== "host"
-    && !device.revoked && !network.revokedMembers.includes(device.memberId));
-  const accessMember = authorityAccess || !!leaveAccessNetwork && !!network && !localMember;
+  const authorityAccess = network?.v === 3 && !localMember && !!networkAccessBinding(network, authorityConnection?.identity);
+  const accessMember = authorityAccess || !!leaveAccessNetwork && !!network && !localMember && entries.some(entry =>
+    !networkHostBlocked(entry, localHostKey) && (networkAccessBinding(network, entry.connection?.identity)
+      || entry.host.origin === "network" && entry.host.networkId === network.id && entry.host.networkAuthority === network.authorityKey));
   const canLeaveLocalHost = !!localMember && localMember.publicKey !== network?.authorityKey && canManage(localEntry);
   // New devices are approved on the selected network's coordinator. Without a
   // network, use the opening host or the only manageable one; never guess.
@@ -627,6 +629,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
     if (details === network.authorityKey) {
       if (embedded) return null;
       if (authorityHasPeers) return <p className="network-note">{t("协调主机不能直接退出仍有其他成员的网络。")}</p>;
+      if (pendingHostApproval) return <p className="network-note">{t("有主机正在等待加入审批。请处理申请或等它过期后再解散网络。")}</p>;
       if (localHostKey === network.authorityKey) return dangerRow(t("解散网络"), t("这是网络中的最后一台主机。解散后原网络将永久失效，无法恢复。"), t("解散网络"), () => confirmLeave(network.authorityKey, network.name, "active", true), !canManage(detailEntry));
       return <p className="network-note">{t("此网络只剩协调主机。请在「{0}」电脑的桌面版中解散网络，或在该主机终端运行 tarobot network leave --yes。", detailName)}</p>;
     }
@@ -803,6 +806,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
     </>}
     {embedded && (visibleHosts.length > 0 || otherDevices.length > 0 || accessRows.length > 0) && unifiedDevices}
     <footer className="network-overview-footer">
+      {openRetiredHistory && <button type="button" className="network-option" onClick={openRetiredHistory}>{t("旧连接历史")}</button>}
       {(!network || !entry && network.v !== 3) && <button type="button" className="network-option" disabled={busy || preparingLocal} onClick={addHost}><Link size={18} aria-hidden="true"/><span><strong>{otherHost.title}</strong>{otherHost.detail && <small>{otherHost.detail}</small>}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {!embedded && entry && network && confirmDevice && approvalKey && <button type="button" className="network-option" disabled={busy || !approvalEntry?.connection || !!approvalEntry?.host.networkBlocked} onClick={() => confirmDevice(approvalKey, "manage")}><MonitorSmartphone size={18} aria-hidden="true"/><span>{t("访问设备")}</span><ChevronRight size={15} aria-hidden="true"/></button>}
       {!embedded && network?.v !== 3 && (entry || !needsWorkspace) && <button type="button" className="network-connections" disabled={busy} aria-label={t("此设备的连接")} aria-describedby={connectionsScopeId} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}><Link size={16} aria-hidden="true"/><span>{t("此设备的连接")}</span><small id={connectionsScopeId}>{t("仅此设备")}</small><ChevronRight size={15} aria-hidden="true"/></button>}
@@ -814,8 +818,8 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
       {entry && network?.v === 3 && localMember && localMember.publicKey !== network.authorityKey && dangerRow(t("退出网络"), t("退出后，其他设备将无法访问本机。"), t("退出网络"), () => confirmLeave(localMember.publicKey, localMember.name, "active"), !canLeaveLocalHost)}
       {entry && accessMember && network && dangerRow(t("退出网络"), t("退出后，此设备将失去访问权限。"), t("退出网络"), () => { setError(""); setLeavingDevice({ networkId: network.id, authorityKey: network.authorityKey }); }, !leaveAccessNetwork && !canManage(authority))}
       {embedded && network && localHostKey === network.authorityKey && <div className="network-danger network-dissolve">
-        <p className="muted">{authorityHasPeers ? t("请先让其他主机退出网络，或等待未完成的主机加入申请结束。") : !canManage(authority) ? authorityNotice : t("其他设备对此网络的访问授权将撤销。")}</p>
-        <button type="button" className="text-danger" disabled={busy || authorityHasPeers || !canManage(authority)} onClick={() => confirmLeave(network.authorityKey, network.name, "active", true)}>{t("解散网络")}</button>
+        <p className="muted">{pendingHostApproval ? t("有主机正在等待加入审批。请处理申请或等它过期后再解散网络。") : authorityHasPeers ? t("请先让其他主机退出网络，或等待未完成的主机加入申请结束。") : !canManage(authority) ? authorityNotice : t("其他设备对此网络的访问授权将撤销。")}</p>
+        <button type="button" className="text-danger" disabled={busy || authorityHasPeers || pendingHostApproval || !canManage(authority)} onClick={() => confirmLeave(network.authorityKey, network.name, "active", true)}>{t("解散网络")}</button>
       </div>}
     </footer>
   </>;

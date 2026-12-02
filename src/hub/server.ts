@@ -2165,7 +2165,7 @@ export class HubServer {
     }
     if (route === "/api/pair" && req.method === "POST") { this.json(res, 201, await this.auth.pairInvited(await this.jsonBody(req, 96 * 1024), source)); return; }
     if (route === WORKSPACE_PAIRING_PROOF_PATH && req.method === "GET") {
-      this.json(res, 200, this.workspacePairingTransport.proof(url.searchParams.get("nonce"), source)); return;
+      this.json(res, 200, await this.workspacePairingTransport.proof(url.searchParams.get("nonce"), source, url.searchParams.get("networkId"), () => this.network.currentWorkspaceId())); return;
     }
     if (route === WORKSPACE_PAIRING_SUBMIT_PATH && req.method === "POST") {
       this.networkRate(source, "workspace-pairing");
@@ -2668,7 +2668,8 @@ export class HubServer {
       if (route === "/api/network" && req.method === "GET") {
         await requireOwner();
         const includeCapabilities = url.searchParams.get("capabilities") === "1";
-        await reply(200, await this.network.view(validateInQueue, { includeCapabilities })); return;
+        const includePendingHostApproval = url.searchParams.get("pendingHostApproval") === "1";
+        await reply(200, await this.network.view(validateInQueue, { includeCapabilities, includePendingHostApproval })); return;
       }
       if (route === WORKSPACE_ACCESS_PATH && req.method === "GET") {
         await requireOwner();

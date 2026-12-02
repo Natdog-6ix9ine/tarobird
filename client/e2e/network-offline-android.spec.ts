@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
 import { openWorkspacePage } from "./fixtures/mobile.js";
 
-test("a phone can leave an offline network, restart, and join another network", async ({ browser }) => {
+for (const sameCoordinator of [false, true]) test("a phone can leave an offline network and join " + (sameCoordinator ? "the same coordinator again" : "another network"), async ({ browser }) => {
   test.setTimeout(180_000);
   const oldName = "离线测试网络", newName = "新测试网络";
   const fixture = await noviceNetworkFixture(undefined, { workspace: oldName });
@@ -10,8 +10,9 @@ test("a phone can leave an offline network, restart, and join another network", 
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN", serviceWorkers: "block",
   });
   const phone = await context.newPage();
-  let coordinatorOffline = false;
-  await phone.route("**/__novice/proxy/0/**", route => coordinatorOffline ? route.abort("internetdisconnected") : route.continue());
+  let coordinatorOffline = false, holdRevocation = false;
+  await phone.route("**/__novice/proxy/0/**", route => coordinatorOffline || holdRevocation && route.request().url().endsWith("/api/devices/revoke")
+    ? route.abort("internetdisconnected") : route.continue());
   await phone.routeWebSocket("**/__novice/proxy/0/ws", socket => {
     if (coordinatorOffline) void socket.close();
     else socket.connectToServer();
@@ -52,25 +53,28 @@ test("a phone can leave an offline network, restart, and join another network", 
 
     await phone.reload();
     await phone.getByRole("button", { name: "加入网络", exact: true }).filter({ visible: true }).click();
-    await pair(1);
+    if (sameCoordinator) { coordinatorOffline = false; holdRevocation = true; }
+    const replacement = await pair(sameCoordinator ? 0 : 1);
     await expect(phone.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
     await openWorkspacePage(phone, "网络与连接");
-    await expect(shortcuts).toContainText(newName);
-    await expect(shortcuts).not.toContainText(oldName);
+    const joined = sameCoordinator ? oldName : newName;
+    await expect(shortcuts).toContainText(joined);
+    if (!sameCoordinator) await expect(shortcuts).not.toContainText(oldName);
 
-    coordinatorOffline = false;
+    coordinatorOffline = false; holdRevocation = false;
     await phone.reload();
     await expect.poll(async () => (await first!.store.devices("owner")).find(device => device.id === oldGrant.deviceId)?.revoked,
       { timeout: 25_000 }).toBe(1);
     await openWorkspacePage(phone, "网络与连接");
-    await expect(shortcuts).toContainText(newName);
+    await expect(shortcuts).toContainText(joined);
+    if (sameCoordinator) expect((await first!.store.devices("owner")).find(device => device.id === replacement.deviceId)?.revoked).toBe(0);
   } finally {
     await context.close();
     await fixture.close();
   }
 });
 
-test("a phone automatically leaves a dissolved network and can scan the same coordinator's new network", async ({ browser }) => {
+for (const missesDissolution of [false, true]) test("a phone can scan the same coordinator's new network " + (missesDissolution ? "without receiving the dissolution notice" : "after automatically leaving"), async ({ browser }) => {
   test.setTimeout(140_000);
   const oldName = "待解散网络", newName = "重建后的网络", phoneName = "测试手机";
   const fixture = await noviceNetworkFixture(undefined, { workspace: oldName });
@@ -79,6 +83,10 @@ test("a phone automatically leaves a dissolved network and can scan the same coo
   });
   const phone = await context.newPage();
   const shortcuts = phone.getByRole("dialog", { name: "网络与连接", exact: true });
+  let holdSocket = false;
+  await phone.routeWebSocket("**/__novice/proxy/0/ws", socket => {
+    if (holdSocket) void socket.close(); else socket.connectToServer();
+  });
   const scan = async () => {
     await phone.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
     await phone.getByLabel("配对信息", { exact: true }).fill(await fixture.workspaceInvite());
@@ -99,20 +107,36 @@ test("a phone automatically leaves a dissolved network and can scan the same coo
     await expect(shortcuts).toContainText(oldName, { timeout: 20_000 });
 
     const original = (await host.network.view()).membership!.manifest.id;
+    if (missesDissolution) {
+      holdSocket = true;
+      await phone.reload();
+      await openWorkspacePage(phone, "网络与连接");
+      await expect(shortcuts).toContainText(oldName);
+    }
     await fixture.mutate(0, { operation: "dissolve-workspace", networkId: original });
     expect((await host.network.view()).sync).toBe("standalone");
     await fixture.mutate(0, { operation: "create-workspace", name: newName });
-    await expect(shortcuts).toContainText("尚未加入网络", { timeout: 25_000 });
-    await expect(shortcuts).not.toContainText(oldName);
-    await shortcuts.getByRole("button", { name: "加入网络", exact: true }).click();
+    if (missesDissolution) await shortcuts.getByRole("button", { name: "使用新邀请", exact: true }).click();
+    else {
+      await expect(shortcuts).toContainText("尚未加入网络", { timeout: 25_000 });
+      await expect(shortcuts).not.toContainText(oldName);
+      await shortcuts.getByRole("button", { name: "加入网络", exact: true }).click();
+    }
     await scan();
-    await expect(phone.getByLabel("设备名称", { exact: true })).toHaveValue(phoneName);
+    if (!missesDissolution) await expect(phone.getByLabel("设备名称", { exact: true })).toHaveValue(phoneName);
     const replacement = await approve();
+    holdSocket = false;
     expect(replacement.deviceId).not.toBe(previous.deviceId);
     await expect(phone.getByLabel("配对码", { exact: true })).toBeHidden({ timeout: 20_000 });
     await openWorkspacePage(phone, "网络与连接");
     await expect(shortcuts).toContainText(newName);
     expect((await host.store.devices("owner")).find(device => device.id === previous.deviceId)?.revoked).toBe(1);
+    await shortcuts.getByRole("button", { name: "全部网络设置", exact: true }).click();
+    await phone.getByRole("region", { name: "网络与设备", exact: true }).getByRole("button", { name: "旧连接历史", exact: true }).click();
+    const oldConnections = phone.getByRole("dialog", { name: "旧连接历史", exact: true });
+    await oldConnections.getByRole("button", { name: /·/ }).click();
+    const history = phone.locator("dialog.retired-host-history");
+    await expect(history.locator(".app-shell")).toBeVisible();
   } finally {
     await context.close();
     await fixture.close();

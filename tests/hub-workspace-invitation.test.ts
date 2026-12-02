@@ -522,6 +522,10 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
     const firstClaim = await propose(oldDevice, await issue(phoneToken));
     const waitingApproval = await http<{ code: string }>("/api/pair", firstClaim);
     expect(waitingApproval.status).toBe(201);
+    const pendingView = await http<Record<string, unknown>>("/api/network?pendingHostApproval=1", undefined, phoneToken);
+    expect(pendingView.body).toMatchObject({ workspacePendingHostApproval: true });
+    const unfilteredView = await http<Record<string, unknown>>("/api/network", undefined, phoneToken);
+    expect(unfilteredView.body).not.toHaveProperty("workspacePendingHostApproval");
     const blockedDissolution = await manage<Record<string, unknown>>(phone, phoneToken, { operation: "dissolve-workspace", networkId });
     expect(blockedDissolution).toEqual({ status: 409, body: { error: "workspace_pending_host_approval" } });
     const blockedLeave = await manage<Record<string, unknown>>(controller, local, { operation: "leave", networkId, expectedState: "active" });

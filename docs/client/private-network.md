@@ -102,3 +102,17 @@ Focused gates cover protocol/authentication, actual TLS peer transport, three in
 - Chromium and WebKit each passed all four disposable real-Hub journeys, including departure, read-only cached C history, retained drafts and explicit fresh pairing. The 16 network-manager/onboarding cases also passed in both engines. Screenshots of the confirmation and remaining mobile host list were inspected after transitions completed.
 - Cached network membership and native-startup recovery passed 27 cases in each browser engine, including unavailable Keychain/native APIs, remote-host continuity, retry with the original identity and draft, and rejection of higher-counter protocol/scope rollbacks. Client translation, TypeScript and production build checks passed.
 - These are implementation and simulated-client checks. No installed Mac, Android or Windows app, live user Bot or VPS route was modified or accepted as part of this refinement.
+
+### Leaving and joining from a phone
+
+Leaving while offline immediately disables this device's network registrations.
+Its pending self-revocation remains tied to the original registration even
+when a new pairing replaces it. The App retries it when the coordinator is
+reachable, while independent pairings retain their own authorization.
+
+A fresh QR from the same coordinator can prove that it serves a replacement
+workspace. The signed proof is bound to the requested network and a fresh
+nonce. New access still requires a fresh invitation and eight-digit approval.
+Previous connection caches remain available read-only in Network and Devices.
+The App also requests the coordinator's pending Host approval state before
+offering dissolution. The Host checks that state again when the command runs.

@@ -614,9 +614,10 @@ export class HubAuth {
       certificateSha256: createHash("sha256").update(certificate).digest("hex") };
     return { ...proof, signature: sign(null, Buffer.from(tlsIdentityProof(proof)), this.privateKey).toString("base64") };
   }
-  workspacePairingProof(nonce: string, encryptionKey: string, source: string): WorkspacePairingProof {
+  async workspacePairingProof(nonce: string, encryptionKey: string, source: string, confirmNetwork?: () => Promise<string | undefined>): Promise<WorkspacePairingProof> {
     this.rate(`workspace-pairing-proof:${rateSource(source)}`, 60, isLoopback(source) ? "trusted" : "anonymous");
-    const proof = { nonce, hubPublicKey: this.publicKey, encryptionKey };
+    const networkId = await confirmNetwork?.();
+    const proof = { nonce, hubPublicKey: this.publicKey, encryptionKey, ...(networkId ? { networkId } : {}) };
     return { ...proof, signature: sign(null, Buffer.from(workspacePairingProofText(proof)), this.privateKey).toString("base64") };
   }
   /** Signed proof for an explicitly authorized edge-terminated HTTPS route

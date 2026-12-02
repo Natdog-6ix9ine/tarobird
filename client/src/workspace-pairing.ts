@@ -10,19 +10,19 @@ import { base64, randomNonce, unbase64 } from "./identity.js";
 import { verifyEd25519 } from "./native.js";
 import { hubFetch, usesPinnedTransport } from "./transport.js";
 
-type VerifiedWorkspaceRoute = { route: Route; encryptionKey?: CryptoKey };
+type VerifiedWorkspaceRoute = { route: Route; encryptionKey?: CryptoKey; networkId?: string };
 const browserCurve = { name: "ECDH", namedCurve: "P-256" } as const;
 
 /** Race only credential-free probes. A route can win only after verifying
  * the expected coordinator identity and the workspace route capability. */
-export async function raceWorkspaceRoutes(routes: readonly Route[], hubKey: string, outer: AbortSignal, needsRejoin = false): Promise<VerifiedWorkspaceRoute> {
-  return tryWorkspaceRoutes(routes, hubKey, outer, async verified => verified, () => false, needsRejoin);
+export async function raceWorkspaceRoutes(routes: readonly Route[], hubKey: string, outer: AbortSignal, needsRejoin = false, networkId?: string): Promise<VerifiedWorkspaceRoute> {
+  return tryWorkspaceRoutes(routes, hubKey, outer, async verified => verified, () => false, needsRejoin, networkId);
 }
 
 /** Probe without credentials in parallel, then submit through one verified
  * route at a time. Retain other probes in case submission loses the receipt. */
 export async function tryWorkspaceRoutes<T>(routes: readonly Route[], hubKey: string, outer: AbortSignal,
-  submit: (verified: VerifiedWorkspaceRoute) => Promise<T>, retry: (error: unknown) => boolean, needsRejoin = false): Promise<T> {
+  submit: (verified: VerifiedWorkspaceRoute) => Promise<T>, retry: (error: unknown) => boolean, needsRejoin = false, networkId?: string): Promise<T> {
   const race = new AbortController();
   try {
     const candidates = new Map(routes.map((route, index) => [index, (async () => {
@@ -34,9 +34,11 @@ export async function tryWorkspaceRoutes<T>(routes: readonly Route[], hubKey: st
       if (health.pairingInvites !== 1 || health.workspaceInvitations !== 1 || health.workspaceRoutes !== 1) throw new Error("workspace_routes_upgrade_required");
       // The native transport proves the certificate on its own connection and
       // pins it again before each request. A browser cannot observe the leaf.
-      const encryptionKey = usesPinnedTransport() ? undefined : await verifyWorkspaceRouteIdentity(route, hubKey, signal);
+      const pinned = usesPinnedTransport();
+      const proof = !pinned || networkId ? await verifyWorkspaceRouteProof(route, hubKey, signal, networkId) : undefined;
+      const encryptionKey = !pinned && proof ? await importWorkspaceEncryptionKey(proof.encryptionKey) : undefined;
       if (needsRejoin && health.workspaceRejoin !== 1) throw new Error("workspace_sharing_upgrade_required");
-      return { index, route, encryptionKey };
+      return { index, route, encryptionKey, networkId: proof?.networkId };
     })()]));
     let lastSubmissionFailure: unknown;
     while (candidates.size) {
@@ -63,7 +65,11 @@ export async function tryWorkspaceRoutes<T>(routes: readonly Route[], hubKey: st
   }
 }
 
+const importWorkspaceEncryptionKey = (key: string) => crypto.subtle.importKey("spki", unbase64(key), browserCurve, false, []);
 export async function verifyWorkspaceRouteIdentity(route: Route, hubKey: string, signal: AbortSignal): Promise<CryptoKey> {
+  return importWorkspaceEncryptionKey((await verifyWorkspaceRouteProof(route, hubKey, signal)).encryptionKey);
+}
+async function verifyWorkspaceRouteProof(route: Route, hubKey: string, signal: AbortSignal, networkId?: string) {
   const nonce = randomNonce();
   if (isEdgeTlsRoute(route)) {
     const query = new URLSearchParams({ nonce, origin: route.url });
@@ -71,13 +77,14 @@ export async function verifyWorkspaceRouteIdentity(route: Route, hubKey: string,
     if (!edge.ok) throw new Error("hub_tls_identity_required");
     verifyEdgeIdentity(await edge.json(), { publicKey: hubKey, nonce, origin: route.url }, verifyEd25519);
   }
-  const response = await hubFetch(route.url, `${WORKSPACE_PAIRING_PROOF_PATH}?nonce=${nonce}`, hubKey, { signal, cache: "no-store" });
+  const query = new URLSearchParams({ nonce, ...(networkId ? { networkId } : {}) });
+  const response = await hubFetch(route.url, WORKSPACE_PAIRING_PROOF_PATH + "?" + query, hubKey, { signal, cache: "no-store" });
   if (!response.ok || !crypto.subtle) throw new Error("hub_tls_identity_required");
   try {
     const proof = workspacePairingProofSchema.parse(await response.json());
-    if (proof.hubPublicKey !== hubKey || proof.nonce !== nonce
+    if (proof.hubPublicKey !== hubKey || proof.nonce !== nonce || proof.networkId && proof.networkId !== networkId
       || !verifyEd25519(hubKey, proof.signature, new TextEncoder().encode(workspacePairingProofText(proof)))) throw new Error("tls_identity_mismatch");
-    return await crypto.subtle.importKey("spki", unbase64(proof.encryptionKey), browserCurve, false, []);
+    return proof;
   } catch {
     if (signal.aborted) throw signal.reason;
     throw new Error("tls_identity_mismatch");

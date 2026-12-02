@@ -33,7 +33,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { addGlobalListener } from "./global-event-hub.js";
 import { LoaderCircle, Monitor, Plus } from "lucide-react";
 import { HostRegistry, type RuntimeHost } from "./host-registry.js";
-import { HostConnections, networkHostBlocked, type ConnectedHost } from "./host-connections.js";
+import { HostConnections, networkAccessBinding, networkHostBlocked, type ConnectedHost } from "./host-connections.js";
 import { useCrossHostFolderOrderSync } from "./use-cross-host-folder-order.js";
 import { prepareLocalController, recoverLocalController, startLocalHost, watchLocalHostRecovery, type LocalControllerIssue } from "./local-controller.js";
 import { finishWorkspaceSharing, workspaceDeviceReceipt } from "./workspace-sharing.js";
@@ -142,8 +142,8 @@ export type PairingProps = {
   existingWorkspaceDeviceName?: (workspace: WorkspacePairingScope) => string | undefined;
   browserImport?: BrowserPairingImport;
   consumeBrowserImport?: (serial: number) => void;
-  save?: (identity: Identity, hostName: string) => Promise<void>;
-  beforePair?: (publicKey: string, workspace?: WorkspacePairingScope) => Promise<void>;
+  save?: (identity: Identity, hostName: string, replaceRegistration?: string) => Promise<void>;
+  beforePair?: (publicKey: string, workspace?: WorkspacePairingScope, verifiedNetworkId?: string) => Promise<string | void>;
   discard?: (identity: Identity) => Promise<void>;
   cancel?: () => void;
 };
@@ -262,6 +262,17 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const [currentHostOnly, setCurrentHostOnly] = useState(false);
   const hostFilter = currentHostOnly && activeId ? activeId : filter;
   const [historyHostId, setHistoryHostId] = useState("");
+  const [retiredHistory, setRetiredHistory] = useState<RuntimeHost[]>([]);
+  const [showRetiredHistory, setShowRetiredHistory] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => { void registry.retiredRegistrations().then(items => {
+      if (!cancelled) setRetiredHistory(items);
+    }).catch(() => undefined); };
+    refresh();
+    const unsubscribe = registry.subscribe(refresh);
+    return () => { cancelled = true; unsubscribe(); };
+  }, [registry]);
   const [mobileInbox, setMobileInbox] = useState<MobileInboxState>({ query: "", filter: "all" });
   const mobileScrollPositions = useRef<MobileScrollPositions>({ messages: 0, bots: 0, me: 0 });
   const [localHostKey, setLocalHostKey] = useState("");
@@ -838,17 +849,18 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       : entries;
     return bulkScope(<div className="host-directory-content">{globalRows.length > 0 && <GlobalPinSection>{globalRows.map(row => <div key={row.key}>{render(row.hostId, { kind: "conversation", id: row.conversation.id, ...(layout === "conversations" ? { inbox: row } : {}) }, entries.length > 1)}</div>)}</GlobalPinSection>}<div className="sidebar-directory-groups">{leadingSection}</div>{visibleEntries.map(entry => <section key={entry.host.id} data-host-id={entry.host.id} className="host-directory-section" aria-label={t("主机：{0}", entry.host.name)}>{entries.length > 1 && <div className="host-heading-row"><button className="host-heading" aria-label={t("{0}，{1}", entry.host.name, entry.connection?.state.status === "online" ? t("已连接") : t("离线"))} onClick={() => selectHost(entry.host.id)}><Monitor size={13}/><strong>{entry.host.name}</strong><i className={`status-dot ${entry.connection?.state.status === "online" ? "online" : ""}`}/></button></div>}{entry.connection && dataFor(entry.host.id) ? render(entry.host.id) : unavailable(entry)}</section>)}{unreadFilterActive && !visibleEntries.length && !globalRows.length && <p className="empty-sidebar">{activeInboxFilter === "pending" ? t("没有等你回答的问题") : t("没有未读会话")}</p>}</div>);
   };
-  const canReplaceWorkspacePairing = (existing: RuntimeHost, workspace?: WorkspacePairingScope) => {
+  const canReplaceWorkspacePairing = (existing: RuntimeHost, workspace?: WorkspacePairingScope, verifiedNetworkId?: string) => {
     if (!workspace || existing.state !== "ready" || existing.publicKey !== workspace.authorityKey || existing.publicKey === pool.localHostKey) return false;
     if (existing.networkLeft) return true;
     const previous = pool.connection(existing.id);
     const previousManifest = previous?.networkKnown?.manifest;
-    const priorWorkspace = !!existing.networkId && existing.networkAuthority === workspace.authorityKey
-      || previousManifest?.v === 3 && previousManifest.authorityKey === workspace.authorityKey;
+    const priorWorkspaceId = existing.networkAuthority === workspace.authorityKey ? existing.networkId
+      : previousManifest?.v === 3 && previousManifest.authorityKey === workspace.authorityKey ? previousManifest.id : undefined;
+    if (priorWorkspaceId && priorWorkspaceId !== workspace.networkId && verifiedNetworkId === workspace.networkId) return true;
     const current = previous?.state.networkChange?.membership?.manifest;
     // A dissolved network can be recreated under the same Host key with a
     // new directory ID. Its invalidated access may use the normal re-pair path.
-    if (priorWorkspace && (existing.networkBlocked || previous?.isNetworkBlocked || previous?.isRevoked
+    if (priorWorkspaceId && (existing.networkBlocked || previous?.isNetworkBlocked || previous?.isRevoked
       || current?.v === 3 && current.id === workspace.networkId && current.authorityKey === workspace.authorityKey)) return true;
     const local = state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
     const directory = local?.state.network?.membership?.manifest;
@@ -867,7 +879,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       : undefined;
     return binding?.name ?? connection.identity.name;
   };
-  const savePairing = async (identity: Identity, name: string) => {
+  const savePairing = async (identity: Identity, name: string, replaceRegistration?: string) => {
     localControllerEpoch.current++;
     setPairing(true); setPairingFocus(identity.deviceId);
     if (isDesktop() && !identity.pendingPairing && identity.deployment === "computer") {
@@ -882,7 +894,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         if (!saved.length && !await legacy.identity()) { await legacy.initializeIdentity(identity); await registry.importLegacy(name); }
         else {
           const prior = saved.find(host => host.publicKey === identity.hubPublicKey);
-          const replace = prior && canReplaceWorkspacePairing(prior, identity.pendingPairing?.request?.workspace) ? prior.registrationId : undefined;
+          const workspace = identity.pendingPairing?.request?.workspace;
+          const checked = prior && workspace?.authorityKey === prior.publicKey && prior.registrationId === replaceRegistration
+            && prior.publicKey !== pool.localHostKey && prior.state === "ready";
+          const replace = prior && (checked || canReplaceWorkspacePairing(prior, workspace)) ? prior.registrationId : undefined;
           await registry.add(identity, name, undefined, replace);
         }
       } finally { legacy.close(); }
@@ -925,17 +940,18 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       void pool.refreshNetwork();
     }
   };
-  const beforePair = async (publicKey: string, workspace?: WorkspacePairingScope) => {
+  const beforePair = async (publicKey: string, workspace?: WorkspacePairingScope, verifiedNetworkId?: string) => {
     const existing = (await registry.list()).find(host => host.publicKey === publicKey);
-    if (!existing || canReplaceWorkspacePairing(existing, workspace)) return;
+    if (!existing) return;
+    if (canReplaceWorkspacePairing(existing, workspace, verifiedNetworkId)) return existing.registrationId;
     if (workspace) {
       await pool.connection(existing.id)?.refreshNetwork().catch(() => undefined);
-      if (canReplaceWorkspacePairing(existing, workspace)) return;
+      if (canReplaceWorkspacePairing(existing, workspace)) return existing.registrationId;
     }
     if (workspace && pool.localHostKey && pool.localHostKey !== publicKey) {
       const local = pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
       await local?.refreshNetwork().catch(() => undefined);
-      if (canReplaceWorkspacePairing(existing, workspace)) return;
+      if (canReplaceWorkspacePairing(existing, workspace)) return existing.registrationId;
     }
     throw new Error(state.hosts.some(entry => entry.host.id === existing.id && entry.connection?.identity.pendingPairing)
       ? t("这台主机已有未完成的配对申请。请返回该申请，扫描或粘贴新的连接码。")
@@ -972,14 +988,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const leaveAccessNetwork = isDesktop() ? undefined : async (manifest: NetworkManifest) => {
     const scoped = pool.state.hosts.filter(({ host, connection }) => {
       if (host.publicKey === pool.localHostKey || host.networkBlocked || connection?.isRevoked) return false;
-      const known = (connection?.state.network?.membership ?? connection?.networkKnown)?.manifest;
-      return host.networkId === manifest.id && host.networkAuthority === manifest.authorityKey
-        || known?.id === manifest.id && known.authorityKey === manifest.authorityKey;
+      const enrolled = host.networkId === manifest.id && host.networkAuthority === manifest.authorityKey && host.origin === "network";
+      return enrolled || !!networkAccessBinding(manifest, connection?.identity);
     });
-    const authority = scoped.find(({ host, connection }) => host.publicKey === manifest.authorityKey && connection
-      && manifest.devices.some(device => device.host === host.publicKey && device.id === connection.identity.deviceId
-        && device.publicKey === connection.identity.publicKey && device.scope !== "host"
-        && !device.revoked && !manifest.revokedMembers.includes(device.memberId)));
+    const authority = scoped.find(entry => entry.host.publicKey === manifest.authorityKey && networkAccessBinding(manifest, entry.connection?.identity));
     await registry.leaveNetwork(manifest, scoped.map(entry => entry.host), authority?.host.registrationId);
     for (const entry of scoped) entry.connection?.suspendNetwork();
     await pool.refresh();
@@ -989,7 +1001,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       <NetworkManager embedded entry="settings" entries={state.hosts} localHostKey={localHostKey} localHostStart={localStopped ? localStartControl : undefined}
         initialHostKey={hostKey} close={() => setNetworkSettingsKey(undefined)} leaveAccessNetwork={leaveAccessNetwork} addHost={() => leave(() => setPairing(true))}
         manageConnections={() => openConnections(leave, hostKey, { entry: "settings" })} confirmDevice={(key, mode) => openNetworkDevice(key, mode, true)}
-        renderDeviceDetail={renderDeviceDetail}
+        renderDeviceDetail={renderDeviceDetail} openRetiredHistory={retiredHistory.length ? () => setShowRetiredHistory(true) : undefined}
         renderSavedConnection={(entry, name, close) => <HostManager registry={registry} entries={[{ ...entry, host: { ...entry.host, name } }]} pool={pool} inventoryOnly focused close={close}
           add={() => {}} settings={() => {}} history={id => { close(); leave(() => { setNetworkSettingsKey(undefined); selectHost(id); setHistoryHostId(id); }); }}/>}
         onChanged={() => { void pool.refreshNetwork(); }}/>
@@ -1024,7 +1036,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     {(pairingVisible || !state.hosts.length) && <Pairing localConnection={isDesktop() ? state.hosts.find(entry => entry.host.publicKey === localHostKey)?.connection : undefined} localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} key={pairingEpoch} manage={() => setManaging(true)} manageConnections={() => setConnections(true)} existingHostStatus={existingHostStatus} existingWorkspaceDeviceName={existingWorkspaceDeviceName} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? () => { const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing); if (ready) selectHost(ready.host.id); setPairing(false); } : undefined}/>}
     {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && <main className="pairing-page"><BrandMark/><p>{t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p>{leaveAccessNetwork && <button className="primary" onClick={() => setPairing(true)}>{t("加入网络")}</button>}<button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => openNetwork(undefined, undefined, { entry: "shortcut" })}>{t("网络与连接")}</button></main>}
     </div>
-    {shortcutHost && !managing && <NetworkShortcuts connection={shortcutHost.connection!} hostName={shortcutHost.host.name} blocked={networkHostBlocked(shortcutHost, localHostKey)} canCreate={shortcutHost.host.publicKey === localHostKey} close={() => setNetworkShortcutKey(undefined)} open={openNetwork} join={() => { setNetworkShortcutKey(undefined); setPairing(true); }}/>}
+    {shortcutHost && !managing && <NetworkShortcuts connection={shortcutHost.connection!} requireNetworkMembership={!!leaveAccessNetwork} hostName={shortcutHost.host.name} blocked={networkHostBlocked(shortcutHost, localHostKey)} canCreate={shortcutHost.host.publicKey === localHostKey} close={() => setNetworkShortcutKey(undefined)} open={openNetwork} join={() => { setNetworkShortcutKey(undefined); setPairing(true); }}/>}
     {networkSettingsHost && <RuntimeHostContext.Provider value={networkSettingsHost.host.name}><Suspense fallback={null}>
       <PreferencesPanel key={networkSettingsHost.host.registrationId} connection={networkSettingsHost.connection!} preferences={preferences} update={setPreferences}
         initialSection="network" close={() => setNetworkSettingsKey(undefined)} forget={async () => { setNetworkSettingsKey(undefined); openConnections(); }}
@@ -1049,7 +1061,40 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       if (beforeLeave) beforeLeave(navigate); else navigate();
     }} manageConnections={beforeLeave => openConnections(navigate => { const leave = () => { setNetworkDeviceHostKey(undefined); leaveNetworkPage(navigate); }; if (beforeLeave) beforeLeave(leave); else leave(); })}/></Suspense></RuntimeHostContext.Provider>}
     {boardSettingsHost && <RuntimeHostContext.Provider value={boardSettingsHost.host.name}><Suspense fallback={null}><ConnectionPanel key={boardSettingsHost.host.registrationId} connection={boardSettingsHost.connection!} close={() => setBoardConnectionSettings("")} backLabel={t("返回此设备的连接")}/></Suspense></RuntimeHostContext.Provider>}
+    {showRetiredHistory && <RetiredConnectionHistory entries={retiredHistory} registry={registry} Workspace={Workspace} close={() => setShowRetiredHistory(false)}/>}
     {connections && <HostManager registry={registry} entries={state.hosts} pool={pool} inventoryOnly={connectionInventoryOnly} close={() => { setConnections(false); setConnectionInventoryOnly(false); connectionNavigationGuard.current = undefined; }} history={id => leaveConnectionPage(() => { setHistoryHostId(id); selectHost(id); })} settings={id => { const entry = allHosts.find(entry => entry.host.id === id); if (entry) setBoardConnectionSettings(entry.host.registrationId); }} add={() => leaveConnectionPage(() => setPairing(true))}/>}</WorkbenchLibraryContext.Provider></BotMessageHostsContext.Provider></LocalHostKeyContext.Provider></CurrentHostFilterContext.Provider></SidebarOverviewContext.Provider></NetworkSettingsContext.Provider>;
+}
+
+function RetiredConnectionHistory({ entries, registry, Workspace, close }: {
+  entries: RuntimeHost[]; registry: HostRegistry; Workspace: ComponentType<WorkspaceProps>; close: () => void;
+}) {
+  const [selected, setSelected] = useState<RuntimeHost>();
+  const [connection, setConnection] = useState<HubConnection>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!selected) return;
+    let current = true, cleanup: (() => void) | undefined;
+    void (async () => {
+      const { HubConnection } = await import("./connection.js");
+      const handle = await registry.openRetired(selected.registrationId);
+      if (!current) { handle.cache.close(); return; }
+      const reader = new HubConnection({ ...handle.identity, routes: [] }, handle.cache);
+      cleanup = () => { reader.close(); handle.cache.close(); };
+      reader.suspendNetwork();
+      await reader.start();
+      if (current) setConnection(reader);
+    })().catch(() => { if (current) setFailed(true); });
+    return () => { current = false; cleanup?.(); };
+  }, [registry, selected]);
+  const back = () => { setSelected(undefined); setConnection(undefined); setFailed(false); };
+  return <CreationDialog mobilePage title={selected ? selected.name : t("旧连接历史")} close={selected ? back : close}
+    closeLabel={selected ? t("返回") : t("关闭")} back={!!selected} showHost={false} className={connection ? "retired-host-history" : ""}>
+    {!selected && <ul>{entries.map(entry => <li key={entry.registrationId}>
+      <button type="button" onClick={() => setSelected(entry)}>{entry.name} · {new Date(entry.createdAt).toLocaleDateString()}</button>
+    </li>)}</ul>}
+    {selected && !connection && <p role={failed ? "alert" : "status"}>{failed ? t("无法读取此连接的本机历史。") : t("正在读取…")}</p>}
+    {connection && <Workspace connection={connection} forget={async () => back()}/>}
+  </CreationDialog>;
 }
 
 function HostManager({ registry, entries, pool, close, add, settings, history, inventoryOnly, focused = false }: { registry: HostRegistry; entries: ConnectedHost[]; pool: HostConnections; close: () => void; add: () => void; settings: (id:string) => void; history: (id:string) => void; inventoryOnly: boolean; focused?: boolean }) {

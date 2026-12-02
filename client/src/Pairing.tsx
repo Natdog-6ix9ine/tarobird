@@ -290,11 +290,13 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       if (usesPinnedTransport() && trustedKey && !validHubPublicKey(trustedKey)) throw new Error("invalid_hub_key");
       rememberRouteTrust(routes, trustedKey);
       let key: string;
+      let verifiedNetworkId: string | undefined;
       let identityRoutes = routes;
       if (workspace) {
         key = workspace.authorityKey;
         if (key !== trustedKey || !validHubPublicKey(key)) throw new Error("invalid_hub_key");
-        await raceWorkspaceRoutes(routes, key, attempt.signal, shareHost && shareAvailable && !!localConnection?.workspaceRejoinAvailable);
+        const verified = await raceWorkspaceRoutes(routes, key, attempt.signal, shareHost && shareAvailable && !!localConnection?.workspaceRejoinAvailable, workspace.networkId);
+        verifiedNetworkId = verified.networkId;
       } else {
         const pageOrigin = platform === "web" && location.origin.startsWith("http") ? location.origin : undefined;
         const ordered = orderedRoutes(routes);
@@ -343,7 +345,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         identityRoutes = [available.route, ...routes.filter(route => route.url !== available.route.url)];
       }
       if (attempt.signal.aborted) return;
-      await beforePair?.(key, workspace);
+      const replacement = await beforePair?.(key, workspace, verifiedNetworkId);
       if (attempt.signal.aborted) return;
       const device = await createIdentity(name.trim(), identityRoutes); device.deployment = routeDeployment; device.hubPublicKey = key; created = device;
       if (attempt.signal.aborted) throw attempt.signal.reason;
@@ -355,7 +357,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       }
       if (attempt.signal.aborted) throw attempt.signal.reason;
       device.pendingPairing = { code: "", expiresAt: 0, request: { invite, requestId, ...(workspace ? { workspace } : {}), ...(sharing ? { sharing } : {}) } };
-      if (save) await save(device, hostName); else await cache.saveIdentity(device);
+      if (save) await save(device, hostName, replacement || undefined); else await cache.saveIdentity(device);
       persisted = true;
       setIdentity(device); setNow(Date.now());
     } catch (e) {
@@ -521,9 +523,11 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         </div>}
         {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("网络「{0}」", workspace.networkName) : fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong>{!workspace && <p className="muted">{importedDirects.length > 1 ? t("{0} 等 {1} 个候选地址{2}", directHost || address, importedDirects.length, relays.length ? " + 中转" : "") : routeSummary}</p>}{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
         {!workspace && existingStatus && <div className="pairing-existing-host" role="status">
-          <p>{existingStatus === "revoked"
+          <p>{platform === "web" ? existingStatus === "revoked"
             ? t("此浏览器在该主机上的旧授权已失效。请先在「此设备的连接」中移除旧连接，再点击下方「配对此设备」。")
-            : t("此浏览器已配对这台主机。如需重新配对，请先在「此设备的连接」中移除旧连接，或返回会话继续使用。")}</p>
+            : t("此浏览器已配对这台主机。如需重新配对，请先在「此设备的连接」中移除旧连接，或返回会话继续使用。")
+            : existingStatus === "revoked" ? t("请先在「此设备的连接」移除此旧连接，再重新配对。历史和草稿会在移除前提示。")
+              : t("此主机已经添加。请在「设置 → 网络与设备」中打开主机详情并更新地址。")}</p>
           {manageConnections && <button type="button" className="secondary" disabled={busy} onClick={manageConnections}>{t("打开此设备的连接")}</button>}
         </div>}
         {desktop && workspace && <div className="workspace-sharing-option">

@@ -1,6 +1,6 @@
 import { createDecipheriv, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync } from "node:crypto";
 import {
-  MAX_WORKSPACE_PAIRING_REQUEST_BYTES, WORKSPACE_PAIRING_ENVELOPE_KIND, workspacePairingEnvelopeSchema,
+  MAX_WORKSPACE_PAIRING_REQUEST_BYTES, WORKSPACE_PAIRING_ENVELOPE_KIND, workspacePairingEnvelopeSchema, workspacePairingNetworkIdSchema,
 } from "../client-protocol/workspace-pairing-transport.js";
 import { pairRequestSchema, pairingRequestIdSchema } from "../client-protocol/pairing-invites.js";
 import type { HubAuth } from "./auth.js";
@@ -14,9 +14,11 @@ export class WorkspacePairingTransport {
 
   constructor(private readonly auth: HubAuth) {}
 
-  proof(rawNonce: unknown, source: string) {
+  proof(rawNonce: unknown, source: string, rawNetwork: string | null, currentWorkspaceId: () => Promise<string | undefined>) {
     const nonce = pairingRequestIdSchema.parse(rawNonce);
-    return this.auth.workspacePairingProof(nonce, this.encryptionKey, source);
+    const expected = rawNetwork === null ? undefined : workspacePairingNetworkIdSchema.parse(rawNetwork);
+    return this.auth.workspacePairingProof(nonce, this.encryptionKey, source, expected
+      ? async () => await currentWorkspaceId() === expected ? expected : undefined : undefined);
   }
 
   async request(input: unknown, source: string) {

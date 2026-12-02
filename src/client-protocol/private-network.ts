@@ -178,6 +178,7 @@ export const networkViewSchema = z.object({ host: networkHostSchema, membership:
   hostCapabilities: networkHostCapabilitiesSchema.optional(),
   workspaceSharingPending: z.enum(["pause", "resume"]).optional(),
   workspaceRevocationPending: z.array(key).max(32).optional(),
+  workspacePendingHostApproval: z.literal(true).optional(),
 }).strict();
 export type NetworkView = z.infer<typeof networkViewSchema>;
 export const networkPeerRequestSchema = z.object({ v: z.literal(1), networkId: id, publicKey: key, nonce, expiresAt: deadline,
