@@ -79,9 +79,16 @@ dependencies {
     implementation "org.slf4j:slf4j-api:2.0.20"
     runtimeOnly "org.slf4j:slf4j-nop:2.0.16"
     implementation "org.bouncycastle:bcprov-jdk15to18:1.86"
-    implementation "org.unifiedpush.android:connector:3.3.5"
+    implementation("org.unifiedpush.android:connector:3.3.5") {
+        // Play shares the Android Tink artifact with RevenueCat. Keep the
+        // connector's Tink version without bundling a duplicate JVM artifact.
+        if (distribution == 'play') exclude group: 'com.google.crypto.tink', module: 'tink'
+    }
     implementation "com.google.firebase:firebase-messaging:26.0.1"
-    if (distribution == 'play') implementation "com.revenuecat.purchases:purchases:10.15.1"
+    if (distribution == 'play') {
+        implementation "com.revenuecat.purchases:purchases:10.15.1"
+        runtimeOnly "com.google.crypto.tink:tink-android:1.23.0"
+    }
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.activity:activity:$androidxActivityVersion"
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"

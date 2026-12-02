@@ -580,6 +580,17 @@
       "licenseFile": "third-party/licenses/revenuecat-android-mit.txt",
       "usage": "Google Play subscription and restoration SDK for Play builds",
       "location": "client/android/app/build.gradle"
+    },
+    {
+      "id": "android-tink",
+      "name": "Tink Android",
+      "category": "android",
+      "repository": "https://github.com/tink-crypto/tink-java",
+      "version": "1.23.0",
+      "license": "Apache-2.0",
+      "licenseFile": "third-party/licenses/apache-2.0.txt",
+      "usage": "Cryptographic primitives shared by UnifiedPush and RevenueCat in Google Play builds",
+      "location": "client/android/app/build.gradle"
     }
   ]
 }

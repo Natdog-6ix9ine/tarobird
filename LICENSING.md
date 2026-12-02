@@ -75,6 +75,7 @@ plus bundled npm runtime dependencies via `npm run acknowledgements:generate`.
 | [Capacitor Swift Package (capacitor-swift-pm)](https://github.com/ionic-team/capacitor-swift-pm) | `8.6.0` | MIT | `client/ios/App/CapApp-SPM/Package.swift` — iOS Capacitor and Cordova native runtime bridge |
 | [RevenueCat Purchases iOS](https://github.com/RevenueCat/purchases-ios) | `5.102.3` | MIT | `client/ios/App/App.xcodeproj/project.pbxproj` — App Store subscription and restoration SDK |
 | [RevenueCat Purchases Android](https://github.com/RevenueCat/purchases-android) | `10.15.1` | MIT | `client/android/app/build.gradle` — Google Play subscription and restoration SDK for Play builds |
+| [Tink Android](https://github.com/tink-crypto/tink-java) | `1.23.0` | Apache-2.0 | `client/android/app/build.gradle` — Cryptographic primitives shared by UnifiedPush and RevenueCat in Google Play builds |
 | Bundled npm runtime dependencies | Pinned in `package-lock.json` & `client/package-lock.json` | Various (MIT, Apache-2.0, ISC, BSD, etc.) | Generated into `client/src/generated/acknowledgements.json` and viewable in Settings → About → Acknowledgements |
 <!-- acknowledgements:table:end -->
 
