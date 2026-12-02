@@ -362,6 +362,8 @@ flowchart TB
 | **VPS relay** | Away from home, with no VPN on the phone | A cloud server (several computers can share one); we recommend letting an AI deploy it |
 | **Your own Cloudflare Tunnel** | You already use Cloudflare and want no server of your own | `cloudflared` on the computer and a Cloudflare account; TLS ends at Cloudflare's edge. [Setup and trust model](docs/client/cloudflare-tunnel-diy.md) |
 
+When you save multiple relays for a host, TaroBird can probe two of them in its first batch alongside local routes. If the current route fails, the app reconnects through an available route and verifies the same host. It waits for sustained improvement and idle activity before switching a healthy connection. [Route selection and recovery](docs/client/multipath-selection-2026-10-21.md)
+
 **TaroBird Cloud preview** adds a shared membership for phones and computers. Sign in with Apple or Google. Desktop builds show membership status. Subscription and restoration are available through the App Store on iOS and Google Play on supported Android builds. Use the same TaroBird account on iPhone and Android to share one subscription. Manage renewal in the original store. The preview requires a configured Cloud service and store sandbox verification. [Account and store architecture](docs/client/cloud-membership.md)
 
 > [!TIP]

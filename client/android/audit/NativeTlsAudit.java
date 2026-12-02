@@ -203,9 +203,14 @@ public final class NativeTlsAudit {
             waitUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(3); JSONObject closeStats;
             do { closeStats=new JSONObject(command(stdin,output,"stats")); if(closeStats.getInt("peerCloseConfirmed")+closeStats.getInt("peerCloseAborted")>=8) break; Thread.sleep(10); } while(System.nanoTime()<waitUntil);
             check(closeStats.getInt("peerCloseConfirmed")==8 && closeStats.getInt("peerCloseAborted")==0,"peerReceivesCloseReplies");
-            String countClose=socket(rotating); transport.socketSend(countClose,"$audit:count-close"); JSONObject counting=event(countClose,"message"); transport.socketAck(countClose,counting.getLong("sequence"));
-            transport.socketClose(countClose,3334,"once"); check(event(countClose,"close").getBoolean("clean"),"countedCloseHandshake");
-            check(new JSONObject(command(stdin,output,"stats")).getInt("clientCloseFrames")==1,"exactlyOneClientCloseFrame");
+            // Writer disposal and reader onClose can race on different CPUs.
+            for(int i=1;i<=12;i++) {
+                String countClose=socket(rotating); transport.socketSend(countClose,"$audit:count-close");
+                JSONObject counting=event(countClose,"message"); transport.socketAck(countClose,counting.getLong("sequence"));
+                transport.socketClose(countClose,3334,"once"); JSONObject closed=event(countClose,"close");
+                check(closed.getBoolean("clean") && closed.getInt("code")==3334,"countedCloseHandshake");
+                check(new JSONObject(command(stdin,output,"stats")).getInt("clientCloseFrames")==i,"exactlyOneClientCloseFrame");
+            }
             String ignored=socket(rotating); transport.socketSend(ignored,"$audit:ignore-close"); JSONObject ignoring=event(ignored,"message"); transport.socketAck(ignored,ignoring.getLong("sequence"));
             transport.socketClose(ignored,1000,""); JSONObject unanswered=event(ignored,"close"); check(!unanswered.getBoolean("clean") && unanswered.getInt("code")==1006,"noPeerCloseIsNotClean");
             String byteCredit=socket(rotating); transport.socketSend(byteCredit,"$audit:byte-burst"); JSONObject firstLarge=event(byteCredit,"message"); Thread.sleep(150);

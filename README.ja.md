@@ -362,6 +362,8 @@ flowchart TB
 | **VPS リレー** | 外出先で、スマートフォンで VPN を使わない場合 | クラウドサーバー 1 台（複数のコンピュータで共有できます）。AI にデプロイさせることをおすすめします |
 | **自前の Cloudflare Tunnel** | すでに Cloudflare を使っていて、自前のサーバーを持ちたくない場合 | コンピュータ上の `cloudflared` と Cloudflare アカウント。TLS は Cloudflare のエッジで終端されます。[設定と信頼モデル](docs/client/cloudflare-tunnel-diy.md) |
 
+複数のリレーを登録すると、TaroBird は最初の確認で最大 2 本のリレーとローカル経路を並行して調べます。接続が途切れた場合は、利用可能な経路で同じホストを確認して再接続します。接続中は、候補の改善が続き、通信が落ち着いてから切り替えます。[経路の選択と復旧](docs/client/multipath-selection-2026-10-21.md)
+
 **TaroBird Cloud プレビュー**では、Apple または Google でサインインすると、スマートフォンとコンピュータで会員資格を共有できます。デスクトップ版では会員資格を確認できます。登録と購入の復元は、iOS の App Store または対応する Android 版の Google Play で行います。iPhone と Android は同じ TaroBird アカウントで一つの登録を共有できます。更新は購入元のストアで管理します。プレビューにはクラウドサービスの設定とストアのサンドボックス検証が必要です。[アカウントとストアの構成](docs/client/cloud-membership.md)
 
 > [!TIP]

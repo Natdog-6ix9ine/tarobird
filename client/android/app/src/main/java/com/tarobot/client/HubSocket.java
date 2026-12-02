@@ -190,14 +190,14 @@ final class HubSocket extends WebSocketClient {
         } catch(Exception error) { fail(error,false); releaseTls(); }
     }
     void cancel() {
-        Socket socket;
-        synchronized(lifecycle) { cancelled=true; socket=tcp; if(timeout!=null) timeout.cancel(false); }
-        if(socket!=null) try { socket.close(); } catch(IOException | RuntimeException ignored) { }
+        synchronized(lifecycle) { cancelled=true; if(timeout!=null) timeout.cancel(false); }
+        closeTcp();
         finishClose();
     }
     // Closing SSLSocket directly may wait for close_notify behind a blocked
     // TLS writer. Abort its underlying TCP socket first; control must not wait
     // for a peer that stopped reading. TLS disposal runs on the IO callback.
+    private void closeTcp() { Socket socket=tcp; if(socket!=null) try { socket.close(); } catch(IOException | RuntimeException ignored) { } }
     private void releaseTls() { Socket socket=wire; if(socket!=null) try { socket.close(); } catch(IOException | RuntimeException ignored) { } }
     /** TLS is fully established and verified before this adapter is handed to
      * the RFC 6455 library. It exposes only that SSLSocket's encrypted streams.
@@ -227,7 +227,13 @@ final class HubSocket extends WebSocketClient {
         @Override public OutputStream getOutputStream() { return output; }
         @Override public boolean isConnected() { return tls.isConnected(); }
         @Override public boolean isClosed() { return cancelled || tls.isClosed(); }
-        @Override public void close() { cancel(); releaseTls(); }
+        @Override public void close() {
+            // The library can dispose the wire from its writer before the
+            // reader delivers onClose. Keep that separate from caller
+            // cancellation so an already exchanged Close stays clean.
+            closeTcp();
+            releaseTls();
+        }
         @Override public void setTcpNoDelay(boolean value) throws SocketException { tls.setTcpNoDelay(value); }
         @Override public void setReuseAddress(boolean value) throws SocketException { tls.setReuseAddress(value); }
         @Override public InetAddress getInetAddress() { return tls.getInetAddress(); }

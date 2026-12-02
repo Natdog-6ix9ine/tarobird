@@ -66,7 +66,7 @@ import { rememberRouteTrust } from "./route-trust.js";
 import { connectionErrorMessage, connectionVerificationFailure, nativeLifecycleErrorCode } from "./connection-verification.js";
 import { classifyRouteTransportFailure, diagnoseRouteFailures, type RouteDiagnosis } from "./route-diagnostics.js";
 import { runtimeHostId } from "./host-registry.js";
-import { isEdgeTlsRoute, orderedRoutes, localRoutesSchema, deploymentSchema, deploymentMatchesRoutes, type Deployment, type RouteHealth } from "../../src/client-protocol/routes.js";
+import { isEdgeTlsRoute, isRelayRoute, orderedRoutes, localRoutesSchema, deploymentSchema, deploymentMatchesRoutes, type Deployment, type RouteHealth } from "../../src/client-protocol/routes.js";
 import { HOST_CLOUDFLARE_CAPABILITY, HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema, cloudflareViewSchema, type CloudflareQuickAction, type CloudflareUpdate, type CloudflareView } from "../../src/client-protocol/cloudflare.js";
 import { avatarSchema, avatarKey, profileUserSchema, type ProfileAvatar, type ProfileCache, type AvatarTarget } from "../../src/client-protocol/avatars.js";
 import type { CreateBotInput } from "../../src/client-protocol/bots.js";
@@ -498,17 +498,19 @@ export class HubConnection {
   }
   private async selectRoute(allowCooldown = false, generation = this.generation): Promise<{ route: Route; latency: number }> {
     rememberRouteTrust(this.identity.routes, this.identity.hubPublicKey);
-    const configuredRoutes = this.identity.routes, routes = orderedRoutes(configuredRoutes);
-    // Probe the last working path first. At most four requests per host enter
-    // the shared transport queue, so a large route list cannot monopolize it.
-    // Reserve the 4th initial slot for the first VPS relay when 4+ direct routes
-    // would otherwise starve relay fallback behind unreachable LAN candidates.
-    const last = routes.findIndex(route => route.url === this.lastConnectedUrl);
-    if (last > 0) routes.unshift(...routes.splice(last, 1));
-    if (routes.length > 4 && !routes.slice(0, 4).some(route => route.name === "VPS")) {
-      const firstRelay = routes.findIndex(route => route.name === "VPS");
-      if (firstRelay >= 4) routes.splice(3, 0, ...routes.splice(firstRelay, 1));
-    }
+    const configuredRoutes = this.identity.routes, prioritized = orderedRoutes(configuredRoutes);
+    // Keep the last working path first unless it is cooling down. Give two
+    // relays a slot in the initial four so stale LAN addresses cannot make the
+    // backup relay wait for the first pass of probe deadlines.
+    const last = prioritized.findIndex(route => route.url === this.lastConnectedUrl);
+    if (last > 0) prioritized.unshift(...prioritized.splice(last, 1));
+    const now = Date.now();
+    const cooling = (route: Route) => (this.failedRoutes.get(route.url)?.until ?? 0) > now;
+    prioritized.sort((a, b) => Number(cooling(a)) - Number(cooling(b)));
+    const parallel = 4;
+    const firstRelays = prioritized.filter(route => isRelayRoute(route) && !cooling(route)).slice(0, 2);
+    const firstBatch = new Set([...firstRelays, ...prioritized.filter(route => !firstRelays.includes(route)).slice(0, parallel - firstRelays.length)]);
+    const routes = [...prioritized.filter(route => firstBatch.has(route)), ...prioritized.filter(route => !firstBatch.has(route))];
     const batch = ++this.probeBatch;
     const current = () => !this.closed && generation === this.generation && configuredRoutes === this.identity.routes && batch === this.probeBatch;
     // Drain canceled work before another batch enters the queue. Cold-start
@@ -519,7 +521,8 @@ export class HubConnection {
     const settled: (RouteHealth | undefined)[] = [];
     const attemptErrors = new Map<string, unknown>();
     let localFailure: string | undefined, cursor = 0;
-    let release: (() => void) | undefined, grace: ReturnType<typeof setTimeout> | undefined;
+    let release: (() => void) | undefined;
+    let grace: ReturnType<typeof setTimeout> | undefined, coolingGrace: ReturnType<typeof setTimeout> | undefined;
     const early = allowCooldown ? new Promise<void>(resolve => { release = resolve; }) : undefined;
     const probe = async (route: Route): Promise<RouteHealth> => {
       const started = performance.now();
@@ -550,13 +553,19 @@ export class HubConnection {
         this.update({ routeHealth: settled.filter((value): value is RouteHealth => !!value) });
         // A blackholed route must not delay a reachable alternative. Late
         // health results are informational; only the authenticated WS is live.
-        if (release && !grace && (result.status === "reachable" || result.status === "cooldown")) grace = setTimeout(release, 200);
+        if (release && !grace) {
+          if (result.status === "reachable") grace = setTimeout(release, 200);
+          // A working health endpoint can coexist with a recently failed WebSocket.
+          // Give an uncooled route more time before retrying that socket, without
+          // waiting out every black hole when it is the only available path.
+          else if (result.status === "cooldown" && !coolingGrace) coolingGrace = setTimeout(release, 1000);
+        }
       }
     };
-    const all = Promise.all(Array.from({ length: Math.min(4, routes.length) }, worker));
+    const all = Promise.all(Array.from({ length: Math.min(parallel, routes.length) }, worker));
     const completion = all.then(() => undefined); this.probeCompletion = completion;
     void completion.finally(() => { if (this.probeCompletion === completion) this.probeCompletion = undefined; controller.abort(); }).catch(() => undefined);
-    await (early ? Promise.race([all, early]) : all); clearTimeout(grace); release = undefined;
+    await (early ? Promise.race([all, early]) : all); clearTimeout(grace); clearTimeout(coolingGrace); release = undefined;
     const probes = this.routePerformance.rank(settled.filter((value): value is RouteHealth => !!value), Date.now());
     const candidate = (allowCooldown ? probes.find(probe => probe.status === "reachable" && !this.failedRoutes.has(probe.url)) : undefined)
       ?? probes.find(probe => probe.status === "reachable")

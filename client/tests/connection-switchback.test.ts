@@ -270,6 +270,42 @@ it("bounds parallel probes per host and gives the last working route the first s
   expect(peak).toBe(4); expect(connection.state.routeHealth).toHaveLength(10);
 });
 
+it("probes both relays immediately when several local routes and the primary relay are stalled", async () => {
+  const { identity, connect } = fixture();
+  const lan = [direct, ...Array.from({ length: 3 }, (_, i) => ({ ...direct, url: `https://lan${i}.example` }))];
+  const backup = { ...relay, url: "https://backup.example" };
+  identity.routes = [...lan, relay, backup];
+  io.fetch.mockImplementation(async (url: string) => {
+    await new Promise(resolve => setTimeout(resolve, url === backup.url ? 350 : 6000));
+    return Response.json({ ok: true, publicKey: "trusted" });
+  });
+  const pending = connect();
+  expect(io.fetch.mock.calls.slice(0, 4).map(([url]) => url)).toEqual([lan[0]!.url, lan[1]!.url, relay.url, backup.url]);
+  await vi.advanceTimersByTimeAsync(550);
+  await pending;
+  expect(io.socket).toHaveBeenCalledOnce();
+  expect(io.socket).toHaveBeenCalledWith(backup.url, "trusted");
+  await vi.advanceTimersByTimeAsync(6000);
+});
+
+it.each([true, false])("gives a slower backup time before retrying a cooled route (backup ready: %s)", async healthy => {
+  const { connection, connect } = fixture();
+  Reflect.set(connection, "lastConnectedUrl", direct.url);
+  Reflect.set(connection, "failedRoutes", new Map([[direct.url, { attempts: 1, until: Date.now() + 5000 }]]));
+  io.fetch.mockImplementation(async (url: string) => {
+    await new Promise(resolve => setTimeout(resolve, url === direct.url ? 15 : healthy ? 420 : 6000));
+    return Response.json({ ok: true, publicKey: "trusted" });
+  });
+  const pending = connect();
+  expect(io.fetch.mock.calls[0]?.[0]).toBe(relay.url);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(io.socket).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(750);
+  await pending;
+  expect(io.socket).toHaveBeenCalledWith(healthy ? relay.url : direct.url, "trusted");
+  await vi.advanceTimersByTimeAsync(5500);
+});
+
 it("stops dispatching queued probes after the configured routes are replaced", async () => {
   const { connection, identity } = fixture();
   identity.routes = Array.from({ length: 8 }, (_, i) => ({ name: "VPS" as const, url: `https://relay${i}.example` }));
