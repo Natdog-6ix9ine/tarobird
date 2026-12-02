@@ -272,6 +272,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
   const detailRevokedHost = !detailHost ? network?.hosts.find(host => host.publicKey === details && host.revoked) : undefined;
   const authorityHasPeers = !!network?.hosts.some(host => host.publicKey !== network.authorityKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > Date.now()));
   const pendingHostApproval = !!authority?.connection?.state.network?.workspacePendingHostApproval;
+  const pendingHostApprovalMessage = t("有主机正在等待加入审批。请处理申请或等它过期后再解散网络。");
   const singletonAuthority = !!network && details === network.authorityKey && !authorityHasPeers;
   const routesEntry = entries.find(entry => entry.host.publicKey === routesFor);
   const routesNetwork = routesOverview && networks.find(value => value.id === routesOverview.id && value.authorityKey === routesOverview.authorityKey);
@@ -629,7 +630,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
     if (details === network.authorityKey) {
       if (embedded) return null;
       if (authorityHasPeers) return <p className="network-note">{t("协调主机不能直接退出仍有其他成员的网络。")}</p>;
-      if (pendingHostApproval) return <p className="network-note">{t("有主机正在等待加入审批。请处理申请或等它过期后再解散网络。")}</p>;
+      if (pendingHostApproval) return <p className="network-note">{pendingHostApprovalMessage}</p>;
       if (localHostKey === network.authorityKey) return dangerRow(t("解散网络"), t("这是网络中的最后一台主机。解散后原网络将永久失效，无法恢复。"), t("解散网络"), () => confirmLeave(network.authorityKey, network.name, "active", true), !canManage(detailEntry));
       return <p className="network-note">{t("此网络只剩协调主机。请在「{0}」电脑的桌面版中解散网络，或在该主机终端运行 tarobot network leave --yes。", detailName)}</p>;
     }
@@ -818,7 +819,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
       {entry && network?.v === 3 && localMember && localMember.publicKey !== network.authorityKey && dangerRow(t("退出网络"), t("退出后，其他设备将无法访问本机。"), t("退出网络"), () => confirmLeave(localMember.publicKey, localMember.name, "active"), !canLeaveLocalHost)}
       {entry && accessMember && network && dangerRow(t("退出网络"), t("退出后，此设备将失去访问权限。"), t("退出网络"), () => { setError(""); setLeavingDevice({ networkId: network.id, authorityKey: network.authorityKey }); }, !leaveAccessNetwork && !canManage(authority))}
       {embedded && network && localHostKey === network.authorityKey && <div className="network-danger network-dissolve">
-        <p className="muted">{pendingHostApproval ? t("有主机正在等待加入审批。请处理申请或等它过期后再解散网络。") : authorityHasPeers ? t("请先让其他主机退出网络，或等待未完成的主机加入申请结束。") : !canManage(authority) ? authorityNotice : t("其他设备对此网络的访问授权将撤销。")}</p>
+        <p className="muted">{pendingHostApproval ? pendingHostApprovalMessage : authorityHasPeers ? t("请先让其他主机退出网络，或等待未完成的主机加入申请结束。") : !canManage(authority) ? authorityNotice : t("其他设备对此网络的访问授权将撤销。")}</p>
         <button type="button" className="text-danger" disabled={busy || authorityHasPeers || pendingHostApproval || !canManage(authority)} onClick={() => confirmLeave(network.authorityKey, network.name, "active", true)}>{t("解散网络")}</button>
       </div>}
     </footer>
@@ -1067,10 +1068,12 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
             : t("我已知晓退出后需要协调主机重新允许才能恢复，仍要让「{0}」退出网络", confirm.name)}</span>
       </label>}
       {error && <p role="alert" className="error-text">{error}</p>}
-      <footer className="network-actions">{!confirm.dissolve && <button type="button" disabled={busy} onClick={() => { setConfirm(undefined); setConfirmConsent(false); setError(""); }}>{t("返回")}</button>}<button type="button" className="text-danger" disabled={busy || (confirm.state === "active" && !confirm.dissolve && !confirmConsent)} onClick={() => void run(async () => {
+      {confirm.dissolve && pendingHostApproval && <p role="status" className="network-note">{pendingHostApprovalMessage}</p>}
+      <footer className="network-actions">{!confirm.dissolve && <button type="button" disabled={busy} onClick={() => { setConfirm(undefined); setConfirmConsent(false); setError(""); }}>{t("返回")}</button>}<button type="button" className="text-danger" disabled={busy || (confirm.dissolve ? pendingHostApproval : confirm.state === "active" && !confirmConsent)} onClick={() => void run(async () => {
         const owner = entries.find(entry => entry.host.publicKey === (confirm.operation === "remove" ? confirm.authorityKey : confirm.publicKey));
         if (!canManage(owner) || currentNetwork(owner!)?.id !== confirm.networkId) throw new Error("network_host_unavailable");
         if (confirm.dissolve) {
+          if (connectionOf(owner)?.state.network?.workspacePendingHostApproval) throw new Error("workspace_pending_host_approval");
           const latest = currentNetwork(owner!);
           if (latest?.authorityKey !== confirm.publicKey || latest.v !== 3 && localHostKey !== confirm.publicKey || latest.hosts.some(host => host.publicKey !== confirm.publicKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > Date.now()))) throw new Error(t("网络成员已变化，请返回查看最新状态后再操作。"));
         }

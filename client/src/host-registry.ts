@@ -245,13 +245,13 @@ export class HostRegistry {
     const values = await db.getAll("meta", IDBKeyRange.bound(prefix, prefix + "\uffff"));
     return values.map(value => JSON.parse(value) as RuntimeHost).sort((a, b) => b.createdAt - a.createdAt);
   }
-  async openRetired(registrationId: string): Promise<RuntimeHostHandle> {
+  async openRetired(registrationId: string, options?: { readOnly?: boolean }): Promise<RuntimeHostHandle> {
     const value = await (await this.db).get("meta", retiredRegistrationKey(registrationId));
     if (!value) throw new Error("host_not_ready");
-    return this.openRecord(JSON.parse(value) as RuntimeHost);
+    return this.openRecord(JSON.parse(value) as RuntimeHost, options?.readOnly);
   }
-  private async openRecord(record: RuntimeHost): Promise<RuntimeHostHandle> {
-    const cache = new ClientCache(record.databaseName);
+  private async openRecord(record: RuntimeHost, readOnly = false): Promise<RuntimeHostHandle> {
+    const cache = new ClientCache(record.databaseName, readOnly);
     try {
       const identity = await cache.identity();
       if (await cache.pendingReset()) throw new Error("host_removal_in_progress");

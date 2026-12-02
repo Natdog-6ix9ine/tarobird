@@ -321,7 +321,7 @@ export class ClientCache {
   }
   // A cache's namespace never changes when the user selects another host.
   // Delayed requests retain the cache belonging to their original connection.
-  constructor(readonly databaseName = "tarocub-v1") {
+  constructor(readonly databaseName = "tarocub-v1", private readonly readOnly = false) {
     let siblings = siblingCaches.get(databaseName);
     if (!siblings) siblingCaches.set(databaseName, siblings = new Set());
     siblings.add(this);
@@ -388,6 +388,7 @@ export class ClientCache {
     return this.snapshotLease;
   }
   private async write(names: StoreNames<Cache>[]) {
+    if (this.readOnly) throw new Error("local_history_read_only");
     const [db, generation] = await Promise.all([this.db, this.generation]);
     if (this.closed) throw new Error("local_cache_closed");
     const tx = db.transaction([...new Set<StoreNames<Cache>>([...names, "settings"])], "readwrite");
@@ -752,6 +753,7 @@ export class ClientCache {
     if (identity) this.clearSelectionHint(this.selectionHintKey(identity, await this.generation));
   }
   async finishReset(): Promise<void> {
+    if (this.readOnly) throw new Error("local_history_read_only");
     const [db, generation] = await Promise.all([this.db, this.generation]);
     const tx = db.transaction([...db.objectStoreNames], "readwrite");
     void tx.done.catch(() => undefined);

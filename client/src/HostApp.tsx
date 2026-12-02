@@ -129,7 +129,7 @@ export type ConversationPane = {
   focusHandled: (serial: number) => void;
   microphoneBusy: boolean; claimMicrophone: () => boolean; releaseMicrophone: () => void;
 };
-export type WorkspaceProps = { connection: HubConnection; forget: () => Promise<void>; shell?: ManagedWorkspace; pane?: ConversationPane };
+export type WorkspaceProps = { connection: HubConnection; forget: () => Promise<void>; viewingRetiredHistory?: boolean; shell?: ManagedWorkspace; pane?: ConversationPane };
 export type BrowserPairingImport = { serial: number; payload?: ConnectPayload; error?: string };
 export type PairingProps = {
   connected: (identity: Identity) => void | Promise<void>;
@@ -1076,7 +1076,7 @@ function RetiredConnectionHistory({ entries, registry, Workspace, close }: {
     let current = true, cleanup: (() => void) | undefined;
     void (async () => {
       const { HubConnection } = await import("./connection.js");
-      const handle = await registry.openRetired(selected.registrationId);
+      const handle = await registry.openRetired(selected.registrationId, { readOnly: true });
       if (!current) { handle.cache.close(); return; }
       const reader = new HubConnection({ ...handle.identity, routes: [] }, handle.cache);
       cleanup = () => { reader.close(); handle.cache.close(); };
@@ -1093,7 +1093,7 @@ function RetiredConnectionHistory({ entries, registry, Workspace, close }: {
       <button type="button" onClick={() => setSelected(entry)}>{entry.name} · {new Date(entry.createdAt).toLocaleDateString()}</button>
     </li>)}</ul>}
     {selected && !connection && <p role={failed ? "alert" : "status"}>{failed ? t("无法读取此连接的本机历史。") : t("正在读取…")}</p>}
-    {connection && <Workspace connection={connection} forget={async () => back()}/>}
+    {connection && <Workspace connection={connection} viewingRetiredHistory forget={async () => back()}/>}
   </CreationDialog>;
 }
 

@@ -106,6 +106,19 @@ for (const missesDissolution of [false, true]) test("a phone can scan the same c
     await openWorkspacePage(phone, "网络与连接");
     await expect(shortcuts).toContainText(oldName, { timeout: 20_000 });
 
+    await phone.evaluate(async () => {
+      const module = "/src/host-registry.ts", { HostRegistry } = await import(module);
+      const registry = new HostRegistry();
+      try {
+        const [old] = await registry.list();
+        const { cache } = await registry.open(old.id);
+        try {
+          await cache.saveConversations([{ id: "archived_fixture_chat", type: "direct", title: "旧连接中的私聊",
+            ownerId: "owner", botIds: ["offline_fixture_bot"], archived: false, createdAt: Date.now() }]);
+          await cache.saveDraft("archived_fixture_chat", "保存在旧连接里的草稿");
+        } finally { cache.close(); }
+      } finally { registry.close(); }
+    });
     const original = (await host.network.view()).membership!.manifest.id;
     if (missesDissolution) {
       holdSocket = true;
@@ -137,6 +150,10 @@ for (const missesDissolution of [false, true]) test("a phone can scan the same c
     await oldConnections.getByRole("button", { name: /·/ }).click();
     const history = phone.locator("dialog.retired-host-history");
     await expect(history.locator(".app-shell")).toBeVisible();
+    await history.getByRole("button", { name: /旧连接中的私聊/ }).click();
+    const draft = history.getByRole("textbox", { name: "消息", exact: true });
+    await expect(draft).toHaveValue("保存在旧连接里的草稿");
+    await expect(draft).toHaveJSProperty("readOnly", true);
   } finally {
     await context.close();
     await fixture.close();
