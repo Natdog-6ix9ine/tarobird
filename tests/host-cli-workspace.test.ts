@@ -85,7 +85,7 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
       const directory = path.join(root, name);
       const run = (...args: string[]) => runHostCli([...args, "--state-dir", directory, "--json"]);
       await run("init", "--name", name);
-      const hub = await HubServer.start({ stateDir: directory, host: address, tls: { key: await readFile(tls.key), cert: await readFile(tls.cert) } });
+      const hub = await HubServer.start({ stateDir: directory, host: address, exposure: "public", tls: { key: await readFile(tls.key), cert: await readFile(tls.cert) } });
       close.unshift(() => hub.close());
       const stopControl = await startHubControl(directory, { running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }, () => {},
         { enrollController: controller => hub.enrollLocalController(controller) });

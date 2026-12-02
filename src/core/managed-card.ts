@@ -1,4 +1,4 @@
-import type { CoreChannelLike } from "./types.js";
+import type { CardUpdateOptions, CoreChannelLike } from "./types.js";
 export interface ManagedCardHandle {
   messageId: string;
   cardId: string;
@@ -27,12 +27,19 @@ export async function sendManagedCard(channel: unknown, chatId: string, card: ob
  try { const result = await port.send(chatId, { card }, options); return { messageId: result.messageId, cardId: result.messageId, sequence: 0, native: true }; }
  catch (error) { if (error instanceof Error && error.message === "gateway_stopped") throw error; return undefined; }
 }
-export async function updateManagedCard(channel: unknown, handle: ManagedCardHandle, card: object): Promise<boolean> {
+export async function updateManagedCard(channel: unknown, handle: ManagedCardHandle, card: object, options?: CardUpdateOptions): Promise<boolean> {
  const port = channel as CoreChannelLike;
  if (port.managedCards) return port.managedCards.update(handle, card);
  if (!handle.native || !port.updateCard) return false;
  let result = false;
- const next = (handle.updateChain ?? Promise.resolve()).then(async () => { handle.sequence++; try { await port.updateCard!(handle.messageId, card); result = true; } catch {} });
+ const next = (handle.updateChain ?? Promise.resolve()).then(async () => {
+   handle.sequence++;
+   try {
+     if (options) await port.updateCard!(handle.messageId, card, options);
+     else await port.updateCard!(handle.messageId, card);
+     result = true;
+   } catch {}
+ });
  handle.updateChain = next.catch(() => {}); await next; return result;
 }
 export async function updateManagedCardElement(channel: unknown, handle: ManagedCardHandle, elementId: string, content: string): Promise<boolean> {

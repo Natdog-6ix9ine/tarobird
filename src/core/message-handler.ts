@@ -1,8 +1,11 @@
+import { handleCoreRestart } from "./restart-command.js";
 import { isBotControl } from "../client-protocol/bot-messages.js";
+import { isGeneratedVoiceFilename } from "../client-protocol/voice-presentation.js";
 import { backgroundTaskBody, backgroundTaskContext, backgroundTaskReplyTo } from "./background-task-notice.js";
 import { createRunRecord, recordRunEvent } from "./run-record.js";
 import { createScopedRunPresentation, finishScopedRunPresentation } from "./scoped-run-presentation.js";
 import { channelProfile } from "./channel-profile.js";
+import { hostT } from "../locales/index.js";
 import { workspaceArtifactRoot } from "./artifact-paths.js";
 import { applyGatewayGroupMode, gatewayNativeCommandHelp } from "./platform-policy.js";
 import { gatewayRequiresMention } from "./platform-policy.js";
@@ -14,7 +17,7 @@ import path from "node:path";
 import type { EngineStreamEvent } from "../codex/adapter.js";
 import { renderCodexWebCitations } from "../runtime/codex-web-citations.js";
 import type { ClaudeNativeGoalReceipt, ClaudeNativeGoalUpdate } from "../codex/claude-native-goal.js";
-import { EngineCancellationUnconfirmedError, EngineSteeringRejectedError, EngineStopTooLateError, EngineNativeInputUnsentError, failedTurnUsage } from "../codex/adapter.js";
+import { EngineCancellationUnconfirmedError, EngineSteeringRejectedError, EngineStopTooLateError, EngineTurnCancelledError, EngineNativeInputUnsentError, failedTurnUsage } from "../codex/adapter.js";
 import { checkBudgetAvailability, recordBridgeTurnUsage, recordFailedTurnUsage } from "../runtime/bridge-turn.js";
 import type { ChatQueueWaitEvent } from "../runtime/chat-queue.js";
 import type { BridgeTurnLockWaitEvent } from "../runtime/turn-lock.js";
@@ -24,13 +27,13 @@ import { FileWorkflowStore } from "../state/file-workflow-store.js";
 import {
   hasConversationResume,
   migrateLegacyConversationResume,
+  resolveConversationTurnWorkspace,
   resolveConversationResume,
 } from "../runtime/conversation-resume.js";
 import { SessionStore } from "../state/session-store.js";
 import {
   DEFAULT_STEER_WINDOW_SECONDS,
   loadInstanceConfig,
-  resolveInstanceWorkspacePath,
   updateInstanceConfig,
   type ResumeState,
 } from "../state/instance-config.js";
@@ -80,6 +83,7 @@ import {
   isCoreGoalControlCommand,
   tryHandleCoreGoalControlBeforeQueue,
   isCoreLocalEngineCommand,
+  isRestartCommand,
   isStopCommand,
 } from "./commands.js";
 import {
@@ -154,16 +158,17 @@ import {
   stableCoreNumericId,
   type CoreChatMode,
   type CoreIncomingMessage,
+  type CoreNormalizedAttachment,
   type CoreNormalizedBridgeMessage,
 } from "./message-normalizer.js";
 import { sendManagedCard, updateManagedCard, updateManagedCardElement, type ManagedCardHandle } from "./managed-card.js";
 import { redactCoreErrorDetail } from "./redaction.js";
 import { isTaroCubCoreSlashCommand } from "./slash-command-registry.js";
 import { verifyCoreNumericIds } from "./id-map.js";
-import type { CoreQueueCardRef, CoreServiceRuntime, PendingCoreBatch } from "./runtime.js";
+import type { CoreActiveRun, CoreQueueCardRef, CoreServiceRuntime, PendingCoreBatch } from "./runtime.js";
 import { type LarkReactionSettings, withLarkMessageReactions } from "./reactions.js";
-import type { CoreBridgeLike, CoreChannelLike, CoreFetchedMessage, CoreSendOptions } from "./types.js";
-import type { Locale } from "../runtime/locale.js";
+import type { CardUpdateOptions, CoreBridgeLike, CoreChannelLike, CoreFetchedMessage, CoreSendOptions } from "./types.js";
+import { isChineseLocale, type Locale } from "../runtime/locale.js";
 import { appendCoreTimelineEvent } from "./timeline.js";
 
 const defaultTranscribeLarkMedia = createDefaultTranscribeVoice();
@@ -171,22 +176,22 @@ const defaultPrepareLarkVideoInput = prepareVideoInput;
 
 type CoreTurnUsage = Awaited<ReturnType<CoreBridgeLike["handleAuthorizedMessage"]>>["usage"];
 
-function claudeGoalReceiptText(receipt: ClaudeNativeGoalReceipt | undefined, locale: "zh" | "en"): string {
-  if (receipt?.rejection) return locale === "en"
-    ? `Claude did not accept the goal.${receipt.state === "active" ? " The existing native goal is still active." : ""} Use /goal to check the native state.`
-    : `Claude 未受理这个目标。${receipt.state === "active" ? "原有目标仍保留。" : ""}可用 /goal 查询原生状态。`;
-  if (receipt?.state === "active") return locale === "en"
-    ? `${receipt.capped ? "Claude reached its evaluator limit for this turn; the" : "This turn ended; the"} goal is still active. Use /goal to check it or /goal clear to remove it.`
-    : `${receipt.capped ? "本轮达到 Claude 的目标检查次数限制；" : "本轮已结束；"}原生目标仍保留。可用 /goal 查询，或用 /goal clear 清除。`;
-  if (receipt?.state === "none") {
-    if (receipt.cleared) return locale === "en" ? "Claude confirmed that the goal was cleared." : "Claude 已确认清除目标。";
-    return locale === "en"
-      ? "Claude reports no goal set. This does not confirm that its completion condition was met."
-      : "Claude 当前未报告已设置的目标；这不代表已确认达成目标条件。";
+function claudeGoalReceiptText(receipt: ClaudeNativeGoalReceipt | undefined, locale: Locale): string {
+  if (receipt?.rejection) {
+    return receipt.state === "active"
+      ? hostT(locale, "Claude 未受理这个目标。原有目标仍保留。可用 /goal 查询原生状态。")
+      : hostT(locale, "Claude 未受理这个目标。可用 /goal 查询原生状态。");
   }
-  return locale === "en"
-    ? "The native goal state could not be verified. Use /goal to check it."
-    : "尚未核实原生目标状态，可用 /goal 查询。";
+  if (receipt?.state === "active") {
+    return receipt.capped
+      ? hostT(locale, "本轮达到 Claude 的目标检查次数限制；原生目标仍保留。可用 /goal 查询，或用 /goal clear 清除。")
+      : hostT(locale, "本轮已结束；原生目标仍保留。可用 /goal 查询，或用 /goal clear 清除。");
+  }
+  if (receipt?.state === "none") {
+    if (receipt.cleared) return hostT(locale, "Claude 已确认清除目标。");
+    return hostT(locale, "Claude 当前未报告已设置的目标；这不代表已确认达成目标条件。");
+  }
+  return hostT(locale, "尚未核实原生目标状态，可用 /goal 查询。");
 }
 
 function mergeCoreTurnUsage(first: CoreTurnUsage, second: CoreTurnUsage): CoreTurnUsage {
@@ -248,6 +253,7 @@ type CoreTurnTermination =
 // the failure reaction.
 export function classifyCoreTurnTermination(error: unknown, signal: AbortSignal | undefined): CoreTurnTermination {
   if (error instanceof EngineCancellationUnconfirmedError || error instanceof EngineStopTooLateError) return { kind: "error" };
+  if (error instanceof EngineTurnCancelledError) return { kind: "interrupted" };
   const text = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
   const idleMatch = text.match(/inactive after (\d+)\s*minute/);
   if (idleMatch) {
@@ -482,7 +488,7 @@ async function runAcceptedCoreMessage(
       });
       return true;
     }
-    const stopped = await stopCoreConversation(input.runtime, normalized.conversationKey, input.stateDir);
+    const stopped = await stopCoreConversation(input.runtime, normalized.conversationKey, input.stateDir, input.bridge, messageLocale);
     const { active, droppedBurst } = stopped;
     const stopText = renderCoreConversationStop(stopped, messageLocale);
     if (stopText) {
@@ -493,7 +499,7 @@ async function runAcceptedCoreMessage(
     }
     await appendCoreTimelineEvent(input.stateDir, normalized, {
       type: "command.handled",
-      outcome: active || droppedBurst ? "success" : "noop",
+      outcome: active || droppedBurst || stopped.backgroundStopped ? "success" : "noop",
       detail: "/stop",
       ...(droppedBurst ? { metadata: { cancelledPendingBurst: droppedBurst.members.length } } : {}),
     });
@@ -538,10 +544,16 @@ async function runAcceptedCoreMessage(
     return false;
   };
 
+  if (isRestartCommand(commandText)) {
+    if (!(await checkPreQueueAccess("/restart"))) return true;
+    await handleCoreRestart(input, normalized, messageLocale);
+    return true;
+  }
+
   // Codex goal controls must remain reachable while an ordinary turn runs.
   // Native Claude commands still execute through its serialized input stream.
   // Never switch the App's selected session underneath a live turn here.
-  if (isCoreGoalControlCommand(commandText) && (await loadInstanceConfig(input.stateDir)).engine === "codex"
+  if (isCoreGoalControlCommand(commandText) && ["codex", "omp"].includes((await loadInstanceConfig(input.stateDir)).engine)
     && (!input.channel.canSteerConversation || await input.channel.canSteerConversation(normalized.chatId))) {
     if (!(await checkPreQueueAccess("/goal"))) return true;
     if (await tryHandleCoreGoalControlBeforeQueue({ ...input, requestApproval: requestCoreApproval, createRunCard: createCoreRunCardController }, normalized, commandText)) return true;
@@ -922,7 +934,7 @@ async function enqueueCoreTurn(
     reactionSettings?: LarkReactionSettings;
   },
   normalized: CoreNormalizedBridgeMessage,
-  locale: "zh" | "en",
+  locale: Locale,
   onWait: (event: ChatQueueWaitEvent) => Promise<void>,
 ): Promise<boolean> {
   if (input.channel.ownsMessageQueueSlot?.(normalized.chatId, normalized.messageId)) {
@@ -1011,7 +1023,7 @@ async function updateCoreQueueCardInPlace(
 async function settleLingeringCoreQueueCard(
   channel: CoreChannelLike,
   ref: CoreQueueCardRef,
-  locale: "zh" | "en",
+  locale: Locale,
 ): Promise<void> {
   // A queued task ran without a run card taking this "queued" card over — most
   // commonly a slash command, which handleLarkSimpleCommand processes and returns
@@ -1030,7 +1042,7 @@ async function settleLingeringCoreQueueCard(
     body: {
       direction: "vertical",
       padding: "12px 12px 12px 12px",
-      elements: [{ tag: "markdown", content: locale === "en" ? "✅ Done." : "✅ 已结束。" }],
+      elements: [{ tag: "markdown", content: hostT(locale, "✅ 已结束。") }],
     },
   }).catch(() => undefined);
 }
@@ -1039,29 +1051,22 @@ async function transitionQueuedCoreCardToStarted(
   channel: CoreChannelLike,
   runtime: CoreServiceRuntime,
   normalized: CoreNormalizedBridgeMessage,
-  locale: "zh" | "en",
+  locale: Locale,
 ): Promise<void> {
   const queuedRef = runtime.queueCards.get(normalized.messageId);
   if (!queuedRef) {
     return;
   }
 
+  const profile = channel.profile === "gateway" ? "gateway" : channelProfile();
   const hasMedia = normalized.attachments.some((attachment) =>
-    attachment.kind === "audio"
-    || attachment.kind === "video"
-    || (attachment.kind === "file" && hasTranscribableMediaExtension(attachment.fileName ?? "")));
+    isTranscribableCoreAttachment(attachment, undefined, profile));
   const hasAttachments = normalized.attachments.length > 0;
-  const progressText = locale === "en"
-    ? hasMedia
-      ? "Queue finished. Downloading and transcribing the media now; the model will continue automatically when it is ready."
-      : hasAttachments
-        ? "Queue finished. Reading the attachments now; processing will continue automatically when they are ready."
-        : "Queue finished. This task has started processing."
-    : hasMedia
-      ? "已结束排队，正在转写音视频（包含下载准备）；完成后会自动交给模型继续处理。"
-      : hasAttachments
-        ? "已结束排队，正在读取附件；完成后会自动继续处理。"
-        : "已结束排队，当前任务已经开始处理。";
+  const progressText = hasMedia
+    ? hostT(locale, "已结束排队，正在转写音视频（包含下载准备）；完成后会自动交给模型继续处理。")
+    : hasAttachments
+      ? hostT(locale, "已结束排队，正在读取附件；完成后会自动继续处理。")
+      : hostT(locale, "已结束排队，当前任务已经开始处理。");
   const state: CoreRunState = {
     ...initialCoreRunState(normalized.conversationKey, normalized.bridgeChatType),
     blocks: [{ kind: "text", content: progressText, streaming: false }],
@@ -1126,7 +1131,7 @@ async function preemptActiveCoreTurnIfEnabled(
   commandText: string,
   locale: Locale,
 ): Promise<void> {
-  if (!input.runtime.queuePolicy.preempt || isSlashCommand(commandText)) {
+  if (!input.runtime.queuePolicy.preempt || isSlashCommand(commandText) || input.runtime.chatQueue.pausedUntil(normalized.conversationKey)) {
     return;
   }
   const active = input.runtime.activeRuns.get(normalized.conversationKey);
@@ -1149,7 +1154,7 @@ async function preemptActiveCoreTurnIfEnabled(
       locale,
     })
     : { kind: "allow" as const };
-  if (accessDecision.kind !== "allow") {
+  if (accessDecision.kind !== "allow" || input.runtime.chatQueue.pausedUntil(normalized.conversationKey)) {
     return;
   }
   if (active?.goalWatch) {
@@ -1231,7 +1236,7 @@ async function trySteerActiveCoreTurn(
   locale: Locale,
 ): Promise<boolean> {
   // App users choose steering explicitly; ordinary sends always use the queue.
-  if (input.channel.profile === "gateway") return false;
+  if (input.channel.profile === "gateway" || input.runtime.chatQueue.pausedUntil(normalized.conversationKey)) return false;
   if (typeof input.bridge.steerActiveTurn !== "function") {
     return false;
   }
@@ -1323,7 +1328,8 @@ async function trySteerActiveCoreTurn(
   try {
     if (input.channel.canSteerConversation && !await input.channel.canSteerConversation(normalized.chatId)) return false;
   } catch { return false; }
-  const isCurrentTurn = () => input.runtime.activeRuns.get(normalized.conversationKey) === activeRun
+  const isCurrentTurn = () => !input.runtime.chatQueue.pausedUntil(normalized.conversationKey)
+    && input.runtime.activeRuns.get(normalized.conversationKey) === activeRun
     && !steerTarget.abortController.signal.aborted
     && (!attachedTurn || (activeRun.abortController instanceof CoreGoalRunController
       && activeRun.abortController.liveConcurrentTurn() === attachedTurn));
@@ -1342,9 +1348,7 @@ async function trySteerActiveCoreTurn(
       type: "command.handled", outcome: "unknown", detail: "steer",
       metadata: { eventType: "engine.turn.steer_uncertain" },
     });
-    await sendCoreMarkdown(input.channel, normalized.chatId, locale === "en"
-      ? "The Bot may have received this follow-up, but its receipt could not be confirmed. It has not been queued again. Check the Bot's reply before resending to avoid duplicate work."
-      : "这条补充可能已被 Bot 接收，但暂时无法确认回执，因此没有再次排队。请先核对 Bot 的回复，再决定是否重发，避免重复执行。", {
+    await sendCoreMarkdown(input.channel, normalized.chatId, hostT(locale, "这条补充可能已被 Bot 接收，但暂时无法确认回执，因此没有再次排队。请先核对 Bot 的回复，再决定是否重发，避免重复执行。"), {
       replyTo: normalized.messageId,
       replyInThread: Boolean(normalized.threadId),
     }).catch(async () => {
@@ -1393,7 +1397,7 @@ function scheduleBatchedCoreTurn(
   },
   normalized: CoreNormalizedBridgeMessage,
   commandText: string,
-  locale: "zh" | "en",
+  locale: Locale,
   onWait: (event: ChatQueueWaitEvent) => Promise<void>,
 ): Promise<boolean> {
   const configuredWindowMs = input.runtime.queuePolicy.batchWindowMs;
@@ -1480,7 +1484,7 @@ async function flushBatchedCoreTurn(
     reactionSettings?: LarkReactionSettings;
   },
   conversationKey: string,
-  locale: "zh" | "en",
+  locale: Locale,
 ): Promise<void> {
   const batch = input.runtime.pendingBatches.get(conversationKey);
   if (!batch) {
@@ -1514,7 +1518,7 @@ async function flushBatchedCoreTurn(
 function queuePendingCoreBatchNow(
   input: Parameters<typeof flushBatchedCoreTurn>[0],
   conversationKey: string,
-  locale: "zh" | "en",
+  locale: Locale,
 ): boolean {
   const batch = input.runtime.pendingBatches.get(conversationKey);
   if (!batch) return false;
@@ -1602,15 +1606,13 @@ function stripCoreAttachmentSummary(body: string, attachments: CoreNormalizedBri
 function formatCoreDeniedAccessReply(
   text: string,
   normalized: CoreNormalizedBridgeMessage,
-  locale: "zh" | "en",
+  locale: Locale,
 ): string {
   const base = formatCoreAccessReply(text);
   if (normalized.bridgeChatType !== "group" || base.includes("/invite group") || base.includes("/group allow")) {
     return base;
   }
-  const hint = locale === "en"
-    ? "If you are an authorized user, send `/invite group` or `/group allow` in this group. Otherwise, pair with the bot in private chat first."
-    : "如果你是已授权用户，可在本群发送 `/invite group` 或 `/group allow` 允许当前群；否则请先私聊 bot 完成配对。";
+  const hint = hostT(locale, "如果你是已授权用户，可在本群发送 `/invite group` 或 `/group allow` 允许当前群；否则请先私聊 bot 完成配对。");
   return `${base}\n\n${hint}`;
 }
 
@@ -1704,7 +1706,9 @@ async function runNormalizedCoreMessage(
     });
     cfg.resume = undefined;
   }
-  try { await input.channel.prepareConversation?.(normalized.chatId); }
+  for (let pause; (pause = input.runtime.chatQueue.pausedUntil(normalized.conversationKey));) await pause;
+  let preparedConversation: Awaited<ReturnType<NonNullable<CoreChannelLike["prepareConversation"]>>>;
+  try { preparedConversation = await input.channel.prepareConversation?.(normalized.chatId); }
   catch (error) {
     await appendCoreTimelineEvent(input.stateDir, normalized, { type: "turn.completed", outcome: "error", detail: redactCoreErrorDetail(error), metadata: { phase: "conversation-prepare" } });
     const queued = input.runtime.queueCards.get(normalized.messageId);
@@ -1725,8 +1729,19 @@ async function runNormalizedCoreMessage(
     });
   }
   cfg.resume = conversationResume;
-  const workspaceOverride = input.workspaceOverride ?? normalized.workspaceOverride ?? resolveInstanceWorkspacePath(cfg);
+  const bound = cfg.engine === "claude" ? preparedConversation : undefined;
+  let turnConfig = cfg;
+  if (bound) {
+    const session = await sessionStore.findByConversationKeySafe(buildCoreConversationKey(bound.boundConversationId));
+    turnConfig = { ...cfg, resume: session.warning ? undefined : resolveConversationResume(session.record, undefined) };
+  }
+  const configuredWorkspace = bound ? bound.workspacePath : normalized.workspaceOverride;
+  const commandWorkspace = input.workspaceOverride ?? turnConfig.resume?.workspacePath ?? configuredWorkspace ?? cfg.workspacePath;
+  const resolveEngineWorkspace = () => resolveConversationTurnWorkspace(
+    input.stateDir, turnConfig, () => configuredWorkspace, input.workspaceOverride,
+  );
 
+  for (let pause; (pause = input.runtime.chatQueue.pausedUntil(normalized.conversationKey));) await pause;
   const commandText = extractCoreMessageBody(normalized.text);
 
   // Claim the conversation's activeRuns slot — or, when a live /goal pursuit
@@ -1740,17 +1755,19 @@ async function runNormalizedCoreMessage(
   //   this attached turn first and to the pursuit only when nothing else runs;
   // - /goal clear (abortGoal) still always ends the pursuit.
   let abortController: AbortController | undefined;
+  let activeRun: CoreActiveRun | undefined;
   let releaseRunSlot: (() => void) | undefined;
   let workflowRecordId: string | undefined;
   let workflowOutcome: "not_started" | "failed" | "delivered" = "not_started";
   const activateRun = (): AbortController => {
     if (!abortController) {
       abortController = new AbortController();
-      releaseRunSlot = claimCoreRunSlot(input.runtime, normalized.conversationKey, {
+      activeRun = {
         abortController,
         startedAt: Date.now(),
         sourceMessageId: normalized.messageId,
-      });
+      };
+      releaseRunSlot = claimCoreRunSlot(input.runtime, normalized.conversationKey, activeRun);
     }
     return abortController;
   };
@@ -1762,7 +1779,8 @@ async function runNormalizedCoreMessage(
     if (!normalized.botSource && !normalized.groupDiscussion && await handleCoreSimpleCommand({
       ...input,
       conversationResume: conversationResume ?? null,
-      workspaceOverride,
+      workspaceOverride: commandWorkspace,
+      resolveEngineWorkspace,
       requestApproval: requestCoreApproval,
       abortSignal: simpleCommandController?.signal,
       createRunCard: createCoreRunCardController,
@@ -1796,160 +1814,165 @@ async function runNormalizedCoreMessage(
       const workflowDownloads = downloadedAttachments.filter((attachment) => !isTranscribableCoreMedia(attachment));
       const engineVideoPaths: string[] = [];
       if (mediaDownloads.length > 0) {
-        const transcribeMedia = input.runtime.transcribeMedia ?? defaultTranscribeLarkMedia;
-        const prepareLarkVideoInput = input.runtime.prepareVideoInput ?? defaultPrepareLarkVideoInput;
-        for (const media of mediaDownloads) {
-          const isVideo = isVideoCoreMedia(media);
-          if (isVideo) {
-            let prepared: PreparedVideoInput;
+        if (activeRun) activeRun.preparingMedia = true;
+        try {
+          const transcribeMedia = input.runtime.transcribeMedia ?? defaultTranscribeLarkMedia;
+          const prepareLarkVideoInput = input.runtime.prepareVideoInput ?? defaultPrepareLarkVideoInput;
+          for (const media of mediaDownloads) {
+            const isVideo = isVideoCoreMedia(media);
+            if (isVideo) {
+              let prepared: PreparedVideoInput;
+              try {
+                prepared = await prepareLarkVideoInput(media.localPath, {
+                  abortSignal: runController.signal,
+                });
+              } catch (error) {
+                if (runController.signal.aborted) {
+                  throw error;
+                }
+                prepared = { durationSeconds: null, framePaths: [], mode: "direct" };
+              }
+              engineVideoPaths.push(...prepared.framePaths, media.localPath);
+              const fileName = media.attachment.fileName ?? path.basename(media.localPath);
+              const preparationBlock = formatPreparedVideoInput(fileName, prepared);
+              requestText = requestText.trim()
+                ? `${requestText.trim()}\n${preparationBlock}`
+                : preparationBlock;
+
+              // Long/unprobeable clips are handed directly to the agent. It can
+              // choose its own inspection strategy instead of paying for an
+              // automatic full-audio transcription the user did not request.
+              if (prepared.mode === "direct") {
+                continue;
+              }
+            }
             try {
-              prepared = await prepareLarkVideoInput(media.localPath, {
+              // Message text enables the 强制云端转写/强制本地转写 routing
+              // overrides; stateDir hosts cloud ASR job dirs (`asr-jobs/`).
+              const transcript = await transcribeMedia(media.localPath, {
+                messageText: normalized.asrRoutingText ?? normalized.text,
+                mediaKind: isVideo ? "video" : media.attachment.kind === "audio" ? "audio" : "unknown",
+                stateDir: input.stateDir,
+                ...(channelProfile() === "gateway" ? { reuse: { conversationId: normalized.chatId, attachmentId: media.attachment.fileKey } } : {}),
+                // /stop and the run-card stop button must actually kill a cloud
+                // transcription: without this the child ran to its wall clock while
+                // the chat's queue slot stayed held and the stop reported success.
                 abortSignal: runController.signal,
               });
-            } catch (error) {
-              if (runController.signal.aborted) {
-                throw error;
-              }
-              prepared = { durationSeconds: null, framePaths: [], mode: "direct" };
-            }
-            engineVideoPaths.push(...prepared.framePaths, media.localPath);
-            const fileName = media.attachment.fileName ?? path.basename(media.localPath);
-            const preparationBlock = formatPreparedVideoInput(fileName, prepared);
-            requestText = requestText.trim()
-              ? `${requestText.trim()}\n${preparationBlock}`
-              : preparationBlock;
-
-            // Long/unprobeable clips are handed directly to the agent. It can
-            // choose its own inspection strategy instead of paying for an
-            // automatic full-audio transcription the user did not request.
-            if (prepared.mode === "direct") {
-              continue;
-            }
-          }
-          try {
-            // Message text enables the 强制云端转写/强制本地转写 routing
-            // overrides; stateDir hosts cloud ASR job dirs (`asr-jobs/`).
-            const transcript = await transcribeMedia(media.localPath, {
-              messageText: normalized.asrRoutingText ?? normalized.text,
-              mediaKind: isVideo ? "video" : media.attachment.kind === "audio" ? "audio" : "unknown",
-              stateDir: input.stateDir,
-              ...(channelProfile() === "gateway" ? { reuse: { conversationId: normalized.chatId, attachmentId: media.attachment.fileKey } } : {}),
-              // /stop and the run-card stop button must actually kill a cloud
-              // transcription: without this the child ran to its wall clock while
-              // the chat's queue slot stayed held and the stop reported success.
-              abortSignal: runController.signal,
-            });
-            if (transcript.trim()) {
-              const fileName = media.attachment.fileName ?? path.basename(media.localPath);
-              const transcriptBlock = formatBridgeMediaTranscript(fileName, transcript);
-              requestText = requestText.trim() ? `${requestText.trim()}\n${transcriptBlock}` : transcriptBlock;
-            } else if (media.attachment.kind === "file") {
-              const fileName = (media.attachment.fileName ?? path.basename(media.localPath))
-                .replace(/[\r\n\t]+/g, " ")
-                .slice(0, 240);
-              const marker = `[Bridge media transcription unavailable for ${fileName}; inspect or transcribe the attached file if needed.]`;
-              requestText = requestText.trim() ? `${requestText.trim()}\n${marker}` : marker;
-            } else if (!isVideo) {
-              // An empty voice transcript has no usable engine input. Use the
-              // existing failure path instead of dispatching an empty turn.
-              throw new Error("empty_voice_transcript");
-            }
-          } catch (error) {
-            // An operator stop is not a transcription failure: reporting it as
-            // one produced a misleading "转写失败" notice plus an error timeline
-            // entry right after the user pressed stop. The turn's own abort path
-            // already reports the interruption.
-            if (isCloudAsrCancelledError(error) || runController.signal.aborted) {
-              throw error;
-            }
-            if (isPartialMediaTranscriptionError(error)) {
-              const transcriptBlock = formatBridgePartialMediaTranscript(
-                media.attachment.fileName ?? path.basename(media.localPath),
-                error.transcript,
-                error.failedChunkNumbers,
-                error.totalChunks,
-              );
-              requestText = requestText.trim()
-                ? `${requestText.trim()}\n${transcriptBlock}`
-                : transcriptBlock;
-              await appendCoreTimelineEvent(input.stateDir, normalized, {
-                type: "file.accepted",
-                outcome: "partial",
-                detail: "media transcription incomplete; partial transcript preserved",
-                metadata: {
-                  fileName: media.attachment.fileName,
-                  kind: media.attachment.kind,
-                  failedChunkNumbers: error.failedChunkNumbers,
-                  totalChunks: error.totalChunks,
-                  phase: "prepare",
-                },
-              });
-              continue;
-            }
-            if (isCloudAsrRequiredError(error)) {
-              const marker = "[Bridge cloud-only transcription did not produce usable text. Do not automatically re-upload, retry transcription, or switch to local. Explain the result to the user; wait for an explicit retry request.]";
-              requestText = requestText.trim() ? `${requestText.trim()}\n${marker}` : marker;
-            }
-            // A video always has a usable fallback: extracted frames for a
-            // short clip, or the original local path for a long/unprobeable
-            // one. Silent clips and ASR outages must not prevent the model from
-            // seeing the visual content.
-            if (isVideo) {
-              await appendCoreTimelineEvent(input.stateDir, normalized, {
-                type: "file.accepted",
-                outcome: "accepted",
-                detail: "video audio transcription failed; visual input passed through",
-                metadata: {
-                  fileName: media.attachment.fileName,
-                  kind: media.attachment.kind,
-                  phase: "prepare",
-                },
-              });
-              continue;
-            }
-            // A PROMOTED file (a recording sent as a document) still has the
-            // file itself to work with, so a failed transcription must NOT end
-            // the turn with "转写失败" — before this promotion existed the file
-            // simply reached the engine. Log it and fall through; the engine
-            // gets the path and can handle it. A genuine voice/video MESSAGE
-            // has nothing else, so it keeps the failure reply.
-            if (media.attachment.kind === "file") {
-              const fileName = (media.attachment.fileName ?? path.basename(media.localPath))
-                .replace(/[\r\n\t]+/g, " ")
-                .slice(0, 240);
-              if (!isCloudAsrRequiredError(error)) {
+              if (transcript.trim()) {
+                const fileName = media.attachment.fileName ?? path.basename(media.localPath);
+                const transcriptBlock = formatBridgeMediaTranscript(fileName, transcript);
+                requestText = requestText.trim() ? `${requestText.trim()}\n${transcriptBlock}` : transcriptBlock;
+              } else if (media.attachment.kind === "file") {
+                const fileName = (media.attachment.fileName ?? path.basename(media.localPath))
+                  .replace(/[\r\n\t]+/g, " ")
+                  .slice(0, 240);
                 const marker = `[Bridge media transcription unavailable for ${fileName}; inspect or transcribe the attached file if needed.]`;
                 requestText = requestText.trim() ? `${requestText.trim()}\n${marker}` : marker;
+              } else if (!isVideo) {
+                // An empty voice transcript has no usable engine input. Use the
+                // existing failure path instead of dispatching an empty turn.
+                throw new Error("empty_voice_transcript");
               }
+            } catch (error) {
+              // An operator stop is not a transcription failure: reporting it as
+              // one produced a misleading "转写失败" notice plus an error timeline
+              // entry right after the user pressed stop. The turn's own abort path
+              // already reports the interruption.
+              if (isCloudAsrCancelledError(error) || runController.signal.aborted) {
+                throw error;
+              }
+              if (isPartialMediaTranscriptionError(error)) {
+                const transcriptBlock = formatBridgePartialMediaTranscript(
+                  media.attachment.fileName ?? path.basename(media.localPath),
+                  error.transcript,
+                  error.failedChunkNumbers,
+                  error.totalChunks,
+                );
+                requestText = requestText.trim()
+                  ? `${requestText.trim()}\n${transcriptBlock}`
+                  : transcriptBlock;
+                await appendCoreTimelineEvent(input.stateDir, normalized, {
+                  type: "file.accepted",
+                  outcome: "partial",
+                  detail: "media transcription incomplete; partial transcript preserved",
+                  metadata: {
+                    fileName: media.attachment.fileName,
+                    kind: media.attachment.kind,
+                    failedChunkNumbers: error.failedChunkNumbers,
+                    totalChunks: error.totalChunks,
+                    phase: "prepare",
+                  },
+                });
+                continue;
+              }
+              if (isCloudAsrRequiredError(error)) {
+                const marker = "[Bridge cloud-only transcription did not produce usable text. Do not automatically re-upload, retry transcription, or switch to local. Explain the result to the user; wait for an explicit retry request.]";
+                requestText = requestText.trim() ? `${requestText.trim()}\n${marker}` : marker;
+              }
+              // A video always has a usable fallback: extracted frames for a
+              // short clip, or the original local path for a long/unprobeable
+              // one. Silent clips and ASR outages must not prevent the model from
+              // seeing the visual content.
+              if (isVideo) {
+                await appendCoreTimelineEvent(input.stateDir, normalized, {
+                  type: "file.accepted",
+                  outcome: "accepted",
+                  detail: "video audio transcription failed; visual input passed through",
+                  metadata: {
+                    fileName: media.attachment.fileName,
+                    kind: media.attachment.kind,
+                    phase: "prepare",
+                  },
+                });
+                continue;
+              }
+              // A PROMOTED file (a recording sent as a document) still has the
+              // file itself to work with, so a failed transcription must NOT end
+              // the turn with "转写失败" — before this promotion existed the file
+              // simply reached the engine. Log it and fall through; the engine
+              // gets the path and can handle it. A genuine voice/video MESSAGE
+              // has nothing else, so it keeps the failure reply.
+              if (media.attachment.kind === "file") {
+                const fileName = (media.attachment.fileName ?? path.basename(media.localPath))
+                  .replace(/[\r\n\t]+/g, " ")
+                  .slice(0, 240);
+                if (!isCloudAsrRequiredError(error)) {
+                  const marker = `[Bridge media transcription unavailable for ${fileName}; inspect or transcribe the attached file if needed.]`;
+                  requestText = requestText.trim() ? `${requestText.trim()}\n${marker}` : marker;
+                }
+                await appendCoreTimelineEvent(input.stateDir, normalized, {
+                  type: "file.accepted",
+                  outcome: "accepted",
+                  detail: "promoted media transcription failed; file passed through",
+                  metadata: {
+                    fileName: media.attachment.fileName,
+                    kind: media.attachment.kind,
+                    phase: "prepare",
+                  },
+                });
+                continue;
+              }
+              await input.channel.send(normalized.chatId, {
+                text: renderCoreAudioTranscriptionFailure(locale, isCloudAsrRequiredError(error) ? error.reason : false),
+              }, {
+                replyTo: normalized.messageId,
+                replyInThread: Boolean(normalized.threadId),
+              });
               await appendCoreTimelineEvent(input.stateDir, normalized, {
-                type: "file.accepted",
-                outcome: "accepted",
-                detail: "promoted media transcription failed; file passed through",
+                type: "turn.completed",
+                outcome: "error",
+                detail: "lark media transcription failed",
                 metadata: {
-                  fileName: media.attachment.fileName,
-                  kind: media.attachment.kind,
                   phase: "prepare",
+                  kind: media.attachment.kind,
                 },
               });
-              continue;
+              return true;
             }
-            await input.channel.send(normalized.chatId, {
-              text: renderCoreAudioTranscriptionFailure(locale, isCloudAsrRequiredError(error) ? error.reason : false),
-            }, {
-              replyTo: normalized.messageId,
-              replyInThread: Boolean(normalized.threadId),
-            });
-            await appendCoreTimelineEvent(input.stateDir, normalized, {
-              type: "turn.completed",
-              outcome: "error",
-              detail: "lark media transcription failed",
-              metadata: {
-                phase: "prepare",
-                kind: media.attachment.kind,
-              },
-            });
-            return true;
           }
+        } finally {
+          if (activeRun) activeRun.preparingMedia = false;
         }
       }
       // A PROMOTED audio file (an .m4a sent as a document, not as a Feishu
@@ -1966,6 +1989,7 @@ async function runNormalizedCoreMessage(
       ])];
       // A discussion turn always reaches the engine: an archive summary card or
       // an "archive continue" match would replace the speaker's answer.
+      runController.signal.throwIfAborted();
       const workflowResult = normalized.groupDiscussion ? null : await prepareCoreFileWorkflow({
         stateDir: input.stateDir,
         normalized: { ...normalized, text: requestText },
@@ -2066,7 +2090,27 @@ async function runNormalizedCoreMessage(
       }
       requestOutputDir = path.join(workspaceArtifactRoot(input.stateDir, "output"), safeSegment(normalized.messageId));
       await mkdir(requestOutputDir, { recursive: true });
+      runController.signal.throwIfAborted();
     } catch (error) {
+      if (isCloudAsrCancelledError(error) || runController.signal.aborted) {
+        await appendCoreTimelineEvent(input.stateDir, normalized, {
+          type: "turn.completed",
+          outcome: "interrupted",
+          detail: redactCoreErrorDetail(error),
+          metadata: {
+            phase: "prepare",
+          },
+        });
+        if (!activeRun?.hasRunCard) {
+          await input.channel.send(normalized.chatId, {
+            text: !isChineseLocale(locale) ? "Stopped." : "已停止。",
+          }, {
+            replyTo: normalized.messageId,
+            replyInThread: Boolean(normalized.threadId),
+          });
+        }
+        return true;
+      }
       await appendCoreTimelineEvent(input.stateDir, normalized, {
         type: "turn.completed",
         outcome: "error",
@@ -2121,6 +2165,7 @@ async function runNormalizedCoreMessage(
     // until every requested upload has a definite platform acknowledgement.
     let answerVisibleToUser = false;
     try {
+      runController.signal.throwIfAborted();
       // If a "queued" card was already shown for this conversation, take it over
       // as the run card so it transitions in place instead of being orphaned: a
       // CardKit-managed queue card is updated by card_id (seamless, survives the
@@ -2148,6 +2193,7 @@ async function runNormalizedCoreMessage(
       if (activeHandle?.abortController === runController) {
         activeHandle.hasRunCard = Boolean(runCard);
       }
+      const workspaceOverride = await resolveEngineWorkspace();
       const scopedRuns = createScopedRunPresentation({ channel: input.channel, chatId: normalized.chatId,
         conversationKey: normalized.conversationKey, replyTo: normalized.messageId,
         replyInThread: Boolean(normalized.threadId), locale });
@@ -2379,6 +2425,15 @@ async function runNormalizedCoreMessage(
         }
         await handleEngineEvent(event);
       };
+      const handleTurnLockAcquired = async (event: { waitedMs: number }): Promise<void> => {
+        // Only waits worth explaining; most turns get the lock at once.
+        if (event.waitedMs < 1_000) return;
+        await appendCoreTimelineEvent(input.stateDir, normalized, {
+          type: "engine.event",
+          detail: "engine.lock.acquired",
+          metadata: { waitedMs: event.waitedMs },
+        });
+      };
       const handleTurnLockWait = async (event: BridgeTurnLockWaitEvent): Promise<void> => {
         await appendCoreTimelineEvent(input.stateDir, normalized, {
           type: "engine.lock.waiting",
@@ -2389,9 +2444,7 @@ async function runNormalizedCoreMessage(
             reason: event.reason,
           },
         });
-        const waitText = locale === "zh"
-          ? "另一个入口正在使用同一个 AI session，这条消息已排队等待。前一个任务完成后会继续处理。"
-          : "Another entry is using the same AI session. This message is queued and will continue after the active turn finishes.";
+        const waitText = hostT(locale, "另一个入口正在使用同一个 AI session，这条消息已排队等待。前一个任务完成后会继续处理。");
         try {
           await deliverCoreResponse({
             channel: input.channel,
@@ -2464,7 +2517,7 @@ async function runNormalizedCoreMessage(
           conversationKey: normalized.conversationKey,
           workspaceOverride,
         };
-        if (cfg.engine === "codex") {
+        if (cfg.engine === "codex" || cfg.engine === "omp") {
           await withCoreGoalCommandLock(input.runtime, normalized.conversationKey, async () => {
             if (input.runtime.activeRuns.get(normalized.conversationKey)?.goalWatch) return;
             // A failed compatibility/status read must not turn every ordinary
@@ -2473,10 +2526,12 @@ async function runNormalizedCoreMessage(
             if (saved?.goal?.status === "active" && input.bridge.updateThreadGoal && !input.runtime.activeRuns.get(normalized.conversationKey)?.goalWatch) {
               const paused = await input.bridge.updateThreadGoal!({ ...goalReconcileInput, sessionId: saved.goal.threadId, status: "paused", origin: "automatic" });
               if (!paused.goal) return;
-              await sendCoreMarkdown(input.channel, normalized.chatId, locale === "en"
-                ? "The saved goal has been paused after reconnecting. Its objective and usage are retained; use /goal resume to continue."
-                : "重新连接后，已暂停先前未受监控的目标，目标和用量仍保留；使用 /goal resume 可继续执行。",
-                coreReplyOptions(normalized.messageId, Boolean(normalized.threadId)));
+              await sendCoreMarkdown(
+                input.channel,
+                normalized.chatId,
+                hostT(locale, "重新连接后，已暂停先前未受监控的目标，目标和用量仍保留；使用 /goal resume 可继续执行。"),
+                coreReplyOptions(normalized.messageId, Boolean(normalized.threadId)),
+              );
             }
           });
         } else if (cfg.engine !== "claude" && input.bridge.clearThreadGoal) {
@@ -2496,7 +2551,7 @@ async function runNormalizedCoreMessage(
         const appDeliveryCache: AppDeliveryCache = new Map();
         const cleanAppDeliveryText = async (text: string): Promise<string> => {
           const cleaned = await stripAlreadyDeliveredAppArtifacts(text, [...appDeliveries.values()]);
-          return cleaned || (appDeliveries.size ? (locale === "en" ? "Attachment delivered." : "附件已发送。") : cleaned);
+          return cleaned || (appDeliveries.size ? hostT(locale, "附件已发送。") : cleaned);
         };
         const resolveFinalText = async (text: string): Promise<string> => cleanAppDeliveryText(resolveRunCardFinalText(text));
         const deliveryPreflight = { stateDir: input.stateDir, requestOutputDir, workspaceOverride };
@@ -2537,6 +2592,7 @@ async function runNormalizedCoreMessage(
           },
           onEngineEvent: handleInitialEngineEvent,
           onTurnLockWait: handleTurnLockWait,
+          onTurnLockAcquired: handleTurnLockAcquired,
           turnPoolWaitNotifyAfterMs: 10_000,
           onTurnPoolWait: handleTurnPoolWait,
           instructions: larkAgentInstructions({
@@ -2956,9 +3012,7 @@ async function runNormalizedCoreMessage(
             ? postTurnDeliveryFailed
               ? await runCard.failDelivery(
                   runCardAnswerText,
-                  locale === "en"
-                    ? "The result was generated, but attachments or follow-up content could not be confirmed."
-                    : "结果已生成，但附件或后续内容未确认送达。",
+                  hostT(locale, "结果已生成，但附件或后续内容未确认送达。"),
                 )
               : recoveredEngineError !== undefined
                 ? await runCard.finishPartial(
@@ -3012,9 +3066,7 @@ async function runNormalizedCoreMessage(
         if (runCard && !runCardFinished) {
           const salvageResult = await runCard.failDelivery(
             completedEngineText,
-            locale === "en"
-              ? "The result was generated, but attachments or follow-up content could not be delivered."
-              : "结果已生成，但附件或后续内容交付失败。",
+            hostT(locale, "结果已生成，但附件或后续内容交付失败。"),
           ).catch(() => undefined);
           salvaged = salvaged || salvageResult?.shown === true;
         }
@@ -3055,9 +3107,7 @@ async function runNormalizedCoreMessage(
         if (runCard && !runCardFinished) {
           const salvageResult = await runCard.failDelivery(
             completedEngineText,
-            locale === "en"
-              ? "The result was generated, but attachments or follow-up content could not be delivered."
-              : "结果已生成，但附件或后续内容交付失败。",
+            hostT(locale, "结果已生成，但附件或后续内容交付失败。"),
           ).catch(() => undefined);
           salvaged = salvaged || salvageResult?.shown === true;
         }
@@ -3084,29 +3134,31 @@ async function runNormalizedCoreMessage(
       await recordFailedTurnUsage(input.stateDir, error, cfg.budgetUsd);
       const terminal = classifyCoreTurnTermination(error, runController.signal);
       const goalStopNote = cfg.engine === "claude" && (claudeGoalSetTurn || nativeGoalObserved)
-        ? locale === "en"
-          ? "Stopping this turn does not clear a native goal. Use /goal to check it or /goal clear to remove it."
-          : "停止本轮不会清除原生目标。可用 /goal 查询，或用 /goal clear 清除。"
+        ? hostT(locale, "停止本轮不会清除原生目标。可用 /goal 查询，或用 /goal clear 清除。")
         : "";
+      const swarmStopNote = cfg.engine === "antigravity" && /^\/swarm(?:\s|$)/i.test(normalized.text.trim())
+        ? !isChineseLocale(locale)
+          ? "Stopped the active swarm and ended all running workers."
+          : "已停止当前 Swarm，并结束所有运行中的 worker。"
+        : "";
+      const stopNote = [goalStopNote, swarmStopNote].filter(Boolean).join("\n\n");
       let engineFailureOutcome: "error" | "partial" = "error";
       if (terminal.kind === "interrupted") {
-        const text = goalStopNote ? [runCard?.resolveFinalText("") ?? "", goalStopNote].filter((part) => part.trim()).join("\n\n") : undefined;
+        const text = stopNote ? [runCard?.resolveFinalText("") ?? "", stopNote].filter((part) => part.trim()).join("\n\n") : undefined;
         await runCard?.interrupt(text);
       } else if (terminal.kind === "idle_timeout") {
         await runCard?.idleTimeout(terminal.minutes);
       } else {
         engineFailureOutcome = await runCard?.fail(renderCoreUserFacingError(error, "engine", locale)) ?? "error";
       }
-      // The run card already surfaces the terminal state; only send a separate
-      // message when no card is present (fallback) so we don't duplicate it.
-      if (!runCard) {
+      // The run card (or active transcription card) already surfaces the terminal state;
+      // only send a separate message when no card is present (fallback) so we don't duplicate it.
+      if (!runCard && !(terminal.kind === "interrupted" && activeRun?.hasRunCard)) {
         await input.channel.send(normalized.chatId, {
           text: terminal.kind === "interrupted"
-            ? (goalStopNote || (locale === "en" ? "Stopped." : "已停止。"))
+            ? (stopNote || hostT(locale, "已停止。"))
             : terminal.kind === "idle_timeout"
-              ? (locale === "en"
-                ? `No response for ${terminal.minutes} minute(s); the task was auto-stopped. Restart the instance if it keeps happening.`
-                : `${terminal.minutes} 分钟无响应，任务已自动终止。若反复出现，请重启实例。`)
+              ? hostT(locale, "{0} 分钟无响应，任务已自动终止。若反复出现，请重启实例。", terminal.minutes)
               : renderCoreUserFacingError(error, "engine", locale),
         }, {
           replyTo: normalized.messageId,
@@ -3195,7 +3247,7 @@ export async function createCoreRunCardController(input: {
   /** Optional: a scheduled (cron) run card has no originating message to reply to → send fresh. */
   replyTo?: string;
   replyInThread?: boolean;
-  locale: "zh" | "en";
+  locale: Locale;
   /** Reuse the queued card (managed → CardKit in place; inline → patch) instead of sending a new one. */
   existingCard?: CoreQueueCardRef;
   /** When set, frames the card as an autonomous /goal pursuit (🎯 banner). */
@@ -3265,9 +3317,7 @@ export async function createCoreRunCardController(input: {
         channel: input.channel,
         chatId: input.chatId,
         card: renderCoreRunCard(state, input.locale),
-        fallbackText: input.locale === "en"
-          ? "Task is running. Send /stop to cancel it."
-          : "任务处理中，可发送 /stop 停止。",
+        fallbackText: hostT(input.locale, "任务处理中，可发送 /stop 停止。"),
         options: coreReplyOptions(input.replyTo, input.replyInThread),
         locale: input.locale,
       });
@@ -3282,15 +3332,16 @@ export async function createCoreRunCardController(input: {
   let degraded = false;
   let consecutiveFullUpdateFailures = 0;
   const FULL_UPDATE_DEGRADE_THRESHOLD = 2;
-  const tryUpdate = async (card: Record<string, unknown>): Promise<boolean> => {
+  const tryUpdate = async (card: Record<string, unknown>, options?: CardUpdateOptions): Promise<boolean> => {
     if (handle) {
-      return await updateManagedCard(input.channel, handle, card);
+      return await updateManagedCard(input.channel, handle, card, options);
     }
     if (!input.channel.updateCard) {
       return false;
     }
     try {
-      await input.channel.updateCard(sent.messageId, card);
+      if (options) await input.channel.updateCard(sent.messageId, card, options);
+      else await input.channel.updateCard(sent.messageId, card);
       return true;
     } catch {
       return false;
@@ -3651,6 +3702,17 @@ export async function createCoreRunCardController(input: {
     isFinished: () => terminal,
     setPhase: (phase) => { if (!terminal && state.nativeRun && state.nativeRun.phase !== "stopping") { state.nativeRun.phase = phase; state.nativeRun.revision++; state.nativeRun.updatedAt = Date.now(); scheduleUpdate(true); } },
     apply: async (event) => {
+      if (event.type === "plan_update" && event.continuation) {
+        await enqueuePatch(async () => {
+          if (!state.nativeRun || input.abortSignal?.aborted || !["running", "delivering", "done"].includes(state.status)) return;
+          // Only this confirmed metadata may amend the original card after it
+          // settles. Reuse its message and status without replaying delivery.
+          recordRunEvent(state.nativeRun, event);
+          state = applyCoreEngineEvent(state, event);
+          await tryUpdate(renderCoreRunCard(state, input.locale), state.status === "done" ? { runPlanRefresh: true } : undefined);
+        });
+        return;
+      }
       // A late engine event after the card was finalized must not mutate the
       // rendered state, nor re-arm a patch that would revert the finished card.
       if (terminal) {
@@ -3774,9 +3836,12 @@ export async function createCoreRunCardController(input: {
       });
     },
     discard: async (reason) => {
-      state = { ...state, status: "interrupted", footer: null,
-        errorText: input.locale === "en" ? reason === "withdrawn" ? "Message withdrawn." : "Message not sent."
-          : reason === "withdrawn" ? "消息已撤回。" : "消息未发送。" };
+      state = {
+        ...state,
+        status: "interrupted",
+        footer: null,
+        errorText: hostT(input.locale, reason === "withdrawn" ? "消息已撤回。" : "消息未发送。"),
+      };
       cancelScheduledUpdate();
       await enqueuePatch(async () => {
         await finalize();
@@ -4118,8 +4183,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isTranscribableCoreMedia(downloaded: DownloadedCoreAttachment): boolean {
-  if (downloaded.attachment.kind === "audio" || downloaded.attachment.kind === "video") {
+function isTranscribableCoreAttachment(
+  attachment: CoreNormalizedAttachment,
+  fallbackPath?: string,
+  profile = channelProfile(),
+): boolean {
+  if (profile === "gateway") {
+    if (isVideoCoreAttachment(attachment, fallbackPath, profile)) {
+      return true;
+    }
+    if (attachment.recording !== undefined) {
+      return attachment.kind === "audio" && attachment.recording;
+    }
+    return attachment.kind === "audio"
+      && !!attachment.fileName
+      && isGeneratedVoiceFilename(attachment.fileName);
+  }
+  if (attachment.kind === "audio" || attachment.kind === "video") {
     return true;
   }
   // A recording FORWARDED from another app (WeChat, a recorder, a meeting
@@ -4127,18 +4207,33 @@ function isTranscribableCoreMedia(downloaded: DownloadedCoreAttachment): boolean
   // used to skip transcription entirely — so a 24-minute .m4a never reached the
   // long-audio cloud route and the engine transcribed it locally by hand.
   // Decide by container instead. Images and documents are unaffected.
-  if (downloaded.attachment.kind !== "file") {
+  if (attachment.kind !== "file") {
     return false;
   }
-  return hasTranscribableMediaExtension(downloaded.attachment.fileName ?? downloaded.localPath);
+  return hasTranscribableMediaExtension(attachment.fileName ?? fallbackPath ?? "");
+}
+
+function isTranscribableCoreMedia(downloaded: DownloadedCoreAttachment): boolean {
+  return isTranscribableCoreAttachment(downloaded.attachment, downloaded.localPath);
+}
+
+function isVideoCoreAttachment(
+  attachment: CoreNormalizedAttachment,
+  fallbackPath?: string,
+  profile = channelProfile(),
+): boolean {
+  if (attachment.kind === "video") {
+    return true;
+  }
+  if (attachment.kind !== "file") {
+    return false;
+  }
+  if (profile === "gateway" && attachment.mime && /^audio\//i.test(attachment.mime)) {
+    return false;
+  }
+  return hasTranscribableVideoExtension(attachment.fileName ?? fallbackPath ?? "");
 }
 
 function isVideoCoreMedia(downloaded: DownloadedCoreAttachment): boolean {
-  if (downloaded.attachment.kind === "video") {
-    return true;
-  }
-  if (downloaded.attachment.kind !== "file") {
-    return false;
-  }
-  return hasTranscribableVideoExtension(downloaded.attachment.fileName ?? downloaded.localPath);
+  return isVideoCoreAttachment(downloaded.attachment, downloaded.localPath);
 }

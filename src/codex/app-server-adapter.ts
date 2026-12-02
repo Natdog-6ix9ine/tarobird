@@ -3,6 +3,8 @@ import { SIDE_TOOL_INSTRUCTIONS } from "./side-instructions.js";
 import { AdapterQuotaCache, type EngineQuotaReadOptions, type EngineQuotaReadResult } from "./adapter-account-quota.js";
 import { readCodexAccountQuota } from "./codex-account-quota.js";
 import { cancelOwnedQuotaReads, readOwnedCodexQuota } from "./codex-quota-process.js";
+import { hostT } from "../locales/index.js";
+import { normalizeLocale, type Locale } from "../runtime/locale.js";
 import { isLogicalSessionId } from "../runtime/logical-session.js";
 import { wholeFilePatch } from "../core/recorded-diff.js";
 import { spawnEngine } from "../runtime/engine-process.js";
@@ -31,7 +33,7 @@ import type {
   NativeHistoryState,
   SideCapability,
 } from "./adapter.js";
-import { EngineContextCompactionPendingError, EngineIncompleteResponseError, EngineSteeringRejectedError } from "./adapter.js";
+import { CodexModelUnavailableError, EngineContextCompactionPendingError, EngineIncompleteResponseError, EngineSteeringRejectedError } from "./adapter.js";
 import { appendUniqueSendImageTag, extractGeneratedImagePath, sendImageTag } from "./generated-files.js";
 import { killProcessTree } from "./process-tree.js";
 import { normalizeCodexUserInput } from "./codex-user-input.js";
@@ -873,7 +875,7 @@ function decodeProcessChunk(
 
 export class CodexAppServerAdapter implements CodexAdapter {
   private readonly quotaCache: AdapterQuotaCache;
-  private quotaCredentialAtSpawn?: string;
+  private quotaIdentityAtSpawn?: string;
   private quotaAccountGeneration = 0;
   get turnRuntimeLimitMs(): number { return this.turnTimeoutMs; }
   readonly bridgeInstructionMode = "output-directory" as const;
@@ -894,6 +896,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
    * the turn runs with policy "never". Without this gate Codex asked even in yolo.
    */
   private currentApprovalMode: ApprovalMode = DEFAULT_APPROVAL_MODE;
+  private currentModelSettings: { model?: string; effort?: string } = {};
   private child: AppServerChildProcess | null = null;
   private initializePromise: Promise<void> | null = null;
   private initializeKey: string | null = null;
@@ -1019,7 +1022,9 @@ export class CodexAppServerAdapter implements CodexAdapter {
     const cached = this.quotaCache.response(scope, options);
     if (cached) return cached;
     if (!this.child) return readOwnedCodexQuota({ executable: this.codexExecutable, cwd: this.cwd, env: this.childEnv, spawn: this.spawnCodex, cache: this.quotaCache, scope, options, captureScope: () => this.quotaScope() });
-    if (this.quotaCredentialAtSpawn !== scope.credentialRevision) { this.quotaCache.invalidate(); return this.quotaCache.failure(scope, "auth_changed"); }
+    // Compare the account, not the credential bytes: a token refresh or an unrelated config.toml rewrite after
+    // the worker started must not disown it until it restarts (#204). A real account switch still does.
+    if (this.quotaIdentityAtSpawn !== scope.accountIdentity) { this.quotaCache.invalidate(); return this.quotaCache.failure(scope, "auth_changed"); }
     const initial = this.initializePromise;
     const result = await readCodexAccountQuota({
       request: async (method, params, requestOptions) => {
@@ -1027,20 +1032,21 @@ export class CodexAppServerAdapter implements CodexAdapter {
         if (requestOptions.signal.aborted) throw new Error("quota_cancelled");
         return this.request(method, params, { ...requestOptions, idleBlocking: false, destroyOnTimeout: false });
       },
-      captureScope: () => this.quotaScope().revision, proofKey: this.quotaCache.proofKey,
+      captureScope: () => this.quotaScope().revision, proofKey: options.accountProofKey ?? this.quotaCache.proofKey,
       signal: options.signal, timeoutMs: Math.min(options.timeoutMs ?? 7000, 7000),
     });
     const after = this.quotaScope();
     if (after.revision !== scope.revision) return this.quotaCache.failure(after, "auth_changed");
-    return this.quotaCache.store(after, result);
+    return this.quotaCache.store(after, result, options.accountProofKey);
   }
 
-  /** Only the quota-owned helper calls this. Its caller owns termination and waits for actual close. */
+  /** Only the quota-owned helper calls this. Its caller owns termination and waits for actual close.
+   * Uses read-only, plugin-disabled args (matching Orca's short-lived probe) so startup stays fast and clean. */
   async readAccountQuotaFromOwnedProcess(options: {
     signal: AbortSignal; timeoutMs: number; proofKey: Uint8Array; captureScope: () => string; remainingMs: () => number;
   }) {
     if (options.signal.aborted) throw new Error("quota_cancelled");
-    await this.startChildAndInitialize(["app-server"]);
+    await this.startChildAndInitialize(["-c", "approval_policy=never", "-c", "features.plugins=false", "app-server"]);
     if (options.signal.aborted) throw new Error("quota_cancelled");
     return readCodexAccountQuota({ request: (method, params, requestOptions) => this.request(method, params, { ...requestOptions, idleBlocking: false, destroyOnTimeout: false }),
       // The first account/updated is startup discovery, later events fence a login/workspace switch.
@@ -1824,11 +1830,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     return parts.join("\n");
   }
 
-  private async ensureInitialized(runtimeOptions: {
-    approvalMode: ApprovalMode;
-    initializeArgs: string[];
-    initializeKey: string;
-  }): Promise<void> {
+  private async ensureInitialized(runtimeOptions: Awaited<ReturnType<CodexAppServerAdapter["loadRuntimeOptions"]>>): Promise<void> {
     let deferredConfigChange = false;
     if (this.initializeKey !== null && this.initializeKey !== runtimeOptions.initializeKey) {
       if (!this.isIdle() && this.initializePromise) {
@@ -1871,6 +1873,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
     if (!this.initializePromise) {
       this.currentApprovalMode = runtimeOptions.approvalMode;
+      this.currentModelSettings = { model: runtimeOptions.model, effort: runtimeOptions.effort };
       this.initializeKey = runtimeOptions.initializeKey;
       // A rejected initialize must NOT be sticky. An `initialize` JSON-RPC *error*
       // response (as opposed to a timeout) leaves the child alive, so neither the
@@ -1892,7 +1895,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
 
   private async startChildAndInitialize(appServerArgs: string[]): Promise<void> {
     this.quotaAccountGeneration = 0;
-    this.quotaCredentialAtSpawn = this.quotaScope().credentialRevision;
+    this.quotaIdentityAtSpawn = this.quotaScope().accountIdentity;
     const invocation = buildCommandInvocation(this.codexExecutable, appServerArgs);
     let searchPlan: NativeSearchMcpPlan | null = null;
     try { searchPlan = this.nativeSearchMcp?.() ?? null; } catch { searchPlan = null; }
@@ -2480,6 +2483,15 @@ export class CodexAppServerAdapter implements CodexAdapter {
         const finalNotification = useNotification && pending.notificationErrorMessage !== undefined
           && pending.notificationWillRetry !== true;
         const errorInfo = useNotification ? pending.notificationErrorInfo : readCodexErrorInfo((completedTurn as { error?: unknown } | undefined)?.error);
+        // Codex 0.145.0 can report a provider's model_not_found as `other`
+        // with the JSON error in the message of the terminal receipt.
+        if ((!useNotification || finalNotification) && (completedTurn as { status?: unknown } | undefined)?.status === "failed"
+          && (errorInfo === "modelNotFound"
+            || ((errorInfo === "other" || errorInfo === undefined) && /"code"\s*:\s*"model_not_found"/.test(failureMessage)))) {
+          pending.reject(new CodexModelUnavailableError(failure.message));
+          this.finishCompletingTurn();
+          return;
+        }
         // Only this thread's history can drop the refused input: a side turn's
         // ephemeral thread or a logical session has none to rewind.
         const rejected = useNotification && !finalNotification ? undefined
@@ -2628,7 +2640,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
       sessionId: input.threadId,
       mode: "continue",
       reason,
-      ...(turnId && ownedIds.size ? { releaseTools, reconcileTools: async (requestedIds: readonly string[], signal?: AbortSignal, locale?: "en" | "zh") => {
+      ...(turnId && ownedIds.size ? { releaseTools, reconcileTools: async (requestedIds: readonly string[], signal?: AbortSignal, locale?: Locale) => {
         if (claimed || !this.retryToolLeases.has(releaseTools)) return;
         claimed = true;
         if (leaseTimer) clearTimeout(leaseTimer);
@@ -2645,9 +2657,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
               const tool = extractCodexToolItem(item);
               // Persisted records sometimes omit stdout. Append a clearly
               // labelled terminal status without erasing earlier streamed logs.
-              const status = locale === "zh"
-                ? `[TaroBird] 已确认命令状态：${item.status === "declined" ? "已拒绝" : item.status === "failed" ? "执行失败" : "已结束"}${tool?.exitCode !== undefined ? `，退出码 ${tool.exitCode}` : ""}。`
-                : `[TaroBird] Confirmed command status: ${item.status}${tool?.exitCode !== undefined ? `; exit code ${tool.exitCode}` : ""}.`;
+              const loc = locale ?? "en";
+              const exitSuffix = tool?.exitCode !== undefined ? hostT(loc, "，退出码 {0}", tool.exitCode) : "";
+              const status = item.status === "declined"
+                ? hostT(loc, "[TaroBird] 已确认命令状态：已拒绝{0}。", exitSuffix)
+                : item.status === "failed"
+                  ? hostT(loc, "[TaroBird] 已确认命令状态：执行失败{0}。", exitSuffix)
+                  : hostT(loc, "[TaroBird] 已确认命令状态：已结束{0}。", exitSuffix);
               if (tool) {
                 if (tool.output === undefined && tool.toolUseId) await input.pending.onEngineEvent?.({ type: "tool_progress", toolUseId: tool.toolUseId,
                   text: status, delta: false, sessionId: input.threadId });
@@ -2657,8 +2673,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
             },
             waiting: async ids => {
               for (const id of ids) await input.pending.onEngineEvent?.({ type: "tool_progress", toolUseId: id,
-                text: locale === "zh" ? "[TaroBird] 模型服务暂时中断，正在等待已启动的命令完成，随后自动继续。"
-                  : "[TaroBird] The model service was interrupted. Waiting for the already-started command to finish, then continuing automatically.", delta: false, sessionId: input.threadId });
+                text: hostT(locale ?? "en", "[TaroBird] 模型服务暂时中断，正在等待已启动的命令完成，随后自动继续。"), delta: false, sessionId: input.threadId });
             },
           });
         } finally { releaseTools(); }
@@ -3603,7 +3618,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
     }
 
     const requestGeneration = this.childGeneration;
-    const searchConfig = await this.managedSearchConfig(cwd);
+    // Codex can prefer persisted thread settings to the app-server's startup
+    // config. Supply the running Bot's explicit choices again at resume.
+    const { model, effort } = this.currentModelSettings;
+    const config = {
+      ...await this.managedSearchConfig(cwd),
+      ...(effort ? { model_reasoning_effort: effort } : {}),
+    };
     let result: { thread?: { id?: string } };
     try {
       result = (await this.request(
@@ -3612,7 +3633,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
           threadId,
           // A resumed thread can retain its former full-access sandbox.
           ...(this.configPath ? { sandbox: this.currentApprovalMode === "bypass" ? "danger-full-access" : "workspace-write" } : {}),
-          ...(Object.keys(searchConfig).length > 0 ? { config: searchConfig } : {}),
+          ...(model ? { model } : {}),
+          ...(Object.keys(config).length > 0 ? { config } : {}),
           approvalPolicy: "never",
           excludeTurns: true,
         },

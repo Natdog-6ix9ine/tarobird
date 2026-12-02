@@ -5,6 +5,7 @@ import { CreationDialog } from "./CreationDialog.js";
 import { LocalConnectionSettings } from "./LocalConnectionSettings.js";
 import { RoutesEditor } from "./RoutesEditor.js";
 import { LocalRelaySettings } from "./LocalRelaySettings.js";
+import { LocalCloudflareSettings } from "./LocalCloudflareSettings.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
 import { captureSettingsPageFocus, useSettingsPageViewport } from "./SettingsPageHeader.js";
 import { useDesktopLocalHost } from "./useDesktopLocalHost.js";
@@ -24,10 +25,11 @@ export function ConnectionPanel({ connection, close, returnFocus, backLabel }: {
   useDialogDrag(dialog, header, true);
   const [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false);
   const [relayDirty, setRelayDirty] = useState(false), [relayBusy, setRelayBusy] = useState(false);
+  const [cfDirty, setCfDirty] = useState(false), [cfBusy, setCfBusy] = useState(false);
   const [discard, setDiscard] = useState(false), [configureLocal, setConfigureLocal] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
-  const anyBusy = busy || relayBusy || localBusy, anyDirty = dirty || relayDirty;
+  const anyBusy = busy || relayBusy || cfBusy || localBusy, anyDirty = dirty || relayDirty || cfDirty;
   const requestClose = () => { if (anyBusy) return; if (anyDirty) setDiscard(true); else close(); };
   useBackAction(dialog, requestClose);
   useSettingsPageViewport(body);
@@ -47,8 +49,9 @@ export function ConnectionPanel({ connection, close, returnFocus, backLabel }: {
     <header ref={header} className="preferences-header"><button type="button" className="icon-button" aria-label={backLabel ?? t("关闭连接状态与线路")} disabled={anyBusy} onClick={requestClose}><ChevronLeft className="connection-back" size={24}/><X className="connection-close" size={20}/></button><h2>{t("连接状态与线路")}</h2></header>
     <div ref={body} className="settings-content">
       {hostName && <p className="connection-host-name">{t("当前主机：{0}", hostName)}</p>}
-      <RoutesEditor connection={connection} identityPending={!local.resolved} retryIdentity={local.failed ? local.retry : undefined} localHost={local.localHost} localBusy={relayBusy} configureLocal={() => setConfigureLocal(true)} dirtyChange={setDirty} busyChange={setBusy}>
+      <RoutesEditor connection={connection} identityPending={!local.resolved} retryIdentity={local.failed ? local.retry : undefined} localHost={local.localHost} localBusy={relayBusy || cfBusy} configureLocal={() => setConfigureLocal(true)} dirtyChange={setDirty} busyChange={setBusy}>
         {local.localHost && <LocalRelaySettings key={connection.identity.hubPublicKey} connection={connection} dirtyChange={setRelayDirty} busyChange={setRelayBusy}/>}
+        {local.localHost && <LocalCloudflareSettings key={`cf:${connection.identity.hubPublicKey}`} connection={connection} dirtyChange={setCfDirty} busyChange={setCfBusy}/>}
       </RoutesEditor>
     </div>
   </dialog>

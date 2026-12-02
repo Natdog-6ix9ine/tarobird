@@ -17,7 +17,7 @@ import { CreationDialog } from "./CreationDialog.js";
 import { Sidebar } from "./Sidebar.js";
 import { AdhdWorkspaceTools, type AdhdToolActions } from "./AdhdWorkspaceTools.js";
 import { BrandName } from "./BrandScenes.js";
-import { SidebarLayoutSwitch } from "./SidebarLayoutSwitch.js";
+import { SidebarLayoutSwitch, SidebarOverviewContext } from "./SidebarLayoutSwitch.js";
 import type { ConversationSelection } from "./ConversationList.js";
 import { t, useLocale, formatList } from "./i18n.js";
 import { isElectron } from "./desktop-bridge.js";
@@ -33,11 +33,11 @@ export type AdhdSidebarOptions = {
   select: (pane: AdhdPaneRef) => void;
 };
 export type AdhdHost = ConnectedHost & { directory?: HostDirectory; blocked?: boolean; local?: boolean };
-type Props = { navigationRejected?: (serial: number) => void; busNavigation?: AgentBusNavigation; compact: boolean; agentBus: boolean; activeHostId: string; navigation?: { hostId: string; conversationId: string; messageId?: string; serial: number }; hosts: AdhdHost[]; registry: HostRegistry; preferences: Preferences; updatePreferences: (value: Preferences) => void; Workspace: ComponentType<WorkspaceProps>; sidebarControls: ReactNode; tools: AdhdToolActions; renderConversations: (options: AdhdSidebarOptions) => ReactNode; exit: (layout?: SidebarLayout, focused?: AdhdPaneRef) => void; open: (hostId: string, conversationId: string) => void };
+type Props = { navigationRejected?: (serial: number) => void; busNavigation?: AgentBusNavigation; compact: boolean; agentBus: boolean; activeHostId: string; navigation?: { hostId: string; conversationId: string; messageId?: string; serial: number }; hosts: AdhdHost[]; registry: HostRegistry; preferences: Preferences; updatePreferences: (value: Preferences) => void; Workspace: ComponentType<WorkspaceProps>; sidebarControls: ReactNode; tools: AdhdToolActions; renderConversations: (options: AdhdSidebarOptions) => ReactNode; exit: (layout?: SidebarLayout, focused?: AdhdPaneRef, overview?: boolean) => void; /** Offer 全览 in the view switch (wide windows). */ overview?: boolean; open: (hostId: string, conversationId: string) => void };
 
 /** Layout is device-local; each mounted pane reuses the owning host connection
  * and the ordinary conversation UI. No extra transports or message semantics. */
-export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus, activeHostId, navigation, hosts, registry, preferences, updatePreferences, Workspace, sidebarControls, tools, renderConversations, exit, open }: Props) {
+export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus, activeHostId, navigation, hosts, registry, preferences, updatePreferences, Workspace, sidebarControls, tools, renderConversations, exit, overview, open }: Props) {
   useLocale();
   const [board, setBoard] = useState<AdhdBoardState>(emptyAdhdBoard), current = useRef(board); current.current = board;
   const [ready, setReady] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -241,11 +241,11 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
     }, ADHD_FOLD_SETTLE_MS);
     return () => clearTimeout(timer);
   }, [folding, foldBlocked]);
-  const leave = (layout?: SidebarLayout) => {
+  const leave = (layout?: SidebarLayout, toOverview?: boolean) => {
     // Capture the selected conversation before draft/Bus guards defer the exit.
     // Moving focus while a save is pending must not retarget that click.
     const target = board.panes.find(pane => adhdPaneKey(pane) === focused);
-    guard(() => exit(layout, target));
+    guard(() => exit(layout, target, toOverview));
   };
   const remove = (key: string) => guard(() => {
     if (busyRef.current[key]) { setNotice(blockedTip); return; }
@@ -339,7 +339,10 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
       <label className="search-box adhd-picker-search"><Search size={16}/><input ref={search} aria-label={t("筛选面板对话")} placeholder={t("搜索对话或 Bot")} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button className="icon-button" aria-label={t("清除筛选")} onClick={() => setQuery("")}><X size={14}/></button>}</label>
 
       <button className="adhd-skip" tabIndex={0} onClick={() => (grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .composer textarea:not(:disabled)") ?? grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .adhd-grip") ?? search.current)?.focus()}>{t("跳到对话面板")}</button>
-      <SidebarLayoutSwitch value={preferences.sidebarLayout} change={leave} adhd={{ active: true, open: () => {}, disabled: locked || saving || !!pendingLeave, reason: locked ? blockedTip : undefined }}/>
+      {/* 全览 leaves the board through the same guarded exit as 按 Bot / 按对话. */}
+      <SidebarOverviewContext.Provider value={overview ? { active: false, open: () => leave(undefined, true), close: () => {} } : undefined}>
+        <SidebarLayoutSwitch value={preferences.sidebarLayout} change={layout => leave(layout)} adhd={{ active: true, open: () => {}, disabled: locked || saving || !!pendingLeave, reason: locked ? blockedTip : undefined }}/>
+      </SidebarOverviewContext.Provider>
       <div className="adhd-picker-list">{renderConversations({ query: searchText, visible: !compact,
         renderGroups: scopedHosts => <AgentBusList hosts={scopedHosts} visible={!compact} selected={busSelection} open={selectBus} create={() => { const target = scopedHosts.find(host => host.host.id === toolHost?.host.id) ?? scopedHosts.find(host => host.connection && !host.blocked && host.host.state === "ready"); if (target) { if (busSelection?.registrationId === target.host.registrationId && !busSelection.workspaceId) setBusOpen(true); else selectBus(target); } }}/>, focused: board.panes.find(pane => adhdPaneKey(pane) === focused), select: pane => ready && add(pane), selection: (hostId, registrationId) => ({
         selected: new Set(board.panes.filter(pane => pane.hostId === hostId && pane.registrationId === registrationId).map(pane => pane.conversationId)), ready,
@@ -356,7 +359,7 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
         reason: conversationId => { const key = adhdPaneKey({ hostId, registrationId, conversationId }); return busy[key] ? blockedTip : !selected.has(key) && count >= panelLimit ? t("最多同时打开 {0} 个对话。请先移除一个面板。", panelLimit) : undefined; },
         toggle: conversationId => { const pane = { hostId, registrationId, conversationId }, key = adhdPaneKey(pane); if (selected.has(key)) remove(key); else add(pane); },
       }) })}</div>
-      {toolHost && <AdhdWorkspaceTools key={toolHost.host.registrationId} host={toolHost} connection={toolHost.connection!} preferences={preferences} updatePreferences={updatePreferences} actions={{ manageHosts: (beforeLeave, hostKey, options) => guard(() => tools.manageHosts(beforeLeave, hostKey, options)), manageConnections: beforeLeave => guard(() => tools.manageConnections(beforeLeave)), createBot: hostId => guard(() => tools.createBot(hostId)) }} navigate={(conversationId, title) => add({ hostId: toolHost.host.id, registrationId: toolHost.host.registrationId, conversationId }, undefined, true, title)}/>}
+      {toolHost && <AdhdWorkspaceTools key={toolHost.host.registrationId} host={toolHost} hosts={toolHosts} connection={toolHost.connection!} preferences={preferences} updatePreferences={updatePreferences} actions={{ manageHosts: (beforeLeave, hostKey, options) => guard(() => tools.manageHosts(beforeLeave, hostKey, options)), manageConnections: beforeLeave => guard(() => tools.manageConnections(beforeLeave)), createBot: hostId => guard(() => tools.createBot(hostId)) }} navigate={(conversationId, title) => add({ hostId: toolHost.host.id, registrationId: toolHost.host.registrationId, conversationId }, undefined, true, title)}/>}
       {!toolHost && <div className="sidebar-footer"><button onClick={() => guard(() => tools.manageHosts(undefined, undefined, { entry: "shortcut" }))}>{t("网络与连接")}</button></div>}
     </Sidebar>
     <main className="adhd-workbench" aria-label={t("ADHD 多对话面板")}>

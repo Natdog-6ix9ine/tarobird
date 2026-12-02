@@ -1,0 +1,131 @@
+.workspace-files-panel{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg);color:var(--text)}
+.workspace-files-panel[hidden]{display:none!important}
+.workspace-files-phone{position:fixed;inset:var(--shell-top,0px) 0 0 0;z-index:30;height:var(--shell-height,100dvh);box-sizing:border-box;padding-top:var(--app-safe-top,0px);padding-bottom:var(--app-safe-bottom,0px);padding-left:var(--app-safe-left,0px);padding-right:var(--app-safe-right,0px)}
+.wf-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px 10px 14px;border-bottom:1px solid var(--border);flex:none}
+/* The conversation header grows when tools wrap in a narrow desktop column. */
+.workspace-files-panel.conversation-side-panel>.wf-header{flex:0 0 var(--files-header-height,64px);padding-block:0}
+.wf-header-title{display:flex;align-items:center;gap:7px;min-width:0}
+.wf-header-title>svg{color:var(--accent,var(--blue));flex:none}
+.wf-header-title h2{margin:0;font-size:14px;font-weight:600;white-space:nowrap}
+.wf-readonly-badge{padding:1px 6px;border-radius:999px;background:var(--hover);color:var(--muted);font-size:10.5px;font-weight:500}
+.wf-header-actions{display:flex;align-items:center;gap:2px;flex:none}
+.wf-breadcrumbs{display:flex;align-items:center;gap:2px;flex-wrap:wrap;padding:7px 14px;border-bottom:1px solid var(--border);font-size:12px;color:var(--muted);flex:none;background:color-mix(in srgb,var(--hover) 32%,var(--bg))}
+.wf-crumb-sep-wrap{display:inline-flex;align-items:center;gap:2px;min-width:0}
+.wf-crumb{border:0;background:transparent;padding:2px 4px;border-radius:5px;color:var(--muted);font-size:12px;cursor:pointer;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-crumb:hover:not(:disabled){background:var(--hover);color:var(--text)}
+.wf-crumb.is-current{color:var(--text);font-weight:550;cursor:default}
+.wf-toolbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);flex:none}
+.wf-search{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:30px;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:var(--bg);color:var(--muted)}
+.wf-search:focus-within{border-color:var(--focus);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 16%,transparent)}
+.wf-search input{width:100%;min-width:0;border:0;outline:none;background:transparent;color:var(--text);font-size:12.5px}
+.wf-search input:focus-visible{outline:none}
+.wf-filter-pill{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:transparent;color:var(--muted);font-size:12px;cursor:pointer;white-space:nowrap;flex:none}
+.wf-filter-pill:hover{background:var(--hover);color:var(--text)}
+.wf-filter-pill.is-active{border-color:color-mix(in srgb,var(--accent,var(--blue)) 40%,var(--border));background:color-mix(in srgb,var(--accent,var(--blue)) 10%,transparent);color:var(--text);font-weight:550}
+.wf-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.wf-tree-list{list-style:none;margin:0;padding:4px 0}
+.wf-row{display:flex;align-items:center;gap:2px;padding-inline-end:8px;min-height:32px;border-radius:6px;margin:1px 6px}
+.wf-row:hover{background:var(--hover)}
+.wf-row.is-selected{background:color-mix(in srgb,var(--accent,var(--blue)) 11%,transparent)}
+.wf-row.is-heavy .wf-name,.wf-row.is-heavy .wf-icon{opacity:.58}
+.wf-row.is-deleted .wf-name{opacity:.62;text-decoration:line-through}
+.wf-row.is-deleted .wf-icon{opacity:.55}
+.wf-row.is-deleted .wf-row-main{cursor:default}
+.wf-row-main{flex:1;min-width:0;display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:4px 2px;color:inherit;text-align:left;cursor:pointer;font-size:13px;line-height:1.4}
+.wf-caret{width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--muted);transition:transform .14s ease}
+.wf-caret.is-open{transform:rotate(90deg)}
+.wf-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--muted)}
+.wf-icon.is-dir{color:color-mix(in srgb,var(--orange) 86%,var(--text))}
+.wf-icon.is-dir svg{fill:color-mix(in srgb,var(--orange) 18%,transparent)}
+.wf-icon.is-sensitive{color:var(--orange)}
+.wf-icon.is-doc{color:var(--card-blue-fg,var(--blue))}
+.wf-icon.is-sheet,.wf-icon.is-img{color:var(--green)}
+.wf-icon.is-pdf{color:var(--red)}
+.wf-icon.is-code{color:var(--grey)}
+.wf-icon.is-file{color:var(--muted)}
+.wf-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-tag.is-sensitive{padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--orange) 16%,transparent);color:var(--orange);font-size:10px;font-weight:600;line-height:1.35;white-space:nowrap;flex:none}
+.wf-git-badge{padding:1px 6px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;line-height:1.35;white-space:nowrap;flex:none}
+.wf-git-badge.is-added,.wf-git-badge.is-untracked{background:color-mix(in srgb,var(--green) 14%,transparent);color:var(--green)}
+.wf-git-badge.is-modified,.wf-git-badge.is-type_changed{background:color-mix(in srgb,var(--orange) 16%,transparent);color:var(--orange)}
+.wf-git-badge.is-deleted,.wf-git-badge.is-conflicted{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
+.wf-git-dot{width:6px;height:6px;border-radius:50%;background:var(--orange);flex:none;margin-inline-end:4px}
+.wf-mention-btn,.wf-preview-btn{opacity:0;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+.wf-row:hover :is(.wf-mention-btn,.wf-preview-btn),.wf-row:focus-within :is(.wf-mention-btn,.wf-preview-btn),.workspace-files-phone .wf-mention-btn{opacity:1}
+.wf-mention-btn:hover,.wf-preview-btn:hover{background:color-mix(in srgb,var(--accent,var(--blue)) 12%,transparent);color:var(--text)}
+/* Row actions replace the old hint block: a drag grip on hover (desktop), then 预览 and @. */
+.wf-caret.is-leaf>.wf-drag-grip{opacity:0;color:var(--muted);cursor:grab;transition:opacity .12s}
+.wf-row:hover .wf-caret.is-leaf>.wf-drag-grip{opacity:.7}
+.wf-state-box{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:36px 20px;text-align:center;color:var(--muted);font-size:13px}
+.wf-state-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;margin:16px 12px;padding:22px 16px;border:1px dashed var(--border);border-radius:10px;background:color-mix(in srgb,var(--surface) 45%,var(--bg));text-align:center;color:var(--muted)}
+.wf-state-card.is-sensitive{border-style:solid;border-color:color-mix(in srgb,var(--orange) 38%,var(--border));background:color-mix(in srgb,var(--orange) 6%,var(--bg))}
+.wf-state-card.is-error{border-color:color-mix(in srgb,var(--red) 32%,var(--border))}
+.wf-state-art{color:var(--muted);flex:none;margin-bottom:2px}
+.wf-state-art.is-changed{color:var(--green)}
+.wf-state-art.is-error{color:var(--red)}
+.wf-state-art.is-sensitive{color:var(--orange)}
+.wf-state-title{margin:0;font-size:13px;font-weight:600;line-height:1.45;color:var(--text)}
+.wf-state-detail{margin:0;max-width:280px;font-size:12px;line-height:1.5;color:var(--muted)}
+.wf-retry-btn{margin-top:4px;padding:5px 14px;border-radius:7px;font-size:12px;font-weight:600;background:var(--accent,var(--blue));color:var(--bg)}
+.wf-retry-btn:hover:not(:disabled){filter:brightness(.95);background:var(--accent,var(--blue));color:var(--bg)}
+.wf-secondary-btn{margin-top:4px;padding:4px 11px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11.5px;font-weight:500}
+.wf-secondary-btn:hover:not(:disabled){background:var(--hover)}
+.wf-error-code{margin-top:2px;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:10.5px;color:var(--muted)}
+.wf-state-hint{margin-top:2px;font-size:11px;color:var(--muted)}
+.wf-empty-sub{padding-block:4px;font-size:11.5px;color:var(--muted)}
+.wf-truncated-dir{padding:6px 12px 6px 0;font-size:11.5px;color:var(--muted)}
+.wf-preview{display:flex;flex-direction:column;height:100%;min-height:0}
+.wf-preview-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);flex:none}
+.wf-back-btn,.wf-mini-btn{display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:4px 9px;border:1px solid var(--border);border-radius:7px;background:transparent;color:var(--text);font-size:12px;cursor:pointer}
+.wf-back-btn:hover,.wf-mini-btn:hover{background:var(--hover)}
+.wf-mini-btn.is-primary{border-color:color-mix(in srgb,var(--accent,var(--blue)) 32%,var(--border));background:color-mix(in srgb,var(--accent,var(--blue)) 9%,transparent);font-weight:550}
+.wf-preview-bar-actions{display:flex;align-items:center;gap:6px}
+.wf-preview-content{flex:1;min-height:0;overflow:auto;padding:12px 14px}
+.wf-preview-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:11.5px;color:var(--muted)}
+.wf-truncated-note{padding:1px 6px;border-radius:4px;background:var(--hover)}
+.wf-markdown-body{font-size:13.5px;line-height:1.65}
+.wf-code-block{margin:0;font-size:12px}
+.wf-code-block>pre{margin:0;padding:34px 12px 12px;border-radius:8px;border:1px solid var(--border);background:color-mix(in srgb,var(--hover) 62%,var(--bg));overflow:auto;font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace}
+.wf-code-block .code-language{top:8px;left:12px}
+.wf-code-block .code-copy{top:5px;right:8px}
+.wf-preview-image img{max-width:100%;height:auto;border-radius:8px;border:1px solid var(--border);background:var(--hover)}
+.wf-preview-pdf{padding:0;display:flex;flex-direction:column}
+/* Right side panel switcher pill (Workbench | Files) */
+/* Phone header: no second panel icon. It took 52px from the conversation title (36px left on a 320px split screen);
+   the Workbench entry stays as it was before the Files panel. */
+@media (max-width:760px){
+  .conversation-header>.workbench-trigger+.files-trigger{display:none}
+}
+@media(hover:none) and (pointer:coarse){
+ .wf-mention-btn{opacity:1}
+ .wf-preview-btn,.wf-drag-grip{display:none}
+}
+@media(max-width:760px),(hover:none) and (pointer:coarse){
+ .wf-row{min-height:42px}
+ .wf-mention-btn{width:36px;height:36px}
+ .wf-back-btn,.wf-mini-btn,.wf-retry-btn,.wf-secondary-btn{min-height:36px}
+}
+
+/* Purpose and entry (owner-approved mockup 18). */
+.wf-crumb.is-path { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; font-weight: 600; }
+.wf-root-note { margin-left: auto; padding-left: 8px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.wf-section-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 12px 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.wf-section-title button { display: inline-flex; align-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 500; cursor: pointer; }
+.wf-section-title button:hover { color: var(--text); }
+.wf-section-link { display: inline-flex; align-items: center; gap: 2px; }
+.wf-run-changes { margin: 0 10px 10px; scroll-margin-top: 8px; }
+.wf-run-changes-list { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg); }
+.wf-run-changes-list > button { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.wf-run-changes-list > button + button { border-top: 1px solid var(--border); }
+.wf-run-changes-list > button:hover { background: var(--hover); }
+.wf-run-change { display: flex; align-items: center; gap: 7px; padding: 7px 10px; min-width: 0; font-size: 12.5px; }
+.wf-run-change > svg { flex: none; color: var(--muted); }
+.wf-run-change-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-run-change-dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
+.wf-run-change-counts { flex: none; }
+.wf-run-change-more { margin: 0; padding: 6px 10px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11.5px; }
+/* With the Files panel open the header is as tight as with the workspace rail: labels give way to icon + count. */
+@media (min-width: 1101px) and (max-width: 1359px) {
+  .app-shell:has(.workspace-files-panel:not([hidden])) .workspace-rail-trigger { padding: 0 8px; }
+  .app-shell:has(.workspace-files-panel:not([hidden])) .workspace-rail-trigger > .workspace-rail-trigger-label { display: none; }
+}

@@ -49,3 +49,9 @@
 
 /* Pane menus remain anchored, but are not clipped by the conversation card. */
 .desktop-menu.desktop-menu-floating{position:fixed;z-index:80;right:auto;bottom:auto;width:max-content;max-width:min(320px,calc(100vw - 16px));animation:none}
+
+/* Footer menu (owner-picked mockup 29 A): paired hosts on top, one click switches. */
+.workspace-menu .workspace-host-option .status-dot { flex: none; margin: 0 3px 0 4px; }
+.workspace-menu .workspace-host-option .status-dot:not(.online):not(.connecting) { background: var(--muted); opacity: .5; }
+.workspace-menu .workspace-host-option.is-current { font-weight: 600; background: color-mix(in srgb, var(--surface) 70%, var(--bg)); }
+.workspace-menu .workspace-host-option .desktop-menu-value { display: inline-flex; align-items: center; gap: 3px; font-weight: 400; }

@@ -36,6 +36,29 @@ tarobird engines reset --engine codex --revision REV --json
 运行时；确认损坏时从可信备份恢复该文件，或由主机所有者修复后重新读取。
 不要直接删除文件、放宽权限或盲目重建；这些操作会丢失已选引擎路径。
 界面的「重新读取」只重读已修复的文件，不会自动修改它。
+
+### Antigravity ACP 迁移
+
+升级后的主机在普通托管 Bot 的 Gateway 启动时检查旧配置。之前省略运行时字段、
+当前 `agy` 至少为 1.5.10 且 ACP 声明支持恢复会话的 Bot 会切换。工作区、
+账号、权限和保存的会话绑定沿用原值，等候中的消息继续进入原会话。
+旧模型或思考档位若不在 ACP 的选项中，该轮会在提交前报错。可以用 App 的
+模型选择器重选后手动发送，或固定使用 print 后再继续原会话。
+
+运行中的 Bot 可通过 App 的「空闲后重启」进入这一启动流程。CLI 主机可用
+`tarobird restart` 等待空闲后重启主机。探测失败时，下次空闲重启可重试。Gateway 本地日志中的
+`antigravity_runtime_migration_deferred` 区分版本不支持、探测超时及缺少恢复能力。
+如需回退，主机所有者可在空闲时将该 Bot 的 `config.json` 中
+`antigravityRuntime` 设为 `"print"`，再执行空闲重启。该设置固定使用
+旧运行时并保留原会话数据。
+
+迁移的普通审批 Bot 持有 `antigravityAcpLegacyTurnApproval: true`。每轮先请求
+一次整轮确认，获批后在终端沙箱内执行。此模式下 `/compact` 和 `/swarm` 仍不可用。
+新建 ACP Bot 的普通审批继续逐项确认。如果主机所有者明确要改用 ACP 逐项审批，
+可以在 Bot 空闲时删除该标记，保留 `antigravityRuntime: "acp"`，再空闲重启。
+逐项审批模式不启用终端沙箱。该标记如有设置须为 JSON 布尔值 `true`，
+损坏的值会阻止执行，直至修复配置。固定使用 print 时，合法标记不影响审批。
+显式固定的运行时、派单 Bot 及其本机和远端 Worker 继续走原路径。
 详见[发现机制和验证边界](client/host-engine-paths-2026-11-13.md)。
 
 ## 模型额度
@@ -121,7 +144,8 @@ tarobot start
 
 安装包从 [GitHub Releases](https://github.com/cloveric/tarobird/releases) 下载。不向 npm 公共仓库发布；这里是本地安装下载的包。需要兼容 Node（Node 22.12+；建议使用官方 Node 24）。安装该归档后可以直接执行上面的服务命令，无需从源码重新打包。后台服务会把经过验证的包和 Node 固定到专属运行时目录，不依赖源码目录或 App 自更新后的路径。
 
-**源码开发**：执行 `npm ci`、`npm run build`、`node dist/src/index.js --help`。要从源码安装服务，先按[发布清单](release-checklist.md)运行 `npm run pack:standalone` 生成完整的 `dist/standalone-package`，在该目录安装生产依赖，再从其中启动 CLI。
+**源码开发**：执行 `npm ci`、`npm run build`、`node dist/src/index.js --help`。要从源码安装服务，先按[发布清单](release-checklist.md)运行 `npm run pack:standalone` 生成完整的 `dist/standalone-package`，在该目录安装生产依赖，再从其中启动 CLI。在支持的 macOS 或 Windows 主机中，
+可用 `node scripts/verify-standalone-pty.mjs` 验证原生终端能启动并执行合成命令。
 
 **版本边界（2026-10-19）**：App 1.0.94 与 CLI 0.1.442 使用 schema 19。跨主机 Bot 消息从 App 1.0.83 / CLI 0.1.431（schema 17）开始提供；这是功能最低版本，不是升级目标。两端主机和调用方 CLI 都需升级，按[运行时切换与恢复流程](host-cli-update.md)保留身份与数据，不能把旧程序指向升级后的数据库。
 
@@ -403,7 +427,7 @@ tarobird devices review 12345678 --json
 tarobird devices approve 12345678 --review-digest REVIEW_DIGEST
 ```
 
-复制 `pair` 输出的 `link`，或去掉 `--json` 显示二维码。新设备输入名称后会显示自己的八位码。核对 `devices review` 返回的设备名称、设备公钥和工作室，再将 `targetDigest` 用于 `--review-digest`。第一台设备获批后，从已获得邀请权限的工作室设备发送后续工作室邀请并确认新设备。
+复制 `pair` 输出的 `link`，或去掉 `--json` 显示二维码。新设备输入名称后会显示自己的八位码。用生成邀请的同一个设备身份运行 `devices review`，核对设备名称、设备公钥和工作室，再将 `targetDigest` 用于 `--review-digest`。
 
 工作室邀请使用协调主机已就绪的局域网、Tailscale 和 HTTPS 中转线路。接收设备会自动验证并选择可用线路。没有直连入口时，可在协调主机运行 `pair --workspace-invite --detect-routes`，一次准备本机可用的直连入口。如果需要更新监听，命令会等运行中的任务结束再重启主机服务。有多个无法自动确认的局域网地址时，可用 `--lan --address IP` 明确选择。已部署的中转通过 `--routes FILE` 提供 HTTPS 地址。二维码装不下时，复制完整链接并在新设备粘贴。
 

@@ -72,10 +72,13 @@ function localState(connection: HubConnection, key: string): LocalState {
   return value;
 }
 
+const STEER_READINESS_DELAYS = [250, 500, 1000] as const;
+
 /** Capability is queried from this exact worker; engine names are not proof. */
-export function useSteeringCapability(connection: HubConnection, conversationId: string, botId: string | undefined, active: boolean, activity: string): { supported: boolean; sendBehavior?: "steer"; nativeInput?: NativeInputCapability; targetId?: string; idle?: boolean } {
+export function useSteeringCapability(connection: HubConnection, conversationId: string, botId: string | undefined, active: boolean, activity: string, checkNativeReadiness = false): { supported: boolean; sendBehavior?: "steer"; nativeInput?: NativeInputCapability; targetId?: string; idle?: boolean } {
   const [supported, setSupported] = useState<{ scope: string; value: boolean; sendBehavior?: "steer"; nativeInput?: NativeInputCapability; targetId?: string; idle?: boolean }>();
   const scope = `${connection.identity.hubPublicKey}:${conversationId}:${botId}`, status = connection.state.status;
+  const readiness = useRef<{ scope: string; target: string; reads: number } | undefined>(undefined);
   useEffect(() => {
     const controller = new AbortController(); let reading = false, hasTarget = false; let timer: ReturnType<typeof setTimeout>;
     setSupported(previous => previous?.scope === scope ? previous.nativeInput ? previous : { ...previous, value: false } : undefined);
@@ -83,19 +86,31 @@ export function useSteeringCapability(connection: HubConnection, conversationId:
     const load = async () => {
       if (reading || controller.signal.aborted) return;
       reading = true; const request = requestSignal([controller.signal], 8000);
+      let readinessDelay: number | undefined;
       try {
         const result = steerStatusSchema.parse(await request.wait(connection.http(`/api/conversations/${encodeURIComponent(conversationId)}/steer?${new URLSearchParams({ botId, review: "1" })}`, { signal: request.signal })));
         hasTarget = result.supported && !!result.targetId;
+        // A run token can arrive before the native session starts accepting
+        // steers. Recheck briefly, then go back to ordinary polling. The
+        // budget belongs to the run even if the visible phase changes.
+        if (checkNativeReadiness && result.supported && result.targetId && !result.sendBehavior) {
+          if (readiness.current?.scope !== scope || readiness.current.target !== result.targetId) {
+            readiness.current = { scope, target: result.targetId, reads: 0 };
+          }
+          if (readiness.current.reads < STEER_READINESS_DELAYS.length) {
+            readinessDelay = STEER_READINESS_DELAYS[readiness.current.reads++];
+          }
+        }
         if (!controller.signal.aborted) setSupported(previous => {
           const value = result.supported && !!result.targetId;
           return previous?.scope === scope && previous.value === value && previous.sendBehavior === result.sendBehavior && previous.targetId === result.targetId && previous.idle === (result.reason === "idle") && JSON.stringify(previous.nativeInput) === JSON.stringify(result.nativeInput) ? previous : { scope, value, sendBehavior: result.sendBehavior, nativeInput: result.nativeInput, targetId: result.targetId, idle: result.reason === "idle" };
         });
       } catch { if (!controller.signal.aborted) setSupported({ scope, value: false }); }
-      finally { request.dispose(); reading = false; if (!controller.signal.aborted) timer = setTimeout(() => void load(), activity || hasTarget ? 5000 : 30_000); }
+      finally { request.dispose(); reading = false; if (!controller.signal.aborted) timer = setTimeout(() => void load(), readinessDelay ?? (activity || hasTarget ? 5000 : 30_000)); }
     };
     void load();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [connection, scope, active, botId, conversationId, status, activity]);
+  }, [connection, scope, active, botId, conversationId, status, activity, checkNativeReadiness]);
   return status === "online" && active && supported?.scope === scope ? { supported: supported.value, sendBehavior: supported.sendBehavior, nativeInput: supported.nativeInput, targetId: supported.targetId, idle: supported.idle } : { supported: false };
 }
 

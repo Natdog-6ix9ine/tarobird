@@ -78,17 +78,27 @@
     border: 0;
   }
 
+  /* One line: the summary (tap for details), retry or 主机管理, and close. Details wrap below when opened. */
   .mobile-home .mh-connection-notice {
-    display:flex; align-items:center; gap:10px; flex:none;
-    margin:0 max(12px, var(--app-safe-right)) 6px max(12px, var(--app-safe-left)); padding:8px 10px; border-radius:12px;
+    display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; column-gap:2px; flex:none;
+    margin:0 max(12px, var(--app-safe-right)) 6px max(12px, var(--app-safe-left)); padding:0 2px 0 4px; border-radius:12px;
     background:var(--surface-alt); color:var(--muted);
     font-size:12px; line-height:1.5;
   }
-  .mobile-home .mh-connection-notice > svg { flex:none; }
-  .mobile-home .mh-connection-notice > div { flex:1; min-width:0; }
-  .mobile-home .mh-connection-notice strong { display:block; color:var(--text); font-size:13px; font-weight:500; overflow-wrap:anywhere; }
-  .mobile-home .mh-connection-notice p { margin:2px 0 0; }
   .mobile-home .mh-connection-notice button { display:flex; align-items:center; gap:4px; flex:none; min-height:44px; padding:4px 8px; border:0; background:transparent; color:var(--accent); border-radius:8px; }
+  .mobile-home .mh-connection-notice .mh-connection-summary { justify-self:stretch; justify-content:flex-start; min-width:0; gap:10px; padding-left:8px; color:var(--muted); text-align:left; font:inherit; }
+  .mobile-home .mh-connection-summary > svg { flex:none; }
+  .mobile-home .mh-connection-summary strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); font-size:13px; font-weight:500; }
+  .mobile-home .mh-connection-notice .mh-connection-close { width:44px; justify-content:center; padding:0; color:var(--muted); }
+  .mobile-home .mh-connection-detail { grid-column:1 / -1; padding:0 12px 10px 39px; }
+  .mobile-home .mh-connection-detail p { margin:0; overflow-wrap:anywhere; }
+  .mobile-home .mh-connection-detail p + p { margin-top:2px; }
+  /* After closing: a small dot by the title while still offline; tap brings the notice back. */
+  .mobile-home .mh-offline-dot { display:grid; place-items:center; flex:none; width:44px; height:44px; margin-block:-6px; margin-left:2px; padding:0; border:0; border-radius:50%; background:transparent; }
+  .mobile-home .mh-offline-dot > i { width:8px; height:8px; border-radius:50%; background:#f59e0b; box-shadow:0 0 0 2px var(--bg); }
+  .mobile-home .mh-heading:has(> .mh-offline-dot) { display:flex; flex-wrap:wrap; align-items:center; }
+  .mobile-home .mh-heading:has(> .mh-offline-dot) > .mh-title { flex:0 1 auto; min-width:0; }
+  .mobile-home .mh-heading:has(> .mh-offline-dot) > .mh-scope-host { flex-basis:100%; }
 
   /* Header: a large title, create menu, recessed search, segmented filters.
      No hairline under it: the title's weight separates it from the list. */
@@ -323,6 +333,16 @@
 
   .mobile-home .mh-chip:not([aria-pressed='true']):active {
     background-color: var(--hover);
+  }
+
+  /* Counts reuse the desktop sidebar badges (sidebar-layout.css), set beside the label. A chip with a count
+     gives back some side padding so the four filters still fit a 320px phone in English. */
+  .mobile-home .mh-chip > :is(.sidebar-unread-total, .sidebar-pending-total) {
+    margin-left: 3px;
+    vertical-align: 1px;
+  }
+  :root .mobile-home .mh-filters > .mh-chip:has(> .sidebar-unread-total, > .sidebar-pending-total) {
+    padding-inline: 8px;
   }
 
   .mobile-home .mh-attention-help {
@@ -1115,7 +1135,7 @@
 /*
  * Opt-in chat header for the phone IM shell: add `mobile-im-chat` to the chat
  * root while the mobile layout is active. Back + title + more only gain
- * sizing here; nothing is hidden (EffortControl and conversation settings stay).
+ * sizing here; nothing is hidden (model and conversation settings stay).
  */
 @media (max-width: 760px) {
   .mobile-im-chat .conversation-header {

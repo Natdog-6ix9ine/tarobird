@@ -96,7 +96,7 @@ async function pinnedWorkspaceRoutes(publicKey: string, input: Route[]) {
   return results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
 }
 
-async function connectWorkspaceDevice(route: Route, pin: string, publicKey: string, device: z.infer<typeof enrollmentSchema>) {
+async function connectWorkspaceDevice(route: Route, pin: string | undefined, publicKey: string, device: z.infer<typeof enrollmentSchema>) {
   const key = createPrivateKey({ key: Buffer.from(device.privateKey, "base64"), format: "der", type: "pkcs8" });
   const agent = new Agent({ ca: certificateAuthority(route), rejectUnauthorized: true, ...peerTlsOptions({ pin }), lookup: lookupRemoteRoute });
   const ready = await authenticateHost(route.url, device.deviceId, publicKey, key, { agent }).finally(() => agent.destroy());

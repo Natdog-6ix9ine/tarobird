@@ -5,8 +5,8 @@
 // Hub. Bot content is synthetic; the one reply is a scripted gateway bridge.
 // No model, approval, repository operation or production Hub is involved.
 // Prerequisites: npm run build && npm --prefix client run build, and ffmpeg.
-// Usage: node scripts/capture-readme-inbox.mjs [zh|en ...]
-//        node scripts/capture-readme-inbox.mjs --from <DEMO_KEEP dir> [zh|en ...]
+// Usage: node scripts/capture-readme-inbox.mjs [zh|en|ja ...]
+//        node scripts/capture-readme-inbox.mjs --from <DEMO_KEEP dir> [zh|en|ja ...]
 import { chromium, expect } from '../client/node_modules/@playwright/test/index.mjs';
 import { HubServer } from '../dist/src/hub/server.js';
 import { hashSecret } from '../dist/src/hub/auth.js';
@@ -16,8 +16,8 @@ import { createCoreServiceRuntime } from '../dist/src/core/runtime.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { captureProvenance } from './readme-provenance.mjs';
-import { prepareReadmePairing } from './readme-pairing.mjs';
-import { compactReadmeBots, readmeAvatars, readmePreferences, readmeAppearance, visibleReadmeAvatars } from './readme-appearance.mjs';
+import { pairReadmeDevice, prepareReadmePairing } from './readme-pairing.mjs';
+import { anyReadmeLabel, compactReadmeBots, readmeAvatars, readmeBrowserLocale, readmeLocaleArgs, readmePreferences, readmeAppearance, readmeText, visibleReadmeAvatars } from './readme-appearance.mjs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -40,7 +40,7 @@ const copy = {
     titles: ['发布计划', '首页文案', '视觉方向', '用户研究', '代码审查', '素材整理', '工作室笔记'],
     previews: ['', '标题更短了，正文分成三段。', '两个方向：温和白瓷，或鲜明终端。', '三条高频需求，附访谈原话。', '两处边界情况，已列出复现步骤。', '图标与截图已按尺寸归档。', '本周的决定都记在这里。'],
     prompt: '把这份笔记整理成三步发布计划。',
-    reply: '**发布计划已整理好。**\n\n1. 核对功能与演示素材\n2. 走通桌面和手机流程\n3. 更新说明与下载入口',
+    reply: '**发布计划已整理好。**\n\n1. 核对功能与演示素材\n2. 走通桌面和手机流程\n3. 更新说明与下载入口', replyStart: '发布计划已整理好。', typing: 55,
     next: '第二步我在路上继续看。', answer: '好的，第二步的检查清单放在这里，回到电脑上也能接着看。',
   },
   en: {
@@ -48,8 +48,16 @@ const copy = {
     titles: ['Launch plan', 'Website copy', 'Visual direction', 'User research', 'Code review', 'Asset library', 'Studio notes'],
     previews: ['', 'A shorter headline and three clear sections.', 'Two directions: soft porcelain or bold terminal.', 'Three recurring needs, with interview quotes.', 'Two edge cases, each with steps to reproduce.', 'Icons and screenshots filed by size.', 'This week’s decisions, all in one place.'],
     prompt: 'Turn these notes into a three-step launch plan.',
-    reply: '**The launch plan is ready.**\n\n1. Check features and demo material\n2. Walk through desktop and phone\n3. Update notes and downloads',
+    reply: '**The launch plan is ready.**\n\n1. Check features and demo material\n2. Walk through desktop and phone\n3. Update notes and downloads', replyStart: 'The launch plan is ready.', typing: 28,
     next: 'I’ll pick up step two on the go.', answer: 'Sure. Step two’s checklist is here, and you can continue on the computer too.',
+  },
+  ja: {
+    host: 'スタジオ', desktop: 'スタジオの Mac', phone: 'デモ用スマホ', label: 'TAROBIRD / デスクトップとスマホ',
+    titles: ['リリース計画', 'Web サイトのコピー', 'ビジュアルの方向性', 'ユーザーリサーチ', 'コードレビュー', '素材ライブラリ', 'スタジオメモ'],
+    previews: ['', '見出しを短くし、本文を 3 つのセクションに分けました。', '方向性は 2 つ：やわらかな白磁か、大胆なターミナルか。', '繰り返し出てくる 3 つのニーズを、インタビューの発言付きで。', 'エッジケースが 2 つ。それぞれ再現手順を添えました。', 'アイコンとスクリーンショットをサイズ別に整理しました。', '今週の決定事項をここにまとめました。'],
+    prompt: 'このメモを 3 ステップのリリース計画にまとめてください。',
+    reply: '**リリース計画ができました。**\n\n1. 機能とデモ素材を確認する\n2. デスクトップとスマホで一通り試す\n3. リリースノートとダウンロードを更新する', replyStart: 'リリース計画ができました。', typing: 55,
+    next: 'ステップ 2 は外出先で続けます。', answer: '了解です。ステップ 2 のチェックリストはこちらです。パソコンに戻っても続きから確認できます。',
   },
 };
 // [id, name, engine, model, avatar role]; seven Bots, seven different mascots.
@@ -108,7 +116,7 @@ async function stage(browser, file, locale) {
   const rect = (r, radius, attrs) => `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${radius}" ${attrs}/>`;
   await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><style>
     html,body{margin:0;width:${W}px;height:${H}px;background:transparent;overflow:hidden}
-    header{position:absolute;left:${D.x + 4}px;top:22px;font:13px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;letter-spacing:1.6px;color:#81776f}
+    header{position:absolute;left:${D.x + 4}px;top:22px;font:13px -apple-system,BlinkMacSystemFont,${locale === 'ja' ? '"Hiragino Sans",' : ''}"PingFang SC",sans-serif;letter-spacing:1.6px;color:#81776f}
     svg{position:absolute;left:0;top:0}
   </style></head><body><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
     <defs><mask id="m"><rect width="${W}" height="${H}" fill="white"/>${rect(D, 12, 'fill="black"')}${rect(P, 30, 'fill="black"')}</mask></defs>
@@ -150,7 +158,7 @@ async function compose(browser, work, raw, desktopVideo, phoneVideo) {
 }
 
 async function capture(browser, locale, work) {
-  const data = copy[locale], t = (en, zh) => (locale === 'zh' ? zh : en);
+  const data = copy[locale], label = key => readmeText(locale, key);
   const hub = await HubServer.start({ stateDir: path.join(work, 'hub'), clientDir: path.join(root, 'client/dist') });
   const gateways = [], contexts = [], marks = {}, errors = [], fixtureProbes = {};
   try {
@@ -193,7 +201,7 @@ async function capture(browser, locale, work) {
     const launch = chats[0];
 
     const videoDir = path.join(work, 'video');
-    const options = { locale: locale === 'zh' ? 'zh-CN' : 'en-GB', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' };
+    const options = { locale: readmeBrowserLocale(locale), timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' };
     const desktopContext = await browser.newContext({ ...options, viewport: DESKTOP, recordVideo: { dir: path.join(videoDir, 'desktop'), size: DESKTOP } });
     const phoneContext = await browser.newContext({ ...options, viewport: PHONE, isMobile: true, hasTouch: true, recordVideo: { dir: path.join(videoDir, 'phone'), size: PHONE } });
     contexts.push(desktopContext, phoneContext);
@@ -213,11 +221,9 @@ async function capture(browser, locale, work) {
     let appearance;
     for (const [page, name] of [[desktop, data.desktop], [phone, data.phone]]) {
       await page.goto(hub.url);
-      const field = page.getByLabel('设备名称', { exact: true }); if (await field.count()) await field.fill(name);
+      const field = page.getByLabel(anyReadmeLabel('设备名称')); if (await field.count()) await field.fill(name);
       await prepareReadmePairing(page, hub);
-      await page.getByRole('button', { name: '配对此设备', exact: true }).click();
-      await hub.auth.approve(await page.getByLabel('配对码', { exact: true }).innerText(), 'local-owner');
-      await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' });
+      await pairReadmeDevice(page, hub);
       await expect(page.locator('.host-workspace:not([hidden]) .app-shell')).toBeVisible();
       // Seed only this disposable browser's ordinary preference store.
       await readmePreferences(page, locale, 'bots'); await page.reload();
@@ -226,7 +232,7 @@ async function capture(browser, locale, work) {
       expect(await page.evaluate(() => document.body.innerText)).not.toContain(os.hostname().split('.')[0]);
     }
     const layout = name => desktop.locator('.sidebar-layout-switch').filter({ visible: true }).getByRole('button', { name, exact: true });
-    const botsButton = layout(t('Bots', '按 Bot')), chatsButton = layout(t('Chats', '按对话'));
+    const botsButton = layout(label('按 Bot')), chatsButton = layout(label('按对话'));
     // Fold the other Bots once through their real disclosure controls, so the
     // By Bot view later fits all seven; then start in Chats.
     await desktop.locator(`.sidebar [data-conversation-id="${launch.id}"]`).filter({ visible: true }).first().click();
@@ -234,7 +240,7 @@ async function capture(browser, locale, work) {
     const desktopBotsAvatars = await listCheck(desktop, 'desktop By Bot');
     await chatsButton.click();
     await expect(chatsButton).toHaveAttribute('aria-pressed', 'true');
-    await expect(desktop.locator('.message-blocks').filter({ hasText: t('The launch plan is ready.', '发布计划已整理好。') })).toBeVisible();
+    await expect(desktop.locator('.message-blocks').filter({ hasText: data.replyStart })).toBeVisible();
     const desktopChatsAvatars = await listCheck(desktop, 'desktop Chats');
     await phone.locator('.mobile-home').filter({ visible: true }).waitFor();
     const phoneAvatars = await listCheck(phone, 'phone list');
@@ -250,25 +256,25 @@ async function capture(browser, locale, work) {
     marks.start = Date.now();
     scenes.push({ at: 0, action: 'Both devices show the conversation list (desktop Chats, phone Message)' });
     await sleep(2200);
-    scenes.push({ at: at(), action: `Desktop: ${t('Bots', '按 Bot')}` });
+    scenes.push({ at: at(), action: `Desktop: ${label('按 Bot')}` });
     await botsButton.click(); await desktop.mouse.move(0, 0);
     await expect(botsButton).toHaveAttribute('aria-pressed', 'true');
     await sleep(2400);
-    scenes.push({ at: at(), action: `Desktop: ${t('Chats', '按对话')}` });
+    scenes.push({ at: at(), action: `Desktop: ${label('按对话')}` });
     await chatsButton.click(); await desktop.mouse.move(0, 0);
     await expect(chatsButton).toHaveAttribute('aria-pressed', 'true');
     await sleep(1300);
     scenes.push({ at: at(), action: `Phone: open ${data.titles[0]}` });
     await phone.locator(`.mobile-home [data-conversation-id="${launch.id}"]`).tap();
     await expect(phone.getByRole('heading', { name: data.titles[0], level: 1 })).toBeVisible();
-    await expect(phone.locator('.message-blocks').filter({ hasText: t('The launch plan is ready.', '发布计划已整理好。') })).toBeVisible();
+    await expect(phone.locator('.message-blocks').filter({ hasText: data.replyStart })).toBeVisible();
     await sleep(1300);
     scenes.push({ at: at(), action: 'Phone: type and send a continuation' });
-    const composer = phone.getByRole('textbox', { name: t('Message', '消息'), exact: true });
-    await composer.tap(); await composer.pressSequentially(data.next, { delay: locale === 'zh' ? 55 : 28 });
+    const composer = phone.getByRole('textbox', { name: label('消息'), exact: true });
+    await composer.tap(); await composer.pressSequentially(data.next, { delay: data.typing });
     await sleep(350);
     // Mobile Enter inserts a line break; send with the real button.
-    await phone.getByRole('button', { name: t('Send message', "发送消息"), exact: true }).tap();
+    await phone.getByRole('button', { name: label('发送消息'), exact: true }).tap();
     await expect(desktop.locator('.message').filter({ hasText: data.next }).last()).toBeVisible();
     scenes.push({ at: at(), action: 'Desktop: the phone message arrives in the open conversation' });
     await expect(desktop.locator('.message-blocks').filter({ hasText: data.answer.slice(0, 8) }).last()).toBeVisible({ timeout: 10_000 });
@@ -299,7 +305,7 @@ async function capture(browser, locale, work) {
 }
 
 const args = process.argv.slice(2), from = args[0] === '--from' ? args.splice(0, 2)[1] : undefined;
-const locales = args.length ? args : ['zh', 'en'];
+const locales = readmeLocaleArgs(args);
 const browser = await chromium.launch({ headless: true });
 const records = [];
 try {

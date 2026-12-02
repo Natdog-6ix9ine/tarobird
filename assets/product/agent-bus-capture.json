@@ -1,111 +1,15 @@
 {
-  "clientVersion": "1.1.0",
-  "sourceRevision": "f3b901aa3e52bc965415ad120425257016502508",
+  "clientVersion": "1.7.0",
+  "sourceRevision": "7bd0ee3aef58a8eb93941a153a26b8ce0e2ef6d5",
   "sourceDirty": true,
   "clientEntry": {
-    "file": "assets/index-9GiM-HZ8.js",
-    "sha256": "74cbe56cf76368188cf53ed25985530b5274ca89b67d88f89cea397823bb730e",
-    "indexSha256": "43c8f7193dbb21d66c1ca1dba246ce501c586e620787544dd21337f4fbc73a54"
+    "file": "assets/index-CtIkm6k5.js",
+    "sha256": "9ced2f6b289513cdc71b3de1a2ce900528fcb7c3efa9d2d42fa9b1b671603bb4",
+    "indexSha256": "db3c2af5cbc6050910bb7c3326dbfa460c047c8e8d35478f0c2898c90af0ce41"
   },
-  "captured": "2026-11-04T08:42:18.976Z",
+  "captured": "2026-11-29T14:17:49.315Z",
   "source": "Built shared desktop client, disposable loopback Hub, real saved Bus and conversations, synthetic read-only run status/replies. No model invoked; not native acceptance.",
   "images": [
-    {
-      "file": "agent-bus-en.png",
-      "locale": "en",
-      "viewport": {
-        "width": 1920,
-        "height": 1040
-      },
-      "scale": 2,
-      "kind": "workspace",
-      "palette": "mono",
-      "monoAccent": "warm-gray",
-      "theme": "light",
-      "accentFill": "#e7e2dc",
-      "layoutSwitches": [
-        {
-          "width": 263,
-          "buttons": [
-            {
-              "label": "Bots",
-              "width": 84.328125,
-              "fits": true
-            },
-            {
-              "label": "Chats",
-              "width": 84.34375,
-              "fits": true
-            },
-            {
-              "label": "ADHD",
-              "width": 84.328125,
-              "fits": true
-            }
-          ]
-        }
-      ],
-      "visibleAvatars": [
-        "mini-clownfish",
-        "mini-octopus",
-        "peach-patch-cat",
-        "cream-bunny",
-        "pastel-fox"
-      ],
-      "firstBotAvatar": {
-        "botId": "demo-bus-codex",
-        "avatar": "pastel-fox"
-      },
-      "sha256": "858c1234f11dd161fcecde9d352f3f9fc9df2092f7f2668d933a76e61ccb4af3"
-    },
-    {
-      "file": "agent-bus-setup-en.png",
-      "locale": "en",
-      "viewport": {
-        "width": 1920,
-        "height": 1040
-      },
-      "scale": 2,
-      "kind": "setup",
-      "palette": "mono",
-      "monoAccent": "warm-gray",
-      "theme": "light",
-      "accentFill": "#e7e2dc",
-      "layoutSwitches": [
-        {
-          "width": 263,
-          "buttons": [
-            {
-              "label": "Bots",
-              "width": 84.328125,
-              "fits": true
-            },
-            {
-              "label": "Chats",
-              "width": 84.34375,
-              "fits": true
-            },
-            {
-              "label": "ADHD",
-              "width": 84.328125,
-              "fits": true
-            }
-          ]
-        }
-      ],
-      "visibleAvatars": [
-        "mini-clownfish",
-        "mini-octopus",
-        "peach-patch-cat",
-        "cream-bunny",
-        "pastel-fox"
-      ],
-      "firstBotAvatar": {
-        "botId": "demo-bus-codex",
-        "avatar": "pastel-fox"
-      },
-      "sha256": "9af63dd08f24f991648273b87a33d054f59b068535c98389e854f968b0b6c0e9"
-    },
     {
       "file": "agent-bus-zh.png",
       "locale": "zh",
@@ -125,17 +29,22 @@
           "buttons": [
             {
               "label": "按 Bot",
-              "width": 84.328125,
+              "width": 64.890625,
               "fits": true
             },
             {
               "label": "按对话",
-              "width": 84.34375,
+              "width": 66.1875,
               "fits": true
             },
             {
               "label": "ADHD",
-              "width": 84.328125,
+              "width": 65.734375,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 54.1875,
               "fits": true
             }
           ]
@@ -152,7 +61,7 @@
         "botId": "demo-bus-codex",
         "avatar": "pastel-fox"
       },
-      "sha256": "3546f7788d04b071afa4afa3ac85ed7dee4b155cd20bf942c1ea0f3623f73ab8"
+      "sha256": "b3fe4e1a8beae1ccf61f17e7005248c3d270955de73f75f01dae878dc685dde0"
     },
     {
       "file": "agent-bus-setup-zh.png",
@@ -173,17 +82,22 @@
           "buttons": [
             {
               "label": "按 Bot",
-              "width": 84.328125,
+              "width": 64.890625,
               "fits": true
             },
             {
               "label": "按对话",
-              "width": 84.34375,
+              "width": 66.1875,
               "fits": true
             },
             {
               "label": "ADHD",
-              "width": 84.328125,
+              "width": 65.734375,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 54.1875,
               "fits": true
             }
           ]
@@ -200,49 +114,17 @@
         "botId": "demo-bus-codex",
         "avatar": "pastel-fox"
       },
-      "sha256": "79dbf4ff587e5f12b0a93853cb57e9d194615a0df5c12ee65135862846b422b2"
-    }
-  ],
-  "animationClientVersion": "1.1.0",
-  "animationProvenance": {
-    "sourceRevision": "cd89ecea117fea97eff06083d0695d25428d1d8b",
-    "sourceDirty": true,
-    "clientEntry": {
-      "file": "assets/index-BYzlevgr.js",
-      "sha256": "dedb0e46efbb6a5916687a3993bbc27cab22255efae262fd4547ed9991a2bf58",
-      "indexSha256": "2c100e25f92b478f83343a57520653c98a775e4c28d0a08964370661c6caa457"
-    }
-  },
-  "animationsCaptured": "2026-11-04T10:09:24.637Z",
-  "animationSource": "Real built shared desktop client driven by Playwright tab clicks; disposable loopback Hub with a real saved Bus and conversations; the displayed run status and replies are synthetic read-only GET responses. No model invoked; not native acceptance.",
-  "animations": [
+      "sha256": "1fae2636e7d962a1a1901f6a1f0a0710c701cb810e2850da082eede637fc9f9c"
+    },
     {
-      "file": "agent-bus-demo-en.gif",
-      "frames": 30,
-      "duration": 6.971,
-      "bytes": 312184,
-      "sha256": "9dc6db4db3be6556c1e4b364938e6a0d7d97b4bbd9dabfeaf69220f7b67dd979",
+      "file": "agent-bus-en.png",
       "locale": "en",
       "viewport": {
-        "width": 1760,
-        "height": 990
+        "width": 1920,
+        "height": 1040
       },
-      "scale": 1.5,
-      "listMode": "conversations",
-      "panes": 3,
-      "columns": 3,
-      "fontSize": 13,
-      "runState": "synthetic read-only GET responses; no model execution",
-      "consoleErrors": 0,
-      "fixtureCapabilityProbes": {
-        "409 tasks": 9,
-        "503 steer": 9,
-        "403 collaboration": 1
-      },
-      "actions": [
-        "Configuration tab (member tasks)",
-        "Run tab (flow and member results)"
-      ],
+      "scale": 2,
+      "kind": "workspace",
       "palette": "mono",
       "monoAccent": "warm-gray",
       "theme": "light",
@@ -253,29 +135,219 @@
           "buttons": [
             {
               "label": "Bots",
-              "width": 84.328125,
+              "width": 51.625,
               "fits": true
             },
             {
               "label": "Chats",
-              "width": 84.34375,
+              "width": 58.921875,
               "fits": true
             },
             {
               "label": "ADHD",
-              "width": 84.328125,
+              "width": 61.6875,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 78.765625,
               "fits": true
             }
           ]
         }
-      ]
+      ],
+      "visibleAvatars": [
+        "mini-clownfish",
+        "mini-octopus",
+        "peach-patch-cat",
+        "cream-bunny",
+        "pastel-fox"
+      ],
+      "firstBotAvatar": {
+        "botId": "demo-bus-codex",
+        "avatar": "pastel-fox"
+      },
+      "sha256": "37e1edbd70b21e5ccb10691255bb1e732c6ccdbe7a9f27f36c93672cef0a4a9f"
     },
+    {
+      "file": "agent-bus-setup-en.png",
+      "locale": "en",
+      "viewport": {
+        "width": 1920,
+        "height": 1040
+      },
+      "scale": 2,
+      "kind": "setup",
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 263,
+          "buttons": [
+            {
+              "label": "Bots",
+              "width": 51.625,
+              "fits": true
+            },
+            {
+              "label": "Chats",
+              "width": 58.921875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 61.6875,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 78.765625,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "mini-clownfish",
+        "mini-octopus",
+        "peach-patch-cat",
+        "cream-bunny",
+        "pastel-fox"
+      ],
+      "firstBotAvatar": {
+        "botId": "demo-bus-codex",
+        "avatar": "pastel-fox"
+      },
+      "sha256": "f28722774f34a76c9efa3cab862905f6073398e1f08788d793baa6a667e66aca"
+    },
+    {
+      "file": "agent-bus-ja.png",
+      "locale": "ja",
+      "viewport": {
+        "width": 1920,
+        "height": 1040
+      },
+      "scale": 2,
+      "kind": "workspace",
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 263,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 58.890625,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 84.1875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 59.734375,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 48.1875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "mini-clownfish",
+        "mini-octopus",
+        "peach-patch-cat",
+        "cream-bunny",
+        "pastel-fox"
+      ],
+      "firstBotAvatar": {
+        "botId": "demo-bus-codex",
+        "avatar": "pastel-fox"
+      },
+      "sha256": "f702663b3a01cdd72f9fef789828fa536a6bc60c2dccb49d2e71b6bf10da3b11"
+    },
+    {
+      "file": "agent-bus-setup-ja.png",
+      "locale": "ja",
+      "viewport": {
+        "width": 1920,
+        "height": 1040
+      },
+      "scale": 2,
+      "kind": "setup",
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 263,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 58.890625,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 84.1875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 59.734375,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 48.1875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "mini-clownfish",
+        "mini-octopus",
+        "peach-patch-cat",
+        "cream-bunny",
+        "pastel-fox"
+      ],
+      "firstBotAvatar": {
+        "botId": "demo-bus-codex",
+        "avatar": "pastel-fox"
+      },
+      "sha256": "d79d0f81065e8ad51e9965906c39838ce664765b6877742fe2385d66f4e68750"
+    }
+  ],
+  "animationClientVersion": "1.7.0",
+  "animationProvenance": {
+    "sourceRevision": "7bd0ee3aef58a8eb93941a153a26b8ce0e2ef6d5",
+    "sourceDirty": true,
+    "clientEntry": {
+      "file": "assets/index-CtIkm6k5.js",
+      "sha256": "9ced2f6b289513cdc71b3de1a2ce900528fcb7c3efa9d2d42fa9b1b671603bb4",
+      "indexSha256": "db3c2af5cbc6050910bb7c3326dbfa460c047c8e8d35478f0c2898c90af0ce41"
+    }
+  },
+  "animationsCaptured": "2026-11-29T14:17:49.315Z",
+  "animationSource": "Real built shared desktop client driven by Playwright tab clicks; disposable loopback Hub with a real saved Bus and conversations; the displayed run status and replies are synthetic read-only GET responses. No model invoked; not native acceptance.",
+  "animations": [
     {
       "file": "agent-bus-demo-zh.gif",
       "frames": 30,
-      "duration": 6.987,
-      "bytes": 278726,
-      "sha256": "fdd38856d6cdef9f436788c9957b97e93234237469387200c04a5c8aafbf9e71",
+      "duration": 6.924,
+      "bytes": 279355,
+      "sha256": "7d3063305bbd1cacf6521a5c9dab5d4f715cdc07e7e417692e3b8ade919713c3",
       "locale": "zh",
       "viewport": {
         "width": 1760,
@@ -289,9 +361,10 @@
       "runState": "synthetic read-only GET responses; no model execution",
       "consoleErrors": 0,
       "fixtureCapabilityProbes": {
-        "409 tasks": 9,
-        "503 steer": 9,
-        "403 collaboration": 1
+        "409 tasks": 26,
+        "503 steer": 22,
+        "404 engine-quotas": 4,
+        "403 collaboration": 2
       },
       "actions": [
         "配置 tab (member tasks)",
@@ -307,17 +380,142 @@
           "buttons": [
             {
               "label": "按 Bot",
-              "width": 84.328125,
+              "width": 64.890625,
               "fits": true
             },
             {
               "label": "按对话",
-              "width": 84.34375,
+              "width": 66.1875,
               "fits": true
             },
             {
               "label": "ADHD",
-              "width": 84.328125,
+              "width": 65.734375,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 54.1875,
+              "fits": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "file": "agent-bus-demo-en.gif",
+      "frames": 30,
+      "duration": 6.859,
+      "bytes": 307303,
+      "sha256": "d88b78b07be0e2fe4998b018b8ccc40b3598cdd6c4aea403cb487eaa72d0997f",
+      "locale": "en",
+      "viewport": {
+        "width": 1760,
+        "height": 990
+      },
+      "scale": 1.5,
+      "listMode": "conversations",
+      "panes": 3,
+      "columns": 3,
+      "fontSize": 13,
+      "runState": "synthetic read-only GET responses; no model execution",
+      "consoleErrors": 0,
+      "fixtureCapabilityProbes": {
+        "409 tasks": 26,
+        "503 steer": 22,
+        "404 engine-quotas": 4,
+        "403 collaboration": 2
+      },
+      "actions": [
+        "Configuration tab (member tasks)",
+        "Run tab (flow and member results)"
+      ],
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 263,
+          "buttons": [
+            {
+              "label": "Bots",
+              "width": 51.625,
+              "fits": true
+            },
+            {
+              "label": "Chats",
+              "width": 58.921875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 61.6875,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 78.765625,
+              "fits": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "file": "agent-bus-demo-ja.gif",
+      "frames": 29,
+      "duration": 6.931,
+      "bytes": 321878,
+      "sha256": "af81520abee337db38a54da6177a561fee569b8502363304ee74f99e1a083f59",
+      "locale": "ja",
+      "viewport": {
+        "width": 1760,
+        "height": 990
+      },
+      "scale": 1.5,
+      "listMode": "conversations",
+      "panes": 3,
+      "columns": 3,
+      "fontSize": 13,
+      "runState": "synthetic read-only GET responses; no model execution",
+      "consoleErrors": 0,
+      "fixtureCapabilityProbes": {
+        "409 tasks": 26,
+        "503 steer": 22,
+        "404 engine-quotas": 4,
+        "403 collaboration": 2
+      },
+      "actions": [
+        "設定 tab (member tasks)",
+        "実行 tab (flow and member results)"
+      ],
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 263,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 58.890625,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 84.1875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 59.734375,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 48.1875,
               "fits": true
             }
           ]

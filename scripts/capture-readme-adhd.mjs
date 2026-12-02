@@ -7,8 +7,8 @@ import { BOT_AVATAR_DEFAULT_PREFIX } from '../dist/src/hub/bot-avatar-default.js
 import { createHash } from 'node:crypto';
 import { captureProvenance } from './readme-provenance.mjs';
 import { recordReadmeMotion } from './readme-motion.mjs';
-import { prepareReadmePairing } from './readme-pairing.mjs';
-import { readmeAvatars, readmePreferences, readmeAppearance, visibleReadmeAvatars } from './readme-appearance.mjs';
+import { pairReadmeDevice, prepareReadmePairing } from './readme-pairing.mjs';
+import { anyReadmeLabel, readmeAvatars, readmeBrowserLocale, readmeLocaleArgs, readmePreferences, readmeAppearance, readmeText, visibleReadmeAvatars } from './readme-appearance.mjs';
 import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -49,22 +49,35 @@ const copy = {
     ],
     draft: 'Make the tone a little more relaxed.',
   },
+  ja: {
+    host: 'スタジオ', folder: '今週',
+    titles: ['リリース計画', 'Web サイトのコピー', 'ユーザーリサーチ', 'コードレビュー', 'ビジュアル探索', '日々の運用', '読書メモ'],
+    prompts: ['このリリースを 3 つの明確なステップに分けてください。', 'トップページのコピーを、もっと短く温かみのある感じにしてください。', 'インタビューで繰り返し出てくるニーズを 3 つ挙げてください。', 'この変更をレビューしてください。まずは再現できるバグから。'],
+    replies: [
+      '**リリース計画ができました。**\n\n| 段階 | 重点 |\n| :--- | :--- |\n| 準備 | 機能とデモ素材を確認する |\n| 検証 | デスクトップとスマホの流れを試す |\n| 公開 | リリースノートとダウンロードを更新する |\n\nまず機能リストを確認し、各ステップを順に見直します。',
+      '**AI パートナーそれぞれに、仕事の場所を。**\n\nBot との会話をひとつのワークスペースにまとめましょう。コードを書く Bot、資料を集める Bot、コピーを磨く Bot。\n\nそれぞれにタスクを任せて、確認が必要になったらどの会話にもすぐ戻れます。\n\n**ボタンのコピー：** 会話を始める',
+      '**繰り返し出てくる 3 つのニーズ**\n\n- **切り替えを減らす：** タブを探し回らずに、複数の会話を同時に見たい。\n- **進み具合がわかる：** 自分の確認が必要な箇所をすぐ見つけたい。\n- **書きかけを残す：** タスクに戻っても下書きが残っていてほしい。\n\nデモは複数の会話を並べて見せるところから始めましょう。',
+      '**状態とエッジケースを確認中。**\n\n- [x] 会話ごとに下書きを保存\n- [x] ペインを切り替えても入力を保持\n- [x] メッセージの送信元を正しく表示\n- [ ] 切断後の復帰\n\n再現できるバグと改善提案を分けて整理します。',
+    ],
+    draft: 'もう少し肩の力を抜いたトーンにしてください。',
+  },
 };
 // README_MOTION_ONLY=1 records only adhd-demo-*.gif and keeps the reviewed
 // static screenshots and their manifest entries byte-for-byte.
 const motionOnly = process.env.README_MOTION_ONLY === '1';
 const manifestPath = path.join(output, 'adhd-capture.json');
 const previous = motionOnly ? JSON.parse(await readFile(manifestPath, 'utf8')) : undefined;
-const expandLabel = { zh: ['放大此面板', '回到面板总览'], en: ['Expand this pane', 'Return to board overview'] };
+const locales = readmeLocaleArgs(process.argv.slice(2));
+const expandLabel = Object.fromEntries(locales.map(locale => [locale, [readmeText(locale, '放大此面板'), readmeText(locale, '回到面板总览')]]));
 const browser = await chromium.launch({ headless: true });
 const images = [], animations = [];
 try {
   await mkdir(output, { recursive: true });
-  for (const locale of ['en', 'zh']) {
+  for (const locale of locales) {
     const data = copy[locale];
     const stateDir = await mkdtemp(path.join(os.tmpdir(), 'tarobot-readme-adhd-'));
     const hub = await HubServer.start({ stateDir, clientDir: path.join(root, 'client/dist') });
-    const context = await browser.newContext({ viewport: { width: 1920, height: 900 }, deviceScaleFactor: 2, locale: locale === 'zh' ? 'zh-CN' : 'en-GB', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
+    const context = await browser.newContext({ viewport: { width: 1920, height: 900 }, deviceScaleFactor: 2, locale: readmeBrowserLocale(locale), timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
     const errors = [], fixtureProbes = {};
     try {
       await hub.profile.update({ name: data.host, revision: (await hub.profile.read()).revision });
@@ -98,16 +111,14 @@ try {
         else errors.push(`${text} @ ${at}`);
       });
       await page.goto(hub.url);
-      await page.getByLabel('主机名称', { exact: true }).fill(data.host);
+      await page.getByLabel(anyReadmeLabel('主机名称')).fill(data.host);
       await prepareReadmePairing(page, hub);
-      await page.getByRole('button', { name: '配对此设备', exact: true }).click();
-      await hub.auth.approve(await page.getByLabel('配对码', { exact: true }).innerText(), 'local-owner');
-      await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' });
+      await pairReadmeDevice(page, hub);
       await expect(page.locator('.host-workspace:not([hidden]) .connection-pill.online')).toBeVisible();
       // Seed only fresh demonstration browser preferences; never change UI styles.
       await readmePreferences(page, locale, 'conversations');
       await page.reload();
-      await page.getByRole('button', { name: locale === 'zh' ? '打开 ADHD 模式' : 'Open ADHD mode', exact: true }).click();
+      await page.getByRole('button', { name: readmeText(locale, '打开 ADHD 模式'), exact: true }).click();
       await expect(page.locator('.adhd-shell')).toBeVisible();
       return page;
       };
@@ -150,7 +161,7 @@ try {
       }
       // Motion: start from a loaded two-pane board, add panes 3 and 4 from the
       // conversation list, expand one pane and return to the overview.
-      const motionContext = await browser.newContext({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1.5, locale: locale === 'zh' ? 'zh-CN' : 'en-GB', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
+      const motionContext = await browser.newContext({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1.5, locale: readmeBrowserLocale(locale), timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
       try {
         const page = await openBoard(motionContext);
         // Open all four conversations once so the Hub records normal read
@@ -198,6 +209,12 @@ try {
       } finally { await motionContext.close(); }
     } finally { await context.close(); await hub.close(); await rm(stateDir, { recursive: true, force: true }); }
   }
+  // A single-locale run keeps the other locales' entries.
+  let earlier = previous;
+  if (!earlier) try { earlier = JSON.parse(await readFile(manifestPath, 'utf8')); } catch {}
+  const keep = items => (items ?? []).filter(item => !locales.includes(item.locale));
+  if (!motionOnly) images.unshift(...keep(earlier?.images));
+  animations.unshift(...keep(earlier?.animations));
   const animationRecord = { animationClientVersion: version, animationProvenance: provenance, animationsCaptured: new Date().toISOString(), animationSource: 'Real built shared desktop client driven by Playwright clicks in the conversation list and pane header; isolated loopback Hub; synthetic Bots and replies. No model invoked; not native-device acceptance.', animations };
   await writeFile(manifestPath, JSON.stringify(motionOnly ? { ...previous, ...animationRecord } : { clientVersion: version, ...provenance, captured: new Date().toISOString(), source: 'Built shared desktop client; isolated loopback Hub; synthetic Bots, replies, streaming state and draft. No model invoked, no native-device acceptance.', images, ...animationRecord }, null, 2) + '\n');
 } finally { await browser.close(); }

@@ -16,11 +16,13 @@ import { hashSecret } from "../src/hub/auth.js";
 import { deviceActionProofText } from "../src/client-protocol/device-actions.js";
 import { CAPABILITIES, SERVER_CAPABILITIES } from "../src/client-protocol/index.js";
 import {
-  REMOTE_SCREEN_FLIGHT_CAPABILITY, REMOTE_SCREEN_QUALITY_CAPABILITY, SCREEN_CONTROL_QUALITY_CAPABILITY, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_CONTROL_RATE_CAPABILITY, SCREEN_MEDIA_BYTES_PER_MS, SCREEN_MEDIA_DIRECT_BYTES_PER_MS, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE,
+  REMOTE_SCREEN_FLIGHT_CAPABILITY, REMOTE_SCREEN_QHD_CAPABILITY, REMOTE_SCREEN_QUALITY_CAPABILITY, SCREEN_CONTROL_QHD_CAPABILITY, SCREEN_CONTROL_QUALITY_CAPABILITY, SCREEN_SERVICE_FLIGHT_FEATURE, SCREEN_CONTROL_RATE_CAPABILITY, SCREEN_MEDIA_BYTES_PER_MS, SCREEN_MEDIA_DIRECT_BYTES_PER_MS, SCREEN_SERVICE_PACE_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_SERVICE_QUALITY_FEATURE,
   screenConfigureText, screenJoinSchema, screenOpenSchema, screenServiceCommandSchema, screenServiceHelloSchema, screenViewerCommandSchema,
   type ScreenConfigure, type ScreenDesktop, type ScreenJoin,
 } from "../src/client-protocol/remote-screen.js";
 import { writeScreenFrame } from "../src/client-protocol/screen-wire.js";
+import { SCREEN_QUALITIES } from "../src/client-protocol/screen-quality.js";
+import { SCREEN_RTC_CONTROL_CAPABILITY, SCREEN_RTC_FEATURE, SCREEN_RTC_HD_FEATURE } from "../src/client-protocol/screen-rtc.js";
 import { deviceFields, enrollTrusted, loginFor, testDevice } from "./helpers/pairing-invite.js";
 // @ts-expect-error untyped Electron main module
 import { ScreenService } from "../client/electron/screen-service.mjs";
@@ -30,7 +32,7 @@ type Any = any;
 
 // Shapes an older peer parses strictly: what the new side emits by default
 // must still be accepted by them.
-const legacyJoin = screenJoinSchema.omit({ quality: true }).strict();
+const legacyJoin = screenJoinSchema.omit({ quality: true, rtc: true }).strict();
 const legacyStart = (screenServiceCommandSchema.options.find(o => o.shape.type.value === "start") as Any).omit({ quality: true, mediaBytesPerMs: true, flight: true }).strict();
 const legacyOpen = screenOpenSchema.omit({ quality: true, flight: true }).strict();
 
@@ -53,7 +55,7 @@ describe("Hub authority", () => {
   });
   afterEach(async () => { screen.dispose(); await hub.close(); await rm(root, { recursive: true, force: true }); });
   const register = (features?: string[]) => { const sink = channel(), { ticket } = screen.serviceTicket(desktop.desktopId); return { sink, ...screen.registerService(ticket, desktop, sink, features) }; };
-  const open = (extra: Record<string, unknown> = {}, requestId = randomUUID()) => screen.open(remote.session, { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId, codecs: ["h264"], ...extra });
+  const open = (extra: Record<string, unknown> = {}, requestId = randomUUID(), rtc = false, rtcHd = false) => screen.open(remote.session, { desktopId: desktop.desktopId, displayId: "1", displayRevision: 1, requestId, codecs: ["h264"], ...extra }, { rtc, rtcHd });
   const attach = async (join: ScreenJoin) => { const control = channel(), media = channel(); await screen.attachViewer(join.controlTicket, "control", control); await screen.attachViewer(join.mediaTicket, "media", media); return { control, media }; };
 
   it("advertises the capability; legacy opens stay byte-compatible with old viewers and old targets", async () => {
@@ -69,6 +71,121 @@ describe("Hub authority", () => {
     expect(() => legacyOpen.parse({ desktopId: "d", displayId: "1", displayRevision: 1, requestId: "r", codecs: ["h264"] })).not.toThrow();
   });
 
+  it("keeps RTC opt-in and negotiates it only for a VP8-capable session", async () => {
+    const codecs = ["h264", "vp8"];
+    const { epoch } = register([SCREEN_SERVICE_QUALITY_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_RTC_FEATURE]);
+    const disabled = await open({ codecs }, randomUUID(), true);
+    expect(disabled.rtc).toBeUndefined();
+    const status = await screen.status(local.session, { udpStatus: true, rtc: true });
+    expect(status.udpStatus).toMatchObject({ enabled: false, state: "disabled" });
+    await screen.stop(local.session, disabled.session.id);
+
+    const { revision, enabled, grants } = status.policy!;
+    const update: ScreenConfigure = { operation: "screen.configure", enabled, grants, expectedRevision: revision, udpBoost: true, requestId: randomUUID() };
+    const statement = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(update)) }, local.token, local.session);
+    await screen.configure(local.session, update, { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), owner.privateKey).toString("base64") });
+    for (const [input, rtc, expected] of [
+      [{ codecs }, false, undefined],
+      [{ codecs: ["h264"] }, true, undefined],
+      [{ quality: "qhd", codecs }, true, undefined],
+      [{ quality: "sharp", codecs }, true, undefined],
+      [{ quality: "balanced", codecs }, true, true],
+    ] as const) {
+      const join = await open(input, randomUUID(), rtc);
+      expect(join.rtc).toBe(expected);
+      if ("quality" in input) expect(join.quality).toBe(input.quality);
+      else expect(legacyJoin.safeParse(join).success).toBe(true);
+      if (!expected) {
+        await attach(join);
+        await expect(screen.rtcRequest(remote.session, { type: "prepare", sessionId: join.session.id, generation: join.session.generation, mode: "lan" }))
+          .rejects.toMatchObject({ code: "screen_rtc_not_authorized", status: 403 });
+      }
+      await screen.stop(local.session, join.session.id);
+    }
+    screen.serviceLost(epoch);
+    register([SCREEN_SERVICE_QUALITY_FEATURE, SCREEN_SERVICE_QHD_FEATURE]);
+    expect((await open({ codecs }, randomUUID(), true)).rtc).toBeUndefined();
+  });
+
+  it("requires both HD peers and opt-in, and retains the strict H.264 TCP contract", async () => {
+    const features = [SCREEN_SERVICE_QUALITY_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_RTC_FEATURE];
+    const { epoch } = register(features);
+    const status = await screen.status(local.session);
+    const { revision, enabled, grants } = status.policy!;
+    const update: ScreenConfigure = { operation: "screen.configure", enabled, grants, expectedRevision: revision, udpBoost: true, requestId: randomUUID() };
+    const statement = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(update)) }, local.token, local.session);
+    const proof = { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), owner.privateKey).toString("base64") };
+    await screen.configure(local.session, update, proof);
+    const strictHdTcpJoin = legacyJoin.extend({ quality: screenJoinSchema.shape.quality }).strict();
+    const legacyTarget = await open({ quality: "qhd" }, randomUUID(), true, true);
+    expect(strictHdTcpJoin.safeParse(legacyTarget).success).toBe(true);
+    screen.serviceLost(epoch);
+
+    const { sink } = register([...features, SCREEN_RTC_HD_FEATURE]);
+    for (const quality of ["qhd", "sharp"] as const) {
+      const requestId = randomUUID();
+      const input = { quality };
+      const oldViewer = await open(input, randomUUID(), true);
+      expect(strictHdTcpJoin.safeParse(oldViewer).success).toBe(true);
+      await screen.stop(local.session, oldViewer.session.id);
+      const join = await open(input, requestId, true, true);
+      expect(join.rtc).toBe(true);
+      expect(await open(input, requestId, true, true)).toEqual(join);
+      await expect(open(input, requestId, true)).rejects.toMatchObject({ code: "screen_request_conflict" });
+      await expect(open({ quality, codecs: ["vp8"] }, randomUUID(), true, true)).rejects.toMatchObject({ code: "screen_quality_unsupported" });
+      await attach(join);
+      expect(sink.messages.findLast(message => message.type === "start")).toMatchObject({ quality, codecs: ["h264"] });
+      await screen.stop(local.session, join.session.id);
+    }
+  });
+
+  it("uses one persistent default-off UDP preference for all four qualities", async () => {
+    const { sink } = register([SCREEN_SERVICE_QUALITY_FEATURE, SCREEN_SERVICE_QHD_FEATURE, SCREEN_RTC_FEATURE, SCREEN_RTC_HD_FEATURE]);
+    const input = (quality: typeof SCREEN_QUALITIES[number]) => ({
+      quality, codecs: quality === "qhd" || quality === "sharp" ? ["h264"] : ["h264", "vp8"],
+    });
+    const saved = () => screen.status(local.session, { rtc: true, udpStatus: true });
+    const save = async (udpBoost?: boolean) => {
+      const { revision, enabled, grants } = (await saved()).policy!;
+      const update: ScreenConfigure = { operation: "screen.configure", enabled, grants, expectedRevision: revision,
+        requestId: randomUUID(), ...(udpBoost === undefined ? {} : { udpBoost }) };
+      const statement = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(update)) }, local.token, local.session);
+      const proof = { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), owner.privateKey).toString("base64") };
+      return screen.configure(local.session, update, proof, { udpStatus: true });
+    };
+    const assertQualities = async (enabled: boolean) => {
+      for (const quality of SCREEN_QUALITIES) {
+        const join = await open(input(quality), randomUUID(), true, true);
+        expect(join.rtc).toBe(enabled ? true : undefined);
+        await screen.stop(local.session, join.session.id);
+      }
+    };
+    expect((await saved()).policy).not.toHaveProperty("udpBoost");
+    await assertQualities(false);
+    expect(await save(true)).toMatchObject({ udpBoost: true });
+    expect(await save()).toMatchObject({ udpBoost: true });
+    const readback = new HubRemoteScreen(hub.store, hub.auth);
+    try {
+      expect((await readback.status(local.session, { udpStatus: true })).policy).toMatchObject({ udpBoost: true });
+    } finally { readback.dispose(); }
+    await assertQualities(true);
+    const requestId = randomUUID();
+    const hd = await open(input("sharp"), requestId, true, true);
+    const { media } = await attach(hd);
+    const prepare = { type: "prepare", sessionId: hd.session.id, generation: hd.session.generation, mode: "lan" };
+    const { nonce } = await screen.rtcRequest(remote.session, prepare) as { nonce: string };
+    expect(await save(false)).not.toHaveProperty("udpBoost");
+    expect(sink.messages).toContainEqual({ type: "rtc-close", sessionId: hd.session.id, nonce });
+    expect(media.closed).toHaveLength(0);
+    expect((await saved()).sessions.map(session => session.id)).toEqual([hd.session.id]);
+    await expect(screen.rtcRequest(remote.session, prepare)).rejects.toMatchObject({ code: "screen_rtc_not_authorized", status: 403 });
+    const retried = await open(input("sharp"), requestId, true, true);
+    expect(retried.session.id).toBe(hd.session.id);
+    expect(retried.rtc).toBeUndefined();
+    await screen.stop(local.session, hd.session.id);
+    await assertQualities(false);
+  });
+
   it("refuses an explicit quality the registered target never advertised; creates no session or tickets", async () => {
     const { sink } = register(["something.else"]);
     await expect(open({ quality: "sharp" })).rejects.toMatchObject({ code: "screen_quality_unsupported", status: 409 });
@@ -80,9 +197,20 @@ describe("Hub authority", () => {
     expect(join.quality).toBeUndefined();
   });
 
+  it("negotiates QHD separately from the original quality choices", async () => {
+    expect(SERVER_CAPABILITIES).toContain(REMOTE_SCREEN_QHD_CAPABILITY);
+    expect(CAPABILITIES).not.toContain(REMOTE_SCREEN_QHD_CAPABILITY);
+    const { sink } = register([SCREEN_SERVICE_QUALITY_FEATURE]);
+    await expect(open({ quality: "qhd" })).rejects.toMatchObject({ code: "screen_quality_qhd_unsupported", status: 409 });
+    expect((await screen.status(local.session)).sessions).toEqual([]);
+    expect(sink.messages).toEqual([]);
+    expect((screen as Any).tickets.size).toBe(0);
+    expect((await open({ quality: "sharp" })).quality).toBe("sharp");
+  });
+
   it("an advertised target gets the quality on start, and join.quality confirms it", async () => {
-    const { sink } = register([SCREEN_SERVICE_QUALITY_FEATURE, "future.feature"]);
-    for (const quality of ["smooth", "balanced", "sharp"] as const) {
+    const { sink } = register([SCREEN_SERVICE_QUALITY_FEATURE, SCREEN_SERVICE_QHD_FEATURE, "future.feature"]);
+    for (const quality of ["smooth", "balanced", "qhd", "sharp"] as const) {
       const join = await open({ quality });
       expect(screenJoinSchema.parse(join).quality).toBe(quality);
       const viewer = await attach(join);
@@ -180,14 +308,17 @@ describe("Hub authority", () => {
     await expect(open({ quality: "sharp" })).rejects.toMatchObject({ code: "screen_quality_unsupported" });
   });
 
-  it("sharp needs an H.264 viewer; each session's stream is bounded by its own quality caps", async () => {
-    const { epoch } = register([SCREEN_SERVICE_QUALITY_FEATURE]);
+  it("QHD and sharp need an H.264 viewer; each session's stream is bounded by its own quality caps", async () => {
+    const { epoch } = register([SCREEN_SERVICE_QUALITY_FEATURE, SCREEN_SERVICE_QHD_FEATURE]);
+    await expect(open({ quality: "qhd", codecs: ["vp8"] })).rejects.toMatchObject({ code: "screen_quality_unsupported" });
     await expect(open({ quality: "sharp", codecs: ["vp8"] })).rejects.toMatchObject({ code: "screen_quality_unsupported" });
     const stream = (width: number, height: number, codec = "h264") => ({ type: "stream", streamGeneration: 1, geometryRevision: 1, codec, codecString: codec === "vp8" ? "vp8" : width * height > 8192 * 256 ? "avc1.640033" : "avc1.640028", width, height, contentRect: { x: 0, y: 0, width, height } });
     const cases: [Record<string, unknown>, ReturnType<typeof stream>, boolean][] = [
       [{}, stream(1920, 1080), true], [{}, stream(2560, 1440), false],                       // legacy: pre-quality contract, nothing larger
       [{ quality: "balanced" }, stream(1920, 1080), true], [{ quality: "balanced" }, stream(3072, 1728), false],
       [{ quality: "smooth" }, stream(1280, 720), true], [{ quality: "smooth" }, stream(1920, 1080), false], // a target cannot exceed what was asked
+      [{ quality: "qhd" }, stream(2560, 1440), true], [{ quality: "qhd" }, stream(3072, 1728), false],
+      [{ quality: "qhd" }, stream(2560, 1472), false], [{ quality: "qhd" }, stream(1920, 1080, "vp8"), false],
       [{ quality: "sharp" }, stream(3072, 1728), true], [{ quality: "sharp" }, stream(1920, 1080, "vp8"), false],
       [{ quality: "sharp", codecs: ["h264", "vp8"] }, stream(1280, 720, "vp8"), false],     // never VP8 for sharp
     ];
@@ -267,7 +398,7 @@ async function fixture({ oldHost = false, direct = false } = {}) {
   const capture: Any = { starts: [] as Any[], stops: [] as Any[] };
   const service = new ScreenService({ electron, addon, stateDir: path.join(dir, "app"), platform: "darwin",
     // An older Host's control reply has neither the quality nor the rate capability.
-    hostControl: { ticket: async (id: string) => { const ticket = await screenServiceTicket(dir, id); if (oldHost) ticket.capabilities = ticket.capabilities.filter((c: string) => c !== SCREEN_CONTROL_QUALITY_CAPABILITY && c !== SCREEN_CONTROL_RATE_CAPABILITY); return ticket; } },
+    hostControl: { ticket: async (id: string) => { const ticket = await screenServiceTicket(dir, id); if (oldHost) ticket.capabilities = ticket.capabilities.filter((c: string) => c !== SCREEN_CONTROL_QUALITY_CAPABILITY && c !== SCREEN_CONTROL_QHD_CAPABILITY && c !== SCREEN_CONTROL_RATE_CAPABILITY); return ticket; } },
     captureHost: (hooks: Any) => Object.assign(capture, { hooks,
       start: async (s: Any) => { capture.starts.push(s); hooks.onMessage({ type: "started", sessionId: s.sessionId, cursor: "always" }); },
       reset: () => true, pause: () => true, keyframe() {}, credit() {}, stop: (id: string) => capture.stops.push(id), close() {} }) });
@@ -292,6 +423,8 @@ it("control socket advertises the quality capability next to the ticket", async 
   const status = await inspectHubService(f.dir, "status") as Any;
   expect(status.controlCapabilities).toContain(SCREEN_CONTROL_QUALITY_CAPABILITY);
   expect(status.controlCapabilities).toContain(SCREEN_CONTROL_RATE_CAPABILITY);
+  expect(status.controlCapabilities).toContain(SCREEN_CONTROL_QHD_CAPABILITY);
+  expect(status.controlCapabilities).toContain(SCREEN_RTC_CONTROL_CAPABILITY);
 });
 
 it("end to end: the requested quality reaches the real capture profile and is confirmed; switching leaves nothing behind", async () => {
@@ -302,10 +435,15 @@ it("end to end: the requested quality reaches the real capture profile and is co
   // Switching = disconnect, then a new open: new session, generation and stream.
   sharp.control.send({ type: "disconnect", sessionId: sharp.join.session.id, generation: sharp.join.session.generation });
   await wait(() => f.capture.stops.includes(sharp.join.session.id) && f.service.status().sessions.length === 0);
+  const qhd = await f.view("qhd");
+  expect(qhd.join.quality).toBe("qhd");
+  expect(f.capture.starts[1]).toMatchObject({ sessionId: qhd.join.session.id, encode: { width: 2428, height: 1516 }, fps: 60, profile: { bitrate: 3_000_000, h264Only: true } });
+  qhd.control.send({ type: "disconnect", sessionId: qhd.join.session.id, generation: qhd.join.session.generation });
+  await wait(() => f.capture.stops.includes(qhd.join.session.id) && f.service.status().sessions.length === 0);
   const smooth = await f.view("smooth");
   expect(smooth.join.session.id).not.toBe(sharp.join.session.id);
   expect(smooth.join.session.generation).not.toBe(sharp.join.session.generation);
-  expect(f.capture.starts[1]).toMatchObject({ sessionId: smooth.join.session.id, encode: { width: 1280, height: 800 }, profile: { qpBase: 32, qpMax: 42 } });
+  expect(f.capture.starts[2]).toMatchObject({ sessionId: smooth.join.session.id, encode: { width: 1280, height: 800 }, profile: { qpBase: 32, qpMax: 42 } });
   expect((await f.hub.remoteScreen.status(f.local.session)).sessions.map(s => s.id)).toEqual([smooth.join.session.id]);
   expect(f.service.status().sessions.map((s: Any) => s.id)).toEqual([smooth.join.session.id]);
   // A target frame for the retired session reaches nothing.

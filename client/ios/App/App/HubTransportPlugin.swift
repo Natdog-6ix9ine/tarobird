@@ -8,7 +8,7 @@ import UIKit
 public final class HubTransportPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "HubTransportPlugin"
     public let jsName = "TaroCubHubTransport"
-    public let pluginMethods: [CAPPluginMethod] = ["document", "allocate", "cancel", "httpOpen", "httpRead", "socketOpen", "socketSend", "socketAck", "socketClose", "screenOpen", "screenSend", "screenRead", "screenAck", "screenClose", "screenWindow"].map {
+    public let pluginMethods: [CAPPluginMethod] = ["document", "allocate", "cancel", "httpOpen", "httpRead", "socketOpen", "socketSend", "socketAck", "socketClose", "screenOpen", "screenSend", "screenRead", "screenAck", "screenClose", "screenWindow", "screenRtc"].map {
         CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise)
     }
     private var transport: HubTransport?
@@ -142,10 +142,24 @@ public final class HubTransportPlugin: CAPPlugin, CAPBridgedPlugin {
                         if method == "document" { self.activeDocument = value["value"] as? String }
                         call.resolve(value)
                     case .failure(let error):
-                        call.reject((error as? HubNetworkError)?.code ?? "native_transport_failed")
+                        call.reject(HubNetworkError.classify(error, host: Self.requestHost(method, call.options as? [String: Any])))
                     }
                 }
             }
+    }
+    private static func requestHost(_ method: String, _ options: [String: Any]?) -> String? {
+        guard let options = options else { return nil }
+        let rawOrigin: String?
+        if method == "httpOpen", let input = options["input"] as? [String: Any] {
+            rawOrigin = input["origin"] as? String
+        } else if method == "screenOpen", let network = options["network"] as? [String: Any] {
+            rawOrigin = network["url"] as? String
+        } else {
+            rawOrigin = options["origin"] as? String
+        }
+        guard let origin = rawOrigin, let url = URL(string: origin) else { return nil }
+        let host = HubTLS.hostname(url)
+        return host.isEmpty ? nil : host
     }
     @objc func document(_ call: CAPPluginCall) { perform("document", call) }
     @objc func allocate(_ call: CAPPluginCall) { perform("allocate", call) }
@@ -162,6 +176,7 @@ public final class HubTransportPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func screenAck(_ call: CAPPluginCall) { perform("screenAck", call) }
     @objc func screenClose(_ call: CAPPluginCall) { perform("screenClose", call) }
     /// The most packets of one stream generation this layer holds for the page (see HubScreenSession.BINARY_WINDOW).
+    @objc func screenRtc(_ call: CAPPluginCall) { call.resolve(["value": true]) }
     @objc func screenWindow(_ call: CAPPluginCall) { call.resolve(["value": HubScreenSession.BINARY_WINDOW]) }
     deinit {
 #if canImport(UIKit)

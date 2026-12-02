@@ -1,6 +1,6 @@
 import { deviceOperationError } from "./device-errors.js";
-import { connectionVerificationLabel } from "./connection-verification.js";
-import { orderedRoutes } from "../../src/client-protocol/routes.js";
+import { routeDiagnosisMessage, routeHealthStatusLabel } from "./route-diagnostics.js";
+import { isDirectRoute, isRelayRoute, orderedRoutes } from "../../src/client-protocol/routes.js";
 import { DeploymentGuide } from "./DeploymentGuide.js";
 import { multipathConfiguration } from "./connection-routes.js";
 import { DirectRouteFields, VpsRouteFields, routeTitle } from "./RouteFields.js";
@@ -17,8 +17,8 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
   useLocale();
   const state = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
   const [editing, setEditing] = useState(false);
-  const [direct, setDirect] = useState<Route[]>(connection.identity.routes.filter((r) => r.name !== "VPS"));
-  const [relays, setRelays] = useState<Route[]>(connection.identity.routes.filter((r) => r.name === "VPS"));
+  const [direct, setDirect] = useState<Route[]>(connection.identity.routes.filter(isDirectRoute));
+  const [relays, setRelays] = useState<Route[]>(connection.identity.routes.filter(isRelayRoute));
   const [status, setStatus] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false), [repairBusy, setRepairBusy] = useState(false);
   const serialized = JSON.stringify({ direct, relays });
   const [baseline, setBaseline] = useState(serialized);
@@ -31,7 +31,7 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
   useLayoutEffect(() => { busyChange?.(busy || repairBusy); }, [busy, repairBusy, busyChange]);
   const reset = () => {
     savedRoutes.current = JSON.stringify(connection.identity.routes);
-    const identity = connection.identity, nextDirect = identity.routes.filter((r) => r.name !== "VPS"), next = identity.routes.filter((r) => r.name === "VPS");
+    const identity = connection.identity, nextDirect = identity.routes.filter(isDirectRoute), next = identity.routes.filter(isRelayRoute);
     setDirect(nextDirect); setRelays(next);
     setBaseline(JSON.stringify({ direct: nextDirect, relays: next })); setError("");
   };
@@ -45,17 +45,23 @@ export function RoutesEditor({ connection, dirtyChange, busyChange, localHost = 
   const routeState = (route: Route): { label: string; tone: string } | undefined => {
     if (online && state.route?.url === route.url) return { label: t("当前使用"), tone: "current" };
     const probe = state.routeHealth?.find((h) => h.url === route.url);
-    if (!probe) return undefined;
-    const verificationLabel = connectionVerificationLabel(probe.failure);
-    if (verificationLabel) return { label: verificationLabel, tone: "bad" };
-    return probe.status === "reachable" ? { label: t("可达 · 待连接验证"), tone: "ok" } : probe.status === "wrong-hub" ? { label: t("主机身份不匹配"), tone: "bad" } : probe.status === "cooldown" ? { label: t("连接失败，稍后重试"), tone: "warn" } : { label: t("暂不可用"), tone: "bad" };
+    return probe ? routeHealthStatusLabel(probe) : undefined;
   };
+  const summaryError = state.routeDiagnosis ? routeDiagnosisMessage(state.routeDiagnosis) : state.error;
   return <div className="routes-settings">
     <div className="connection-summary" data-status={state.status}>
       <span className="connection-dot" aria-hidden="true"/>
-      <div><strong>{online ? t("已连接") : state.status === "connecting" ? t("正在连接…") : t("未连接")}</strong><span>{online ? localHost ? t("此设备正在使用本机主机服务。") : t("可用线路由 TaroBird 自动选择。") : state.error || t("正在检测已保存线路的可达性与主机身份。")}</span></div>
+      <div><strong>{online ? t("已连接") : state.status === "connecting" ? t("正在连接…") : t("未连接")}</strong><span>{online ? localHost ? t("此设备正在使用本机主机服务。") : t("可用线路由 TaroBird 自动选择。") : summaryError || t("正在检测已保存线路的可达性与主机身份。")}</span></div>
       {!online && <button type="button" className="secondary connection-retry" disabled={state.status === "connecting"} onClick={() => connection.resume(true)}>{t("重新连接")}</button>}
     </div>
+    {!online && !connection.isReadOnly && <div className="connection-checks" role="region" aria-label={t("连不上时先检查")}>
+      <strong>{t("连不上时先检查这几项（无需退出网络）：")}</strong>
+      <ul>
+        <li>{t("确认目标电脑已开机，且 TaroBird 主机正在运行。")}</li>
+        <li>{t("确认两台设备在同一局域网，或 Tailscale 均已登录并连通；外出使用需有可达的 VPS 中转。")}</li>
+        <li>{t("查看下方各条线路的探测状态，或点击「编辑线路」核对地址。")}</li>
+      </ul>
+    </div>}
     <details className="settings-help connection-advanced">
     <summary>{t("高级连接与修复")}</summary>
     {online && state.routeSelection && !localHost && <p className="settings-note muted" role="status">{state.routeSelection.reason === "quality" ? t("已在空闲时切换：这条线路近期持续响应更快。") : state.routeSelection.reason === "failover" ? t("原连接中断，已通过另一条线路恢复。") : state.routeSelection.reason === "reconnected" ? t("已恢复原线路连接。") : t("已通过主机与设备身份验证。")}</p>}

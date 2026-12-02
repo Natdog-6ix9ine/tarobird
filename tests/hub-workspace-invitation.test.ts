@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { deviceActionProofText, deviceActionStatementSchema, type DeviceAction } from "../src/client-protocol/device-actions.js";
-import { networkCanonical, networkManifestProof, WORKSPACE_SHARING_CAPABILITY, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../src/client-protocol/private-network.js";
+import { networkCanonical, networkManifestProof, workspaceDissolutionProof, WORKSPACE_SHARING_CAPABILITY, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../src/client-protocol/private-network.js";
 import type { PushPayload } from "../src/client-protocol/push.js";
 import { deviceProof, hashSecret } from "../src/hub/auth.js";
 import { desktopTls } from "../src/hub/desktop-tls.js";
@@ -95,7 +95,7 @@ it("lets the coordinator and enrolled devices invite and approve members", async
   const issue = (token: string) => http<{ invite: string }>("/api/devices/invites", { requestId: pairingRequestId(), workspace }, token);
   expect((await issue(other)).status).toBe(403);
 
-  async function enroll(phone: TestDevice, issuer: TestDevice, token: string, checkInvalidApprovals = false) {
+  async function enroll(phone: TestDevice, issuer: TestDevice, token: string, checkInvalidApprovals = false, nonIssuer?: string) {
     const invitation = await issue(token);
     expect(invitation.status).toBe(201);
     const request = { ...deviceFields(phone), requestId: pairingRequestId(), invite: invitation.body.invite };
@@ -111,6 +111,12 @@ it("lets the coordinator and enrolled devices invite and approve members", async
     expect(review.status).toBe(200);
     expect(review.body).toMatchObject({ workspace, deviceId: phone.deviceId, name: phone.name, publicKey: phone.publicKey, platform: phone.platform });
     const approve = { operation: "approve" as const, target: code };
+    if (nonIssuer) {
+      expect((await http("/api/devices/pairing-review", { code }, nonIssuer)).body).toEqual({ error: "workspace_pairing_inviter_required" });
+      expect((await http("/api/devices/challenge", approve, nonIssuer)).body).toEqual({ error: "workspace_pairing_inviter_required" });
+      expect((await http<{ deviceId: string }[]>("/api/devices/pending", undefined, nonIssuer)).body).not.toContainEqual(expect.objectContaining({ deviceId: phone.deviceId }));
+      expect((await http<{ deviceId: string }[]>("/api/devices/pending", undefined, token)).body).toContainEqual(expect.objectContaining({ deviceId: phone.deviceId }));
+    }
     if (checkInvalidApprovals) {
       expect((await http("/api/devices/approve", { code, proof: await proof(issuer, token, approve) }, token)).status).toBe(403);
       expect((await http("/api/devices/approve", { code, targetDigest: "0".repeat(64), proof: await proof(issuer, token, approve) }, token)).status).toBe(403);
@@ -124,7 +130,7 @@ it("lets the coordinator and enrolled devices invite and approve members", async
   const phone = await enroll(firstPhone, controller, local, true);
   expect((await http("/api/network/workspace-routes", undefined, local)).status).toBe(200);
   expect((await issue(other)).status).toBe(403);
-  const second = await enroll(secondPhone, controller, local);
+  const second = await enroll(secondPhone, firstPhone, phone, false, local);
   const current = await http<{ membership: SignedNetworkManifest }>("/api/network", undefined, phone);
   const signed = current.body.membership;
   expect(current.status).toBe(200);
@@ -149,6 +155,37 @@ it("lets the coordinator and enrolled devices invite and approve members", async
   clockOffset += 5 * 60_000 + 1_000;
   expect((await http("/api/devices/pairing-review", { code: submitted.body.code }, phone)).body).toEqual({ error: "pairing_expired_or_invalid" });
   expect((await http("/api/pair", { ...deviceFields(testDevice("expired")), requestId: pairingRequestId(), workspace, invite: expiresUnclaimed.body.invite })).body).toEqual({ error: "pairing_invite_expired" });
+});
+
+it("allows an enrolled phone to dissolve a singleton workspace and returns a signed receipt", async () => {
+  const controller = testDevice("dissolve_controller"), phone = testDevice("dissolve_phone");
+  await hub.enrollLocalController(deviceFields(controller));
+  const { token: local } = await loginFor(hub.auth, controller);
+  const create = { operation: "create-workspace", name: "Family workshop", shareHost: false };
+  const created = await http<{ membership: SignedNetworkManifest }>("/api/network/manage", {
+    command: create, proof: await proof(controller, local, { operation: "network", target: hashSecret(networkCanonical(create)) }),
+  }, local);
+  expect(created.status).toBe(200);
+  const { id: networkId, name: networkName, authorityKey } = created.body.membership.manifest;
+  const workspace = { networkId, networkName, authorityKey };
+  const { body: { invite } } = await http<{ invite: string }>("/api/devices/invites", { requestId: pairingRequestId(), workspace }, local);
+  const { body: { code } } = await http<{ code: string }>("/api/pair", { ...deviceFields(phone), requestId: pairingRequestId(), workspace, invite });
+  const { body: { targetDigest } } = await http<{ targetDigest: string }>("/api/devices/pairing-review", { code }, local);
+  expect((await http("/api/devices/approve", { code, targetDigest, proof: await proof(controller, local, { operation: "approve", target: code }) }, local)).status).toBe(200);
+  const { token } = await loginFor(hub.auth, phone);
+  const command = { operation: "dissolve-workspace", networkId };
+  const action = await proof(phone, token, { operation: "network", target: hashSecret(networkCanonical(command)) });
+  const dissolved = await http<NetworkCommandResult>("/api/network/manage", { command, proof: action }, token);
+  expect(dissolved.status).toBe(200);
+  expect(dissolved.body.view).toMatchObject({ sync: "standalone" });
+  expect(dissolved.body.view.membership).toBeUndefined();
+  const receipt = dissolved.body.dissolution!;
+  expect(receipt.dissolution).toEqual({ networkId, authorityKey, nonce: action.nonce });
+  expect(verify(null, Buffer.from(workspaceDissolutionProof(receipt.dissolution)),
+    createPublicKey({ key: Buffer.from(authorityKey, "base64"), format: "der", type: "spki" }),
+    Buffer.from(receipt.signature, "base64"))).toBe(true);
+  expect((await http("/api/network", undefined, token)).status).toBe(401);
+  expect((await http<NetworkView>("/api/network", undefined, local)).body.sync).toBe("standalone");
 });
 
 it("pauses and resumes a coordinator without tearing down local work or invitation access", async () => {
@@ -472,6 +509,41 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
     const firstNonce = firstClaim.sharing.proposal.nonce;
     const firstJoin = await accept(first, firstNonce);
     expect(firstJoin.status, JSON.stringify(firstJoin.body)).toBe(200);
+    const url = "https://workstation.example.invalid";
+    const receipt = await http("/api/network/workspace-route-proof", { networkId, url }, memberLocal, member);
+    expect(receipt.status).toBe(200);
+    const beforeEdit = (await getDirectory(phoneToken)).body.membership;
+    const edit = { operation: "edit-workspace-route", networkId, host: memberKey, revision: beforeEdit.manifest.revision, add: receipt.body };
+    expect((await manage(phone, phoneToken, { ...edit, host: authorityKey })).status).toBe(403);
+    const published = await manage(phone, phoneToken, edit);
+    expect(published.status, JSON.stringify(published.body)).toBe(200);
+    expect(published.body.view.membership!.manifest.hosts.find(host => host.publicKey === memberKey)?.workspaceRouteEdits?.routes).toEqual([{ name: "VPS", url }]);
+    expect((await manage(phone, phoneToken, edit)).status).toBe(409);
+    expect((await manage(phone, phoneToken, { operation: "dissolve-workspace", networkId })).status).toBe(409);
+    const visitor = testDevice("offline_revocation_visitor");
+    await approve(await http("/api/pair", { ...deviceFields(visitor), requestId: pairingRequestId(), workspace, invite: await issue(phoneToken) }), phone, phoneToken);
+    const { token: visitorToken } = await loginFor(hub.auth, visitor);
+    const derived = testDevice("offline_visitor_on_member");
+    const attested = await manage(visitor, visitorToken, { operation: "attest", networkId, expectedAdmissionNonce: firstNonce,
+      device: { id: derived.deviceId, name: derived.name, platform: derived.platform, host: memberKey, publicKey: derived.publicKey } });
+    expect(attested.status).toBe(200);
+    await member.network.enroll(attested.body.membership);
+    const { token: derivedToken } = await loginFor(member.auth, derived);
+    const visitorSocket = connectWorkspace(derived, member);
+    await visitorSocket.ready;
+    online = false;
+    const revoke = { operation: "revoke" as const, target: visitor.deviceId };
+    expect((await http("/api/devices/revoke", { deviceId: visitor.deviceId, proof: await proof(phone, phoneToken, revoke) }, phoneToken)).status).toBe(200);
+    await hub.network.tick();
+    expect((await http<NetworkView>("/api/network", undefined, phoneToken)).body.workspaceRevocationPending).toEqual([memberKey]);
+    await member.network.tick();
+    expect((await http("/api/conversations", undefined, derivedToken, member)).status).toBe(200);
+    online = true;
+    await member.network.tick();
+    await visitorSocket.closed;
+    expect((await http("/api/conversations", undefined, derivedToken, member)).status).toBe(401);
+    await member.network.tick();
+    expect((await http<NetworkView>("/api/network", undefined, phoneToken)).body.workspaceRevocationPending).toBeUndefined();
     expect((await http("/api/conversations", undefined, oldMemberAccess, member)).status).toBe(200);
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('receiver','Receiver',?)", [hashSecret("receiver_fixture")]);
     await member.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('sender','Sender',?)", [hashSecret("sender_fixture")]);

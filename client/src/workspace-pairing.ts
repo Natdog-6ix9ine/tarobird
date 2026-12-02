@@ -2,7 +2,8 @@ import {
   WORKSPACE_PAIRING_ENVELOPE_KIND, WORKSPACE_PAIRING_PROOF_PATH, workspacePairingProofSchema, workspacePairingProofText,
   type WorkspacePairingEnvelope,
 } from "../../src/client-protocol/workspace-pairing-transport.js";
-import type { Route } from "../../src/client-protocol/routes.js";
+import { isEdgeTlsRoute, type Route } from "../../src/client-protocol/routes.js";
+import { verifyEdgeIdentity } from "../../src/client-protocol/tls-identity.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 import { connectionVerificationFailure, preferredVerificationFailure } from "./connection-verification.js";
 import { base64, randomNonce, unbase64 } from "./identity.js";
@@ -64,6 +65,12 @@ export async function tryWorkspaceRoutes<T>(routes: readonly Route[], hubKey: st
 
 export async function verifyWorkspaceRouteIdentity(route: Route, hubKey: string, signal: AbortSignal): Promise<CryptoKey> {
   const nonce = randomNonce();
+  if (isEdgeTlsRoute(route)) {
+    const query = new URLSearchParams({ nonce, origin: route.url });
+    const edge = await hubFetch(route.url, "/api/edge-identity?" + query, hubKey, { signal, cache: "no-store" });
+    if (!edge.ok) throw new Error("hub_tls_identity_required");
+    verifyEdgeIdentity(await edge.json(), { publicKey: hubKey, nonce, origin: route.url }, verifyEd25519);
+  }
   const response = await hubFetch(route.url, `${WORKSPACE_PAIRING_PROOF_PATH}?nonce=${nonce}`, hubKey, { signal, cache: "no-store" });
   if (!response.ok || !crypto.subtle) throw new Error("hub_tls_identity_required");
   try {

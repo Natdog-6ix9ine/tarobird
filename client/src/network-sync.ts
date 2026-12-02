@@ -137,7 +137,7 @@ export class NetworkSync {
             await this.deliver(existing.connection, membership).catch(() => undefined);
           }
         }
-        if (!canDiscoverHost(host, membership.manifest) || membership.manifest.v < 3 && !host.routes.length || host.publicKey === connection.identity.hubPublicKey) continue;
+        if (!canDiscoverHost(host, membership.manifest) || membership.manifest.v < 3 && !networkHostRoutes(host).length || host.publicKey === connection.identity.hubPublicKey) continue;
         try { await this.discover(connection, membership, host); } catch { /* Pending identity is durable; retry when the host/authority recovers. */ }
       } };
       await Promise.allSettled(Array.from({length:Math.min(4, queue.length)}, () => work()));

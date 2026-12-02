@@ -1,0 +1,158 @@
+{"agentId": "main", "type": "turn.prompt", "time": 1001469, "turnId": 1, "trigger": "normal", "origin": {"kind": "user"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1051637, "event": {"type": "tool.call", "toolCallId": "tool-1", "turnId": "1", "name": "TodoList"}}
+{"agentId": "main", "type": "tools.update_store", "time": 1051637, "key": "todo", "value": [{"title": "Fixture item 1", "status": "in_progress"}, {"title": "Fixture item 2", "status": "pending"}, {"title": "Fixture item 3", "status": "pending"}, {"title": "Fixture item 4", "status": "pending"}, {"title": "Fixture item 5", "status": "pending"}]}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1066295, "event": {"type": "tool.call", "toolCallId": "tool-2", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1066320, "event": {"type": "tool.call", "toolCallId": "tool-3", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1069217, "event": {"type": "tool.call", "toolCallId": "tool-4", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1069320, "event": {"type": "tool.call", "toolCallId": "tool-5", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1099701, "event": {"type": "tool.call", "toolCallId": "tool-6", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1122416, "event": {"type": "tool.call", "toolCallId": "tool-7", "turnId": "1", "name": "TodoList"}}
+{"agentId": "main", "type": "tools.update_store", "time": 1122416, "key": "todo", "value": [{"title": "Fixture item 1", "status": "done"}, {"title": "Fixture item 2", "status": "in_progress"}, {"title": "Fixture item 3", "status": "pending"}, {"title": "Fixture item 4", "status": "pending"}, {"title": "Fixture item 5", "status": "pending"}]}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1146837, "event": {"type": "tool.call", "toolCallId": "tool-8", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1149525, "event": {"type": "tool.call", "toolCallId": "tool-9", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1149632, "event": {"type": "tool.call", "toolCallId": "tool-10", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1149691, "event": {"type": "tool.call", "toolCallId": "tool-11", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1149706, "event": {"type": "tool.call", "toolCallId": "tool-12", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1151868, "event": {"type": "tool.call", "toolCallId": "tool-13", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1151868, "event": {"type": "tool.call", "toolCallId": "tool-14", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1197073, "event": {"type": "tool.call", "toolCallId": "tool-15", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1197077, "info": {"taskId": "task-1", "parentToolCallId": "tool-15", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1197077, "event": {"type": "tool.call", "toolCallId": "tool-16", "turnId": "1", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1197079, "info": {"taskId": "task-2", "parentToolCallId": "tool-16", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1197080, "event": {"type": "tool.call", "toolCallId": "tool-17", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1197081, "event": {"type": "tool.call", "toolCallId": "tool-18", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1197081, "event": {"type": "tool.call", "toolCallId": "tool-19", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1197081, "event": {"type": "tool.call", "toolCallId": "tool-20", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1197081, "event": {"type": "tool.call", "toolCallId": "tool-21", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225548, "event": {"type": "tool.call", "toolCallId": "tool-22", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225551, "event": {"type": "tool.call", "toolCallId": "tool-23", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225552, "event": {"type": "tool.call", "toolCallId": "tool-24", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225552, "event": {"type": "tool.call", "toolCallId": "tool-25", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225552, "event": {"type": "tool.call", "toolCallId": "tool-26", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225552, "event": {"type": "tool.call", "toolCallId": "tool-27", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225552, "event": {"type": "tool.call", "toolCallId": "tool-28", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1225553, "event": {"type": "tool.call", "toolCallId": "tool-29", "turnId": "1", "name": "FixtureTool"}}
+{"agentId": "main", "type": "turn.ended", "time": 1225583, "turnId": 1, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1225586, "turnId": 2, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-1", "status": "completed"}}
+{"agentId": "main", "type": "turn.ended", "time": 1225592, "turnId": 2, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1225593, "turnId": 3, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-2", "status": "completed"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1249664, "event": {"type": "tool.call", "toolCallId": "tool-30", "turnId": "3", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1249666, "info": {"taskId": "task-3", "parentToolCallId": "tool-30", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1249666, "event": {"type": "tool.call", "toolCallId": "tool-31", "turnId": "3", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1249667, "info": {"taskId": "task-4", "parentToolCallId": "tool-31", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1249667, "event": {"type": "tool.call", "toolCallId": "tool-32", "turnId": "3", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1249669, "info": {"taskId": "task-5", "parentToolCallId": "tool-32", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1249669, "event": {"type": "tool.call", "toolCallId": "tool-33", "turnId": "3", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1249670, "info": {"taskId": "task-6", "parentToolCallId": "tool-33", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1249670, "event": {"type": "tool.call", "toolCallId": "tool-34", "turnId": "3", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1249672, "info": {"taskId": "task-7", "parentToolCallId": "tool-34", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1269273, "event": {"type": "tool.call", "toolCallId": "tool-35", "turnId": "3", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1270309, "event": {"type": "tool.call", "toolCallId": "tool-36", "turnId": "3", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1279260, "event": {"type": "tool.call", "toolCallId": "tool-37", "turnId": "3", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1279260, "event": {"type": "tool.call", "toolCallId": "tool-38", "turnId": "3", "name": "FixtureTool"}}
+{"agentId": "main", "type": "turn.ended", "time": 1279417, "turnId": 3, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1279418, "turnId": 4, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-6", "status": "completed"}}
+{"agentId": "main", "type": "turn.ended", "time": 1279419, "turnId": 4, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1279421, "turnId": 5, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-7", "status": "completed"}}
+{"agentId": "main", "type": "turn.ended", "time": 1279421, "turnId": 5, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1279422, "turnId": 6, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-3", "status": "completed"}}
+{"agentId": "main", "type": "turn.ended", "time": 1279422, "turnId": 6, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1279423, "turnId": 7, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-5", "status": "completed"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306721, "event": {"type": "tool.call", "toolCallId": "tool-39", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306754, "event": {"type": "tool.call", "toolCallId": "tool-40", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306754, "event": {"type": "tool.call", "toolCallId": "tool-41", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306754, "event": {"type": "tool.call", "toolCallId": "tool-42", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306754, "event": {"type": "tool.call", "toolCallId": "tool-43", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306754, "event": {"type": "tool.call", "toolCallId": "tool-44", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306754, "event": {"type": "tool.call", "toolCallId": "tool-45", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1306754, "event": {"type": "tool.call", "toolCallId": "tool-46", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345492, "event": {"type": "tool.call", "toolCallId": "tool-47", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345519, "event": {"type": "tool.call", "toolCallId": "tool-48", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345519, "event": {"type": "tool.call", "toolCallId": "tool-49", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345520, "event": {"type": "tool.call", "toolCallId": "tool-50", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345520, "event": {"type": "tool.call", "toolCallId": "tool-51", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345520, "event": {"type": "tool.call", "toolCallId": "tool-52", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345520, "event": {"type": "tool.call", "toolCallId": "tool-53", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1345520, "event": {"type": "tool.call", "toolCallId": "tool-54", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1367072, "event": {"type": "tool.call", "toolCallId": "tool-55", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1367093, "event": {"type": "tool.call", "toolCallId": "tool-56", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1367111, "event": {"type": "tool.call", "toolCallId": "tool-57", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1367111, "event": {"type": "tool.call", "toolCallId": "tool-58", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1367111, "event": {"type": "tool.call", "toolCallId": "tool-59", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1367111, "event": {"type": "tool.call", "toolCallId": "tool-60", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1415350, "event": {"type": "tool.call", "toolCallId": "tool-61", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1415350, "event": {"type": "tool.call", "toolCallId": "tool-62", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1415350, "event": {"type": "tool.call", "toolCallId": "tool-63", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1415350, "event": {"type": "tool.call", "toolCallId": "tool-64", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1415350, "event": {"type": "tool.call", "toolCallId": "tool-65", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1415350, "event": {"type": "tool.call", "toolCallId": "tool-66", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1465374, "event": {"type": "tool.call", "toolCallId": "tool-67", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1465375, "info": {"taskId": "task-8", "parentToolCallId": "tool-67", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1465375, "event": {"type": "tool.call", "toolCallId": "tool-68", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1465376, "info": {"taskId": "task-9", "parentToolCallId": "tool-68", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1465376, "event": {"type": "tool.call", "toolCallId": "tool-69", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1465377, "info": {"taskId": "task-10", "parentToolCallId": "tool-69", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1488577, "event": {"type": "tool.call", "toolCallId": "tool-70", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1488625, "event": {"type": "tool.call", "toolCallId": "tool-71", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1488648, "event": {"type": "tool.call", "toolCallId": "tool-72", "turnId": "7", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1488672, "event": {"type": "tool.call", "toolCallId": "tool-73", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1488672, "event": {"type": "tool.call", "toolCallId": "tool-74", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1488672, "event": {"type": "tool.call", "toolCallId": "tool-75", "turnId": "7", "name": "FixtureTool"}}
+{"agentId": "main", "type": "turn.ended", "time": 1488681, "turnId": 7, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1488684, "turnId": 8, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-10", "status": "completed"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1530137, "event": {"type": "tool.call", "toolCallId": "tool-76", "turnId": "8", "name": "Bash"}}
+{"agentId": "main", "type": "task.started", "time": 1530139, "info": {"taskId": "task-11", "parentToolCallId": "tool-76", "kind": "process", "detached": true}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1550736, "event": {"type": "tool.call", "toolCallId": "tool-77", "turnId": "8", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1551683, "event": {"type": "tool.call", "toolCallId": "tool-78", "turnId": "8", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1552635, "event": {"type": "tool.call", "toolCallId": "tool-79", "turnId": "8", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1553573, "event": {"type": "tool.call", "toolCallId": "tool-80", "turnId": "8", "name": "Bash"}}
+{"agentId": "main", "type": "turn.ended", "time": 1558295, "turnId": 8, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1558295, "turnId": 9, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-11", "status": "completed"}}
+{"agentId": "main", "type": "turn.ended", "time": 1558296, "turnId": 9, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1558296, "turnId": 10, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-8", "status": "completed"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1587015, "event": {"type": "tool.call", "toolCallId": "tool-81", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1600773, "event": {"type": "tool.call", "toolCallId": "tool-82", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1621369, "event": {"type": "tool.call", "toolCallId": "tool-83", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1643664, "event": {"type": "tool.call", "toolCallId": "tool-84", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1672369, "event": {"type": "tool.call", "toolCallId": "tool-85", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1692522, "event": {"type": "tool.call", "toolCallId": "tool-86", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1693991, "event": {"type": "tool.call", "toolCallId": "tool-87", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1695442, "event": {"type": "tool.call", "toolCallId": "tool-88", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1718999, "event": {"type": "tool.call", "toolCallId": "tool-89", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1720298, "event": {"type": "tool.call", "toolCallId": "tool-90", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1720299, "event": {"type": "tool.call", "toolCallId": "tool-91", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1720299, "event": {"type": "tool.call", "toolCallId": "tool-92", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1720299, "event": {"type": "tool.call", "toolCallId": "tool-93", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1731227, "event": {"type": "tool.call", "toolCallId": "tool-94", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1769130, "event": {"type": "tool.call", "toolCallId": "tool-95", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1788470, "event": {"type": "tool.call", "toolCallId": "tool-96", "turnId": "10", "name": "TodoList"}}
+{"agentId": "main", "type": "tools.update_store", "time": 1788470, "key": "todo", "value": [{"title": "Fixture item 1", "status": "done"}, {"title": "Fixture item 2", "status": "done"}, {"title": "Fixture item 3", "status": "in_progress"}, {"title": "Fixture item 4", "status": "pending"}, {"title": "Fixture item 5", "status": "pending"}]}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1808559, "event": {"type": "tool.call", "toolCallId": "tool-97", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1818886, "event": {"type": "tool.call", "toolCallId": "tool-98", "turnId": "10", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1842857, "event": {"type": "tool.call", "toolCallId": "tool-99", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1951203, "event": {"type": "tool.call", "toolCallId": "tool-100", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1951203, "event": {"type": "tool.call", "toolCallId": "tool-101", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1982456, "event": {"type": "tool.call", "toolCallId": "tool-102", "turnId": "10", "name": "FixtureTool"}}
+{"agentId": "main", "type": "turn.ended", "time": 1982458, "turnId": 10, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 1982459, "turnId": 11, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-4", "status": "completed"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 1990343, "event": {"type": "tool.call", "toolCallId": "tool-103", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2006823, "event": {"type": "tool.call", "toolCallId": "tool-104", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2021775, "event": {"type": "tool.call", "toolCallId": "tool-105", "turnId": "11", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2023502, "event": {"type": "tool.call", "toolCallId": "tool-106", "turnId": "11", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2023907, "event": {"type": "tool.call", "toolCallId": "tool-107", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2023907, "event": {"type": "tool.call", "toolCallId": "tool-108", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2048064, "event": {"type": "tool.call", "toolCallId": "tool-109", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2148309, "event": {"type": "tool.call", "toolCallId": "tool-110", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2160192, "event": {"type": "tool.call", "toolCallId": "tool-111", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2199401, "event": {"type": "tool.call", "toolCallId": "tool-112", "turnId": "11", "name": "FixtureTool"}}
+{"agentId": "main", "type": "turn.ended", "time": 2199402, "turnId": 11, "reason": "completed"}
+{"agentId": "main", "type": "turn.prompt", "time": 2199403, "turnId": 12, "trigger": "notify", "origin": {"kind": "task", "taskId": "task-9", "status": "completed"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2211946, "event": {"type": "tool.call", "toolCallId": "tool-113", "turnId": "12", "name": "TodoList"}}
+{"agentId": "main", "type": "tools.update_store", "time": 2211946, "key": "todo", "value": [{"title": "Fixture item 1", "status": "done"}, {"title": "Fixture item 2", "status": "done"}, {"title": "Fixture item 3", "status": "done"}, {"title": "Fixture item 4", "status": "in_progress"}, {"title": "Fixture item 5", "status": "pending"}]}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2298347, "event": {"type": "tool.call", "toolCallId": "tool-114", "turnId": "12", "name": "FixtureTool"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2327239, "event": {"type": "tool.call", "toolCallId": "tool-115", "turnId": "12", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2327315, "event": {"type": "tool.call", "toolCallId": "tool-116", "turnId": "12", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2328521, "event": {"type": "tool.call", "toolCallId": "tool-117", "turnId": "12", "name": "Bash"}}
+{"agentId": "main", "type": "context.append_loop_event", "time": 2339166, "event": {"type": "tool.call", "toolCallId": "tool-118", "turnId": "12", "name": "TodoList"}}
+{"agentId": "main", "type": "tools.update_store", "time": 2339166, "key": "todo", "value": [{"title": "Fixture item 1", "status": "done"}, {"title": "Fixture item 2", "status": "done"}, {"title": "Fixture item 3", "status": "done"}, {"title": "Fixture item 4", "status": "done"}, {"title": "Fixture item 5", "status": "done"}]}
+{"agentId": "main", "type": "turn.ended", "time": 2355236, "turnId": 12, "reason": "completed"}

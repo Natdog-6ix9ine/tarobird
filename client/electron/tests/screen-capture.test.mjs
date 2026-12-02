@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createCaptureCore, CAPTURE_CREDITS } from '../screen-capture-core.mjs';
+import { ScreenRtcSender } from '../screen-rtc-sender.mjs';
+import { SCREEN_RTC_HD_PROBE_MS } from '../../../src/client-protocol/screen-rtc-browser.ts';
 import { ScreenCaptureHost, CAPTURE_PORT_CHANNEL, captureAsset } from '../screen-capture-host.mjs';
 import { readScreenFrame, writeScreenFrame } from '../../../src/client-protocol/screen-wire.ts';
 
@@ -119,6 +121,48 @@ test('stop that arrives before its start runs cancels that start', async () => {
   assert.equal(b.core.sessions.size, 0);
   assert.equal(b.encoders.filter(e => e.state === 'configured').length, 0);
 });
+
+for (const outcome of ['recovers', 'unsupported', 'closed', 'closed during retry']) {
+  test(`HD UDP sender ${outcome} without starting an unconfirmed peer`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const first = deferred(), second = deferred();
+    let probes = 0;
+    const encodingInfo = t.mock.fn(() => ++probes === 1 ? first.promise : second.promise);
+    const capabilities = Object.getOwnPropertyDescriptor(navigator, 'mediaCapabilities');
+    Object.defineProperty(navigator, 'mediaCapabilities', { configurable: true, value: { encodingInfo } });
+    t.after(() => {
+      if (capabilities) Object.defineProperty(navigator, 'mediaCapabilities', capabilities);
+      else delete navigator.mediaCapabilities;
+    });
+    const reachedPeer = new Error('fixture reached peer creation');
+    const sender = new ScreenRtcSender({
+      command: {}, encode: { width: 2560, height: 1440 }, profile: { h264Only: true, fps: 60, bitrate: 5_000_000 },
+      OffscreenCanvas: class { getContext() {} },
+      rtcEnv: { RTCPeerConnection: class { constructor() { throw reachedPeer; } } },
+    });
+    const opened = sender.open();
+    const result = opened.catch(error => error);
+    if (outcome === 'unsupported') first.resolve({ supported: false });
+    else if (outcome === 'closed') sender.close();
+    else {
+      t.mock.timers.tick(SCREEN_RTC_HD_PROBE_MS);
+      await tick();
+      assert.equal(encodingInfo.mock.callCount(), 2);
+      if (outcome === 'closed during retry') sender.close();
+      second.resolve({ supported: true });
+    }
+    const actual = await result;
+    if (outcome === 'recovers') assert.equal(actual, reachedPeer);
+    else assert.notEqual(actual, reachedPeer);
+    first.resolve({ supported: true });
+    await tick();
+    assert.equal(encodingInfo.mock.callCount(), outcome === 'recovers' || outcome === 'closed during retry' ? 2 : 1);
+    assert.deepEqual(encodingInfo.mock.calls.map(call => call.arguments[0].video), Array(encodingInfo.mock.callCount()).fill({
+      contentType: 'video/VP8', width: 2560, height: 1440, bitrate: 5_000_000, framerate: 30,
+    }));
+    sender.close();
+  });
+}
 
 // ---------------- capture host (main) ----------------
 function electronFake() {

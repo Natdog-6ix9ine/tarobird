@@ -1,12 +1,43 @@
 // Documentation fixtures only. These are normal saved App preferences, not
 // screenshot-specific CSS or changes to the user's own appearance settings.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 export const readmeAvatars = Object.freeze({
   codex: 'pastel-fox', claude: 'peach-patch-cat', kimi: 'cream-bunny',
   deepseek: 'mini-octopus', gemini: 'mini-matcha', agy: 'mini-clownfish',
   studio: 'mini-bluebird',
 });
+
+// README languages and the browser locale each one is captured with.
+export const readmeLocales = Object.freeze(['zh', 'en', 'ja']);
+const browserLocales = Object.freeze({ zh: 'zh-CN', en: 'en-GB', ja: 'ja-JP' });
+export function readmeBrowserLocale(locale) {
+  const tag = browserLocales[locale];
+  if (!tag) throw new Error(`Unknown locale: ${locale}`);
+  return tag;
+}
+export function readmeLocaleArgs(args) {
+  const locales = args.length ? args : [...readmeLocales];
+  for (const locale of locales) readmeBrowserLocale(locale);
+  return locales;
+}
+
+// The App's own UI catalogs, keyed by the Chinese source string. Controls are
+// found by the label the App actually shows, with the App's English fallback.
+const catalogs = Object.fromEntries(['en', 'ja'].map(locale =>
+  [locale, JSON.parse(readFileSync(new URL(`../client/src/locales/${locale}.json`, import.meta.url), 'utf8'))]));
+export function readmeText(locale, key, ...values) {
+  readmeBrowserLocale(locale);
+  const pick = value => typeof value === 'string' && value.trim() !== '' ? value : undefined;
+  const text = locale === 'zh' ? key : pick(catalogs[locale]?.[key]) ?? pick(catalogs.en[key]) ?? key;
+  return text.replace(/\{(\d+)\}/g, (match, index) => values[Number(index)] === undefined ? match : String(values[Number(index)]));
+}
+// Before saved preferences load, the App follows the browser or OS language.
+export function anyReadmeLabel(key) {
+  const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^(?:${[...new Set(readmeLocales.map(locale => escape(readmeText(locale, key))))].join('|')})$`);
+}
 
 export async function readmePreferences(page, locale, sidebarLayout = 'conversations', theme = 'light') {
   await page.evaluate(async prefs => {

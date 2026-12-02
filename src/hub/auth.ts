@@ -5,7 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import { pairingSchema } from "../client-protocol/index.js";
 import { authDeniedProof, authDeniedSchema, type AuthDenied } from "../client-protocol/auth-status.js";
-import { tlsIdentityNonceSchema, tlsIdentityProof, type TlsIdentity, type TlsIdentityUnsigned } from "../client-protocol/tls-identity.js";
+import { edgeIdentityProof, edgeOriginSchema, tlsIdentityNonceSchema, tlsIdentityProof, type EdgeIdentity, type EdgeIdentityUnsigned, type TlsIdentity, type TlsIdentityUnsigned } from "../client-protocol/tls-identity.js";
 import { workspacePairingProofText, type WorkspacePairingProof } from "../client-protocol/workspace-pairing-transport.js";
 import { JsonStore } from "../state/json-store.js";
 import { withFileMutex } from "../state/file-mutex.js";
@@ -13,7 +13,7 @@ import { isLoopback } from "./network.js";
 import { sourceAddress } from "../relay/sources.js";
 import { HubError, HubStore, type Device } from "./store.js";
 import { deviceActionSchema, deviceActionStatementSchema, deviceActionProofText, type DeviceAction, type DeviceActionStatement, type DeviceActionProof } from "../client-protocol/device-actions.js";
-import { networkManifestProof, networkProposalProof, networkPeerProof, signedNetworkProposalSchema, type NetworkManifest, type NetworkProposal, type NetworkPeerRequest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { networkManifestProof, networkProposalProof, networkPeerProof, signedNetworkProposalSchema, workspaceDissolutionProof, workspaceRouteProof, type NetworkManifest, type NetworkProposal, type NetworkPeerRequest, type SignedNetworkProposal, type WorkspaceRouteAttestation } from "../client-protocol/private-network.js";
 import { desktopControllerChallengeSchema, desktopControllerProofSchema, desktopControllerProofText, localDesktopControllersInTransaction, type DesktopControllerChallenge } from "./local-controller.js";
 import { pairRequestSchema, pairingInviteCreateSchema, pairingInviteRevokeSchema, pairingRequestIdSchema, sameWorkspacePairingScope, workspacePairingReviewSchema, workspacePairingScopeSchema, workspaceSharingRequestSchema, type PairResponse, type PairingInviteIssued, type PairingInviteList, type PairingInviteStatus, type WorkspaceAccess, type WorkspacePairingReview, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { PairingInviteRegistry, pairingFingerprint, type InviteCreator, type InviteRecord } from "./pairing-invites.js";
@@ -22,6 +22,8 @@ const PAIRING_MS = 5 * 60_000;
 const INVITE_ERA_KEY = "pairing-invites:v1";
 const TOKEN_MS = 15 * 60_000;
 const CHALLENGE_MS = 30_000;
+/** Rejected canvas bridge requests one source may make per limiter window. */
+const CANVAS_BRIDGE_REJECTIONS = 60;
 const identitySchema = z.object({ publicKey: z.string(), privateKey: z.string() });
 export const hashSecret = (value: string): string => createHash("sha256").update(value).digest("hex");
 export const deviceProof = (deviceId: string, nonce: string, clientNonce: string): Buffer => Buffer.from(`tarocub/device/v1\0${deviceId}\0${nonce}\0${clientNonce}`);
@@ -33,7 +35,7 @@ export function parsePublicKey(value: string): KeyObject {
     return key;
   } catch { throw new HubError("invalid_device_key"); }
 }
-export type AuthSession = { deviceId: string; userId: string; expiresAt: number };
+export type AuthSession = { deviceId: string; userId: string; expiresAt: number; capabilities?: readonly string[] };
 type Challenge = { deviceId: string; nonce: string; clientNonce: string; expiresAt: number; source: string };
 type PairingRow = { code_hash: string; device_id: string; name: string; platform: string; public_key: string; expires_at: number; status: string };
 type PendingPairingRow = PairingRow & { context_json: string | null };
@@ -50,12 +52,13 @@ type WorkspacePairing = {
 /** Rate-limit key for a caller; never an authorization input. Addresses are
  * canonicalized like relay sources (dotted or hex IPv4-mapped forms become
  * IPv4); one IPv6 /64, which a single host usually controls, is one source.
- * Relay namespaces (`relay:<id>:<address>`) are kept; other labels are as-is. */
+ * Relay (`relay:<id>:<address>`) and edge-proxy (`edge-proxy:<address>`)
+ * namespaces are kept; other labels are as-is. */
 export function rateSource(source: string): string {
-  const relay = /^(relay:[A-Za-z0-9_-]{1,128}:)(.+)$/.exec(source);
-  const prefix = relay?.[1] ?? "";
+  const namespaced = /^((?:relay:[A-Za-z0-9_-]{1,128}|edge-proxy):)(.+)$/.exec(source);
+  const prefix = namespaced?.[1] ?? "";
   let address: string;
-  try { address = sourceAddress(relay?.[2] ?? source); } catch { return source; }
+  try { address = sourceAddress(namespaced?.[2] ?? source); } catch { return source; }
   if (isIP(address) === 4) return prefix + address;
   const [head = "", tail = ""] = address.split("::"), left = head ? head.split(":") : [], right = tail ? tail.split(":") : [];
   const groups = address.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
@@ -70,8 +73,10 @@ export class HubAuth {
   private actions = new Map<string, { session: AuthSession; statement: DeviceActionStatement }>();
   private desktopControllers = new Map<string, DesktopControllerChallenge>();
   private limits = new Map<string, { count: number; until: number }>();
+  private edgeLimits = new Map<string, { count: number; until: number }>();
   private knownLimits = new Map<string, { count: number; until: number }>();
   private trustedLimits = new Map<string, { count: number; until: number }>();
+  private nextLimitExpiry = Infinity;
   private revocationListeners = new Set<(deviceId: string) => void>();
   private readonly invites: PairingInviteRegistry;
   private workspacePairing?: WorkspacePairing;
@@ -102,24 +107,47 @@ export class HubAuth {
   signBotPassport(p: BotPassport): string { return sign(null, Buffer.from(botPassportProof(p)), this.privateKey).toString("base64"); }
   signBotChallenge(nonce: string): string { return sign(null, Buffer.from(botChallengeProof(this.publicKey, nonce)), this.privateKey).toString("base64"); }
   signBotReply(nonce: string, result: unknown): string { return sign(null, Buffer.from(botReplyProof(nonce, result)), this.privateKey).toString("base64"); }
+  signScreenRtcAnswer(payload: string): string { return sign(null, Buffer.from(payload), this.privateKey).toString("base64"); }
+  signGroupMail(payload: string): string { return sign(null, Buffer.from(payload), this.privateKey).toString("base64"); }
   private prune(): void {
     const now = this.now();
     for (const [id, c] of this.challenges) if (c.expiresAt < now) this.challenges.delete(id);
     for (const [id, t] of this.tokens) if (t.expiresAt < now) this.tokens.delete(id);
-    for (const limits of [this.limits, this.knownLimits, this.trustedLimits]) for (const [id, l] of limits) if (l.until < now) limits.delete(id);
+    if (now > this.nextLimitExpiry) {
+      let next = Infinity;
+      for (const limits of [this.limits, this.edgeLimits, this.knownLimits, this.trustedLimits]) {
+        for (const [id, l] of limits) {
+          if (l.until < now) limits.delete(id);
+          else if (l.until < next) next = l.until;
+        }
+      }
+      this.nextLimitExpiry = next;
+    }
     for (const [id, a] of this.actions) if (a.statement.expiresAt <= now || a.session.expiresAt <= now) this.actions.delete(id);
     for (const [nonce, challenge] of this.desktopControllers) if (challenge.expiresAt <= now) this.desktopControllers.delete(nonce);
   }
-  private rate(key: string, maximum: number, table: "anonymous" | "device" | "trusted" = "anonymous"): void {
+  private rate(key: string, maximum: number, table: "anonymous" | "edge" | "device" | "trusted" = "anonymous"): void {
     this.prune();
     // Source-aware tunnels can introduce many distinct public addresses. Never
     // allocate unbounded buckets or evict an existing caller to admit a new one.
-    // Remote callers citing an enrolled device get their own table; owner
-    // approvals and actual local callers use one remote input can never fill.
-    // Relay metadata is namespaced and can never claim to be a local socket.
-    const limits = table === "trusted" ? this.trustedLimits : table === "device" ? this.knownLimits : this.limits;
-    if (!limits.has(key) && limits.size >= 4096) throw new HubError("rate_limited", 429);
+    // Remote callers citing an enrolled device get their own table; anonymous
+    // edge-identity probes get their own bounded table separate from direct/VPS
+    // anonymous limits; owner approvals and actual local callers use one remote
+    // input can never fill. Relay/edge metadata is namespaced and can never
+    // claim to be a local socket.
+    // Per-source limits apply to tracked sources. When the `edge` table is full,
+    // further callers are served untracked instead of rejected: the edge-identity
+    // proof is a cheap public signature over an allowed origin with nothing to
+    // brute-force, and current clients present no device id, so every real client
+    // shares this table and ~4096 distinct addresses could otherwise lock all of
+    // them out. The other tables still reject new keys when full.
+    const limits = table === "trusted" ? this.trustedLimits : table === "device" ? this.knownLimits : table === "edge" ? this.edgeLimits : this.limits;
+    if (!limits.has(key) && limits.size >= 4096) {
+      if (table === "edge") return;
+      throw new HubError("rate_limited", 429);
+    }
     const old = limits.get(key) ?? { count: 0, until: this.now() + PAIRING_MS };
+    if (old.until < this.nextLimitExpiry) this.nextLimitExpiry = old.until;
     old.count = Math.min(old.count + 1, maximum + 1); limits.set(key, old);
     if (old.count > maximum) throw new HubError("rate_limited", 429);
   }
@@ -297,6 +325,8 @@ export class HubAuth {
   }
   private async requireWorkspacePairingReview(actor: InviteCreator, context: WorkspaceRequestContext): Promise<void> {
     await this.requireWorkspaceApprover(actor, context.workspace);
+    if (!context.existingDevice && (actor.deviceId !== context.creator.deviceId || actor.publicKey !== context.creator.publicKey))
+      throw new HubError("workspace_pairing_inviter_required", 403);
     if (!await this.inviteCreatorValid(context.creator, context.workspace)) throw new HubError("pairing_invite_invalid", 403);
   }
   async reviewWorkspacePairing(code: string, session: AuthSession): Promise<WorkspacePairingReview> {
@@ -320,7 +350,9 @@ export class HubAuth {
       return rows.flatMap(row => {
         const device = this.pairingDevice(row), context = this.pairingContext(row);
         if (!context) return [device];
-        return sameWorkspacePairingScope(context.workspace, access?.workspace) ? [{ ...device, workspace: context.workspace, sharing: context.sharing, existingDevice: context.existingDevice }] : [];
+        return sameWorkspacePairingScope(context.workspace, access?.workspace)
+          && (context.existingDevice || context.creator.deviceId === actor.id && context.creator.publicKey === actor.public_key)
+          ? [{ ...device, workspace: context.workspace, sharing: context.sharing, existingDevice: context.existingDevice }] : [];
       });
     });
   }
@@ -452,7 +484,7 @@ export class HubAuth {
   }
   /** Caller holds the DB queue so the subject cannot change during verification. */
   private async actionTargetDigest(action: DeviceAction): Promise<string> {
-    if (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant") return action.target;
+    if (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant" || action.operation === "cloudflare-tunnel" || action.operation === "terminal-grant") return action.target;
     if (action.operation === "approve") {
       const row = await this.pendingPairing(action.target), context = this.pairingContext(row);
       return context ? this.workspaceReview(row, context).targetDigest : hashSecret(JSON.stringify([row.device_id, row.public_key, row.expires_at]));
@@ -497,6 +529,20 @@ export class HubAuth {
     if (!(await this.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("local_controller_required", 403);
     await this.consumeDeviceAction(session, { operation: "screen-grant", target }, proof);
   }
+  /** Host terminal configuration has its own signed domain and requires a local desktop controller. */
+  async consumeTerminalGrant(session: AuthSession, target: string, proof?: DeviceActionProof): Promise<void> {
+    await this.validateSessionInTransaction(session); await this.store.requireOwner(session.userId);
+    if (!(await this.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("local_controller_required", 403);
+    await this.consumeDeviceAction(session, { operation: "terminal-grant", target }, proof);
+  }
+  /** Cloudflare Tunnel configuration widens the Host's external trust/ingress
+   * surface and can spawn local cloudflared. Require an enrolled local owner
+   * controller plus a fresh one-use device action proof bound to the command. */
+  async consumeCloudflareAction(session: AuthSession, target: string, proof?: DeviceActionProof): Promise<void> {
+    await this.validateSessionInTransaction(session); await this.store.requireOwner(session.userId);
+    if (!(await this.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("local_controller_required", 403);
+    await this.consumeDeviceAction(session, { operation: "cloudflare-tunnel", target }, proof);
+  }
   /** Called only inside the mutation transaction, after current owner/trust checks. */
   private async consumeDeviceAction(session: AuthSession | undefined, action: DeviceAction, proof?: DeviceActionProof, admit?: () => void): Promise<DeviceActionStatement> {
     if (!session || !proof) throw new HubError("device_action_proof_required", 403);
@@ -520,6 +566,22 @@ export class HubAuth {
     }
     return structuredClone(s);
   }
+  /** Canvas bridge routes (`/api/canvas-agent/state|activate|result`) are
+   * authenticated only by a CanvasAgent token, before any session check. Only
+   * REJECTED requests are counted per source, so a canvas posting state during a
+   * busy Bot turn is never throttled. Once a source has too many rejections in
+   * the window, `canvasBridgeRefused` turns its requests away before the token
+   * is looked at. */
+  canvasBridgeRefused(source: string): void {
+    this.prune();
+    const limits = isLoopback(source) ? this.trustedLimits : this.limits;
+    const entry = limits.get(`canvas-bridge:${rateSource(source)}`);
+    if (entry && entry.count > CANVAS_BRIDGE_REJECTIONS) throw new HubError("rate_limited", 429);
+  }
+  canvasBridgeRejected(source: string): void {
+    // `rate` throws once the budget is spent; the caller reports its own 401.
+    try { this.rate(`canvas-bridge:${rateSource(source)}`, CANVAS_BRIDGE_REJECTIONS, isLoopback(source) ? "trusted" : "anonymous"); } catch { /* counted */ }
+  }
   tlsIdentity(nonce: string, certificate: Buffer, source: string): TlsIdentity {
     this.rate(`tls-identity:${rateSource(source)}`, 60, isLoopback(source) ? "trusted" : "anonymous");
     tlsIdentityNonceSchema.parse(nonce);
@@ -533,6 +595,35 @@ export class HubAuth {
     const proof = { nonce, hubPublicKey: this.publicKey, encryptionKey };
     return { ...proof, signature: sign(null, Buffer.from(workspacePairingProofText(proof)), this.privateKey).toString("base64") };
   }
+  /** Signed proof for an explicitly authorized edge-terminated HTTPS route
+   * (e.g. DIY Cloudflare Tunnel). Never granted loopback trusted quota:
+   * unauthenticated callers are bucketed per (source, origin) in a dedicated
+   * bounded edge table; when it is full, further callers are served untracked.
+   * A caller presenting a session or an enrolled device id is counted in the
+   * device table instead (current clients do not send one yet). */
+  edgeIdentity(nonce: string, rawOrigin: string, source: string, knownDeviceId?: string): EdgeIdentity {
+    const canonicalOrigin = edgeOriginSchema.safeParse(rawOrigin).data ?? "invalid";
+    if (knownDeviceId) {
+      this.rate(`edge-identity-known:${JSON.stringify([rateSource(source), knownDeviceId, canonicalOrigin])}`, 60, "device");
+    } else {
+      this.rate(`edge-identity:${JSON.stringify([rateSource(source), canonicalOrigin])}`, 60, "edge");
+    }
+    tlsIdentityNonceSchema.parse(nonce);
+    const origin = edgeOriginSchema.parse(rawOrigin);
+    const proof: EdgeIdentityUnsigned = { v: 1, type: "edge.identity", publicKey: this.publicKey, nonce, origin };
+    return { ...proof, signature: sign(null, Buffer.from(edgeIdentityProof(proof)), this.privateKey).toString("base64") };
+  }
+  /** Quiet session lookup for rate-limit bucket isolation only; never authorizes
+   * an operation and never emits rejection audits when absent or stale. */
+  async activeSessionDeviceId(token: string | undefined): Promise<string | undefined> {
+    if (!token) return undefined;
+    this.prune();
+    const session = this.tokens.get(hashSecret(token));
+    if (!session || session.expiresAt <= this.now()) return undefined;
+    const device = await this.store.device(session.deviceId);
+    if (!device || device.revoked) { this.tokens.delete(hashSecret(token)); return undefined; }
+    return session.deviceId;
+  }
   async challenge(connectionId: string, deviceId: string, clientNonce: string, source: string): Promise<{ nonce: string; signature: string; publicKey: string }> {
     const device = await this.store.device(deviceId);
     if (!device || device.revoked) {
@@ -545,7 +636,7 @@ export class HubAuth {
     this.challenges.set(connectionId, { nonce, deviceId, clientNonce, expiresAt: this.now() + CHALLENGE_MS, source });
     return { nonce, publicKey: this.publicKey, signature: sign(null, serverProof(deviceId, nonce, clientNonce), this.privateKey).toString("base64") };
   }
-  async authenticate(connectionId: string, signature: string): Promise<AuthSession & { token: string }> {
+  async authenticate(connectionId: string, signature: string, capabilities?: readonly string[]): Promise<AuthSession & { token: string }> {
     const challenge = this.challenges.get(connectionId);
     this.challenges.delete(connectionId); // Consume even on a failed signature.
     if (!challenge || challenge.expiresAt <= this.now()) { await this.store.audit("auth.rejected", challenge?.deviceId ?? null, { reason: "challenge_expired" }); throw new HubError("challenge_expired", 401); }
@@ -556,7 +647,7 @@ export class HubAuth {
     if (!valid || !device) { this.rate(`auth-failed:${JSON.stringify([rateSource(source), deviceId])}`, 5, isLoopback(source) ? "trusted" : "device"); await this.store.audit("auth.rejected", deviceId, { reason: "signature_invalid", source }); throw new HubError("signature_invalid", 401); }
     // A correct proof must not be locked out by another caller's bad signatures.
     const token = randomBytes(32).toString("base64url");
-    const session = { deviceId, userId: device.user_id, expiresAt: this.now() + TOKEN_MS };
+    const session: AuthSession = { deviceId, userId: device.user_id, expiresAt: this.now() + TOKEN_MS, ...(capabilities ? { capabilities: [...capabilities] } : {}) };
     await this.store.db.transaction(async () => {
       await this.validateSessionInTransaction(session);
       await this.store.db.run("UPDATE devices SET last_seen=? WHERE id=?", [this.now(), deviceId]);
@@ -599,6 +690,14 @@ export class HubAuth {
   signNetworkManifest(value: NetworkManifest): string {
     if (value.authorityKey !== this.publicKey) throw new HubError("network_not_authority", 403);
     return sign(null, Buffer.from(networkManifestProof(value)), this.privateKey).toString("base64");
+  }
+  signWorkspaceDissolution(value: Parameters<typeof workspaceDissolutionProof>[0]): string {
+    if (value.authorityKey !== this.publicKey) throw new HubError("network_identity_mismatch", 403);
+    return sign(null, Buffer.from(workspaceDissolutionProof(value)), this.privateKey).toString("base64");
+  }
+  signWorkspaceRoute(value: WorkspaceRouteAttestation): string {
+    if (value.host !== this.publicKey) throw new HubError("network_identity_mismatch", 403);
+    return sign(null, Buffer.from(workspaceRouteProof(value)), this.privateKey).toString("base64");
   }
   signNetworkProposal(value: NetworkProposal): string {
     if (value.host.publicKey !== this.publicKey) throw new HubError("network_host_mismatch", 403);

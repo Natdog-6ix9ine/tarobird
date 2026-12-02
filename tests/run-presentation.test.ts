@@ -364,6 +364,29 @@ it("publishes a stop request while delivery is pending without prematurely endin
 });
 
 
+it.each(["stopped", "error", "partial"] as const)("does not amend a %s reply from a later continuation", async phase => {
+  const updates: unknown[] = [];
+  const channel = {
+    profile: "gateway" as const,
+    downloadResource: async () => Buffer.alloc(0),
+    send: async () => ({ messageId: "stopped-checklist" }),
+    updateCard: async (_id: string, card: unknown) => { updates.push(card); },
+  };
+  await withChannelProfile("gateway", async () => {
+    const controller = (await createCoreRunCardController({
+      channel, chatId: "sample", conversationKey: "sample", bridgeChatType: "private", locale: "en",
+    }))!;
+    await controller.apply({ type: "plan_update", todos: [{ content: "Check the sample", status: "in_progress" }] });
+    if (phase === "stopped") await controller.interrupt();
+    else if (phase === "partial") await controller.finishPartial("Sample opened", "The answer is incomplete.");
+    else await controller.fail("The engine failed.");
+    const count = updates.length;
+    expect(updates.at(-1)).toMatchObject({ appRun: { summary: { phase } } });
+    await controller.apply({ type: "plan_update", continuation: true, todos: [{ content: "Check the sample", status: "completed" }] });
+    expect(updates).toHaveLength(count);
+  });
+});
+
 it("separates complete public narration messages but never inserts whitespace into token deltas", async () => {
   await withChannelProfile("gateway", async () => {
     let state=initialCoreRunState("lark:fixture");

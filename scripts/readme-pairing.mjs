@@ -2,6 +2,7 @@
 // the same bounded invitation and visible import flow as the current App.
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { deviceProof } from '../dist/src/hub/auth.js';
+import { anyReadmeLabel } from './readme-appearance.mjs';
 
 const owners = new WeakMap();
 export async function prepareReadmePairing(page, hub) {
@@ -19,8 +20,16 @@ export async function prepareReadmePairing(page, hub) {
   const invitation = await hub.auth.issuePairingInvite(await hub.auth.authorize(token, '127.0.0.1'), { requestId: randomBytes(32).toString('base64url') });
   const data = { v: 1, kind: 'connect', hubPublicKey: hub.auth.publicKey, routes: [{ name: 'Direct', url: hub.url }] };
   const link = `tarocub://pair?data=${encodeURIComponent(JSON.stringify(data))}&invite=${invitation.invite}`;
-  await page.getByRole('button', { name: '粘贴连接信息', exact: true }).click();
-  await page.getByLabel('配对信息', { exact: true }).fill(link);
-  await page.getByRole('button', { name: '使用配对信息', exact: true }).click();
-  await page.getByRole('dialog', { name: '粘贴配对信息', exact: true }).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: anyReadmeLabel('粘贴连接信息') }).click();
+  await page.getByLabel(anyReadmeLabel('配对信息')).fill(link);
+  await page.getByRole('button', { name: anyReadmeLabel('使用配对信息') }).click();
+  await page.getByRole('dialog', { name: anyReadmeLabel('粘贴配对信息') }).waitFor({ state: 'hidden' });
+}
+
+// Pair the page through the App's visible flow. Before saved preferences load
+// the App follows the browser or OS language, so labels match any README locale.
+export async function pairReadmeDevice(page, hub) {
+  await page.getByRole('button', { name: anyReadmeLabel('配对此设备') }).click();
+  await hub.auth.approve(await page.getByLabel(anyReadmeLabel('配对码')).innerText(), 'local-owner');
+  await page.getByLabel(anyReadmeLabel('配对码')).waitFor({ state: 'hidden' });
 }

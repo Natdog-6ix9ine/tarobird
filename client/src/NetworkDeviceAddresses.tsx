@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HOST_LAN_SELECTION_PATH, HOST_ROUTES_PATH, hostRoutesOf, hostRoutesViewSchema } from "../../src/client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
-import { networkCanonical, networkHostRoutes, sharedRoutesSchema, type NetworkHost, type NetworkView } from "../../src/client-protocol/private-network.js";
+import { networkCanonical, networkHostRoutes, sharedRoutesSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_PROOF_PATH, type NetworkHost, type NetworkView } from "../../src/client-protocol/private-network.js";
 import { WORKSPACE_ROUTES_PATH, workspaceRoutesViewSchema } from "../../src/client-protocol/pairing-invites.js";
 import { deploymentMatchesRoutes, localRoutesSchema, routeUrlSchema, type Route } from "../../src/client-protocol/routes.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
@@ -16,17 +16,20 @@ import { useDesktopLocalHost } from "./useDesktopLocalHost.js";
 const ownAddresses = (routes: readonly Route[]) => routes.filter(route => !isLoopbackOrUnspecified(new URL(route.url).hostname));
 const uniqueAddresses = (routes: readonly Route[]) => routes.filter((route, index) => routes.findIndex(item => item.url === route.url) === index);
 
-export function NetworkDeviceAddresses({ connection, host, local, blocked, dirtyChange, busyChange }: {
+export function NetworkDeviceAddresses({ connection, host, directory, local, blocked, dirtyChange, busyChange }: {
   connection?: HubConnection; host?: NetworkHost; local: boolean; blocked: boolean;
+  directory?: { connection: HubConnection; networkId: string; revision: number };
   dirtyChange: (dirty: boolean) => void; busyChange: (busy: boolean) => void;
 }) {
   const state = useSyncExternalStore(notify => connection?.subscribe(notify) ?? (() => {}), () => connection?.state);
   const identity = useDesktopLocalHost(connection?.identity.hubPublicKey);
   const isLocal = local || identity.localHost;
   const online = state?.status === "online";
-  const canEdit = !!connection && identity.resolved && !blocked && (!isLocal || online && state.user?.role === "owner" && state.networkAvailable);
+  const canEdit = !!connection && identity.resolved && !blocked && (directory
+    ? !!host && online && directory.connection.state.status === "online"
+    : !isLocal || online && state.user?.role === "owner" && state.networkAvailable);
   const view = state?.network;
-  const published = view?.host.workspaceRoutes ?? (host ? networkHostRoutes(host) : view?.host.routes ?? []);
+  const published = host ? networkHostRoutes(host) : view?.host.workspaceRoutes ?? view?.host.routes ?? [];
   const saved = connection?.identity.routes ?? [];
   const [advertised, setAdvertised] = useState<Route[]>([]);
   const addresses = uniqueAddresses(ownAddresses(isLocal ? [...published, ...(view?.host.routes ?? []), ...advertised] : [...saved, ...published]));
@@ -42,6 +45,7 @@ export function NetworkDeviceAddresses({ connection, host, local, blocked, dirty
   const [notice, setNotice] = useState("");
   const expected = useRef<Route[]>([]);
   const reviewed = useRef<NetworkView | undefined>(undefined);
+  const reviewedRevision = useRef(0);
   const request = useRef(false);
   const onPrepared = useCallback((routes: Route[]) => { setPrepared(routes); setAdvertised(routes); }, []);
   const access = useDesktopHostAccess({ hubKey: connection?.identity.hubPublicKey ?? "", connection,
@@ -75,16 +79,24 @@ export function NetworkDeviceAddresses({ connection, host, local, blocked, dirty
 
   const options = uniqueAddresses([...prepared, ...candidates, ...addresses]);
   const finish = () => { setEditing(false); setSelected(""); setUrl(""); setError(""); };
-  async function save() {
+  async function save(removeOnly = false) {
     if (!connection || !canEdit || working || request.current) return;
     request.current = true; setBusy(true); setError(""); setNotice("");
     try {
-      const parsed = routeUrlSchema.safeParse(url);
+      const parsed = routeUrlSchema.safeParse(removeOnly ? selected : url);
       if (!parsed.success || isLoopbackOrUnspecified(new URL(parsed.data).hostname)) throw new Error(t("请输入有效的主机 HTTPS 地址。"));
       const original = (isLocal ? reviewed.current?.host.routes : expected.current)?.find(route => route.url === selected);
       const verified = options.find(route => route.url === parsed.data);
       const route: Route = verified ?? { name: original?.name ?? (isLocal ? "VPS" : "Direct"), url: parsed.data, label: original?.label };
-      if (isLocal) {
+      if (directory && host) {
+        const remove = host.workspaceRouteEdits?.routes.some(item => item.url === selected) && (removeOnly || selected !== parsed.data) ? selected : undefined;
+        if (removeOnly && !remove) return;
+        const add = removeOnly ? undefined : signedWorkspaceRouteSchema.parse(await connection.http(WORKSPACE_ROUTE_PROOF_PATH, {
+          method: "POST", body: JSON.stringify({ networkId: directory.networkId, url: parsed.data }), signal: timeoutSignal(8000),
+        }));
+        await directory.connection.networkCommand({ operation: "edit-workspace-route", networkId: directory.networkId,
+          host: host.publicKey, revision: reviewedRevision.current, add, remove });
+      } else if (isLocal) {
         if (!verified) {
           // Never forward credentials to a candidate. Manual addresses use
           // system trust; an existing certificate stays scoped to its origin.
@@ -129,7 +141,7 @@ export function NetworkDeviceAddresses({ connection, host, local, blocked, dirty
     {!editing ? <>
       {addresses.length ? <ul className="network-route-list">{addresses.map(route => <li key={route.url}><code>{route.url}</code>{online && state.route?.url === route.url && <small> · {t("当前使用")}</small>}</li>)}</ul>
         : <p className="muted">{t("暂无可显示的主机地址。")}</p>}
-      {canEdit && <button type="button" className="network-secondary" onClick={() => { expected.current = saved; reviewed.current = view; setPrepared([]); setCandidates([]); setNotice(""); setEditing(true); }}>{t("编辑地址")}</button>}
+      {canEdit && <button type="button" className="network-secondary" onClick={() => { expected.current = saved; reviewed.current = view; reviewedRevision.current = directory?.revision ?? 0; setPrepared([]); setCandidates([]); setNotice(""); setEditing(true); }}>{t("编辑地址")}</button>}
       {identity.failed && <button type="button" onClick={identity.retry}>{t("重试")}</button>}
     </> : <>
       <form className="network-form" onSubmit={event => { event.preventDefault(); void save(); }}>
@@ -140,10 +152,13 @@ export function NetworkDeviceAddresses({ connection, host, local, blocked, dirty
         {reading && <p role="status" className="muted">{t("正在读取连接地址…")}</p>}
         <label className="network-field">{t("地址")}<input type="text" inputMode="url" autoCapitalize="off" spellCheck={false} value={url} maxLength={2048} required disabled={working} onChange={event => { setUrl(event.target.value); setError(""); }}/></label>
         {error && <p className="error-text" role="alert">{error}</p>}
-        <div className="quick-actions"><button type="button" disabled={working} onClick={finish}>{t("取消")}</button><button type="submit" className="primary" disabled={working || !canEdit || !url.trim()}>{working ? t("处理中…") : t("保存地址")}</button></div>
+        {directory && <p className="muted">{t("保存后，已验证的地址会同步给网内设备。")}</p>}
+        <div className="quick-actions"><button type="button" disabled={working} onClick={finish}>{t("取消")}</button>
+          {directory && host?.workspaceRouteEdits?.routes.some(route => route.url === selected) && <button type="button" disabled={working || !canEdit} onClick={() => void save(true)}>{t("移除地址")}</button>}
+          <button type="submit" className="primary" disabled={working || !canEdit || !url.trim()}>{working ? t("处理中…") : t("保存地址")}</button></div>
       </form>
       {isLocal && connection && <><button type="button" className="network-secondary" disabled={working || !canEdit} onClick={() => void access.prepare()}>{t("检测本机可用地址")}</button>{access.error && <p role="alert" className="error-text">{access.error}</p>}</>}
-      {!isLocal && connection && !blocked && !dirty && <RepairHostRoute connection={connection} online={online} busyChange={setRepairBusy}/>}
+      {!directory && !isLocal && connection && !blocked && !dirty && <RepairHostRoute connection={connection} online={online} busyChange={setRepairBusy}/>}
     </>}
     {notice && <p role="status">{notice}</p>}
   </section>;

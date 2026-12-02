@@ -31,11 +31,24 @@ async function main() {
   const connections = await Promise.all(["a", "b"].map(async key => {
     const cache = new ClientCache(`screen-entry-${key}-${crypto.randomUUID()}`);
     const conversation = {id:`chat-${key}`,title:`主机 ${key.toUpperCase()} 的工作对话`,type:"direct" as const,ownerId:"owner",botIds:["bot"],archived:false,createdAt:1};
-    await cache.saveConversations([conversation]); await cache.saveSelectedConversation(conversation.id);
+    // ?two: a second conversation on each Host, for the viewer that follows the Host across conversations.
+    const second = {...conversation,id:`chat-${key}-2`,title:`主机 ${key.toUpperCase()} 的第二个对话`,createdAt:2};
+    await cache.saveConversations(params.has("two") ? [conversation, second] : [conversation]); await cache.saveSelectedConversation(conversation.id);
     const connection = new HubConnection({deviceId:`gui-${key}`,name:`Host ${key}`,publicKey:"fixture",hubPublicKey:key,routes:[]},cache);
     await cache.saveIdentity(connection.identity);
     connection.start = async()=>{}; connection.resume=()=>{};
     connection.state = {...connection.state,status:"online",screenAvailable:true,user:{id:"owner",name:"Owner",role:"owner"},bots:[{id:"bot",name:"工作助手",online:true,engine:"codex"}]};
+    if (params.has("two")) {
+      // A side conversation that opens and stays waiting for its first reply; no engine is reached.
+      connection.state = {...connection.state,sideAvailable:true};
+      const http = connection.http.bind(connection);
+      connection.http = (async (path:string, init?:RequestInit) => {
+        if (!path.includes("/side")) return http(path, init);
+        calls.push(`side:${init?.method ?? "GET"}`);
+        if (!init?.method) return {ok:true,capability:{supported:true,concurrent:true,liveContext:false,tools:"none"}};
+        return new Promise(()=>{});
+      }) as typeof connection.http;
+    }
     connection.screenStatus = async()=>{calls.push(`status:${key}`);return structuredClone(statuses[key]);};
     connection.screenOpen = async()=>{calls.push(`open:${key}`);throw Error("screen_connect_timeout");};
     connection.screenConfigure = async()=>{calls.push(`configure:${key}`);throw Error("unexpected_grant");};

@@ -2,7 +2,7 @@
 
 [Pi native engine](client/pi-engine.md) maps the native RPC adapter, shared
 discovery, provider/model selection, session controls and permission bridge.
-Pi is available for ordinary Bots, not Chancellor creation or conversion.
+Pi is available for ordinary Bots, not Superagent creation or conversion.
 Keep native session identity and provider/model pairs intact, and distinguish
 isolated RPC/browser evidence from installed-device acceptance. Native process,
 bridge, commands and state ownership are documented in the linked guide;
@@ -245,6 +245,12 @@ screen allocations, explicit mobile control and native lifecycle retirement.
 `screen-mobile-transport.ts` shares the document lease from `transport.ts`;
 `HubScreenSession` on each mobile platform bounds its own media/control queues.
 Returning foreground requires a new connection and never replays old input.
+Opt-in WebRTC signaling uses `screen-rtc.ts` and the same Hub session authority.
+`screen-rtc-sender.mjs` supplies the isolated renderer's RTP capture proofs;
+`screen-rtc-receiver.ts` paints packets through the existing viewer and control
+flow. The `screen-udp` relay runs on the shared tunnel port and negotiates
+short-lived paired allocations through mTLS v3. See
+[screen UDP and the real media regression](client/screen-udp-transport.md).
 
 `npm --prefix client run test:electron` runs the main/preload contract tests.
 `electron/tests/packaged.smoke.mjs`, `packaged-migration.smoke.mjs` and the real
@@ -431,6 +437,17 @@ readers see the original sharing message and its own deletion state.
 Ordinary-group offline delivery caches authenticated mode metadata separately
 from drafts and carries an optional revision guard through the outbox to the
 same Host send transaction. See [offline delivery and compatibility](client/group-offline-delivery-2026-10-23.md).
+The authenticated discussion read carries the active remote roster for the
+selected group or topic. The ordinary composer and details use that roster.
+Room membership rows bind messages to the room's sessions. A legacy topic
+without membership rows uses the root group's roster and sessions. The Hub
+validates scoped recipients in the send transaction and delivers through the
+signed remote-question route. The outbox retains scoped sends when the Host
+cannot validate recipient keys.
+A group resend can reference its original input. The Hub recovers exact
+recipients from its saved member keys or original delivery rows, then checks
+current membership in the same transaction. Older clients retain local-first
+routing for bare Bot IDs. Forwarding keeps its explicit local recipients.
 Regressions: `hub-group-parallel`, `hub-group-discussion`, `hub-group-discussion-recovery`,
 `gateway-group-discussion`, client `group-discussion` and `group-discussion-contract`,
 `host-cli-group-discussion`, existing queue/recovery/group/Agent Bus suites;
@@ -1156,7 +1173,7 @@ and the existing network/run/delete suites listed in that audit.
   in `bot-conversation-folds.css`; browser coverage is `bot-conversation-folds`
   and `bot-context-menu` in Chromium/WebKit. CLI has no corresponding local
   presentation surface. [Behavior and verification](client/bot-conversation-folds-2026-10-24.md).
-  Bot rows reserve one trailing action column, including Chancellor rows without
+  Bot rows reserve one trailing action column, including Superagent rows without
   a create button; source-host badges precede the count. Bot/group section headings
   have no total count.
   See [count alignment](client/sidebar-count-alignment-2026-11-02.md).
@@ -2182,7 +2199,10 @@ and the existing network/run/delete suites listed in that audit.
   and desktop notices; the worker rechecks queued choices and desktop resolves
   consent/privacy again immediately before native IPC. System settings are routed
   through `notification-system-settings.ts` and fixed native destinations.
-  Tests: `notification-content`, `hub-notification-options`,
+  On macOS, Settings stays dismissible while awaiting system authorization.
+  Closing Settings abandons that enable attempt. A retry reads the current OS
+  permission before saving the latest device preferences.
+  Tests: `desktop-notification-permission`, `notification-content`, `hub-notification-options`,
   `connection-independent-sync`, browser `notification-design`,
   `notification-readiness`, `settings-notifications`, `desktop-notifications`.
   [Design, compatibility and acceptance](client/notification-design-2026-10-27.md).
@@ -3648,9 +3668,9 @@ retired; see [scope and regression mapping](adapter-retirement-2026-10-21.md).
   and bindings. Browser regression: `mobile-settings`, `mobile-im`,
   `bot-context-menu`, `conversation-rename`, `conversation-settings`.
   See [mobile settings](client/mobile-settings-2026-10-12.md).
-- `src/runtime/effort-settings.ts`, `src/client-protocol/effort.ts`, `client/src/EffortControl.tsx`
-  Chat-header Bot-wide effort picker; engine/model options reuse the shared
-  validator. Owner-only Hub/Gateway calls, config mutex and revision conflicts,
+- `src/runtime/effort-settings.ts`, `src/client-protocol/effort.ts` retain the Bot-wide effort-only API for existing clients.
+  Bot settings opens the same model dialog from either row. The effort row
+  focuses the engine-advertised level and saves a matching model and level. Owner-only Hub/Gateway calls, config mutex and revision conflicts,
   live Bot metadata sync, no chat messages or session resets. Tests:
   `effort-settings`, native adapter config regressions; browser `effort`.
   Scope, defaults and application timing: [Chat effort](client/effort-settings.md).
@@ -3853,13 +3873,20 @@ session, Gateway, Bus and scoped App-tool suites listed in the audit.
   when the Bot restarts). `bot-manager.ts` writes `"acp"` for an ordinary Bot it
   creates when the installed agy is 1.5.10 or newer
   (`antigravity-acp-support.ts`; the creation dialog's permission choices follow
-  the same answer); saved Bots keep what they have, and a dispatcher and its
-  workers stay on the print runtime. A conversation started in one runtime
+  the same answer). On an idle restart the Gateway can migrate a legacy
+  ordinary managed Bot with equivalent Bypass or Full-auto permissions after
+  checking ACP resume capability. Explicit runtime pins, legacy Normal
+  permissions, dispatchers, and both local and remote workers stay on their
+  configured path. See the [Host CLI guide](host-cli.md#antigravity-acp-迁移).
+  A conversation started in one runtime
   continues in the other (checked both ways against agy 1.5.14 on 2026-11-22).
   One process per session; `session/resume`
   (never `session/load`, which replays history); model/effort/mode through session
-  config; Normal approval through `session/request_permission` (allow once / reject
-  once); bypass/full-auto through launch flags. Every path that ends a process sends
+  config; new ACP Bots in Normal request approval per tool. A migrated Normal Bot
+  asks once before each turn, launches with the terminal sandbox after approval,
+  and queues new input for its own approval. Its command routing keeps `/compact`
+  and `/swarm` unavailable. Bypass/full-auto use launch flags.
+  Every path that ends a process sends
   `session/close` first: only that stops the session's background commands.
   Steering sends another `session/prompt` into the running turn; the prompt it
   replaces returns `end_turn` early and does not end the turn. A steer while an
@@ -5163,8 +5190,9 @@ Right-side opening shares `useSideWindowExpansion`, `SidePanelResize` and the
 name appears below the icon in its empty state. The top bar keeps tabs and
 actions together in one row; roomy docked headers retain smaller tabs.
 See [empty-state title placement](client/workbench-empty-title-2026-10-31.md).
-Empty-state creation actions wrap inside narrow panels; product labels use
-画布 / Canvas and PPT, with upstream skill routing unchanged. See
+Empty-state creation actions wrap inside narrow panels; the product label is
+演示文稿 / Presentation (画布 / Canvas was removed in #89 and the PPT label
+replaced in #90). See
 [neutral names and narrow-layout validation](client/workbench-labels-width-2026-11-04.md).
 New content sits immediately after the tabs; only the tab list scrolls, while
 the plus button stays visible. Its menu anchors below the tab group. See
@@ -5349,19 +5377,54 @@ authorized Design/PPT release scope, CLI parity and fresh upstream inventory.
 [The responsiveness audit](client/workbench-efficiency-2026-11-10.md) documents
 the canvas reveal handshake, bounded registration coalescing, shared whiteboard
 reads and native browser overlay tracking. Cover `workbench-controller`,
-`workbench-registration`, `workbench-design-frame-reveal` and
-`workbench-browser-layout`; actual editor entrypoints also assert the upstream
-reveal mark. These scheduling changes retain save and scope fences.
+`workbench-registration` and `workbench-browser-layout`; actual editor
+entrypoints also assert the upstream reveal mark. The dedicated
+`workbench-design-frame-reveal` spec used canvas fixtures and was deleted with
+the canvas (#89). These scheduling changes retain save and scope fences.
 
 ### Baoyu Design / Baoyu PPT skills (2026-11-03)
+
+**Canvas removed (#89, 2026-11-27).** `client/vendor/baoyu-design`,
+`skills/baoyu-design` and the canvas editor are gone. Hub, Gateway, CLI and App
+refuse canvas create/open/read/publish/share/import with `design_canvas_removed`
+(`workbenchDesignError` in `src/client-protocol/workbench-design.ts`); PPT
+(`format:slides`) is unchanged and `workbench.design.v1` stays advertised for
+1.6.0 peers. A canvas project kept on a device is never opened: its tab and its
+row in Settings → Workbench files only offer export of the stored project as a
+`.tarobot-design.json` backup (`exportStoredDesign` in `workbench-library.ts`,
+`WorkbenchController.exportRemovedCanvas`) and deletion. Cover
+`tests/remove-baoyu-canvas.test.ts`. Canvas statements in the two sections
+below describe earlier versions.
+
+**Presentation editor replaced (#90, 2026-11-27).** `client/vendor/baoyu-slides`
+and `skills/baoyu-ppt` are gone. `+ → 演示文稿` loads the Open Artifact slides
+editor from `client/vendor/workbench-slides`: a built bundle, pinned and hashed
+in its `UPSTREAM.json`, with `LICENSE`, `NOTICE` and our own
+`THIRD-PARTY-NOTICES.txt` beside it, all emitted to
+`dist/licenses/workbench-slides/` by `client/design-assets.ts`.
+`design-runtime.js` gives the editor its `window.openartifact` capabilities over
+the same per-tab bridge; `workbench-slides-pptx-import.ts` imports `.pptx`;
+phones and windows up to 760 px wide get a read-only preview. Storage,
+`deck.json` v4 and the `design.*` contract are unchanged, so a deck written by
+1.6.0 opens as it is; `workbench-slides-legacy.ts` folds the one 1.6.0 construct
+the new editor drops (a translate on `<x-shape>`) into the text handed to the
+editor, never into storage. Bot guidance is `workbenchPptRouting` and
+`workbenchDesignGuidance` in `src/gateway/design-guidance.ts`: no per-turn PPT
+note and no Baoyu skill. Cover `tests/workbench-presentation-routing.test.ts`,
+`client/tests/workbench-presentation-pptx.test.ts`,
+`client/tests/workbench-slides-legacy.test.ts`,
+`client/e2e/workbench-slides.spec.ts` and, with real 1.6.0 projects,
+`client/e2e/workbench-legacy-1.6.0.spec.ts`. The rest of this section records
+the Baoyu integration as it was up to 1.6.0.
 
 [The 2026-11-10 upstream refresh](client/workbench-upstream-2026-11-10.md) pins
 both editors and adapted skills to 2.12.2, keeps offline authoring and native PPT
 routing, and records editor/browser acceptance separately from installed Apps.
 
-`skills/baoyu-design` and `skills/baoyu-ppt` are TaroBot adapters, with pinned
-upstream authoring references, not upstream's local-server workflow. Use them
-for explicit Baoyu requests or an unambiguous continuation of the selected Baoyu
+Until #90 `skills/baoyu-ppt` was a TaroBot adapter (`skills/baoyu-design` its
+canvas counterpart until #89), with pinned
+upstream authoring references, not upstream's local-server workflow. It was
+for explicit Baoyu PPT requests or an unambiguous continuation of the selected Baoyu
 project; ordinary PPT/design requests retain native engine skills. In particular,
 “用 Design 做 PPT” uses the engine's native presentation skill, even with a Baoyu
 tab selected. See [PPT selection and validation](client/baoyu-ppt-routing-2026-11-03.md).
@@ -5372,15 +5435,15 @@ skill and distinguishes that from binary PPTX import. New tool contract v13 uses
 neutral labels; old schema digests remain exact and receive the corrected guide.
 `install-skills.sh --skill ...` copies
 references as well as SKILL.md; the Host package includes the same allowlisted
-resources. When this integration is updated, review both skills and editor assets.
-Baoyu Design/PPT updates are not a mandatory pre-release item; see the
-2026-11-15 amendment in [the release checklist](release-checklist.md#full-release-upstream-gate).
+resources. For the present editor's place in the release rules see
+[the release checklist](release-checklist.md#full-release-upstream-gate).
 
 PPT reuses `design.*` and storage but has `format:slides`, `designFormat:slides`,
 `deck.json` v4 and slide HTML. Host `workbench.design.slides.v1` / App
 `design.slides.v1` fence old peers; new tool schema v11 preserves v1–v10 digests.
 The opener, library recovery and import preserve the requested/stored format.
-ADHD auto-opening remains disabled. `client/vendor/baoyu-slides` is pinned and
+ADHD auto-opening remains disabled. The editor bundle (`client/vendor/workbench-slides`,
+before #90 `client/vendor/baoyu-slides`) is pinned and
 patched by `design-assets.ts`; a lazy separate sandbox shares the existing opaque
 loader, virtual file bridge, CAS and quit guards. Never substitute a canvas for
 unsupported PPT or permit external network/Host paths to make upstream tools work.
@@ -5411,8 +5474,10 @@ on navigation/hide/close invalidates old source requests. Content controllers an
 other Workbench commands remain separate. See [automatic opening and acceptance
 boundaries](client/design-auto-open-2026-11-01.md).
 
-`Workbench.tsx` / `WorkbenchDesign.tsx` add the baoyu-design canvas editor as a
-`design` tab. See [scope, lifecycle and validation](client/workbench-design.md).
+`Workbench.tsx` / `WorkbenchDesign.tsx` added the baoyu-design canvas editor as a
+`design` tab. Since #89 a `design` tab is a PPT (`designFormat:slides`); a tab
+kept from a canvas loads no editor and shows only its export action.
+See [scope, lifecycle and validation](client/workbench-design.md).
 `client/design-assets.ts` verifies pristine vendor hashes and builds the offline
 opaque-origin editor; `design-frame.ts` owns DOM lifetime/flush and `design-runtime.js`
 provides a per-tab file/comment/event bridge. Never serve project code at the App origin or
@@ -5422,8 +5487,8 @@ rendering. Cover multi-page Unicode publishes, reopen and Electron rendering; se
 [the silent artboard filtering defect](client/design-unicode-artboards-2026-11-03.md).
 The trusted loader contains no project data or message handler before its
 data-origin navigation.
-`design-wheel.ts` supplies bounded viewport wheel input to both the canvas and
-PPT build adapters, including nested artboard forwarding. Native scroll, touch
+`design-wheel.ts` supplies bounded viewport wheel input to the PPT build adapter
+(and did to the canvas one until #89), including nested artboard forwarding. Native scroll, touch
 and fit boundaries stay upstream-owned. Cover `workbench-wheel.spec.ts` when
 upgrading either bundle; see [wheel navigation](client/baoyu-wheel-2026-11-03.md).
 
@@ -5477,7 +5542,7 @@ for shared-path measurements, lifecycle checks and unresolved frame-timing limit
 
 ## Dispatcher Bots (#110)
 
-Shown in the App as 幕僚长 / Chancellor. A dispatcher Bot is chosen at creation (`createBotSchema.role`), keeps one
+Shown in the App as 幕僚长 / Superagent. A dispatcher Bot is chosen at creation (`createBotSchema.role`), keeps one
 direct conversation and runs tickets directly on installed engine CLIs through
 hidden per-engine worker Bots (`BotManager.dispatchWorker`, `role: "worker"`)
 in hidden worker conversations. `hub/dispatch.ts` owns settings, the ticket ledger, dispatch,
@@ -5549,8 +5614,8 @@ approval gate or automatic preference store. See the [1.0.126 preflight](client/
 Evidence-led selection adds read-only `tickets capabilities --engine E [--match TEXT] [--offset N]` through the shared owner/Bot Hub route. User-scope metadata is partial/unverified; no worker creation, model-discovery process, automatic ranking or outcome memory. Acceptance criteria and quality-failure reassessment stay in the bounded per-turn contract. See [selection change and paired real-ticket evidence](client/dispatcher-evidence-selection-2026-11-02.md). Additional regressions: `dispatch-capabilities`, `dispatch-engine-capabilities`, `bot-capabilities`, `dispatcher-selection-contract`.
 Execution-time assistance adds `tickets assist` / `assist-status` for the authenticated current worker attempt and `tickets assists` for owner/dispatcher readback. `hub/dispatch-assistance.ts` defines bounded helper inputs/outcomes; `hub/dispatch.ts` owns parent yield, helper settlement and same-session continuation in the existing ticket slot. Schema 24 persists the separate ledger/allowance without changing strict App ticket/attempt markers. Gateway identifies worker turns from current Hub-owned `conversation.ticket`, not `config.role` (which only persists dispatcher). See [worker assistance and verification](client/dispatcher-worker-assistance-2026-11-02.md). New regressions: `hub-dispatch-assist`, `dispatch-assistance-boundaries`, `host-cli-assistance`, `gateway-worker-assistance-context`, `gateway-worker-assistance-lifecycle`.
 `DispatcherSettings` keeps edits local until explicit save, displays Host read/save status, and guards close/reload against unsaved draft loss. Ask/auto labels describe the existing policy. See [settings save feedback](client/dispatcher-settings-save-feedback-2026-11-03.md); browser regression: `dispatcher-settings-allowlist`.
-`DispatcherRoutingHelp` explains current model-selection tendencies beside the New Bot role checkbox and existing Chancellor settings; native hover plus touch/keyboard dialog access share localized copy. It changes no routing policy or CLI behavior. See [routing help](client/dispatcher-routing-help-2026-11-02.md).
-A same-source six-task [DeepSeek Chancellor follow-up](client/dispatcher-deepseek-coordinator-comparison-2026-11-02.md) verifies autonomous Claude/GPT selection, while retaining a missed protocol-design defect; completed execution is not accepted result quality.
+`DispatcherRoutingHelp` explains current model-selection tendencies beside the New Bot role checkbox and existing Superagent settings; native hover plus touch/keyboard dialog access share localized copy. It changes no routing policy or CLI behavior. See [routing help](client/dispatcher-routing-help-2026-11-02.md).
+A same-source six-task [DeepSeek Superagent follow-up](client/dispatcher-deepseek-coordinator-comparison-2026-11-02.md) verifies autonomous Claude/GPT selection, while retaining a missed protocol-design defect; completed execution is not accepted result quality.
 The [1.0.127 release audit](client/dispatcher-release-audit-2026-11-02.md) covers help/pause settlement and bounded `tickets assists` helper-result/continuation-delivery readback. Readback never resumes cancelled work; accepted delivery is not answer acceptance.
 Regressions: `hub-dispatch`, `hub-dispatch-efficiency`, `hub-dispatch-health`, `hub-dispatch-auth`, `host-cli-tickets`, `gateway-dispatch`,
 `gateway-dispatcher-context`, `client-dispatcher-settings`, `engine-override`,

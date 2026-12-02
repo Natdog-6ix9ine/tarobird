@@ -64,7 +64,9 @@ test("clear 2105 App records across devices while preserving the session, drafts
     await confirmation.getByRole("button", { name: "继续清理", exact: true }).click();
     await expect(confirmation).toHaveCount(0, { timeout: 90_000 });
     await expect(phone.getByText("聊天记录已清理，Bot 上下文保持不变。", { exact: true })).toBeVisible();
-    expect(new Set(boundaries)).toEqual(new Set([ids.at(-1)])); expect(calls).toBe(22);
+    expect(new Set(boundaries)).toEqual(new Set([ids.at(-1)]));
+    // A connection reset can abort a request before the Host commits its page.
+    expect(calls).toBeGreaterThanOrEqual(22);
     await phone.getByRole("button", { name: "关闭对话设置", exact: true }).click();
     await expect(composer).toHaveValue("保留未发出的草稿");
     await desktopContext.setOffline(false); await desktop.reload(); await waitForClientOnline(desktop); await selectConversation(desktop, chat.title);

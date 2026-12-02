@@ -18,10 +18,12 @@ separate host; it does not recover the computer's existing history or pairing.
 
 Use a terminal-capable Agent such as Codex or Claude Code on the Bot host. It
 needs access to the repository and your authorized SSH connection. A chat-only
-assistant cannot deploy the service. Replace the placeholders and give it this:
+assistant cannot deploy the service. In the app's Connection settings, expand
+**VPS relay instructions for a deployment Bot** to copy the prompt. You can
+also replace the placeholders in the full prompt below and give it to the Agent:
 
 ```text
-Configure TaroBot remote phone access through my VPS to my existing computer.
+Configure TaroBird remote phone access through my VPS to my existing computer.
 Repository: https://github.com/cloveric/tarobird
 Bot host OS and app/source path: <fill in>
 Existing Hub state directory: <path, or inspect the running host to find it>
@@ -29,6 +31,7 @@ VPS SSH alias and local private-key path: <paths only; never paste key contents>
 VPS OS/public IPv4 and existing services: <fill in, or inventory services first>
 This project's relay already on the VPS: <yes / no; inspect if unsure>
 Public entry: <existing domain, or IPv4 with a trusted IP certificate>
+Screen transport for a new relay: <TCP only (default) / TCP + experimental screen UDP; ask me if blank>
 
 Read AGENTS.md, docs/entrypoint-map.md, docs/client/remote-access.en.md,
 docs/client/vps-relay-manual.md and docs/client/relay-deployment.md first.
@@ -41,6 +44,14 @@ step 8): reuse its tunnel port, add one public port, install no second relay and
 leave the existing computers' configuration, ports and routes unchanged.
 Otherwise use unused public HTTPS and mutual-TLS tunnel ports. On a shared VPS,
 preserve existing services and do not run the dedicated-VPS firewall installer.
+Before creating a relay, ask me to choose TCP only (default, regular connections
+and screen viewing) or TCP + experimental screen UDP. Wait for my answer before
+deploying. Retain the existing transport settings when adding a host to a relay.
+If I choose UDP, allow IPv4 UDP on the shared tunnel port in the VPS firewall
+and cloud security group. Per-host HTTPS and the existing mTLS tunnel still use
+TCP. Compatible endpoints can negotiate UDP at 720p/1080p. 2K and Up to 3K
+require HD UDP support from the Host, capture App and viewer. Otherwise
+they use H.264/TCP. Follow the UDP section of the manual for a shared relay pilot.
 Keep the Hub identity/TLS private keys, API credentials and chat data on the
 original computer. Only the explicit relay server credentials belong on the VPS.
 Configure a trusted public certificate, renewal, safe delivery and loading on
@@ -52,6 +63,13 @@ With several computers on one relay, confirm that each public port answers as it
 own host and that the other computers stay connected.
 Provide the actual phone HTTPS address and settings steps, required online
 machines, verified results and remaining physical-device checks.
+Report the relay configuration result, the network used to check UDP reachability
+on the shared tunnel port, and whether screen UDP media was connected. For UDP,
+show me Screen control → UDP boost (experimental) on the controlled computer,
+then … → Performance overlay → Active route in the authorized viewer on a
+different network. Check for UDP · VPS relay while frames render. Mark untested
+items as unverified. If the external screen-udp-check only got a STUN reply,
+report reachability alone. For TCP only, mark UDP checks as not applicable.
 Keep secrets and real infrastructure configuration out of GitHub. Ask only for
 missing inputs needed to finish the authorized deployment.
 ```

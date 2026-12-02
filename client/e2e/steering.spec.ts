@@ -136,3 +136,96 @@ test("explicit steering and ordinary queueing have distinct cross-device receipt
     await hub.close(); await rm(root, { recursive: true, force: true });
   }
 });
+
+test("OMP composer discovers a ready native steer within the initial polling window", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "omp-steering-readiness-"));
+  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
+  let gateway: GatewayChannel | undefined;
+  let release = () => {};
+  try {
+    const stateDir = path.join(root, "bot"), secret = randomBytes(32).toString("base64url");
+    await mkdir(stateDir);
+    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "omp", locale: "zh" }));
+    await hub.store.db.run("INSERT INTO bots(id,name,engine,secret_hash) VALUES('test-omp','omp','omp',?)", [hashSecret(secret)]);
+    const calls: string[] = [], steers: string[] = [];
+    let nativeReady = false;
+    gateway = await attachGateway({
+      stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", secret, botId: "test-omp", engine: "omp",
+      runtime: createCoreServiceRuntime(),
+      bridge: {
+        supportsSteering: () => true,
+        inFlightSendBehavior: () => nativeReady ? "steer" : undefined,
+        steerActiveTurn: async (input) => {
+          expect(nativeReady && input.isCurrentTurn?.()).toBe(true);
+          steers.push(input.text);
+          return true;
+        },
+        handleAuthorizedMessage: async (input) => {
+          calls.push(input.text);
+          if (input.text === "Queued once") return { text: "Queued reply" };
+          nativeReady = false;
+          await input.onEngineEvent?.({ type: "assistant_text", text: "Working: " + input.text, delta: true });
+          await new Promise<void>((resolve) => {
+            release = resolve;
+            input.abortSignal?.addEventListener("abort", resolve, { once: true });
+          });
+          nativeReady = false;
+          return { text: "Completed: " + input.text };
+        },
+      },
+    });
+    const chat = await hub.store.createConversation("owner", ["test-omp"], "omp readiness", "readiness");
+    let notReadyReads = 0;
+    page.on("response", (response) => {
+      if (!response.url().includes(`/api/conversations/${chat.id}/steer?`)) return;
+      void response.json().then((result) => {
+        if (result.supported && result.targetId && !result.sendBehavior) notReadyReads++;
+      }).catch(() => {});
+    });
+    await pair(page, hub);
+    await select(page, chat.title);
+    const input = page.getByRole("textbox", { name: "消息", exact: true });
+    const send = async (text: string) => {
+      await input.fill(text);
+      await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    };
+    const picker = page.getByRole("radiogroup", { name: "发送方式" });
+    const establishReadiness = async (text: string) => {
+      const before = notReadyReads;
+      await send(text);
+      await expect(page.getByText("Working: " + text, { exact: true })).toBeVisible();
+      await expect.poll(() => notReadyReads).toBeGreaterThan(before);
+      await expect(picker).toHaveCount(0);
+      const readyAt = Date.now();
+      nativeReady = true;
+      await expect(picker).toBeVisible({ timeout: 2600 });
+      console.log(`OMP readiness ${text}: ${Date.now() - readyAt} ms`);
+    };
+    await establishReadiness("First turn");
+    await picker.getByRole("radio", { name: /补充/ }).click();
+    await send("Steered once");
+    await expect.poll(() => steers).toEqual(["Steered once"]);
+    expect(calls).toEqual(["First turn"]);
+    release();
+    await expect(page.locator("[data-message-id]").getByText("Completed: First turn", { exact: true })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await establishReadiness("Second turn");
+    await picker.getByRole("radio", { name: /排队|下一轮/ }).click();
+    await send("Queued once");
+    await expect.poll(async () => {
+      const messages = (await hub.store.snapshot("owner", chat.id)).messages;
+      return messages.filter(m => m.authorType === "user" && m.blocks.some(b => b.type === "text" && b.text === "Queued once")).length;
+    }).toBe(1);
+    expect(calls).toEqual(["First turn", "Second turn"]);
+    expect(steers).toEqual(["Steered once"]);
+    release();
+    await expect(page.locator("[data-message-id]").getByText("Queued reply", { exact: true })).toBeVisible();
+    expect(calls).toEqual(["First turn", "Second turn", "Queued once"]);
+  } finally {
+    release();
+    await gateway?.disconnect();
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

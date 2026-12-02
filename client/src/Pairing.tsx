@@ -1,12 +1,14 @@
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 import { pairingClockOffset, pairingRemaining } from "./pairing-time.js";
 import { defaultDeviceName } from "./device-presentation.js";
+import { isDirectRoute, isRelayRoute } from "../../src/client-protocol/routes.js";
 import { rememberRouteTrust } from "./route-trust.js";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ArrowLeft, ChevronLeft, ClipboardPaste, ImagePlus, LoaderCircle, Monitor, QrCode, ShieldCheck, Smartphone } from "lucide-react";
-import type { PairingProps } from "./HostApp.js";
+import type { BrowserPairingImport, PairingProps } from "./HostApp.js";
+import type { HubConnection } from "./connection.js";
 import { BrandMark, PairingIntro } from "./BrandScenes.js";
-import { connectionConfiguration } from "./connection-routes.js";
+import { connectionConfiguration, multipathConfiguration } from "./connection-routes.js";
 import { orderedRoutes, type Deployment } from "../../src/client-protocol/routes.js";
 import { sameWorkspacePairingScope, workspacePairingScopeSchema, type WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
 import { WORKSPACE_PAIRING_SUBMIT_PATH } from "../../src/client-protocol/workspace-pairing-transport.js";
@@ -15,8 +17,11 @@ import { cache, type Route, type Identity, type PendingPairing } from "./storage
 import { nativePlatform, deleteNativeIdentity } from "./native.js";
 import { t, useLocale } from "./i18n.js";
 import { hubFetch, usesPinnedTransport } from "./transport.js";
-import { connectionVerificationFailure, connectionVerificationMessage, preferredVerificationFailure, validHubPublicKey } from "./connection-verification.js";
+import { connectionDiagnosticCode, connectionErrorMessage, connectionVerificationFailure, connectionVerificationMessage, nativeLifecycleErrorCode, preferredVerificationDiagnostic, validHubPublicKey } from "./connection-verification.js";
+import { classifyRouteKind, diagnoseRouteFailures, routeDiagnosisMessage, type RouteDiagnosis, type RouteFailureAttempt } from "./route-diagnostics.js";
 import { pairingInviteError } from "./pairing-invite-errors.js";
+import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
+import { PairingCandidateRaceError, racePairingCandidates, type PairingProbeSuccess } from "./pairing-candidate-race.js";
 import { raceWorkspaceRoutes, sealWorkspacePairingRequest, tryWorkspaceRoutes } from "./workspace-pairing.js";
 import { proposeWorkspaceSharing, workspaceDeviceReceipt } from "./workspace-sharing.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
@@ -30,9 +35,12 @@ const RepairHostRoute = lazy(() => import("./RepairHostRoute.js").then(module =>
 class PairingRequestError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) { super(message); }
 }
-const idle = { status: "offline" as const, error: undefined as string | undefined, awaitingApproval: false };
+class PairingDiagnosticError extends Error {
+  constructor(message: string, readonly diagnostic?: string) { super(message); }
+}
+const idle = { status: "offline" as const, error: undefined as string | undefined, awaitingApproval: false, routeDiagnosis: undefined };
 const noopSubscribe = () => () => undefined;
-export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, localConnection, localHostReady = false }: PairingProps) {
+export function Pairing({ connected, save, beforePair, discard, cancel, pendingConnection, manage, localConnection, manageConnections, existingHostStatus, browserImport, consumeBrowserImport, localHostReady = false }: PairingProps) {
   useLocale();
   const [preparedLocal, setPreparedLocal] = useState<Identity>();
   const [preparingLocal, setPreparingLocal] = useState(false);
@@ -59,10 +67,12 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     && (!localManifest || !!sameWorkspace && localConnection.workspaceRejoinAvailable);
   const [requestError, setRequestError] = useState<string>();
   const [manualKey, setManualKey] = useState(""); const trustedKey = expectedKey ?? (manualKey.replace(/\s/g, "") || undefined);
-  const [deployment, setDeployment] = useState<Deployment>(), [legacyDirect, setLegacyDirect] = useState<Route>();
+  const [deployment, setDeployment] = useState<Deployment>(), [legacyDirect, setLegacyDirect] = useState<Route>(), [importedDirects, setImportedDirects] = useState<Route[]>([]), [importedRoutes, setImportedRoutes] = useState<Route[]>([]);
   const [address, setAddress] = useState(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""), [relays, setRelays] = useState<Route[]>([]);
   const [name, setName] = useState(() => defaultDeviceName(platform));
+  const [fromBrowserLink, setFromBrowserLink] = useState(false);
   const pairButton = useRef<HTMLButtonElement>(null), imported = useRef(false), failure = useRef<HTMLParagraphElement>(null);
+  const handledBrowserImport = useRef(0);
   useEffect(() => {
     if (scan || !imported.current) return;
     imported.current = false;
@@ -73,12 +83,18 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       pairButton.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [scan]);
-  const [createdIdentity, setIdentity] = useState<Identity>(), [error, setError] = useState(""), [busy, setBusy] = useState(false);
-  // On a short phone screen the action sits at the bottom edge, so a refusal
-  // below it would look like nothing happened. Reveal it; focus stays put.
-  const revealFailure = () => { if (phone) failure.current?.scrollIntoView({ block: "nearest", behavior: "instant" }); };
-  useEffect(() => { if (error) revealFailure(); }, [phone, error]);
+  }, [scan, expectedKey, invite, fromBrowserLink]);
+  const [createdIdentity, setIdentity] = useState<Identity>(), [alert, setAlert] = useState<{ message: string; diagnostic?: string }>(), [routeFailure, setRouteFailure] = useState<{ attempts: RouteFailureAttempt[]; configuredRoutes: Route[]; online: boolean; pendingConfirm?: boolean }>(), [busy, setBusy] = useState(false);
+  const error = alert?.message ?? "", diagnostic = alert?.diagnostic;
+  const clearError = () => setAlert(undefined);
+  const showError = (message: string, diagnosticCode?: string) => setAlert(message ? { message, diagnostic: diagnosticCode } : undefined);
+  const displayedError = routeFailure
+    ? `${routeFailure.pendingConfirm ? `${t("配对申请结果待确认，请核对上次申请，不要重复创建设备。")} ` : ""}${diagnoseRouteFailures(routeFailure.attempts, { context: "pairing", configuredRoutes: routeFailure.configuredRoutes, online: routeFailure.online }).message}`
+    : error;
+  // On a short phone screen or desktop viewport the action sits near the bottom edge,
+  // so a refusal below it would look like nothing happened. Reveal it; focus stays put.
+  const revealFailure = () => { failure.current?.scrollIntoView({ block: "nearest", behavior: "instant" }); };
+  useEffect(() => { if (displayedError) revealFailure(); }, [displayedError]);
   // "Connect a different host" sets the unanswered request aside without
   // touching it; the page only uses a pending connection of the shown identity.
   const [another, setAnother] = useState(false);
@@ -92,15 +108,114 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   // Native phones: connection details were read, nothing is connected yet.
   // Derived only; the user still starts pairing and approves it elsewhere.
   const reviewing = phone && !!expectedKey && !pending;
-  const directHost = (() => { try { return address ? new URL(address).hostname : ""; } catch { return ""; } })();
-  const tailscaleRoute = legacyDirect?.name === "Tailscale" || directHost.endsWith(".ts.net") || /^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(directHost);
-  const lanRoute = /^(?:192\.168\.|10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)/.test(directHost);
+  const trimmedAddress = address.trim();
+  const parsedAddress = (() => { try { return trimmedAddress ? new URL(trimmedAddress) : undefined; } catch { return undefined; } })();
+  const matchedLegacyDirect = legacyDirect && parsedAddress && legacyDirect.url === parsedAddress.origin ? legacyDirect : undefined;
+  const directHost = parsedAddress?.hostname ?? "";
+  const directRouteKind = trimmedAddress ? classifyRouteKind({ name: matchedLegacyDirect?.name ?? "Direct", url: trimmedAddress }) : undefined;
+  const routeHosts = [
+    ...(address ? [directHost || address] : []),
+    ...relays.map((route) => { try { return new URL(route.url).hostname || route.url; } catch { return route.url; } }).filter(Boolean),
+  ].filter((host, index, all) => all.indexOf(host) === index);
+  const routeSummary = routeHosts.length ? routeHosts.join(" · ") : t("VPS 中转");
+  const existingStatus = expectedKey && !pending ? existingHostStatus?.(expectedKey) : undefined;
+  const tailscaleRoute = matchedLegacyDirect?.name === "Tailscale" || directRouteKind === "tailscale";
+  const lanRoute = directRouteKind === "lan";
   const status = useSyncExternalStore(connection ? (notify) => connection.subscribe(notify) : noopSubscribe, () => connection?.state ?? idle);
+  const statusError = routeDiagnosisMessage(status.routeDiagnosis) ?? status.error;
   const [now, setNow] = useState(Date.now), completing = useRef(false), admission = useRef(false);
   const activeAttempt = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => activeAttempt.current?.abort(), []);
   const remaining = pending ? pairingRemaining(pending.expiresAt, now, pending.serverTimeOffset) : 0;
   useEffect(() => { if (!pending) return; const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [pending]);
+  const renewPendingConnection = (targetConnection: HubConnection, targetPending: PendingPairing, payload: ConnectPayload) => {
+    if (payload.hubPublicKey !== targetConnection.identity.hubPublicKey) throw new Error(t("这不是当前主机的二维码。请扫描此主机显示的连接二维码。"));
+    const workspace = "workspace" in payload ? payload.workspace : undefined;
+    if (!sameWorkspacePairingScope(workspace, targetPending.request?.workspace)) throw new Error(t("此邀请属于其他工作室。请扫描当前工作室的邀请。"));
+    if (admission.current) throw new Error(t("正在核对上一份申请，请稍候。"));
+    admission.current = true; setBusy(true); clearError(); setRouteFailure(undefined); setRequestError(undefined);
+    void (async () => {
+      const snapshot = { ...targetConnection.identity };
+      const requestId = randomNonce();
+      const sharing = workspace && targetPending.request?.sharing && localConnection
+        ? await proposeWorkspaceSharing(localConnection, workspace, snapshot, requestId)
+        : undefined;
+      const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: payload.invite!, requestId, ...(workspace ? { workspace } : {}), ...(sharing ? { sharing } : {}) } };
+      const scannedDirects = payload.routes.filter(isDirectRoute);
+      const unchanged = !scannedDirects.length || scannedDirects.every(direct =>
+        snapshot.routes.some(route => isDirectRoute(route) && route.url === direct.url && route.certificateAuthority === direct.certificateAuthority)
+      );
+      let repair;
+      if (!unchanged) {
+        const { renewedPairingRoutes } = await import("./RepairHostRoute.js");
+        repair = renewedPairingRoutes(snapshot, payload);
+      }
+      await targetConnection.updateRoutes(repair?.routes ?? snapshot.routes, {
+        expected: snapshot.routes, deployment: repair ? repair.deployment : snapshot.deployment, reason: "user",
+        pairing: { next, expected: { code: targetPending.code, requestId: targetPending.request?.requestId } },
+      });
+    })()
+      .then(() => { setAnother(false); setFromBrowserLink(false); setIdentity(targetConnection.identity); setNow(Date.now()); targetConnection.refreshCache(); })
+      .catch(cause => showError(cause instanceof Error && cause.message === "pairing_route_confirmation_required" ? t("新连接码包含不同的公网地址或证书。请先通过「更新主机地址」核对并保存，再扫描此连接码。") : t("配对状态已变化，请重新检查连接。")))
+      .finally(() => { admission.current = false; setBusy(false); });
+  };
+  const applyBrowserImport = (item: BrowserPairingImport) => {
+    if (item.error) { showError(item.error); return; }
+    const payload = item.payload;
+    if (!payload) return;
+    const activePendingConnection = connection?.identity.pendingPairing ? connection : pendingConnection?.identity.pendingPairing ? pendingConnection : undefined;
+    if (activePendingConnection?.identity.pendingPairing) {
+      if (payload.hubPublicKey === activePendingConnection.identity.hubPublicKey) {
+        try { renewPendingConnection(activePendingConnection, activePendingConnection.identity.pendingPairing, payload); }
+        catch (e) { showError(e instanceof Error ? e.message : t("连接失败")); }
+        return;
+      }
+      // Switch cleanly to the new-host flow without wiping the imported payload.
+      setAnother(true); setIdentity(undefined); setRequestError(undefined);
+    }
+    imported.current = true;
+    setFromBrowserLink(true);
+    setInvite(payload.invite);
+    setWorkspace("workspace" in payload ? payload.workspace : undefined);
+    setWorkspaceRoutes("workspace" in payload ? payload.routes : undefined);
+    setShareHost(false);
+    setSharingNotice("");
+    setDeployment(payload.deployment);
+    // Same bookkeeping as a scanned code: the candidate list always belongs to
+    // the details shown, never to an earlier scan of another host.
+    const directRoutes = payload.routes.filter(isDirectRoute);
+    setImportedRoutes(payload.routes);
+    setImportedDirects(directRoutes);
+    setLegacyDirect(directRoutes[0]);
+    setAddress(directRoutes[0]?.url ?? "");
+    setRelays(payload.routes.filter(isRelayRoute));
+    setExpectedKey(payload.hubPublicKey);
+    setManual(false);
+    setOptionsOpen(false);
+    clearError();
+  };
+  const applyBrowserImportRef = useRef(applyBrowserImport);
+  applyBrowserImportRef.current = applyBrowserImport;
+  useEffect(() => {
+    if (!browserImport || handledBrowserImport.current === browserImport.serial) return;
+    handledBrowserImport.current = browserImport.serial;
+    consumeBrowserImport?.(browserImport.serial);
+    applyBrowserImportRef.current(browserImport);
+  }, [browserImport, consumeBrowserImport]);
+  useEffect(() => {
+    if (platform !== "web" || consumeBrowserImport) return;
+    const capture = () => {
+      const result = inspectBrowserPairingHash(window.location.hash, window.location.origin);
+      if (result.kind === "none") return;
+      stripBrowserPairingHash();
+      if (result.kind === "valid") applyBrowserImportRef.current({ serial: 0, payload: result.payload });
+      else if (result.kind === "origin_mismatch") applyBrowserImportRef.current({ serial: 0, error: t("此浏览器配对链接与当前访问地址不匹配，请使用目标主机生成的链接。") });
+      else applyBrowserImportRef.current({ serial: 0, error: t("浏览器配对链接无效或不完整，请在已配对设备重新生成并打开。") });
+    };
+    capture();
+    window.addEventListener("hashchange", capture);
+    return () => window.removeEventListener("hashchange", capture);
+  }, [platform, consumeBrowserImport]);
   // Actual authenticated readiness is the only success signal. Keep the code
   // durable across backgrounding/reload, and never enter a disconnected chat.
   useEffect(() => {
@@ -112,14 +227,14 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       const scope = pending.request?.workspace;
       if (scope && connection) await workspaceDeviceReceipt(connection, scope).catch(() => { throw new Error(t("未能验证此工作室的设备授权，请检查连接后重试。")); });
       await connected(identity);
-    })().catch((e: unknown) => { setError(e instanceof Error ? e.message : t("连接失败")); });
+    })().catch((e: unknown) => { showError(e instanceof Error ? e.message : t("连接失败")); });
   }, [identity, pending, connection, status.status, connected, desktop, remote]);
 
   const requestPair = async (device: Identity, route: Route, key: string, request: NonNullable<PendingPairing["request"]>, signal: AbortSignal, encryptionKey?: CryptoKey): Promise<PendingPairing> => {
     const payload = { deviceId: device.deviceId, name: device.name, platform: device.platform ?? "web", publicKey: device.publicKey, ...request };
     const body = encryptionKey ? await sealWorkspacePairingRequest(payload, encryptionKey) : payload;
     const response = await hubFetch(route.url, encryptionKey ? WORKSPACE_PAIRING_SUBMIT_PATH : "/api/pair", key,
-      { method: "POST", signal: anySignal([signal, timeoutSignal(request.workspace ? 6_000 : 10_000)]), body: JSON.stringify(body) });
+      { method: "POST", signal: anySignal([signal, timeoutSignal(request.workspace ? 6_000 : usesPinnedTransport() ? 15_000 : 10_000)]), body: JSON.stringify(body) });
     if (request.workspace && response.status >= 500) {
       await response.body?.cancel().catch(() => undefined);
       throw new PairingRequestError("pair_unavailable", t("配对请求失败"), true);
@@ -148,41 +263,88 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (error.message === "workspace_sharing_upgrade_required") return t("请更新协调主机后再申请共享本机。");
     if (error.message === "workspace_route_unavailable") return t("无法连接工作室。请确认协调主机正在运行，并连接邀请所用的网络后重试。");
   };
+  const probeHealth = async (route: Route, key: string | undefined, signal?: AbortSignal) => {
+    const response = await hubFetch(route.url, "/health", key, {
+      // Pinned native probes run the 12 s TLS identity check first; stay above it.
+      signal: signal ? anySignal([signal, timeoutSignal(usesPinnedTransport() ? 15_000 : 4000)]) : timeoutSignal(usesPinnedTransport() ? 15_000 : 4000),
+      cache: "no-store",
+    });
+    const health = await response.json() as { ok?: boolean; publicKey?: string; pairingInvites?: number };
+    if (!response.ok || health.ok !== true || typeof health.publicKey !== "string") throw new Error("hub_unavailable");
+    if (key && health.publicKey !== key) throw new Error("tls_identity_mismatch");
+    return { route, publicKey: health.publicKey, supportsInvites: health.pairingInvites === 1 };
+  };
   const pair = async (event: FormEvent) => {
-    event.preventDefault(); if (admission.current || preparingSharing) return; admission.current = true; setBusy(true); setError(""); setSharingNotice(""); let created: Identity | undefined, persisted = false;
+    event.preventDefault(); if (admission.current || preparingSharing) return; admission.current = true; setBusy(true); clearError(); setRouteFailure(undefined); setSharingNotice(""); let created: Identity | undefined, persisted = false;
     const attempt = new AbortController(); activeAttempt.current = attempt;
     try {
       if (!invite) throw new Error(pairingInviteError("invite_required"));
-      const { routes, deployment: routeDeployment } = workspaceRoutes ? { routes: workspaceRoutes, deployment } : connectionConfiguration(address, relays, deployment, legacyDirect);
+      const keepImportedDirects = importedDirects.length > 1
+        && address.trim() === (legacyDirect?.url ?? "")
+        && deployment !== "vps-relay";
+      const { routes, deployment: routeDeployment } = workspaceRoutes ? { routes: workspaceRoutes, deployment } : keepImportedDirects
+        ? multipathConfiguration(importedDirects, relays, importedRoutes, deployment)
+        : connectionConfiguration(address, relays, deployment, legacyDirect);
       if (usesPinnedTransport() && routes.some((route) => route.url.startsWith("https:")) && !trustedKey) throw new Error(t("请扫描可信设备上的 Hub 二维码，或填写主机身份公钥。"));
       if (usesPinnedTransport() && trustedKey && !validHubPublicKey(trustedKey)) throw new Error("invalid_hub_key");
       rememberRouteTrust(routes, trustedKey);
-      const legacyProbe = async () => {
-        const probes = await Promise.allSettled(orderedRoutes(routes).map(async (route) => {
-          const response = await hubFetch(route.url, "/health", trustedKey, { signal: anySignal([attempt.signal, timeoutSignal(usesPinnedTransport() ? 6000 : 2000)]), cache: "no-store" });
-          const health = await response.json() as { ok?: boolean; publicKey?: string; pairingInvites?: number };
-          if (!response.ok || health.ok !== true || typeof health.publicKey !== "string") throw new Error("hub_unavailable");
-          if (trustedKey && health.publicKey !== trustedKey) throw new Error("tls_identity_mismatch");
-          return health;
-        }));
-        const available = probes.find(result => result.status === "fulfilled");
-        if (!available) {
-          const failure = preferredVerificationFailure(probes.map(result => result.status === "rejected" ? connectionVerificationFailure(result.reason) : undefined));
-          throw new Error(connectionVerificationMessage(failure) ?? t("没有可用且身份匹配的线路，请检查地址后重试。"));
-        }
-        if (available.value.pairingInvites !== 1) throw new Error(t("请先更新此主机，才能使用限时连接码配对新设备。"));
-        return available.value.publicKey!;
-      };
-      let key;
+      let key: string;
+      let identityRoutes = routes;
       if (workspace) {
         key = workspace.authorityKey;
         if (key !== trustedKey || !validHubPublicKey(key)) throw new Error("invalid_hub_key");
         await raceWorkspaceRoutes(routes, key, attempt.signal, shareHost && shareAvailable && !!localConnection?.workspaceRejoinAvailable);
-      } else key = await legacyProbe();
+      } else {
+        const pageOrigin = platform === "web" && location.origin.startsWith("http") ? location.origin : undefined;
+        const ordered = orderedRoutes(routes);
+        const pageOriginIndex = pageOrigin ? ordered.findIndex((route) => {
+          try { return new URL(route.url).origin === pageOrigin; } catch { return false; }
+        }) : -1;
+        if (fromBrowserLink && (!pageOrigin || pageOriginIndex < 0)) {
+          throw new Error(t("此浏览器配对链接与当前访问地址不匹配，请使用目标主机生成的链接。"));
+        }
+        let available: PairingProbeSuccess;
+        if (pageOriginIndex >= 0) {
+          // A browser page served by one of the routes pairs through that route
+          // or not at all, so there is nothing to race: every probe is awaited
+          // and the page's own address decides.
+          const probes = await Promise.allSettled(ordered.map((route) => probeHealth(route, trustedKey, attempt.signal)));
+          const pageProbe = probes[pageOriginIndex];
+          if (!pageProbe || pageProbe.status !== "fulfilled") {
+            const reason = pageProbe?.status === "rejected" ? pageProbe.reason : undefined;
+            throw new PairingDiagnosticError(connectionVerificationMessage(connectionVerificationFailure(reason)) ?? t("当前页面的主机地址不可用或身份不匹配，已阻止切换到其他地址。"), connectionDiagnosticCode(reason));
+          }
+          if (fromBrowserLink) {
+            const mismatch = probes.find((result) => result.status === "rejected" && connectionVerificationFailure(result.reason) === "identity-mismatch");
+            if (mismatch && mismatch.status === "rejected") throw mismatch.reason;
+          }
+          available = pageProbe.value;
+        } else {
+          try {
+            available = await racePairingCandidates(ordered, {
+              probe: (route, signal) => probeHealth(route, trustedKey, signal),
+            });
+          } catch (raceError) {
+            if (!(raceError instanceof PairingCandidateRaceError)) throw raceError;
+            // No candidate answered as this host. The race kept what each one
+            // failed with, so the reason shown is the one that was observed.
+            const attempts: RouteFailureAttempt[] = [...raceError.attempts];
+            const localCode = attempts.map((attempt) => nativeLifecycleErrorCode(attempt.error)).find(Boolean);
+            if (localCode) throw new Error(connectionErrorMessage(localCode));
+            const online = typeof navigator === "undefined" ? true : navigator.onLine;
+            const diagnosis = diagnoseRouteFailures(attempts, { context: "pairing", configuredRoutes: routes, online });
+            setRouteFailure({ attempts, configuredRoutes: routes, online });
+            throw new PairingDiagnosticError(diagnosis.message, preferredVerificationDiagnostic(attempts.map((attempt) => attempt.error)).code);
+          }
+        }
+        if (!available.supportsInvites) throw new Error(t("请先更新此主机，才能使用限时连接码配对新设备。"));
+        key = available.publicKey;
+        identityRoutes = [available.route, ...routes.filter(route => route.url !== available.route.url)];
+      }
       if (attempt.signal.aborted) return;
       await beforePair?.(key, workspace);
       if (attempt.signal.aborted) return;
-      const device = await createIdentity(name.trim(), routes); device.deployment = routeDeployment; device.hubPublicKey = key; created = device;
+      const device = await createIdentity(name.trim(), identityRoutes); device.deployment = routeDeployment; device.hubPublicKey = key; created = device;
       if (attempt.signal.aborted) throw attempt.signal.reason;
       const requestId = randomNonce();
       let sharing: NonNullable<PendingPairing["request"]>["sharing"];
@@ -197,7 +359,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       setIdentity(device); setNow(Date.now());
     } catch (e) {
       if (created && !persisted) { if (discard) await discard(created).catch(() => undefined); else if (created.keyRef) await deleteNativeIdentity(created.keyRef).catch(() => undefined); }
-      if (!attempt.signal.aborted) setError(connectionVerificationMessage(connectionVerificationFailure(e)) ?? workspaceRouteError(e) ?? (e instanceof Error ? e.message : t("连接失败")));
+      if (!attempt.signal.aborted) showError(connectionVerificationMessage(connectionVerificationFailure(e)) ?? workspaceRouteError(e) ?? (e instanceof Error ? e.message : t("连接失败")), e instanceof PairingDiagnosticError ? e.diagnostic : connectionDiagnosticCode(e));
     } finally { if (activeAttempt.current === attempt) activeAttempt.current = undefined; admission.current = false; if (!attempt.signal.aborted) setBusy(false); }
   };
   const submitPending = async () => {
@@ -205,11 +367,19 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (!identity?.hubPublicKey || !pendingConnection || admission.current || pendingConnection.identity.deviceId !== identity.deviceId || pendingConnection.identity.hubPublicKey !== identity.hubPublicKey) return;
     const request = identity.pendingPairing?.request; if (!request) return;
     const expected = { requestId: request.requestId, code: identity.pendingPairing!.code };
-    admission.current = true; setBusy(true); setError(""); setRequestError(undefined);
+    admission.current = true; setBusy(true); clearError(); setRouteFailure(undefined); setRequestError(undefined);
+    const failedAttempts: RouteFailureAttempt[] = [];
     const attempt = new AbortController(); activeAttempt.current = attempt;
     try {
       const active = identity.routes.find(route => route.url === pendingConnection.state.route?.url && route.certificateAuthority === pendingConnection.state.route?.certificateAuthority);
-      const routes = [active, ...orderedRoutes(identity.routes)].filter((route): route is Route => !!route);
+      const ordered = orderedRoutes(identity.routes);
+      let fastWinner: Route | undefined;
+      if (!request.workspace && !active && ordered.length > 1) {
+        fastWinner = await racePairingCandidates(ordered, {
+          probe: (route, signal) => probeHealth(route, identity.hubPublicKey, signal),
+        }).then(winner => winner.route, () => undefined);
+      }
+      const routes = [active, fastWinner, ...ordered].filter((route): route is Route => !!route);
       let next: PendingPairing | undefined, failure: unknown;
       if (request.workspace) {
         const key = identity.hubPublicKey;
@@ -223,7 +393,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       } else {
         for (const route of routes.filter((route, index) => routes.findIndex(other => other.url === route.url) === index)) {
           try { next = await requestPair(identity, route, identity.hubPublicKey, request, attempt.signal); break; }
-          catch (e) { if (attempt.signal.aborted || e instanceof PairingRequestError) throw e; failure = e; }
+          catch (e) { if (attempt.signal.aborted || e instanceof PairingRequestError) throw e; failure = e; failedAttempts.push({ route, error: e }); }
         }
       }
       if (!next) throw failure ?? new Error("pairing_response_unknown");
@@ -233,7 +403,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       setNow(Date.now()); pendingConnection.refreshCache(); pendingConnection.resume(true);
     } catch (e) {
       if (attempt.signal.aborted) return;
-      if (e instanceof Error && e.message === "device_already_registered") { setError(t("已批准，正在重新连接。无需再次配对。")); pendingConnection.resume(true); }
+      if (e instanceof Error && e.message === "device_already_registered") { showError(t("已批准，正在重新连接。无需再次配对。")); pendingConnection.resume(true); }
+      if (e instanceof Error && e.message === "device_already_registered") { showError(t("已批准，正在重新连接。无需再次配对。")); pendingConnection.resume(true); }
       else if (!(e instanceof Error && e.message === "pairing_request_changed")) {
         if (e instanceof PairingRequestError && ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used"].includes(e.code)) {
           const { invite: _invite, ...receipt } = request;
@@ -245,7 +416,23 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
           } catch { return; /* A newer request or approval must never be overwritten. */ }
         }
         setRequestError(e instanceof PairingRequestError ? e.code : undefined);
-        setError(connectionVerificationMessage(connectionVerificationFailure(e)) ?? workspaceRouteError(e) ?? (e instanceof PairingRequestError ? e.message : t("配对申请结果待确认，请核对上次申请，不要重复创建设备。")));
+        const verification = connectionVerificationMessage(connectionVerificationFailure(e));
+        if (verification) showError(verification, connectionDiagnosticCode(e));
+        else if (workspaceRouteError(e)) showError(workspaceRouteError(e)!);
+        else if (e instanceof PairingRequestError) showError(e.message);
+        else if (failedAttempts.length) {
+          const localCode = failedAttempts.map((attempt) => nativeLifecycleErrorCode(attempt.error)).find(Boolean);
+          if (localCode) {
+            showError(connectionErrorMessage(localCode));
+          } else {
+            const online = typeof navigator === "undefined" ? true : navigator.onLine;
+            const diagnosis = diagnoseRouteFailures(failedAttempts, { context: "pairing", configuredRoutes: identity.routes, online });
+            setRouteFailure({ attempts: failedAttempts, configuredRoutes: identity.routes, online, pendingConfirm: true });
+            showError(`${t("配对申请结果待确认，请核对上次申请，不要重复创建设备。")} ${diagnosis.message}`, preferredVerificationDiagnostic(failedAttempts.map((attempt) => attempt.error)).code);
+          }
+        } else {
+          showError(t("配对申请结果待确认，请核对上次申请，不要重复创建设备。"), connectionDiagnosticCode(e));
+        }
       }
     } finally { if (activeAttempt.current === attempt) activeAttempt.current = undefined; admission.current = false; if (!attempt.signal.aborted) setBusy(false); }
   };
@@ -259,18 +446,26 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   // A different host starts from an empty form: details read for this request
   // (its invite, address and key) must not be submitted for another host.
   const startAnother = () => {
-    setAnother(true); setIdentity(undefined); setError(""); setRequestError(undefined);
-    setInvite(undefined); setWorkspace(undefined); setWorkspaceRoutes(undefined); setShareHost(false); setSharingNotice(""); setExpectedKey(undefined); setManualKey(""); setDeployment(undefined); setLegacyDirect(undefined); setRelays([]);
+    setAnother(true); setIdentity(undefined); clearError(); setRouteFailure(undefined); setRequestError(undefined);
+    setFromBrowserLink(false);
+    setInvite(undefined); setExpectedKey(undefined); setManualKey(""); setDeployment(undefined); setLegacyDirect(undefined); setImportedDirects([]); setImportedRoutes([]); setRelays([]);
     setAddress(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""); setManual(platform === "web"); setOptionsOpen(false); setHostName(t("我的主机"));
   };
+  const relaySummary = (() => {
+    const hasCf = relays.some(route => route.name === "Cloudflare");
+    const hasVps = relays.some(route => route.name === "VPS");
+    if (hasCf && hasVps) return t("VPS 中转 · Cloudflare Tunnel");
+    if (hasCf) return "Cloudflare Tunnel";
+    return t("VPS 中转");
+  })();
   const routeHint = !workspace && expectedKey && (tailscaleRoute || lanRoute) && <p className="pairing-route-hint">{tailscaleRoute ? t("此连接使用 Tailscale。这台设备也需连接同一 Tailscale 网络，并允许访问目标主机；仅复制地址不会自动建立连接。") : t("此连接包含局域网地址。人在外面时需有可用的 Tailscale 或 VPS 线路；家里的 Wi-Fi 地址通常无法从外部直接访问。")}</p>;
-  const useLocal = cancel ?? (preparedLocal ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => setError(String(e))); } : undefined);
+  const useLocal = cancel ?? (preparedLocal ? () => { void Promise.resolve(connected(preparedLocal)).catch(e => showError(String(e))); } : undefined);
   const canReturnToSetup = desktop && !localHostReady && !preparedLocal && (remoteFallback || savedRequest);
   if (desktop && !remote) return <Suspense fallback={<div className="loading-screen"><BrandMark/><LoaderCircle className="spin" size={16}/></div>}><DesktopWelcome save={saveLocal} beforePair={beforePair} discard={discard} cancel={cancel} resume={preparingLocal ? () => setPreparingLocal(false) : undefined} remote={() => { setPreparingLocal(false); setRemoteFallback(true); }}/></Suspense>;
   return <main className="pairing-page"><div className="pairing-layout"><div className={`pairing-card${!pending && phone ? " pairing-phone-welcome" : ""}`}>
     {(canReturnToSetup || useLocal || another && !createdIdentity && savedRequest) && <nav className="pairing-navigation">
-      {canReturnToSetup && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setPreparingLocal(savedRequest); setRemoteFallback(false); setError(""); }}><ChevronLeft size={16}/>{t("返回开始")}</button>}
-      {another && !createdIdentity && pendingConnection?.identity.pendingPairing && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setAnother(false); setError(""); }}><ChevronLeft size={16}/>{t("返回配对申请")}</button>}
+      {canReturnToSetup && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setPreparingLocal(savedRequest); setRemoteFallback(false); showError(""); }}><ChevronLeft size={16}/>{t("返回开始")}</button>}
+      {another && !createdIdentity && pendingConnection?.identity.pendingPairing && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setAnother(false); showError(""); }}><ChevronLeft size={16}/>{t("返回配对申请")}</button>}
       {useLocal && <button type="button" className="pairing-host-cancel pairing-return-conversations" disabled={busy} onClick={useLocal}><ArrowLeft size={16} aria-hidden="true"/>{desktop && joiningDesktop && !pending ? t("暂不加入，使用本机") : t("返回会话")}</button>}
     </nav>}
     <BrandMark/>{joiningDesktop && pending && !pendingWorkspace && <ol className="pairing-journey" aria-label={t("加入步骤")}><li>{t("准备电脑")}</li><li aria-current="step">{t("手机确认连接")}</li><li>{t("确认加入网络")}</li></ol>}<h1>{pending ? t("用已配对设备确认") : t("加入网络")}</h1>
@@ -290,7 +485,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
           : pendingWorkspace ? t("已连接，正在验证工作室授权…") : t("已连接，正在打开聊天…")
         : !pending.code ? busy ? t("正在核对申请…") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : status.awaitingApproval ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
       {status.error && <p className="error-text" role="alert">{status.error}</p>}
-      <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { setError(""); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
+      <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { showError(""); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
       {!pending.code && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
       {((!!pending.code && !remaining) || ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "")) && <>
         <button className="secondary full" disabled={busy} onClick={() => { setInputMode("scan"); setScan(true); }}>{t("扫描新的连接码")}</button>
@@ -310,8 +505,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       {connection && <details className="pairing-options"><summary>{t("无法连接？更新主机地址")}</summary><Suspense fallback={null}><RepairHostRoute connection={connection} online={status.status === "online"} busyChange={setBusy}/></Suspense>{manage && <button type="button" disabled={busy} onClick={manage}>{t("设备与网络")}</button>}</details>}
     </section> : <>
       {/* New users look for the QR code here; say where it comes from in the eye line, not only in the side guide. */}
-      {!reviewing && <div className="pairing-qr-source" role="note"><Smartphone size={20} aria-hidden="true"/><div>
-        <strong>{t("在网络的邀请设备页面获取二维码或连接信息。")}</strong>
+      {!reviewing && !fromBrowserLink && <div className="pairing-qr-source" role="note"><Smartphone size={20} aria-hidden="true"/><div>
+        <strong>{t("先在已连接的手机或电脑上打开「设备与网络 → 添加设备」")}</strong>
         <p>{t("那里会显示连接二维码，用下方「扫描连接二维码」扫它；也可以复制那里的连接信息，点「粘贴连接信息」。")}</p>
       </div></div>}
       {/* A repeated identical refusal leaves `error` unchanged, so the effect
@@ -319,12 +514,12 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       <form className={reviewing ? "pairing-review" : undefined} onSubmit={(e) => { void pair(e).then(revealFailure); }}>
         {/* Phone review step: the entry points give way to the summary below;
             "Change connection details" reopens the same scanner dialog. */}
-        {!reviewing && <div className="pairing-import-actions">
+        {!reviewing && !fromBrowserLink && <div className="pairing-import-actions">
         <button type="button" className="primary full" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}><ClipboardPaste size={18}/>{t("粘贴连接信息")}</button>
         <button type="button" className="pairing-scan full" disabled={busy} onClick={() => { setInputMode("image"); setScan(true); }}><ImagePlus size={18}/>{t("导入二维码图片")}</button>
         <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); setInputMode("scan"); setScan(true); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>
         </div>}
-        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("网络「{0}」", workspace.networkName) : t("已读取主机信息")}</strong>{!workspace && <p className="muted">{address ? directHost || address : t("VPS 中转")}</p>}{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
+        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("网络「{0}」", workspace.networkName) : fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong>{!workspace && <p className="muted">{address ? directHost || address : t("VPS 中转")}</p>}{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
         {desktop && workspace && <div className="workspace-sharing-option">
           <label><input type="checkbox" checked={shareHost} disabled={busy || preparingSharing || !shareAvailable} onChange={event => setShareHost(event.target.checked)}/>{t("共享本机")}</label>
           <p className="muted">{t("授权设备可以使用本机的 Bot。")}</p>
@@ -336,7 +531,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
           <label>{t("设备名称")}<input value={name} required maxLength={100} disabled={busy} aria-describedby="pairing-device-name-help" onChange={(e) => setName(e.target.value)}/></label><p id="pairing-device-name-help" className="settings-note muted">{t("确认一个其他设备也能认出的名称，例如 MacBook Pro 或 vivo 手机。")}</p>
           {!workspace && <details className="pairing-options" open={manual} onToggle={(e) => setManual(e.currentTarget.open)}><summary>{t("手动连接与高级选项")}</summary>
             {save && <label>{t("主机名称")}<input value={hostName} required maxLength={100} disabled={busy} onChange={(e) => setHostName(e.target.value)}/></label>}
-            <label>{t("Hub 地址")}<input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} value={address} placeholder="https://192.168.1.100:8788" onChange={(e) => setAddress(e.target.value)}/></label>
+            <label>{t("Hub 地址")}<input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} value={address} placeholder="https://192.168.1.100:8788" onChange={(e) => { setFromBrowserLink(false); setAddress(e.target.value); }}/></label>
             {usesPinnedTransport() && !expectedKey && <label>{t("主机身份公钥")}<input disabled={busy} value={manualKey} maxLength={120} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setManualKey(e.target.value)} placeholder="MCowBQYDK2VwAyEA…"/></label>}
             <details className="pairing-options" open={optionsOpen} onToggle={(e) => setOptionsOpen(e.currentTarget.open)}><summary>{t("连接选项与备用中转（可选）")}</summary>{optionsOpen && <Suspense fallback={null}><PairingRouteOptions relays={relays} busy={busy} setRelays={setRelays}/></Suspense>}</details>
           </details>}
@@ -346,8 +541,9 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         {!manual && !expectedKey && <button type="button" className="pairing-manual full" disabled={busy} onClick={() => setManual(true)}>{t("手动连接与高级选项")}</button>}
       </form>
     </>}
-    {error && <p ref={failure} role="alert" className="error-text">{error}</p>}
-    {reviewing && routeHint}
+    {!pending && displayedError && <p ref={failure} role="alert" className="error-text">{displayedError}</p>}
+    {!pending && displayedError && diagnostic && <details className="pairing-options pairing-diagnostic"><summary>{t("技术诊断")}</summary><p className="muted">{t("诊断码：{0}", diagnostic)}</p></details>}
+    {!pending && reviewing && !displayedError && routeHint}
     <footer><ShieldCheck size={13} aria-hidden="true"/>{t("只有经过你确认的设备才能访问 Bot。")}</footer>
   </div>{!pending && <PairingIntro/>}</div>
   {scan && <Suspense fallback={null}><PairingScanner initialMode={inputMode} close={() => setScan(false)} receive={(payload) => {
@@ -355,50 +551,16 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (!payload.invite) throw new Error(pairingInviteError("invite_required"));
     const pendingConnection = connection;
     if (pending && identity && pendingConnection) {
-      if (payload.hubPublicKey !== identity.hubPublicKey) throw new Error(t("这不是当前主机的二维码。请扫描此主机显示的连接二维码。"));
-      if (!sameWorkspacePairingScope(payload.v === 2 ? payload.workspace : undefined, pending.request?.workspace)) throw new Error(t("此邀请属于其他工作室。请扫描当前工作室的邀请。"));
-      if (admission.current) throw new Error(t("正在核对上一份申请，请稍候。"));
-      admission.current = true; setBusy(true); setError("");
-      const newInvite = payload.invite;
-      void (async () => {
-        const snapshot = { ...pendingConnection.identity };
-        const requestId = randomNonce();
-        const scope = payload.v === 2 ? payload.workspace : undefined;
-        let sharing: NonNullable<PendingPairing["request"]>["sharing"];
-        if (pendingSharing) {
-          try {
-            if (!scope || !localConnection || localConnection.identity.hubPublicKey !== pendingSharing.proposal.host.publicKey) throw new Error("workspace_sharing_unavailable");
-            sharing = await proposeWorkspaceSharing(localConnection, scope, snapshot, requestId);
-          } catch { throw new Error("workspace_sharing_renewal_failed"); }
-        }
-        const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: newInvite, requestId, ...(scope ? { workspace: scope } : {}), ...(sharing ? { sharing } : {}) } };
-        const direct = payload.routes.find(route => route.name !== "VPS");
-        const unchanged = !direct || snapshot.routes.some(route => route.url === direct.url && route.certificateAuthority === direct.certificateAuthority);
-        let repair;
-        if (payload.v === 2) repair = { routes: payload.routes, deployment: payload.deployment };
-        else if (!unchanged) {
-          const { renewedPairingRoutes } = await import("./RepairHostRoute.js");
-          repair = renewedPairingRoutes(snapshot, payload);
-        }
-        await pendingConnection.updateRoutes(repair?.routes ?? snapshot.routes, {
-          expected: snapshot.routes, deployment: repair ? repair.deployment : snapshot.deployment, reason: "user",
-          pairing: { next, expected: { code: pending.code, requestId: pending.request?.requestId } },
-        });
-      })()
-        .then(() => { setIdentity(pendingConnection.identity); setNow(Date.now()); pendingConnection.refreshCache(); })
-        .catch(cause => {
-          if (cause instanceof Error && cause.message === "workspace_sharing_renewal_failed") setError(t("未能重新申请共享。请确认原来的本机主机已连接，再次扫描或粘贴邀请。"));
-          else if (cause instanceof Error && cause.message === "pairing_route_confirmation_required") setError(t("新连接码包含不同的公网地址或证书。请先通过「更新主机地址」核对并保存，再扫描此连接码。"));
-          else setError(t("配对状态已变化，请重新检查连接。"));
-        })
-        .finally(() => { admission.current = false; setBusy(false); });
+      renewPendingConnection(pendingConnection, pending, payload);
       return;
     }
     imported.current = true;
+    setFromBrowserLink(false);
+    const directRoutes = payload.routes.filter(isDirectRoute);
     setInvite(payload.invite);
-    setWorkspace(payload.v === 2 ? payload.workspace : undefined);
-    setWorkspaceRoutes(payload.v === 2 ? payload.routes : undefined);
+    setWorkspace("workspace" in payload ? payload.workspace : undefined);
+    setWorkspaceRoutes("workspace" in payload ? payload.routes : undefined);
     setShareHost(false); setSharingNotice("");
-    setDeployment(payload.deployment); setLegacyDirect(payload.routes.find((r) => r.name !== "VPS")); setAddress(payload.routes.find((r) => r.name !== "VPS")?.url ?? ""); setRelays(payload.routes.filter((r) => r.name === "VPS")); setExpectedKey(payload.hubPublicKey); setManual(false); setOptionsOpen(false); setError("");
+    setDeployment(payload.deployment); setImportedRoutes(payload.routes); setImportedDirects(directRoutes); setLegacyDirect(directRoutes[0]); setAddress(directRoutes[0]?.url ?? ""); setRelays(payload.routes.filter(isRelayRoute)); setExpectedKey(payload.hubPublicKey); setManual(false); setOptionsOpen(false); clearError(); setRouteFailure(undefined);
   }}/></Suspense>}</main>;
 }

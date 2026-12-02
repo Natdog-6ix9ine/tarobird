@@ -58,11 +58,21 @@ export async function desktopNotificationDenied(): Promise<DesktopNotificationPe
 }
 const shortcutMissing = (diagnostics?: DesktopNotificationDiagnostics) => new DesktopNotificationShortcutError(t("未找到 TaroBird 的开始菜单快捷方式，Windows 需要它来显示通知。"), diagnostics);
 export async function desktopNotificationPermission(request: boolean): Promise<"granted" | "prompt" | "denied"> {
+  const platform = nativePlatform();
   // Windows registers an unpackaged App with its first toast. Only an explicit
   // request shows one visible confirmation; a read never shows or writes.
-  const args = request && nativePlatform() === "windows" ? { request, confirmation: { body: t("这是一条 TaroBird 测试通知，用于检查通知显示。") } } : { request };
-  try { return await invoke("desktop_notification_permission", args); }
-  catch (error) {
+  const args = request && platform === "windows" ? { request, confirmation: { body: t("这是一条 TaroBird 测试通知，用于检查通知显示。") } } : { request };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const permission = invoke<"granted" | "prompt" | "denied">("desktop_notification_permission", args);
+    if (platform !== "macos") return await permission;
+    // The system prompt may outlive this attempt. Its late result cannot
+    // resume the caller or save settings after the deadline.
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("native_notification_timeout")), 10_000);
+    });
+    return await Promise.race([permission, timeout]);
+  } catch (error) {
     const code = error instanceof Error ? error.message : String(error);
     const diagnostics = await desktopNotificationDiagnostics(), failure = diagnostics?.failure?.code;
     if (code === "native_notification_install_required") throw shortcutMissing(diagnostics);
@@ -73,7 +83,7 @@ export async function desktopNotificationPermission(request: boolean): Promise<"
     if (request && code === "native_notification_timeout") throw new DesktopNotificationPermissionError(t("系统通知授权尚未完成，请检查系统通知设置。"));
     if (request) throw new DesktopNotificationPermissionError(failure ? t("无法完成 Windows 通知登记（代码 {0}）。", failure) : t("无法完成系统通知授权，请检查系统通知设置。"), { diagnostics });
     throw new DesktopNotificationPermissionError(failure ? t("无法读取 Windows 通知状态（代码 {0}）。", failure) : t("无法读取系统通知权限，请检查系统设置后重试。"), { diagnostics });
-  }
+  } finally { clearTimeout(timer); }
 }
 /** Windows tier-3 identity repair, only from the user's explicit click (for
  * example after a `/NS` install): create `Programs\TaroBird.lnk` with our AUMID. */

@@ -118,7 +118,7 @@ for (const width of [390, 1360]) for (const en of [false, true]) {
       const applyModel = page.getByRole("button", { name: en ? "Apply model" : "应用模型", exact: true });
       const thinkingSelect = page.getByLabel(en ? "Pi conversation thinking level" : "Pi 对话思考强度", { exact: true });
       const applyThinking = page.getByRole("button", { name: en ? "Apply thinking level" : "应用思考强度", exact: true });
-      const defaultLabel = en ? "Use Bot default" : "跟随 Bot 默认";
+      const defaultLabel = en ? "Bot default" : "跟随 Bot 默认";
 
       // 1. Cross-provider search: while on anthropic, searching "gpt-6.2" must show BOTH openai & azure hits directly.
       await expect(modelSelect).toHaveValue("anthropic/claude-sonnet");
@@ -145,7 +145,7 @@ for (const width of [390, 1360]) for (const en of [false, true]) {
       await expect(providerSelect).toHaveValue("openai");
       await expect(modelSelect).toHaveValue("openai/gpt-6.2-sol");
 
-      // 2. Selecting "Use Bot default" / "跟随 Bot 默认" must NOT render a blank model option.
+      // 2. Selecting "Bot default" / "跟随 Bot 默认" must NOT render a blank model option.
       await providerSelect.selectOption("");
       await expect(modelSelect).toBeDisabled();
       await expect(modelSelect).toHaveValue("");
@@ -566,15 +566,12 @@ test("Pi Bot default dialogs: a refusal keeps naming what was refused after the 
       { id: "deepseek/deepseek-v4-pro", provider: "deepseek", modelId: "deepseek-v4-pro", label: "DeepSeek V4 Pro · deepseek", efforts: ["", "off", "high"] },
     ],
   };
-  const effort = { scope: "bot", revision, engine: "pi", model: "anthropic/claude-sonnet", effort: "", choices: ["", "low", "high"], activeTurns: 0, catalogStatus: "ready" };
+  let effortEntry = false;
   try {
     await hub.store.createConversation("owner", ["pi_default"], "Pi default refusal", "pi_default_refusal");
     await page.route("**/api/bots/pi_default/model", route => route.request().method() === "GET"
-      ? route.fulfill({ json: model })
-      : route.fulfill({ status: 409, json: { error: "model_unavailable" } }));
-    await page.route("**/api/bots/pi_default/effort", route => route.request().method() === "GET"
-      ? route.fulfill({ json: effort })
-      : route.fulfill({ status: 409, json: { error: "effort_incompatible" } }));
+      ? route.fulfill({ json: effortEntry ? { ...model, model: "anthropic/claude-sonnet" } : model })
+      : route.fulfill({ status: 409, json: { error: effortEntry ? "model_effort_incompatible" : "model_unavailable" } }));
     await pairClient(page, hub, false);
     await openChat(page, "Pi default refusal", 1360, false);
     await openBotSettings(page);
@@ -593,12 +590,13 @@ test("Pi Bot default dialogs: a refusal keeps naming what was refused after the 
     await expect(alert).toHaveText(refusedModel);
     await page.getByRole("button", { name: "关闭模型设置", exact: true }).click();
 
+    effortEntry = true;
     await page.getByRole("button", { name: "调整 Bot 思考强度", exact: true }).click();
-    const level = page.getByLabel("Effort 档位", { exact: true });
+    const level = page.getByLabel("模型思考强度", { exact: true });
     await level.selectOption("high");
     await page.getByRole("button", { name: "保存到此 Bot", exact: true }).click();
     // The refused level is not offered back as available.
-    const refusedLevel = "当前模型不支持思考强度 high。可选：low，或跟随默认。";
+    const refusedLevel = "anthropic/claude-sonnet 不支持思考强度 high。可选：low，或跟随默认。";
     await expect(alert).toHaveText(refusedLevel);
     await level.selectOption("low");
     await expect(alert).toHaveText(refusedLevel);

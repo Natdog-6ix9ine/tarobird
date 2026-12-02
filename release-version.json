@@ -1,8 +1,8 @@
 {
   "format": 1,
   "product": "TaroBird",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "status": "stable",
   "iosBuild": 1,
-  "androidVersionCode": 2026110416
+  "androidVersionCode": 2026112902
 }

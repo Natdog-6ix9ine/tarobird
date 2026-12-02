@@ -1,0 +1,430 @@
+{
+  "clientVersion": "1.7.0",
+  "sourceRevision": "f4955044ad328b25655a0269105a93e3c4ec8e1b",
+  "sourceDirty": true,
+  "clientEntry": {
+    "file": "assets/index-CtIkm6k5.js",
+    "sha256": "9ced2f6b289513cdc71b3de1a2ce900528fcb7c3efa9d2d42fa9b1b671603bb4",
+    "indexSha256": "db3c2af5cbc6050910bb7c3326dbfa460c047c8e8d35478f0c2898c90af0ce41"
+  },
+  "captured": "2026-11-29T21:49:19.027Z",
+  "source": "Built shared desktop client paired to two disposable loopback Hubs through the visible pairing flow. The first Host's Bots (names, engines, models, pictures) and its 39 conversations, in order and with their own pictures where they have one, come from a roster of the owner's Host kept outside the repository; titles are given per locale, some renamed. The second Host has 2 fictional Bots. Pictures are stored through the Hub's avatar store. Streaming, finished replies and a question card are published through the Hub store; no model runs. GIF recorded from the real renderer driven by Playwright clicks.",
+  "images": [
+    {
+      "file": "overview-zh.png",
+      "locale": "zh",
+      "viewport": {
+        "width": 1280,
+        "height": 1092
+      },
+      "scale": 2,
+      "view": "board",
+      "hosts": [
+        "macmini",
+        "MacBook Air"
+      ],
+      "tiles": {
+        "工作中": 5,
+        "已完成 · 未读": 7,
+        "待机中": 29
+      },
+      "documentOverflowPx": 4,
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "按 Bot",
+              "width": 61.171875,
+              "fits": true
+            },
+            {
+              "label": "按对话",
+              "width": 62.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 60.890625,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 50.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": {
+        "bots": 13,
+        "customBotPictures": 8,
+        "conversationPictures": 13,
+        "presets": [
+          "mini-seal",
+          "mini-shark",
+          "moon-cloud",
+          "pastel-fox",
+          "pastel-phoenix"
+        ]
+      },
+      "sha256": "1f967ea61ccfa611b94f8840085fc5a4796711cbabf7f84ec0e63140a5b83bb9"
+    },
+    {
+      "file": "overview-en.png",
+      "locale": "en",
+      "viewport": {
+        "width": 1280,
+        "height": 1090
+      },
+      "scale": 2,
+      "view": "board",
+      "hosts": [
+        "macmini",
+        "MacBook Air"
+      ],
+      "tiles": {
+        "工作中": 5,
+        "已完成 · 未读": 7,
+        "待机中": 29
+      },
+      "documentOverflowPx": 4,
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bots",
+              "width": 47.265625,
+              "fits": true
+            },
+            {
+              "label": "Chats",
+              "width": 54.578125,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 56.21875,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 76.9375,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": {
+        "bots": 13,
+        "customBotPictures": 8,
+        "conversationPictures": 13,
+        "presets": [
+          "mini-seal",
+          "mini-shark",
+          "moon-cloud",
+          "pastel-fox",
+          "pastel-phoenix"
+        ]
+      },
+      "sha256": "22d399278db93dbd054dc165bedc665dce241f3c5137de73dddd93a4941ea80c"
+    },
+    {
+      "file": "overview-ja.png",
+      "locale": "ja",
+      "viewport": {
+        "width": 1280,
+        "height": 1094
+      },
+      "scale": 2,
+      "view": "board",
+      "hosts": [
+        "macmini",
+        "MacBook Air"
+      ],
+      "tiles": {
+        "工作中": 5,
+        "已完成 · 未读": 7,
+        "待机中": 29
+      },
+      "documentOverflowPx": 4,
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 55.171875,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 80.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 54.890625,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 44.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": {
+        "bots": 13,
+        "customBotPictures": 8,
+        "conversationPictures": 13,
+        "presets": [
+          "mini-seal",
+          "mini-shark",
+          "moon-cloud",
+          "pastel-fox",
+          "pastel-phoenix"
+        ]
+      },
+      "sha256": "7075e21f8afff8abef687eb492588e2c125ffc9c8643747e2fa3ed14d82dbd60"
+    }
+  ],
+  "animations": [
+    {
+      "file": "overview-demo-zh.gif",
+      "frames": 57,
+      "duration": 13.684,
+      "bytes": 730209,
+      "sha256": "fa0fc348ec76fe79a8aa534cbd9100370487716c74cf87a5b3b2a2970b724692",
+      "locale": "zh",
+      "viewport": {
+        "width": 1280,
+        "height": 1092
+      },
+      "scale": 2,
+      "hosts": [
+        "macmini",
+        "MacBook Air"
+      ],
+      "boardTiles": {
+        "工作中": 5,
+        "已完成 · 未读": 8,
+        "待机中": 28
+      },
+      "boardAvatars": {
+        "bots": 13,
+        "customBotPictures": 8,
+        "conversationPictures": 13,
+        "presets": [
+          "mini-seal",
+          "mini-shark",
+          "moon-cloud",
+          "pastel-fox",
+          "pastel-phoenix"
+        ]
+      },
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "按 Bot",
+              "width": 61.171875,
+              "fits": true
+            },
+            {
+              "label": "按对话",
+              "width": 62.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 60.890625,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 50.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "actions": [
+        "全览",
+        "战略复盘GG: streaming → 工作中",
+        "读书会: finished → 已完成 · 未读",
+        "待机中 folded",
+        "展开对话全览",
+        "待机中 unfolded on the board",
+        "收起到侧栏"
+      ]
+    },
+    {
+      "file": "overview-demo-en.gif",
+      "frames": 58,
+      "duration": 13.689,
+      "bytes": 717104,
+      "sha256": "fb4806122e8245d90bdbc40c352cf4d54cc38c150e293043c8bdf51f44280c4c",
+      "locale": "en",
+      "viewport": {
+        "width": 1280,
+        "height": 1090
+      },
+      "scale": 2,
+      "hosts": [
+        "macmini",
+        "MacBook Air"
+      ],
+      "boardTiles": {
+        "工作中": 5,
+        "已完成 · 未读": 8,
+        "待机中": 28
+      },
+      "boardAvatars": {
+        "bots": 13,
+        "customBotPictures": 8,
+        "conversationPictures": 13,
+        "presets": [
+          "mini-seal",
+          "mini-shark",
+          "moon-cloud",
+          "pastel-fox",
+          "pastel-phoenix"
+        ]
+      },
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bots",
+              "width": 47.265625,
+              "fits": true
+            },
+            {
+              "label": "Chats",
+              "width": 54.578125,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 56.21875,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 76.9375,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "actions": [
+        "Overview",
+        "Strategy review GG: streaming → Working",
+        "Book club: finished → Done · unread",
+        "Idle folded",
+        "Expand the overview",
+        "Idle unfolded on the board",
+        "Back to the sidebar"
+      ]
+    },
+    {
+      "file": "overview-demo-ja.gif",
+      "frames": 57,
+      "duration": 13.634,
+      "bytes": 731466,
+      "sha256": "5e3463cd7e468ba8b3d8ccc834270bdb68d680f461ce61729ce324c7328caa1b",
+      "locale": "ja",
+      "viewport": {
+        "width": 1280,
+        "height": 1094
+      },
+      "scale": 2,
+      "hosts": [
+        "macmini",
+        "MacBook Air"
+      ],
+      "boardTiles": {
+        "工作中": 5,
+        "已完成 · 未读": 8,
+        "待机中": 28
+      },
+      "boardAvatars": {
+        "bots": 13,
+        "customBotPictures": 8,
+        "conversationPictures": 13,
+        "presets": [
+          "mini-seal",
+          "mini-shark",
+          "moon-cloud",
+          "pastel-fox",
+          "pastel-phoenix"
+        ]
+      },
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 55.171875,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 80.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 54.890625,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 44.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "actions": [
+        "全体",
+        "戦略振り返り GG: streaming → 作業中",
+        "読書会: finished → 完了・未読",
+        "待機中 folded",
+        "全体表示を広げる",
+        "待機中 unfolded on the board",
+        "サイドバーに戻す"
+      ]
+    }
+  ]
+}

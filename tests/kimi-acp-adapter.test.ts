@@ -2,11 +2,15 @@ import { setTimeout as realDelay } from "node:timers/promises";
 import { nativeRunProbe } from "./helpers/native-run.js";
 import { runEntryTitle, runDiff, runPlan } from "../client/src/run-presentation.js";
 import { summarizeRun } from "../src/core/run-record.js";
+import { publicPlanPreview } from "../src/client-protocol/run-plan.js";
 import { renderCoreUserFacingError } from "../src/core/errors.js";
+import { classifyCoreTurnTermination, createCoreRunCardController } from "../src/core/message-handler.js";
+import { withChannelProfile } from "../src/core/channel-profile.js";
+import type { RunEntry, RunSummary } from "../src/client-protocol/run.js";
 import { backgroundTaskBody } from "../src/core/background-task-notice.js";
 import { classifyFailure } from "../src/runtime/error-classification.js";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm as fsRm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm as fsRm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { engineTaskSnapshotSchema } from "../src/client-protocol/engine-tasks.js";
 import path from "node:path";
@@ -1076,6 +1080,60 @@ describe("KimiAcpAdapter", () => {
     } finally { await adapter.destroy(); }
   });
 
+  it.each([
+    { scenario: "a final native snapshot", final: "complete", stopReason: "end_turn", phase: "done", expected: ["completed", "completed", "completed", "completed", "completed"] },
+    { scenario: "no final snapshot", final: "absent", stopReason: "end_turn", phase: "done", expected: ["completed", "in_progress", "pending", "pending", "pending"] },
+    { scenario: "a failed final write", final: "failed", stopReason: "end_turn", phase: "done", expected: ["completed", "in_progress", "pending", "pending", "pending"] },
+    { scenario: "an empty replacement", final: "empty", stopReason: "end_turn", phase: "done", expected: undefined },
+    { scenario: "native cancellation after a partial update", final: "partial", stopReason: "cancelled", phase: "stopped", expected: ["completed", "completed", "in_progress", "pending", "pending"] },
+    { scenario: "an engine limit after a partial update", final: "partial", stopReason: "max_turn_requests", phase: "error", expected: ["completed", "completed", "in_progress", "pending", "pending"] },
+  ])("persists only confirmed Kimi todo snapshots with $scenario", async ({ final, stopReason, phase, expected }) => {
+    const harness = createHarness(), probe = nativeRunProbe();
+    const adapter = new KimiAcpAdapter("kimi", adapterOptions(harness));
+    try {
+      const turn = adapter.sendUserMessage("telegram-54", { text: "Check a sample document", files: [], onEngineEvent: probe.onEngineEvent });
+      await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+      const server = harness.children[0].server;
+      const titles = ["Read sample", "Check totals", "Check dates", "Review notes", "Summarize"];
+      const report = (callId: string, statuses: string[], failed = false) => {
+        const todos = statuses.map((status, i) => ({ title: titles[i], status }));
+        server.sendUpdate({ sessionUpdate: "tool_call", toolCallId: callId, title: "TodoList", status: "pending" });
+        server.sendUpdate({ sessionUpdate: "tool_call_update", toolCallId: callId, status: "in_progress", rawInput: { todos } });
+        if (!failed) server.sendUpdate({
+          sessionUpdate: "plan",
+          entries: todos.map(({ title, status }) => ({ content: title, priority: "medium", status: status === "done" ? "completed" : status })),
+        });
+        const output = failed ? "Could not update todo list." : ["Todo list updated.", "Current todo list:", ...todos.map(({ title, status }) => `  [${status}] ${title}`)].join("\n");
+        server.sendUpdate({
+          sessionUpdate: "tool_call_update", toolCallId: callId, status: failed ? "failed" : "completed",
+          content: [{ type: "content", content: { type: "text", text: output } }],
+        });
+      };
+      report("first", ["in_progress", "pending", "pending", "pending", "pending"]);
+      report("second", ["done", "in_progress", "pending", "pending", "pending"]);
+      server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Here are the findings." } });
+      // Final updates and the native prompt receipt can arrive back-to-back.
+      if (final === "complete" || final === "failed") report("last", titles.map(() => "done"), final === "failed");
+      if (final === "empty") report("last", []);
+      if (final === "partial") report("last", ["done", "done", "in_progress", "pending", "pending"]);
+      server.respondPrompt({ stopReason });
+      let status = "done";
+      if (stopReason === "end_turn") {
+        await expect(turn).resolves.toMatchObject({ text: "Here are the findings." });
+      } else {
+        await expect(turn).rejects.toThrow(stopReason === "cancelled" ? /cancelled/ : /max_turn_requests/);
+        const error = await turn.catch((err: unknown) => err);
+        status = classifyCoreTurnTermination(error, undefined).kind;
+      }
+      const summary = summarizeRun(probe.record, status);
+      expect(summary.phase).toBe(phase);
+      expect(publicPlanPreview(probe.record.entries, summary)?.items.map(item => item.status)).toEqual(expected);
+      expect(probe.record.entries.filter(entry => entry.kind === "plan").map(entry => entry.name))
+        .toEqual(Array(final === "absent" || final === "failed" ? 2 : 3).fill("native-todo"));
+      if (final === "failed") expect(probe.record.entries.find(entry => entry.callId === "last")).toMatchObject({ status: "error" });
+    } finally { await adapter.destroy(); }
+  });
+
   it("does not show the arguments Kimi writes as content before rawInput as the call's output", async () => {
     // Recorded from kimi 2.7.2 on 2026-11-22: the arguments arrive as growing content text with status
     // in_progress, then once more together with rawInput and the "Running: ..." title; the output follows.
@@ -1173,7 +1231,7 @@ describe("KimiAcpAdapter", () => {
       harness.children[0].close(1);
       const notices = () => events.filter((event): event is Extract<EngineStreamEvent, { type: "task_notification" }> => event.type === "task_notification" && event.taskId === "bash-build");
       await waitFor(() => notices().length === 1);
-      expect(notices()[0]).toMatchObject({ status: "failed", reason: "engine_exit", summary: "构建发布包" });
+      expect(notices()[0]).toMatchObject({ status: "failed", reason: "engine_exit", summary: "构建发布包", origin: "bound" });
       expect(backgroundTaskBody(notices()[0]!, "zh")).toBe("构建发布包\n\n引擎进程已退出，未收到此任务的完成结果。");
       expect(backgroundTaskBody(notices()[0]!, "en")).toBe("构建发布包\n\nThe engine process exited before this task completed.");
     } finally { await adapter.destroy(); await rm(root, { recursive: true, force: true }); }
@@ -1295,6 +1353,8 @@ describe("KimiAcpAdapter", () => {
           sessionId: "kimi-session-1",
           status: "completed",
           text: "Build release completed.",
+          // Like Claude: the result names the request that started it, so the App folds it into the background report.
+          origin: "bound",
         }),
       ]));
       const notification = events.find((event) => event.type === "task_notification");
@@ -3395,7 +3455,44 @@ describe("KimiAcpAdapter", () => {
     }
   });
 
-  it("delivers a review that starts after fallback without leaking it into a foreground turn", async () => {
+  it("does not attribute an unknown task notification to a foreground request that was active on receipt", async () => {
+    const harness = createHarness();
+    const events: EngineStreamEvent[] = [];
+    const output = Promise.withResolvers<undefined>();
+    const adapter = new KimiAcpAdapter("kimi", {
+      ...adapterOptions(harness),
+      hookRelayEnabled: true,
+      backgroundContinuationGraceMs: 25,
+      readBackgroundTaskOutputFn: () => output.promise,
+    });
+    try {
+      const turn = adapter.sendUserMessage("kimi-session-1", {
+        text: "an unrelated foreground request",
+        files: [],
+        onEngineEvent: event => { events.push(event); },
+      });
+      await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+      await postKimiHook(harness, {
+        hook_event_name: "Notification",
+        notification_type: "task.completed",
+        source_kind: "background_task",
+        source_id: "bash-untracked",
+        body: "Old task completed.",
+      });
+      harness.children[0].server.respondPrompt();
+      await turn;
+      output.resolve(undefined);
+      await waitFor(() => events.some(event => event.type === "task_notification"));
+      expect(events).toContainEqual(expect.objectContaining({
+        type: "task_notification", taskId: "bash-untracked", origin: "unattributed",
+      }));
+    } finally {
+      output.resolve(undefined);
+      await adapter.destroy();
+    }
+  });
+
+  it.each(["bound", "unattributed"] as const)("delivers a review that starts after fallback without leaking it into a foreground turn (%s)", async (origin) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "kimi-acp-late-review-routing-test-"));
     const wirePath = path.join(
       root,
@@ -3427,13 +3524,15 @@ describe("KimiAcpAdapter", () => {
       });
       await waitFor(() => harness.children[0]?.server.prompts.length === 1);
       const server = harness.children[0].server;
-      await postKimiHook(harness, {
-        hook_event_name: "TaskStarted",
-        task_id: "bash-late-review",
-        kind: "process",
-        description: "Validate output",
-        detached: true,
-      });
+      if (origin === "bound") {
+        await postKimiHook(harness, {
+          hook_event_name: "TaskStarted",
+          task_id: "bash-late-review",
+          kind: "process",
+          description: "Validate output",
+          detached: true,
+        });
+      }
       server.respondPrompt();
       await expect(firstTurn).resolves.toMatchObject({ text: "Kimi completed the request." });
 
@@ -3493,7 +3592,9 @@ describe("KimiAcpAdapter", () => {
         event.type === "task_notification" && !event.suppressUserDelivery
       ));
       expect(visibleTaskNotifications).toHaveLength(2);
+      expect(visibleTaskNotifications[0]).toMatchObject({ origin });
       expect(visibleTaskNotifications[1]).toMatchObject({
+        origin,
         taskId: "bash-late-review",
         status: "completed",
         text: "Final validation passed.",
@@ -3626,6 +3727,308 @@ describe("KimiAcpAdapter", () => {
     }
     const taskNotification = (taskId: string) => (
       `<notification id="task:${taskId}:completed" type="task.completed" source_kind="background_task" source_id="${taskId}">done</notification>`
+    );
+
+    it.each([
+      "owned continuation", "terminal catch-up", "empty store", "no store write",
+      "malformed store", "child write", "unowned task", "foreign parent call",
+      "missing parent call", "ambiguous parent call", "late task start",
+      "new user turn", "same prompt different task", "unterminated review",
+    ])(
+      "updates a finished Kimi plan only from the exact main-agent continuation (%s)",
+      async (scenario) => {
+        const root = await mkdtemp(path.join(os.tmpdir(), "kimi-continuation-plan-"));
+        const harness = createHarness(), probe = nativeRunProbe();
+        const adapter = new KimiAcpAdapter("kimi", {
+          ...adapterOptions(harness), engineHomePath: root, hookRelayEnabled: true, hookTerminalGraceMs: 0,
+          backgroundContinuationGraceMs: scenario === "owned continuation" ? 25 : 1_000,
+        });
+        try {
+          const turn = adapter.sendUserMessage("telegram-kimi-plan", { text: "Check sample records", files: [], onEngineEvent: probe.onEngineEvent });
+          await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+          const server = harness.children[0].server;
+          const post = (body: Record<string, unknown>) => postKimiHook(harness, body);
+          await post({ hook_event_name: "TurnStarted", turn_id: "41", origin_kind: "user", prompt: promptText(server) });
+          await post({ hook_event_name: "TaskStarted", task_id: "bash-first", kind: "process", detached: true });
+          const todo = ["Check names", "Check dates", "Check totals", "Review notes", "Record findings"];
+          server.sendUpdate({
+            sessionUpdate: "plan",
+            entries: todo.map((content, i) => ({ content, priority: "medium", status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending" })),
+          });
+          server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The checks are running." } });
+          server.respondPrompt();
+          await turn;
+          const settled = summarizeRun(probe.record, "done");
+          expect(publicPlanPreview(probe.record.entries, settled)?.items.map(item => item.status))
+            .toEqual(["completed", "in_progress", "pending", "pending", "pending"]);
+
+          const start = (turnId: number, taskId?: string) => taskId === undefined
+            ? { type: "turn.prompt", turnId, origin: { kind: "user" } }
+            : { type: "turn.prompt", turnId, origin: { kind: "task", taskId }, trigger: "notify" };
+          const stop = (turnId: number) => ({ type: "turn.ended", turnId, reason: "completed" });
+          const call = (toolCallId: string, turnId: number) => ({
+            type: "context.append_loop_event",
+            event: { type: "tool.call", toolCallId, turnId: String(turnId), name: "Bash" },
+          });
+          const task = (taskId: string, parentToolCallId: string) => ({
+            type: "task.started", info: { taskId, parentToolCallId, kind: "process", detached: true },
+          });
+          const launch = (taskId: string, turnId: number) => [
+            call(`${taskId}-call`, turnId), task(taskId, `${taskId}-call`),
+          ];
+          const store = (done: number) => ({
+            type: "tools.update_store", key: "todo",
+            value: todo.map((title, index) => ({ title, status: index < done ? "done" : index === done ? "in_progress" : "pending" })),
+          });
+          const todos = store(5).value;
+          const write = (records: Array<Record<string, unknown>>) => writeKimiWire(root,
+            records.map((record, index) => ({ agentId: "main", time: index + 1, ...record })));
+          const nextCall = "bash-next-call";
+          const nextTask = task("bash-next", scenario === "missing parent call" ? "no-such-call" : nextCall);
+          const original = [
+            start(41), ...launch("bash-first", 41), stop(41),
+            start(42, "bash-first"), call(nextCall, scenario === "foreign parent call" ? 39 : 42),
+            ...(scenario === "ambiguous parent call" ? [call(nextCall, 39)] : []),
+            ...(scenario === "unowned task" || scenario === "late task start" ? [] : [nextTask]),
+            store(2), stop(42),
+            ...(scenario === "late task start" ? [nextTask] : []),
+          ];
+          const newInput = scenario === "new user turn" || scenario === "same prompt different task";
+          const prefix = [...original, ...(newInput ? [start(43), ...launch("bash-different", 43), stop(43)] : [])];
+          const review = start(44, "bash-next");
+          const observe = (taskId: string, turnId: string) => post({ hook_event_name: "TurnStarted", turn_id: turnId, origin_kind: "task", prompt: taskNotification(taskId) });
+          const finish = (turnId: string) => post({ hook_event_name: "Stop", turn_id: turnId, stop_hook_active: false });
+          const counts = () => probe.events.flatMap(event => event.type === "plan_update" && event.continuation
+            ? [event.todos.filter(item => item.status === "completed").length] : []);
+          const recent = nativeRunProbe();
+          if (scenario === "same prompt different task") {
+            const next = adapter.sendUserMessage(server.sessionId, {
+              text: "Check sample records", files: [], onEngineEvent: recent.onEngineEvent,
+            });
+            await waitFor(() => server.prompts.length === 2);
+            await post({ hook_event_name: "TurnStarted", turn_id: "43", origin_kind: "user", prompt: promptText(server, 1) });
+            await post({ hook_event_name: "TaskStarted", task_id: "bash-different", kind: "process", detached: true });
+            server.sendUpdate({
+              sessionUpdate: "plan",
+              entries: todo.map((content, i) => ({ content, priority: "medium", status: i === 0 ? "completed" : "pending" })),
+            });
+            server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Another set of checks has started." } });
+            server.respondPrompt();
+            await next;
+            summarizeRun(recent.record, "done");
+          }
+
+          if (scenario === "owned continuation") {
+            await write(original);
+            await observe("bash-first", "42");
+            await finish("42");
+            await waitFor(() => counts().includes(2));
+            await write([...prefix, review, store(3)]);
+            await observe("bash-next", "44");
+            await expect.poll(counts).toEqual([2, 3]);
+          }
+          const records = [
+            ...prefix, review,
+            ...(scenario === "owned continuation" || scenario === "terminal catch-up" ? [store(3)] : []),
+            { type: "context.append_loop_event", event: { type: "tool.call", turnId: "44", name: "TodoList", args: { todos } } },
+            ...(scenario === "no store write" ? [] : [{
+              type: "tools.update_store", key: "todo",
+              value: scenario === "empty store" ? [] : scenario === "malformed store" ? [...todos, { status: "done" }] : todos,
+              agentId: scenario === "child write" ? "child" : "main",
+            }]),
+            ...(scenario === "unterminated review" ? [] : [stop(44)]),
+          ];
+          await write(records);
+
+          if (scenario !== "owned continuation") await observe("bash-next", "44");
+          await finish("44");
+          await waitFor(() => [...probe.events, ...recent.events].some(event => event.type === "task_notification" && event.taskId === "bash-next"));
+          if (scenario === "owned continuation") await expect.poll(counts).toEqual([2, 3, 5]);
+          if (scenario === "terminal catch-up") await expect.poll(counts).toEqual([3, 5]);
+          if (scenario === "late task start") await expect.poll(counts).toEqual([5]);
+          if (scenario === "empty store") await expect.poll(counts).toEqual([0]);
+          if (scenario === "same prompt different task") {
+            await write([...records, start(45, "bash-different"), store(2), stop(45)]);
+            await observe("bash-different", "45");
+            await finish("45");
+            await expect.poll(() => recent.events.flatMap(event => event.type === "plan_update" && event.continuation
+              ? [event.todos.filter(item => item.status === "completed").length] : [])).toEqual([2]);
+            expect(counts()).toEqual([]);
+          }
+          const updated = summarizeRun(probe.record, "done");
+          expect(updated).toMatchObject({ id: settled.id, phase: "done", endedAt: settled.endedAt });
+          const items = publicPlanPreview(probe.record.entries, updated)?.items;
+          if (scenario === "empty store") expect(items).toBeUndefined();
+          else expect(items?.filter(item => item.status === "completed"))
+            .toHaveLength(["owned continuation", "terminal catch-up", "late task start"].includes(scenario) ? 5 : 1);
+        } finally { await adapter.destroy(); await rm(root, { recursive: true, force: true }); }
+      },
+    );
+
+    it.each([0, 66])("routes the full synthetic Kimi wire chain to the earliest reply card with %s output lines", async (outputLines) => {
+      const fixture = await readFile(new URL("./fixtures/kimi-main-todo-continuations.jsonl", import.meta.url), "utf8");
+      const lines = fixture.trimEnd().split("\n");
+      expect(lines).toHaveLength(158);
+      if (outputLines) {
+        const firstTask = lines.findIndex(line => JSON.parse(line).type === "task.started");
+        const toolResult = (output: string) => JSON.stringify({
+          type: "context.append_loop_event", agentId: "main", event: { type: "tool.result", output },
+        });
+        const padding = toolResult("x".repeat(64 * 1024 - Buffer.byteLength(toolResult("")) - 1));
+        lines.splice(firstTask + 1, 0, ...Array<string>(outputLines).fill(padding));
+      }
+      const records = lines.map(line => JSON.parse(line));
+      const primary = records[0];
+      const reviews = records.filter(record => record.type === "turn.prompt" && record.origin.kind === "task");
+      expect(reviews).toHaveLength(11);
+      const harness = createHarness();
+      const root = await mkdtemp(path.join(os.tmpdir(), "kimi-full-chain-"));
+      const adapter = new KimiAcpAdapter("kimi", {
+        ...adapterOptions(harness), engineHomePath: root, hookRelayEnabled: true, hookTerminalGraceMs: 0,
+        backgroundContinuationGraceMs: 1_000,
+      });
+      const replyId = "first-reply";
+      const sent: string[] = [];
+      const updates: Array<{ id: string; run: RunSummary; count: number | undefined; answer: string }> = [];
+      const channel = {
+        profile: "gateway" as const,
+        downloadResource: async () => Buffer.alloc(0),
+        send: async () => { sent.push(replyId); return { messageId: replyId }; },
+        updateCard: async (id: string, card: unknown) => {
+          const rendered = card as { appRun: { summary: RunSummary; entries: RunEntry[] }; body: unknown };
+          const { summary, entries } = rendered.appRun;
+          const count = publicPlanPreview(entries, summary)?.items.filter(item => item.status === "completed").length;
+          updates.push({ id, run: summary, count, answer: JSON.stringify(rendered.body) });
+        },
+      };
+      try {
+        const controller = (await withChannelProfile("gateway", () => createCoreRunCardController({
+          channel, chatId: "sample-chat", conversationKey: "sample-conversation", bridgeChatType: "private", locale: "en",
+        })))!;
+        const receipts = new Set<string>();
+        const turn = adapter.sendUserMessage("telegram-full-plan", {
+          text: "Run the synthetic checklist",
+          files: [],
+          onEngineEvent: async event => {
+            await withChannelProfile("gateway", () => controller.apply(event));
+            if (event.type === "task_notification" && event.taskId) receipts.add(event.taskId);
+          },
+        });
+        await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+        const server = harness.children[0].server;
+        await postKimiHook(harness, {
+          hook_event_name: "TurnStarted", turn_id: String(primary.turnId), origin_kind: "user", prompt: promptText(server),
+        });
+        for (const record of records.slice(0, records.findIndex(record => record.type === "turn.ended"))) {
+          if (record.type !== "tools.update_store") continue;
+          server.sendUpdate({
+            sessionUpdate: "plan",
+            entries: record.value.map(({ title, status }: { title: string; status: string }) => ({
+              content: title, priority: "medium", status: status === "done" ? "completed" : status,
+            })),
+          });
+        }
+        server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The sample reply is ready." } });
+        server.respondPrompt();
+        const result = await turn;
+        await withChannelProfile("gateway", () => controller.finish(result.text));
+        const original = updates.at(-1)!;
+        expect(original).toMatchObject({ id: replyId, count: 1, run: { phase: "done" } });
+
+        const wirePath = kimiWirePath(root);
+        await mkdir(path.dirname(wirePath), { recursive: true });
+        const firstEnd = records.findIndex(record => record.type === "turn.ended") + 1;
+        await writeFile(wirePath, `${lines.slice(0, firstEnd).join("\n")}\n`);
+        let nextLine = firstEnd;
+        for (const review of reviews) {
+          const taskId = review.origin.taskId;
+          const end = records.findIndex(record => record.type === "turn.ended" && record.turnId === review.turnId) + 1;
+          await appendFile(wirePath, `${lines.slice(nextLine, end).join("\n")}\n`);
+          nextLine = end;
+          await postKimiHook(harness, {
+            hook_event_name: "TurnStarted", turn_id: String(review.turnId), origin_kind: "task",
+            prompt: taskNotification(taskId),
+          });
+          await postKimiHook(harness, { hook_event_name: "Stop", turn_id: String(review.turnId), stop_hook_active: false });
+          await waitFor(() => receipts.has(taskId));
+        }
+        const finishedUpdates = () => updates.filter(update => update.run.phase === "done");
+        await expect.poll(() => finishedUpdates().map(update => update.count)).toEqual([1, 2, 3, 5]);
+        for (const update of finishedUpdates()) {
+          expect(update).toMatchObject({ id: original.id, run: { id: original.run.id, endedAt: original.run.endedAt } });
+          expect(update.answer).toContain("The sample reply is ready.");
+        }
+        expect(sent).toEqual([replyId]);
+        expect(server.prompts).toHaveLength(1);
+      } finally { await adapter.destroy(); await rm(root, { recursive: true, force: true }); }
+    });
+
+    it.each(["settled", "new user", "owner abort", "review interrupted", "cancelled wire"] as const)(
+      "handles a Stop hook that precedes the final checklist write (%s)", async scenario => {
+        const root = await mkdtemp(path.join(os.tmpdir(), "kimi-late-checklist-"));
+        const harness = createHarness(), original = nativeRunProbe(), newer = nativeRunProbe();
+        const abort = new AbortController();
+        const adapter = new KimiAcpAdapter("kimi", {
+          ...adapterOptions(harness), engineHomePath: root, hookRelayEnabled: true,
+          hookTerminalGraceMs: 0, backgroundContinuationGraceMs: 10_000,
+          readTaskReviewTextFn: async () => undefined,
+          readBackgroundTaskOutputFn: async () => "The sample report was delivered.",
+        });
+        try {
+          const input = "Run a sample checklist";
+          const turn = adapter.sendUserMessage("telegram-fixture-late-plan", { text: input, files: [], abortSignal: abort.signal, onEngineEvent: original.onEngineEvent });
+          await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+          const server = harness.children[0].server;
+          const post = (body: Record<string, unknown>) => postKimiHook(harness, body);
+          const titles = ["One", "Two", "Three", "Four", "Five"];
+          await post({ hook_event_name: "TurnStarted", turn_id: "1", origin_kind: "user", prompt: promptText(server) });
+          server.sendUpdate({
+            sessionUpdate: "plan",
+            entries: titles.map((content, index) => ({ content, priority: "medium", status: index === 0 ? "completed" : "pending" })),
+          });
+          server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Initial sample response." } });
+          server.respondPrompt();
+          await turn;
+          const first = summarizeRun(original.record, "done");
+          const records = [
+            { type: "turn.prompt", turnId: 1, origin: { kind: "user" } },
+            { type: "context.append_loop_event", event: { type: "tool.call", toolCallId: "fixture-call", turnId: "1" } },
+            { type: "task.started", info: { taskId: "bash-fixture-job", parentToolCallId: "fixture-call", kind: "process", detached: true } },
+            { type: "turn.ended", turnId: 1, reason: "completed" },
+            { type: "turn.prompt", turnId: 2, origin: { kind: "task", taskId: "bash-fixture-job" } },
+          ];
+          await writeKimiWire(root, records.map(record => ({ agentId: "main", ...record })));
+          await post({ hook_event_name: "TurnStarted", turn_id: "2", origin_kind: "task", prompt: taskNotification("bash-fixture-job") });
+          await post({ hook_event_name: "Stop", turn_id: "2", stop_hook_active: false });
+          // The report callback must settle while the final wire entries are absent.
+          await expect.poll(() => original.events.map(event => event.type === "task_notification" ? event.taskId : event.type)).toContain("bash-fixture-job");
+          await realDelay(85);
+          if (scenario === "owner abort") abort.abort();
+          if (scenario === "review interrupted") await post({ hook_event_name: "Interrupt", turn_id: "2", reason: "fixture interrupted" });
+          if (scenario === "new user") {
+            const next = adapter.sendUserMessage(server.sessionId, { text: input, files: [], onEngineEvent: newer.onEngineEvent });
+            await waitFor(() => server.prompts.length === 2);
+            await post({ hook_event_name: "TurnStarted", turn_id: "3", origin_kind: "user", prompt: promptText(server, 1) });
+            server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Independent sample response." } });
+            server.respondPrompt();
+            await next;
+          }
+          const late = [
+            { type: "tools.update_store", key: "todo", value: titles.map(title => ({ title, status: "done" })) },
+            { type: "turn.ended", turnId: 2, reason: scenario === "cancelled wire" ? "cancelled" : "completed" },
+          ];
+          await appendFile(kimiWirePath(root), late.map(record => JSON.stringify({ agentId: "main", ...record }) + "\n").join(""));
+          const count = () => original.record.entries.filter(entry => entry.kind === "plan").at(-1) &&
+            publicPlanPreview(original.record.entries, summarizeRun(original.record, "done"))?.items.filter(item => item.status === "completed").length;
+          if (scenario === "settled") await expect.poll(count).toBe(5);
+          else {
+            await realDelay(260); // Past the next retry, with the late proof already on disk.
+            expect(count()).toBe(1);
+            expect(newer.events.some(event => event.type === "plan_update" && event.continuation)).toBe(false);
+          }
+          expect(summarizeRun(original.record, "done")).toMatchObject({ id: first.id, phase: "done", endedAt: first.endedAt });
+        } finally { await adapter.destroy(); await rm(root, { recursive: true, force: true }); }
+      },
     );
 
     /** Two detached tasks whose results Kimi has already reviewed (as when a

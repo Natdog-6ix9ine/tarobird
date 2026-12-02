@@ -28,3 +28,10 @@ END;
 export const replayHeadSql = `SELECT COALESCE(MAX(seq),0) AS seq,
  max(COALESCE(MIN(seq),0),COALESCE((SELECT seq+1 FROM event_history_floor WHERE conversation_id=?1),0)) AS firstSeq
  FROM events WHERE conversation_id=?1`;
+
+// v1 incremental events treat every Bot message update as new sidebar
+// content. Cursors crossing a historical repair must use a snapshot, which
+// can refresh the version and keep the original content sequence separately.
+export const clientReplayHeadSql = `SELECT seq,
+ max(firstSeq,COALESCE((SELECT MAX(refresh_seq)+1 FROM agy_goal_card_repairs WHERE conversation_id=?1),0)) AS firstSeq
+ FROM (${replayHeadSql})`;

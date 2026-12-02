@@ -11,36 +11,38 @@ import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
-import { prepareReadmePairing } from './readme-pairing.mjs';
-import { readmePreferences, readmeAppearance } from './readme-appearance.mjs';
+import { pairReadmeDevice, prepareReadmePairing } from './readme-pairing.mjs';
+import { anyReadmeLabel, readmeBrowserLocale, readmeLocales, readmePreferences, readmeAppearance, readmeText } from './readme-appearance.mjs';
 import { captureProvenance } from './readme-provenance.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url)), output=path.resolve(process.argv[2]??path.join(root,'assets/product'));
 await mkdir(output,{recursive:true});
 const provenance=await captureProvenance(root), captures=[];
 const browser=await chromium.launch({headless:true});
 const pair=async(page,hub,name)=>{
- await page.getByLabel('主机名称',{exact:true}).fill(name);
- await page.getByLabel('Hub 地址',{exact:true}).fill(hub.url);
+ await page.getByLabel(anyReadmeLabel('主机名称')).fill(name);
+ await page.getByLabel(anyReadmeLabel('Hub 地址')).fill(hub.url);
  await prepareReadmePairing(page,hub);
- await page.getByRole('button',{name:'配对此设备',exact:true}).click();
- await hub.auth.approve(await page.getByLabel('配对码',{exact:true}).innerText(),'local-owner');
- await page.getByLabel('配对码',{exact:true}).waitFor({state:'hidden'});
+ await pairReadmeDevice(page,hub);
  await page.locator('.host-workspace:not([hidden]) .connection-pill.online').waitFor();
 };
 const appAction=async(page,name)=>{
  const target=page.getByRole('button',{name,exact:true}).filter({visible:true});
- if(!await target.count())await page.getByRole('button',{name:/^(工作台：|Workspace:)/}).filter({visible:true}).click();
+ if(!await target.count())await page.getByRole('button',{name:/^(?:工作台：|Workspace:|ワークスペース：)/}).filter({visible:true}).click();
  await target.click();
 };
 try{
- for(const locale of ['en','zh']){
-  const zh=locale==='zh', word=(en,cn)=>zh?cn:en;
+ for(const locale of readmeLocales){
+  const label=(key,...values)=>readmeText(locale,key,...values);
   const directory=await mkdtemp(path.join(os.tmpdir(),'bird-permissions-'));
   const receiver=await HubServer.start({stateDir:path.join(directory,'receiver'),clientDir:path.join(root,'client/dist')});
   const source=await HubServer.start({stateDir:path.join(directory,'source'),origins:[receiver.url]});
-  const context=await browser.newContext({viewport:{width:1360,height:980},deviceScaleFactor:2,serviceWorkers:'block'});
+  const context=await browser.newContext({viewport:{width:1360,height:980},deviceScaleFactor:2,serviceWorkers:'block',locale:readmeBrowserLocale(locale)});
   const page=await context.newPage(), errors=[]; page.setDefaultTimeout(20000); page.on('pageerror',error=>errors.push(error.message));
-  const names={receiver:word('Build PC','构建电脑'),source:word('Studio Mac','工作室 Mac'),coordinator:word('Coordinator','统筹助手'),build:word('Build & test','构建与测试'),review:word('Code review','代码审阅')};
+  const names={
+   zh:{receiver:'构建电脑',source:'工作室 Mac',coordinator:'统筹助手',build:'构建与测试',review:'代码审阅'},
+   en:{receiver:'Build PC',source:'Studio Mac',coordinator:'Coordinator',build:'Build & test',review:'Code review'},
+   ja:{receiver:'ビルド用 PC',source:'スタジオの Mac',coordinator:'コーディネーター',build:'ビルドとテスト',review:'コードレビュー'},
+  }[locale];
   try{
    await receiver.profile.update({name:names.receiver,revision:0}); await source.profile.update({name:names.source,revision:0});
    await source.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('coordinator',?,'documentation-fixture','codex')",[names.coordinator]);
@@ -50,21 +52,21 @@ try{
    const membership={manifest,signature:receiver.auth.signNetworkManifest(manifest)};
    for(const hub of [receiver,source])await hub.store.db.run("INSERT INTO meta(key,value) VALUES('private-network:v1',?)",[JSON.stringify({v:1,routes:[],membership,imported:{},revokedMembers:[],revokedHosts:[],retiredNetworks:[],admissions:[],peers:[],proofs:[],intents:{},lastSyncedAt:Date.now(),waiting:false})]);
    await page.goto(receiver.url); await pair(page,receiver,names.receiver);
-   await appAction(page,'连接另一台主机'); await pair(page,source,names.source);
-   await page.getByLabel('筛选运行主机').filter({visible:true}).first().selectOption({label:names.receiver});
+   await appAction(page,anyReadmeLabel('连接另一台主机')); await pair(page,source,names.source);
+   await page.getByLabel(anyReadmeLabel('筛选运行主机')).filter({visible:true}).first().selectOption({label:names.receiver});
    await readmePreferences(page,locale); await page.reload();
    await page.locator('.host-workspace:not([hidden]) .connection-pill.online').waitFor();
    // The standard settings button opens the unchanged product interface.
-   const settings=page.getByRole('button',{name:word('Settings','设置'),exact:true}).filter({visible:true});
-   if(!await settings.count())await page.getByRole('button',{name:word('More chat actions','更多聊天操作'),exact:true}).filter({visible:true}).click();
+   const settings=page.getByRole('button',{name:label('设置'),exact:true}).filter({visible:true});
+   if(!await settings.count())await page.getByRole('button',{name:label('更多聊天操作'),exact:true}).filter({visible:true}).click();
    await settings.click();
-   await page.getByRole('navigation',{name:word('Settings categories','设置分类')}).getByRole('button',{name:word('Bot message permissions','Bot 消息授权'),exact:true}).click();
-   await page.getByRole('button',{name:word('Cross-host','跨主机'),exact:true}).click();
+   await page.getByRole('navigation',{name:label('设置分类')}).getByRole('button',{name:label('Bot 消息授权'),exact:true}).click();
+   await page.getByRole('button',{name:label('跨主机'),exact:true}).click();
    const panel=page.locator('.cross-host-message-grants');
-   await panel.getByLabel(word('Sending Bot','发送方 Bot'),{exact:true}).selectOption('coordinator');
+   await panel.getByLabel(label('发送方 Bot'),{exact:true}).selectOption('coordinator');
    await panel.locator('.message-grants-target[data-bot-id="build"] input[type="checkbox"]').check();
-   await panel.getByRole('button',{name:word('Save permissions','保存授权'),exact:true}).click();
-   await panel.getByRole('status').filter({hasText:word('Permissions saved and verified','已保存授权，并从接收主机核对生效')}).waitFor();
+   await panel.getByRole('button',{name:label('保存授权'),exact:true}).click();
+   await panel.getByRole('status').filter({hasText:label('已保存授权，并从接收主机核对生效。')}).waitFor();
    const snapshot=await receiver.botMessages.readCrossHostGrants('owner',async()=>{});
    assert.deepEqual(snapshot.grants,[{sourceHost:messageHostId(source.auth.publicKey),sourceBot:'coordinator',targetBot:'build'}]);
    // Scroll the source selects to a clean boundary; keep the actual layout and CSS.

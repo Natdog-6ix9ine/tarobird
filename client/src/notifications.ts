@@ -33,26 +33,34 @@ async function hostPushWorker(hostId: string): Promise<ServiceWorkerRegistration
   return worker;
 }
 
+export class SystemNotificationPermissionError extends Error {
+  readonly systemSettings = true;
+}
+
 /** `apnsTopics`: present only on Hubs that route APNs per declared App topic. */
 export type NotificationState = { customization?: boolean; preferences: NotificationPreferences; mutedConversations?: string[]; providers: Record<"apns" | "fcm" | "webpush" | "unifiedpush", boolean>; vapidPublicKey?: string; apnsTopics?: string[] };
 export async function updateNotificationPreferences(connection: HubConnection, preferences: NotificationPreferences): Promise<void> {
   const write = () => connection.http("/api/notifications", { method: "PUT", body: JSON.stringify(preferences) }).then(() => undefined);
   if (hasUnifiedPush()) await withUnifiedChange(pushScopeFor(connection), write); else await write();
 }
+export async function authorizeDesktopNotifications(active = () => true): Promise<void> {
+  const supported = await desktopNotificationsSupported();
+  if (!active()) return;
+  if (supported) {
+    const permission = await desktopNotificationPermission(false);
+    if (!active() || permission === "granted") return;
+    // A denied permission must be changed in System Settings. On Windows,
+    // "prompt" indicates that the first toast must register TaroBird.
+    if (permission === "prompt" && await desktopNotificationPermission(true) === "granted") return;
+    throw await desktopNotificationDenied();
+  }
+  if (isElectron()) throw new Error("native_notifications_unavailable");
+  const notification = await import("@tauri-apps/plugin-notification");
+  if (!await notification.isPermissionGranted() && active() && await notification.requestPermission() !== "granted") throw new Error(t("通知权限未开启，请在系统设置中允许 TaroBird 通知。"));
+}
 export async function enableNotifications(connection: HubConnection, state: NotificationState, options: { systemPush?: boolean } = {}): Promise<void> {
   if (isDesktop()) {
-    if (await desktopNotificationsSupported()) {
-      const permission = await desktopNotificationPermission(false);
-      // A denied permission must be changed in System Settings. Requesting it
-      // again can reject with a native error instead of showing another prompt.
-      // Windows "prompt" means not registered yet: the request shows one
-      // confirmation toast, which registers TaroBird with Windows.
-      if (permission === "denied" || permission !== "granted" && await desktopNotificationPermission(true) !== "granted") throw await desktopNotificationDenied();
-    } else {
-      if (isElectron()) throw new Error("native_notifications_unavailable");
-      const notification = await import("@tauri-apps/plugin-notification");
-      if (!await notification.isPermissionGranted() && await notification.requestPermission() !== "granted") throw new Error(t("通知权限未开启，请在系统设置中允许 TaroBird 通知。"));
-    }
+    await authorizeDesktopNotifications();
   } else if (Capacitor.isNativePlatform()) {
     const reset = systemPushResetRevision();
     const stillCurrent = () => { if (reset !== systemPushResetRevision()) throw new Error(t("无法注册推送服务。")); };
@@ -77,7 +85,14 @@ export async function enableNotifications(connection: HubConnection, state: Noti
     }
     const { PushNotifications } = await import("@capacitor/push-notifications");
     stillCurrent();
-    const permission = await PushNotifications.requestPermissions(); stillCurrent(); if (permission.receive !== "granted") throw new Error(t("通知权限未开启。"));
+    const permission = await PushNotifications.requestPermissions(); stillCurrent();
+    if (permission.receive !== "granted") throw new SystemNotificationPermissionError(t("通知权限未开启。"));
+    if (provider === "fcm") {
+      // On Android <= 12 (API < 33), Capacitor's PushNotifications.requestPermissions()
+      // always returns "granted" even when notifications are disabled in system settings.
+      const status = await UnifiedPush.notificationStatus?.().catch(() => undefined); stillCurrent();
+      if (status && status.appEnabled === false) throw new SystemNotificationPermissionError(t("系统通知已关闭。请在系统设置中允许 TaroBird 通知。"));
+    }
     const scope = provider === "fcm" ? pushScopeFor(connection) : undefined;
     const register = async () => {
       stillCurrent();
@@ -146,7 +161,15 @@ export function installPushActions(scope = new ListenerScope()): () => void {
       const data: unknown = action.notification.data;
       if (!data || typeof data !== "object" || Array.isArray(data)) return;
       const source = data as Record<string, unknown>;
-      emit(Object.fromEntries(Object.keys(pushPayloadSchema.shape).filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]])));
+      emit(Object.fromEntries(Object.keys(pushPayloadSchema.shape).filter(key => Object.hasOwn(source, key)).map(key => {
+        const value = source[key];
+        // FCM data payloads serialize every value as a string; accept safe digit-only timestamps.
+        if (key === "at" && typeof value === "string" && /^\d+$/.test(value)) {
+          const numeric = Number(value);
+          if (Number.isSafeInteger(numeric)) return [key, numeric];
+        }
+        return [key, value];
+      })));
     }); return () => listener.remove();
   }, navigate);
   return scope.close;
@@ -210,7 +233,10 @@ export async function clearHostPush(host: RuntimeHost): Promise<void> {
   cancelDesktopSends(host.id);
   if (isDesktop()) { if (await desktopNotificationsSupported()) await clearDesktopNotifications(host.id); return; }
   if (Capacitor.isNativePlatform()) {
-    if (Capacitor.getPlatform() === "android") await clearUnifiedPush(pushScopeForHost(host));
+    if (Capacitor.getPlatform() === "android") {
+      await clearUnifiedPush(pushScopeForHost(host));
+      await UnifiedPush.clearHostNotifications?.({ hostId: host.id }).catch(() => undefined);
+    }
     return;
   }
   if (isDesktop() || !("serviceWorker" in navigator)) return;

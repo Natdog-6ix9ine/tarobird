@@ -25,6 +25,7 @@ const schemas = {
 };
 export const NOTIFICATION_COMMANDS = Object.freeze(Object.keys(schemas));
 export class DesktopNotifications {
+  #macAuthorization;
   constructor(window, addon, emit, { platform = process.platform, shell, execPath = process.execPath, release = os.release, exists = existsSync } = {}) {
     this.window = window; this.addon = addon;
     this.platform = platform; this.shell = shell; this.execPath = execPath; this.release = release; this.exists = exists;
@@ -46,7 +47,13 @@ export class DesktopNotifications {
     switch (command) {
       case 'desktop_notifications_supported': return true;
       case 'desktop_notification_context': return addon.notificationContext();
-      case 'desktop_notification_permission': return args.confirmation ? addon.notificationPermission(args.request, args.confirmation.body) : addon.notificationPermission(args.request);
+      case 'desktop_notification_permission': {
+        const permission = () => args.confirmation ? addon.notificationPermission(args.request, args.confirmation.body) : addon.notificationPermission(args.request);
+        // A renderer timeout or reload can leave the same OS prompt pending.
+        // Read-only calls must still query the current system permission.
+        if (this.platform === 'darwin' && args.request) return this.#macAuthorization ??= permission().finally(() => { this.#macAuthorization = undefined; });
+        return permission();
+      }
       case 'desktop_notification_peek': return JSON.parse(addon.notificationPeek());
       case 'desktop_notification_ack': addon.notificationAck(args.id); return null;
       case 'desktop_notification_clear': return addon.notificationClear(args.hostId ?? null, args.documentId);

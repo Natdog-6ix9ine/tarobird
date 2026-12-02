@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod storage_probe;
+#[cfg(any(windows, test))]
+mod terminal_command_line;
 
 use serde::Deserialize;
 use std::{
@@ -128,6 +130,8 @@ impl RestartBudget {
 
 #[cfg(windows)]
 mod windows {
+    mod terminal;
+    pub use terminal::run_terminal;
     use super::*;
     use std::{
         ffi::c_void,
@@ -254,7 +258,7 @@ mod windows {
         let _ = writeln!(file, "[host-launcher] {message}");
     }
 
-    fn run_once(config: &Configuration, log_file: &mut File) -> Result<u32, String> {
+    fn create_kill_on_close_job() -> Result<OwnedHandle, String> {
         let job = OwnedHandle(unsafe { CreateJobObjectW(null(), null()) });
         if job.0.is_null() {
             return Err(error("CreateJobObject"));
@@ -277,6 +281,11 @@ mod windows {
         {
             return Err(error("SetInformationJobObject"));
         }
+        Ok(job)
+    }
+
+    fn run_once(config: &Configuration, log_file: &mut File) -> Result<u32, String> {
+        let job = create_kill_on_close_job()?;
         let input = File::open("NUL").map_err(|_| "launcher_stdin_unavailable")?;
         let output = log_file
             .try_clone()
@@ -445,6 +454,15 @@ mod windows {
 #[cfg(windows)]
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--terminal") {
+        match windows::run_terminal(&args[1..]) {
+            Ok(code) => std::process::exit(code as i32),
+            Err(error) => {
+                eprintln!("[terminal] {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     if (args.len() == 2 || args.len() == 3) && args[0] == "--inspect-host-directory" {
         let result = args[1].to_str().and_then(|value| value.parse::<u32>().ok())
             .ok_or_else(|| "host_directory_probe_failed".to_owned())

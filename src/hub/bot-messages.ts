@@ -18,6 +18,7 @@ import { hasPendingCardAction } from "../client-protocol/message-clear.js";
 import { BOT_COMMS_LIMIT, botCommDeliverySchema, botCommItemSchema, conversationBotCommsSchema, type BotCommDelivery, type BotCommItem, type BotCommPendingApproval, type BotCommStatus, type ConversationBotComms } from "../client-protocol/workspace-comms.js";
 import type { Message } from "../client-protocol/index.js";
 import { STEER_EDGE_LIMIT, STEER_EDGE_WINDOW_MS, STEER_TURN_LIMIT, offlineSteering, steerFallbackNotice, steeringDisabledKey, type BotMessageSteeringHooks, type IncomingMemo } from "./bot-message-steering.js";
+import { REMOTE_DISPATCH_TARGET_BOT } from "../client-protocol/dispatch.js";
 
 export const messageHostId = (key: string) => `hub_${createHash("sha256").update(Buffer.from(key, "base64")).digest("hex")}`;
 const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -133,6 +134,8 @@ export class BotMessages {
     readonly conversationCreated: (userId: string, conversation: Conversation) => void = () => undefined,
     /** Hub → Gateway calls for steered delivery (issue #62); HubServer owns them. */
     public steering: BotMessageSteeringHooks = offlineSteering) {}
+  /** Cross-host Superagent dispatch handler (issue #86); HubServer wires it. */
+  public remoteDispatch?: (passport: BotPassport, routePath: string, data: Record<string, unknown>, localAdmission?: Guard) => Promise<unknown>;
   /** Steer records whose Gateway call this process is still awaiting: they are
    * reconciled only after that call has returned or been lost. */
   private readonly steersInFlight = new Set<string>();
@@ -436,9 +439,20 @@ export class BotMessages {
           || p.source.hostId !== messageHostId(p.sourceKey) || !verify(null, Buffer.from(botPassportProof(p)), parsePublicKey(p.sourceKey), Buffer.from(signed.signature, "base64"))) throw new Error("signature");
       } catch { throw new HubError("bot_message_signature_invalid", 403); }
       const passport = signed.passport;
-      const allowedRoute = method === "POST" && (/^\/api\/bot-messages\/(conversations|resolve|send|wait|download|capabilities)$/.test(path) || path === "/api/uploads" || /^\/api\/uploads\/[\w-]+\/complete$/.test(path))
+      const isRemoteDispatch = method === "POST" && /^\/api\/bot-messages\/dispatch\/(probe|run|status|stop|download)$/.test(path) && !!this.remoteDispatch;
+      const allowedRoute = isRemoteDispatch || method === "POST" && (/^\/api\/bot-messages\/(conversations|resolve|send|wait|download|capabilities)$/.test(path) || path === "/api/uploads" || /^\/api\/uploads\/[\w-]+\/complete$/.test(path))
         || method === "PUT" && /^\/api\/uploads\/[\w-]+\/\d+$/.test(path);
       if (!allowedRoute) throw new HubError("bot_message_operation_forbidden", 403);
+      if (isRemoteDispatch) {
+        if (passport.targetBot !== REMOTE_DISPATCH_TARGET_BOT) throw new HubError("bot_message_operation_forbidden", 403);
+        if (passport.expiresAt <= Date.now() - BOT_PASSPORT_CLOCK_SKEW_MS || passport.expiresAt > Date.now() + BOT_PASSPORT_TTL_MS + BOT_PASSPORT_CLOCK_SKEW_MS) throw new HubError("bot_message_passport_expired", 401);
+        const peerEpoch = await this.store.db.serial(async () => {
+          const epoch = await this.network.requireMessagePeerInTransaction(passport.sourceKey, expectedEpoch);
+          await this.network.authorizeMessageAdmissionInTransaction(signed);
+          return epoch;
+        });
+        return { signed, bot: { id: REMOTE_DISPATCH_TARGET_BOT, name: "Dispatch" }, peerEpoch };
+      }
       const { bots, peerEpoch } = await this.store.db.serial(async () => {
         const peerEpoch = await this.network.requireMessagePeerInTransaction(passport.sourceKey, expectedEpoch);
         await this.network.authorizeMessageAdmissionInTransaction(signed);
@@ -460,9 +474,15 @@ export class BotMessages {
       p = signed.passport;
       if (p.digest !== digest(body)) throw new HubError("bot_message_signature_invalid", 403);
       const passport = p;
+      const data = method === "PUT" ? {} : z.record(z.string(), z.unknown()).parse(JSON.parse(body.toString("utf8")));
+      if (method === "POST" && /^\/api\/bot-messages\/dispatch\/(probe|run|status|stop|download)$/.test(path) && passport.targetBot === REMOTE_DISPATCH_TARGET_BOT && this.remoteDispatch) {
+        return await this.remoteDispatch(passport, path, data, async () => {
+          await this.network.requireMessagePeerInTransaction(passport.sourceKey, peerEpoch);
+          await localAdmission?.();
+        });
+      }
       const guard = () => this.allowed(passport, bot.id, peerEpoch), validate = () => this.store.db.serial(guard);
       await validate();
-      const data = method === "PUT" ? {} : z.record(z.string(), z.unknown()).parse(JSON.parse(body.toString("utf8")));
       const conversations = () => this.store.db.serial(async () => {
         await guard(); return this.store.db.all<{ id: string; name: string; lastActivityAt: number }>(`SELECT c.id,c.title AS name,COALESCE(MAX(m.created_at),c.created_at) AS lastActivityAt FROM conversations c
           JOIN conversation_members b ON b.conversation_id=c.id AND b.member_type='bot' AND b.member_id=?
@@ -727,8 +747,8 @@ export class BotMessages {
     if (await this.memo(steeringDisabledKey(c.bot.id))) return "steering_disabled";
     const bot = await this.store.db.get<{ engine: string; role: string | null }>("SELECT engine,role FROM bots WHERE id=?", [c.bot.id]);
     if (!bot || !supportsBotMessageSteerEngine(bot.engine)) return "unsupported_engine";
-    // First version: a dispatcher's chats (and its internal workers) only queue.
-    if (bot.role === "dispatcher" || bot.role === "worker") return "unsupported_conversation";
+    // Internal ticket workers only queue; dispatchers follow ordinary Bot steering rules.
+    if (bot.role === "worker") return "unsupported_conversation";
     const conversation = await this.store.db.get<{ type: string; parent_id: string | null; ticket_json: string | null }>("SELECT type,parent_id,ticket_json FROM conversations WHERE id=?", [conversationId]);
     const members = await this.store.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM conversation_members WHERE conversation_id=? AND member_type='bot'", [conversationId]);
     if (conversation?.type !== "direct" || conversation.parent_id || conversation.ticket_json || members?.count !== 1) return "unsupported_conversation";
@@ -982,8 +1002,7 @@ export class BotMessages {
   private async steeringInTransaction(botId: string): Promise<BotMessageSteeringSnapshot> {
     const bot = await this.store.db.get<{ engine: string; role: string }>("SELECT engine,role FROM bots WHERE id=? AND deleted_at IS NULL AND role!='worker'", [botId]);
     if (!bot) throw new HubError("bot_not_found", 404);
-    // A dispatcher's chats only queue (hubSteerConditionsInTransaction): its switch would change nothing.
-    return { botId, allowed: !await this.memo(steeringDisabledKey(botId)), supported: supportsBotMessageSteerEngine(bot.engine) && bot.role !== "dispatcher" };
+    return { botId, allowed: !await this.memo(steeringDisabledKey(botId)), supported: supportsBotMessageSteerEngine(bot.engine) };
   }
   /** Receiving owner's switch "allow other Bots to steer this Bot" (default on). */
   /** `bot` is an ID or an exact unique name (IDs first); the snapshot names the ID. */

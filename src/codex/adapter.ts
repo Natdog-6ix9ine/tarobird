@@ -20,9 +20,24 @@ export class EngineIncompleteResponseError extends Error {
   ) { super(message); this.name = "EngineIncompleteResponseError"; }
 }
 
+/** The Antigravity print stream stopped while a command lacked a terminal frame. */
+export class AntigravityCommandStreamInterruptedError extends EngineIncompleteResponseError {
+  constructor(message: string) { super(message, "interrupted"); this.name = "AntigravityCommandStreamInterruptedError"; }
+}
+
+/** Codex reported an unavailable model in a failed native turn. */
+export class CodexModelUnavailableError extends Error {
+  constructor(message: string) { super(message); this.name = "CodexModelUnavailableError"; }
+}
+
 /** A local native history mutation excludes ordinary input until it settles. */
 export class EngineHistoryBusyError extends Error {
   constructor() { super("Native conversation history operation is still in progress"); this.name = "EngineHistoryBusyError"; }
+}
+
+/** The engine's terminal response confirmed cancellation of the turn. */
+export class EngineTurnCancelledError extends Error {
+  constructor(message: string) { super(message); this.name = "EngineTurnCancelledError"; }
 }
 
 /** A stop request was sent, but the engine did not confirm that work stopped. */
@@ -275,9 +290,11 @@ export interface EngineApprovalScopes {
 }
 
 export interface EngineApprovalRequest {
-  engine: "claude" | "codex" | "antigravity" | "kimi" | "deepseek" | "pi";
+  engine: "claude" | "codex" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
   toolName: string;
   toolInput: unknown;
+  /** Name of the worker / subagent requesting approval or asking a question (e.g. swarm worker). */
+  workerName?: string;
   cwd?: string;
   sessionId?: string;
   abortSignal?: AbortSignal;
@@ -319,6 +336,9 @@ type UnscopedEngineStreamEvent =
       type: "subagent_activity";
       id: string;
       kind: "started" | "interacted" | "interrupted" | "completed";
+      /** True when an "interrupted" receipt is already confirmed settled by the
+       * engine (no separate "completed" receipt follows). */
+      terminal?: boolean;
       agentId: string;
       label: string;
       model?: string;
@@ -331,10 +351,18 @@ type UnscopedEngineStreamEvent =
       engine?: "kimi";
     }
   | {
+      /** A confirmed replacement snapshot, independent of tool-call lifecycle. */
+      type: "plan_update";
+      todos: import("../client-protocol/run-plan.js").RunPlanItem[];
+      /** Confirmed main-agent continuation, routed by its original foreground callback. */
+      continuation?: true;
+      sessionId?: string;
+    }
+  | {
       /** Explicit engine context maintenance, before or during a user turn. */
       type: "context_compaction";
       id: string;
-      status: "started" | "completed" | "failed" | "unknown";
+      status: "started" | "completed" | "failed" | "unknown" | "skipped";
       /** AGY checkpoints summarize context but do not prove history pruning. */
       checkpoint?: boolean;
       durationMs?: number;
@@ -513,7 +541,7 @@ export interface CodexUserMessageInput {
    */
   authoredText?: string;
   files: string[];
-  locale?: "en" | "zh";
+  locale?: Locale;
   /** Stable channel/runtime contract. Changes may reconfigure persistent workers. */
   instructions?: string;
   /** Private guidance for this request only. Must never participate in worker settings. */
@@ -535,6 +563,11 @@ export interface CodexUserMessageInput {
    * place of config.json. An effort the engine rejects fails the turn. */
   engineOverride?: EngineOverride;
 }
+
+export interface EngineSessionRestartResult { outcome: "closed" | "not_running" | "exit_unconfirmed" }
+/** `beforeStop`: stops the session's running work (the Host's /stop path) after the
+ * adapter captured the old process and before it signals that process. */
+export interface EngineSessionRestartOptions { beforeStop?: () => unknown }
 
 export interface CodexAdapter {
   /** Account quota only: never starts a model turn. Private proof must not enter public replies. */
@@ -566,6 +599,10 @@ export interface CodexAdapter {
   controlNativeInput?(sessionId: string, input: { inputId: string; action: NativeInputAction }): Promise<NativeInputControlResult>;
   /** Slash commands the engine advertised (ACP available_commands_update); absent means none. */
   advertisedCommands?(): Array<{ name: string; description: string }>;
+  /** Whether an authoritative advertised-commands snapshot has arrived. */
+  hasReceivedAdvertisedCommands?(): boolean;
+  /** Stop background native work (such as an active swarm) after its initiating turn ended. */
+  stopBackgroundWork?(sessionId: string, input?: { locale?: "en" | "zh"; scope?: "swarm" | "all" }): Promise<{ stopped: boolean; summary?: string }>;
   /** Native live tasks; absent means unsupported. Handles must be worker-scoped. */
   listTasks?(sessionId: string): Promise<EngineTaskSnapshot>;
   stopTask?(sessionId: string, input: { taskId: string }): Promise<EngineTaskControlResult>;
@@ -615,6 +652,8 @@ export interface CodexAdapter {
    * None of them starts a turn, a model call or a replacement session, and the
    * source session's binding and live process are left as they were.
    */
+  /** Only for reads that honor cancellation and wait for native cleanup. */
+  readonly canInterruptHistorySnapshot?: true;
   getHistoryState?(sessionId: string, input?: { workspaceOverride?: string; signal?: AbortSignal }): Promise<NativeHistoryState>;
   /** Without an anchor the whole history is forked. */
   forkHistory?(sessionId: string, input?: {
@@ -632,8 +671,9 @@ export interface CodexAdapter {
   }): Promise<NativeHistoryResult>;
   /** Optional native side conversations; absent means unsupported. */
   sideCapability?(input?: { workspaceOverride?: string; tools?: "inherited" }): SideCapability;
-  /** sourceSessionId must be the parent's real native ID (never a logical
-   * `tarobot-` ID). The parent session, binding and active turn are untouched. */
+  /** A durable Host key can resolve to an existing native session for this adapter. */
+  readonly acceptsHostSessionKeyForSide?: true;
+  /** Borrows an existing native session. The parent binding and active turn are untouched. */
   openSideSession?(input: {
     sourceSessionId: string;
     tools?: "inherited";
@@ -641,5 +681,12 @@ export interface CodexAdapter {
     locale?: Locale;
     abortSignal?: AbortSignal;
   }): Promise<EngineSideSession>;
+  /** Request process termination and acknowledge only an observed exit.
+   * Future input lazily reopens the retained native session. */
+  restartSession?(sessionId: string, options?: EngineSessionRestartOptions): Promise<EngineSessionRestartResult>;
+  /** While an old process has an outstanding termination, input may wait on its exact exit. */
+  sessionRestartPending?(sessionId: string): Promise<void> | undefined;
+  /** Restart may also interrupt work known from lifecycle receipts outside the task panel. */
+  listRestartTasks?(sessionId: string): Promise<EngineTaskSnapshot["tasks"]>;
   destroy?(): void | Promise<void>;
 }

@@ -5,7 +5,7 @@ import { isDesktop, isElectron } from "./desktop-bridge.js";
 // (Electron hiddenInset, legacy Tauri Overlay). Rows that sit where a title bar
 // would be drag the window, including their empty space. Electron CSS and the
 // legacy drag script leave controls clickable. ADHD cards keep their own headers.
-const DRAG_ROWS = ":is(.host-workspace>.app-shell,.adhd-shell)>.sidebar>.brand, .host-workspace>.app-shell>.conversation-main>.conversation-header, .adhd-workbench>.adhd-toolbar, .mobile-home .mh-header, .image-preview-toolbar>.image-preview-actions";
+const DRAG_ROWS = ":is(.host-workspace>.app-shell,.adhd-shell,.overview-shell)>.sidebar>.brand, .overview-shell>.is-board>.overview-board-head, .host-workspace>.app-shell>.conversation-main>.conversation-header, .adhd-workbench>.adhd-toolbar, .mobile-home .mh-header, .image-preview-toolbar>.image-preview-actions";
 // Full-window file surfaces may move the native window. Small modal settings
 // and creation dialogs own their in-page movement; never mark their headers.
 const DRAG_DIALOG_ROWS = ".file-center>.file-center-header, .file-preview:not(.is-movable)>header";

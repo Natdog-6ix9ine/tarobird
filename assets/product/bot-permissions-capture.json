@@ -1,52 +1,15 @@
 {
   "format": 1,
   "kind": "documentation-fixture",
-  "sourceRevision": "7a18692146610f9cf1fc8f15c4dc78b4f6e120b8",
+  "sourceRevision": "7bd0ee3aef58a8eb93941a153a26b8ce0e2ef6d5",
   "sourceDirty": true,
   "clientEntry": {
-    "file": "assets/index-CGpBt9zw.js",
-    "sha256": "eaf5536c5f48f79358f289d1a58a8138e501bb89f2b04172747bd1db1bbe57db",
-    "indexSha256": "9d6851f844137654dd657fb4132a8dbedebaa660a276f4e95baf623e6ba86e5d"
+    "file": "assets/index-CtIkm6k5.js",
+    "sha256": "9ced2f6b289513cdc71b3de1a2ce900528fcb7c3efa9d2d42fa9b1b671603bb4",
+    "indexSha256": "db3c2af5cbc6050910bb7c3326dbfa460c047c8e8d35478f0c2898c90af0ce41"
   },
   "notes": "Real App settings and signed permission changes against disposable Hosts. Fictional names; no model execution or physical-network acceptance.",
   "captures": [
-    {
-      "file": "bot-permissions-en.png",
-      "locale": "en",
-      "viewport": {
-        "width": 1360,
-        "height": 980
-      },
-      "scale": 2,
-      "kind": "real-settings-dialog",
-      "palette": "mono",
-      "monoAccent": "warm-gray",
-      "theme": "light",
-      "accentFill": "#e7e2dc",
-      "layoutSwitches": [
-        {
-          "width": 247,
-          "buttons": [
-            {
-              "label": "Bots",
-              "width": 79,
-              "fits": true
-            },
-            {
-              "label": "Chats",
-              "width": 79,
-              "fits": true
-            },
-            {
-              "label": "ADHD",
-              "width": 79,
-              "fits": true
-            }
-          ]
-        }
-      ],
-      "sha256": "3ee773377696215ce40de09e7627976ba5f2fe5f7482e013aba2c6497028e804"
-    },
     {
       "file": "bot-permissions-zh.png",
       "locale": "zh",
@@ -66,23 +29,112 @@
           "buttons": [
             {
               "label": "按 Bot",
-              "width": 79,
+              "width": 61.171875,
               "fits": true
             },
             {
               "label": "按对话",
-              "width": 79,
+              "width": 62.46875,
               "fits": true
             },
             {
               "label": "ADHD",
-              "width": 79,
+              "width": 60.890625,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 50.46875,
               "fits": true
             }
           ]
         }
       ],
-      "sha256": "c155910984371488b0f092702b25345c52b261edd31b9818d67f46aa91b15894"
+      "sha256": "1067d72256bc8d975fb09c79276f65ecfee006c9fbccddc7bb6aea64e6d95872"
+    },
+    {
+      "file": "bot-permissions-en.png",
+      "locale": "en",
+      "viewport": {
+        "width": 1360,
+        "height": 980
+      },
+      "scale": 2,
+      "kind": "real-settings-dialog",
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bots",
+              "width": 47.484375,
+              "fits": true
+            },
+            {
+              "label": "Chats",
+              "width": 56.4375,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 56.4375,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 74.640625,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "sha256": "b05b74f83a4f680097f2cc70b62e60488b6de353ee62f0d2ffc8d3ce3773065e"
+    },
+    {
+      "file": "bot-permissions-ja.png",
+      "locale": "ja",
+      "viewport": {
+        "width": 1360,
+        "height": 980
+      },
+      "scale": 2,
+      "kind": "real-settings-dialog",
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 55.171875,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 80.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 54.890625,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 44.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "sha256": "e993f692230fc97badf36757a4e9eb0fde91cc07a83cab03c878a20dee463684"
     }
   ]
 }

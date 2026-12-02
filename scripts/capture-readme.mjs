@@ -6,8 +6,8 @@ import { ConversationFolders } from '../dist/src/hub/conversation-folders.js';
 import { BOT_AVATAR_DEFAULT_PREFIX } from '../dist/src/hub/bot-avatar-default.js';
 import { createHash } from 'node:crypto';
 import { captureProvenance } from './readme-provenance.mjs';
-import { prepareReadmePairing } from './readme-pairing.mjs';
-import { compactReadmeBots, readmeAvatars, readmePreferences, readmeAppearance, visibleReadmeAvatars } from './readme-appearance.mjs';
+import { pairReadmeDevice, prepareReadmePairing } from './readme-pairing.mjs';
+import { anyReadmeLabel, compactReadmeBots, readmeAvatars, readmeBrowserLocale, readmeLocaleArgs, readmePreferences, readmeAppearance, readmeText, visibleReadmeAvatars } from './readme-appearance.mjs';
 import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -28,16 +28,26 @@ const copy = {
  en: { host: 'Studio', titles: ['Launch plan', 'Web copy', 'Design', 'Reading', 'Research', 'Visuals', 'Notes'], group: 'Product studio', topic: 'Release checklist', folders: ['Projects', 'Research'], previews: ['The release plan is ready for your review.', 'A clearer headline and three short sections.', 'Two visual directions to compare.', 'Key points and source links.', 'Five updates worth a look.', 'A fresh visual direction.', 'A short note for the team.'],
  prompt: 'Make a release plan from these notes. I’ll review it on my phone.',
  reply: '## A clear path to launch\n\nThree priorities for the next release.\n\n| Focus | Next step |\n| :--- | :--- |\n| Message | Explain one useful workflow |\n| Workspace | Choose Bots, models and a theme |\n| Access | Continue on desktop or phone |\n\n**Ready to review.** Pick up this plan on either screen.',
- next: 'Great. Keep the tone simple and friendly.', groupPreview: 'Claude: The checklist is ready. Let’s review it together.' },
+ next: 'Great. Keep the tone simple and friendly.', groupPreview: 'Claude: The checklist is ready. Let’s review it together.', lab: 'Lab',
+ draft: '**The first draft is ready.**\n\nThree milestones, a shorter introduction, and one place for open questions.',
+ answer: 'Absolutely. Clear language, short sections, and a friendly tone. You can pick this up on either screen.', answerStart: 'Absolutely.' },
  zh: { host: '我的 Mac', titles: ['发布计划', '网站文案', '视觉方向', '阅读笔记', '每周研究', '视觉探索', '工作室笔记'], group: '产品工作室', topic: '发布清单', folders: ['正在进行', '灵感与研究'], previews: ['发布计划整理好了，等你确认。', '标题更清晰了，正文精简为三个部分。', '两个方向：温和白瓷，或鲜明终端。', '要点已整理，也保留了来源链接。', '五条值得关注的更新，附上简短摘要。', '下一版视觉方向已准备好。', '给团队的一份简短记录。'],
  prompt: '把这份笔记整理成清晰的发布计划，我稍后在手机上看。',
  reply: '## 下一步，准备发布\n\n这次发布，先做好三件事。\n\n| 重点 | 下一步 |\n| :--- | :--- |\n| 讲清楚 | 展示一个实用的工作流程 |\n| 用顺手 | 选择 Bot、模型和主题 |\n| 随时跟进 | 在电脑与手机之间继续工作 |\n\n**等你确认，就可以继续。** 换一块屏幕，接着处理。',
- next: '好，语气简单、友好一点。', groupPreview: 'Claude：清单整理好了，一起来过一遍。' }
+ next: '好，语气简单、友好一点。', groupPreview: 'Claude：清单整理好了，一起来过一遍。', lab: '实验室',
+ draft: '**第一版已经整理好了。**\n\n三个关键目标、更简洁的开头，以及一份待确认的问题清单。',
+ answer: '没问题。用清晰的表达、简短的段落和友好的语气。你可以随时换到电脑接着处理。', answerStart: '没问题。' },
+ ja: { host: 'スタジオ', titles: ['リリース計画', 'Web コピー', 'デザイン', '読書メモ', 'リサーチ', 'ビジュアル', 'メモ'], group: 'プロダクトスタジオ', topic: 'リリースチェックリスト', folders: ['プロジェクト', 'リサーチ'], previews: ['リリース計画がまとまりました。確認をお願いします。', '見出しを明確にし、本文を短い 3 つのセクションにしました。', '比べられるよう、ビジュアル案を 2 つ用意しました。', '要点と出典リンクをまとめました。', '注目したいアップデートが 5 件あります。', '新しいビジュアルの方向性です。', 'チーム向けの短いメモです。'],
+ prompt: 'このメモからリリース計画を作ってください。あとでスマホで確認します。',
+ reply: '## リリースまでの道筋\n\n次のリリースで優先する 3 つのこと。\n\n| 重点 | 次のステップ |\n| :--- | :--- |\n| 伝え方 | 役立つワークフローを 1 つ紹介する |\n| ワークスペース | Bot・モデル・テーマを選ぶ |\n| アクセス | パソコンでもスマホでも続けられる |\n\n**確認の準備ができました。** どちらの画面からでもこの計画を開けます。',
+ next: 'いいですね。トーンはシンプルで親しみやすくしてください。', groupPreview: 'Claude：チェックリストができました。一緒に確認しましょう。', lab: 'ラボ',
+ draft: '**最初のドラフトができました。**\n\n3 つのマイルストーン、短くした導入、未解決の質問をまとめた一覧です。',
+ answer: 'もちろんです。わかりやすい言葉、短いセクション、親しみやすいトーンにします。どちらの画面からでも続けられます。', answerStart: 'もちろんです。' }
 };
-const receipt = [];
+const receipt = [], locales = readmeLocaleArgs(process.argv.slice(2));
 try {
- for (const locale of ['en', 'zh']) {
-  const data = copy[locale], stateDir = await mkdtemp(path.join(os.tmpdir(), 'tarobot-readme-'));
+ for (const locale of locales) {
+  const data = copy[locale], label = (key, ...values) => readmeText(locale, key, ...values), stateDir = await mkdtemp(path.join(os.tmpdir(), 'tarobot-readme-'));
   const hub = await HubServer.start({ stateDir, clientDir: path.join(root, 'client/dist') });
   let secondHub;
   const contexts = [], chats = [];
@@ -62,28 +72,24 @@ try {
    for (let i = 0; i < 2; i++) await folders.change('owner', { type: 'create', revision: revision++, id: `folder-${i}`, name: data.folders[i] });
    for (const [conversationId, folderId] of chats.map((chat, i) => [chat.id, i < 2 ? 'folder-0' : 'folder-1'])) await folders.change('owner', { type: 'move', revision: revision++, conversationId, folderId });
    async function paired(width, height, multiHost = false) {
-    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, locale: locale === 'en' ? 'en-GB' : 'zh-CN', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block', hasTouch: width < 761 }); contexts.push(context);
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, locale: readmeBrowserLocale(locale), timezoneId: 'Asia/Shanghai', serviceWorkers: 'block', hasTouch: width < 761 }); contexts.push(context);
     const page = await context.newPage(); page.setDefaultTimeout(15_000);
     page.on('pageerror', error => { throw error; });
     await page.goto(hub.url);
-    await page.getByLabel('主机名称', { exact: true }).fill(data.host);
+    await page.getByLabel(anyReadmeLabel('主机名称')).fill(data.host);
     await prepareReadmePairing(page, hub);
-    await page.getByRole('button', { name: '配对此设备', exact: true }).click();
-    await hub.auth.approve(await page.getByLabel('配对码', { exact: true }).innerText(), 'local-owner');
-    await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' });
+    await pairReadmeDevice(page, hub);
     await page.locator('.host-workspace:not([hidden]) .app-shell').waitFor({ state: 'visible' });
     if (multiHost) {
      secondHub = await HubServer.start({ stateDir: path.join(stateDir, 'second-host'), origins: [hub.url] });
-     const name = locale === 'en' ? 'Lab' : '实验室';
+     const name = data.lab;
      await secondHub.profile.update({ name, revision: (await secondHub.profile.read()).revision });
-     await page.getByRole('button', { name: /^工作台：/ }).filter({ visible: true }).click();
-     await page.getByRole('button', { name: '连接另一台主机', exact: true }).click();
-     await page.getByLabel('主机名称', { exact: true }).fill(name);
-     await page.getByLabel('Hub 地址', { exact: true }).fill(secondHub.url);
+     await page.getByRole('button', { name: /^(?:工作台：|Workspace:|ワークスペース：)/ }).filter({ visible: true }).click();
+     await page.getByRole('button', { name: anyReadmeLabel('连接另一台主机') }).click();
+     await page.getByLabel(anyReadmeLabel('主机名称')).fill(name);
+     await page.getByLabel(anyReadmeLabel('Hub 地址')).fill(secondHub.url);
      await prepareReadmePairing(page, secondHub);
-     await page.getByRole('button', { name: '配对此设备', exact: true }).click();
-     await secondHub.auth.approve(await page.getByLabel('配对码', { exact: true }).innerText(), 'local-owner');
-     await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' });
+     await pairReadmeDevice(page, secondHub);
      await page.locator('.host-workspace:not([hidden]) .app-shell').waitFor({ state: 'visible' });
     }
     // Seed only this disposable browser's ordinary preference store, then let
@@ -117,7 +123,7 @@ try {
    await hub.store.publishBotMessage(ids[1], { conversationId: topic.id, blocks: [{ type: 'text', text: data.groupPreview }] });
    await folders.change('owner', { type: 'move', revision: revision++, conversationId: group.id, folderId: 'folder-0' });
    await desktop.reload(); await desktop.locator(`.sidebar [data-conversation-id="${chats[0].id}"]`).click();
-   await desktop.getByRole('button', { name: locale === 'en' ? 'Chats' : '按对话', exact: true }).click();
+   await desktop.getByRole('button', { name: label('按对话'), exact: true }).click();
    await capture(desktop, `folders-${locale}.png`);
    for (const theme of ['light', 'dark']) {
     await readmePreferences(desktop, locale, 'conversations', theme);
@@ -129,13 +135,13 @@ try {
    // genuine state with a second disposable Hub, never by revealing hidden UI.
    const optionsPage = await paired(1200, 780, true);
    await optionsPage.locator(`.sidebar [data-conversation-id="${chats[0].id}"]`).filter({ visible: true }).click();
-   await optionsPage.getByRole('button', { name: locale === 'en' ? 'Chats' : '按对话', exact: true }).filter({ visible: true }).click();
-   await optionsPage.getByRole('group', { name: locale === 'en' ? 'List options' : '列表选项', exact: true }).filter({ visible: true }).press('Shift+F10');
-   const menu = optionsPage.getByRole('menu', { name: locale === 'en' ? 'List options' : '列表选项', exact: true });
+   await optionsPage.getByRole('button', { name: label('按对话'), exact: true }).filter({ visible: true }).click();
+   await optionsPage.getByRole('group', { name: label('列表选项'), exact: true }).filter({ visible: true }).press('Shift+F10');
+   const menu = optionsPage.getByRole('menu', { name: label('列表选项'), exact: true });
    await expect(menu).toBeVisible();
-   await expect(menu.getByRole('checkbox', { name: locale === 'en' ? 'Group by host' : '按主机分组', exact: true })).toBeVisible();
-   await expect(menu.getByRole('checkbox', { name: locale === 'en' ? 'Show disconnected Bots' : '显示未连接 Bot', exact: true })).toBeVisible();
-   await expect(menu.getByRole('button', { name: locale === 'en' ? 'Manage folders' : '管理分组', exact: true })).toBeVisible();
+   await expect(menu.getByRole('checkbox', { name: label('按主机分组'), exact: true })).toBeVisible();
+   await expect(menu.getByRole('checkbox', { name: label('显示未连接 Bot'), exact: true })).toBeVisible();
+   await expect(menu.getByRole('button', { name: label('管理分组'), exact: true })).toBeVisible();
    await capture(optionsPage, `list-options-${locale}.png`);
    await optionsPage.keyboard.press('Escape');
    await expect(menu).toBeHidden();
@@ -143,12 +149,16 @@ try {
    await phone.locator('.mobile-home').filter({ visible: true }).waitFor();
    await capture(phone, `mobile-${locale}.png`);
    await phone.locator(`.mobile-home [data-conversation-id="${chats[0].id}"]`).click();
-   await hub.store.publishBotMessage(ids[0], { id: mainResponse.id, conversationId: chats[0].id, blocks: [{ type: 'text', text: locale === 'en' ? '**The first draft is ready.**\n\nThree milestones, a shorter introduction, and one place for open questions.' : '**第一版已经整理好了。**\n\n三个关键目标、更简洁的开头，以及一份待确认的问题清单。' }] });
+   await hub.store.publishBotMessage(ids[0], { id: mainResponse.id, conversationId: chats[0].id, blocks: [{ type: 'text', text: data.draft }] });
    await hub.store.sendMessage('owner', { conversationId: chats[0].id, clientMsgId: 'friendly', text: data.next, attachments: [] });
-   await hub.store.publishBotMessage(ids[0], { conversationId: chats[0].id, blocks: [{ type: 'text', text: locale === 'en' ? 'Absolutely. Clear language, short sections, and a friendly tone. You can pick this up on either screen.' : '没问题。用清晰的表达、简短的段落和友好的语气。你可以随时换到电脑接着处理。' }] });
-   await expect(phone.locator('.message-blocks').filter({ hasText: locale === 'en' ? 'Absolutely.' : '没问题。' })).toBeVisible();
+   await hub.store.publishBotMessage(ids[0], { conversationId: chats[0].id, blocks: [{ type: 'text', text: data.answer }] });
+   await expect(phone.locator('.message-blocks').filter({ hasText: data.answerStart })).toBeVisible();
    await capture(phone, `mobile-chat-${locale}.png`);
   } finally { for (const context of contexts) await context.close(); if (secondHub) await secondHub.close(); await hub.close(); await rm(stateDir, { recursive: true, force: true }); }
  }
- await writeFile(path.join(output, 'capture.json'), JSON.stringify({ clientVersion, ...provenance, captured: new Date().toISOString(), source: 'built shared client, isolated loopback Hub, synthetic data', images: receipt }, null, 2) + '\n');
+ // A single-locale run keeps the other locales' entries.
+ let previous = [];
+ try { previous = JSON.parse(await readFile(path.join(output, 'capture.json'), 'utf8')).images ?? []; } catch {}
+ const images = [...previous.filter(image => !locales.includes(image.locale)), ...receipt];
+ await writeFile(path.join(output, 'capture.json'), JSON.stringify({ clientVersion, ...provenance, captured: new Date().toISOString(), source: 'built shared client, isolated loopback Hub, synthetic data', images }, null, 2) + '\n');
 } finally { await browser.close(); }

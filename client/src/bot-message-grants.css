@@ -1,6 +1,6 @@
 .bot-message-grants { min-width: 0; }
 .message-grants-settings,.cross-host-message-grants{min-width:0}
-.message-grants-scopes{display:flex;gap:4px;padding:4px;margin:4px 0 16px;background:var(--hover);border:1px solid var(--border);border-radius:10px}
+.message-grants-scopes{display:flex;gap:4px;padding:4px;margin:4px 0 12px;background:var(--hover);border:1px solid var(--border);border-radius:10px}
 .message-grants-scopes>button{flex:1;min-width:0;border:0;border-radius:7px;background:transparent;padding:8px 12px;color:var(--muted)}
 .message-grants-scopes>button[aria-pressed=true]{background:var(--bg);color:var(--text);box-shadow:0 1px 3px #0000000d}
 .cross-grants-receiver{display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px;overflow-wrap:anywhere}
@@ -74,3 +74,9 @@
 .message-grants-search input { min-width: 0; width: 100%; }
 .message-grants-intro .is-loading { animation: message-grants-refresh 1s linear infinite; }
 @keyframes message-grants-refresh { to { transform: rotate(360deg); } }
+
+/* Owner-picked mockup 28 B: the local tab opens with the one-click row, then a tight two-line intro. */
+.message-grants-settings > .workspace-mesh { margin: 0 0 14px; }
+.bot-message-grants > .message-grants-intro { align-items: center; }
+.bot-message-grants > .message-grants-intro p { margin: 0; }
+.bot-message-grants > .message-grants-scope { margin: 2px 0 14px; }

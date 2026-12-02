@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { captureProvenance } from './readme-provenance.mjs';
 import { recordReadmeMotion } from './readme-motion.mjs';
-import { prepareReadmePairing } from './readme-pairing.mjs';
-import { readmeAvatars, readmePreferences, readmeAppearance, visibleReadmeAvatars } from './readme-appearance.mjs';
+import { pairReadmeDevice, prepareReadmePairing } from './readme-pairing.mjs';
+import { anyReadmeLabel, readmeAvatars, readmeBrowserLocale, readmeLocaleArgs, readmePreferences, readmeAppearance, readmeText, visibleReadmeAvatars } from './readme-appearance.mjs';
 import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -43,6 +43,18 @@ const copy = {
       '**Product brief · Draft**\n\n### Make collaboration visible\n\nPeople need more than additional Bots. They need to know who is doing what, and where the work goes next.\n\n**Next actions**\n\n- Save a recurring workflow as a Bus.\n- Give every step a clear task and output.\n- Follow each participant in its conversation pane.\n\nRefining the acceptance criteria…',
     ],
   },
+  ja: {
+    host: 'スタジオ', folder: 'プロダクト業務', name: 'プロダクトブリーフ',
+    titles: ['納品の全体像', 'ユーザーインサイト', 'ブリーフ作成', 'コードレビュー', 'ビジュアル探索'],
+    goal: 'ユーザーインタビューを、すぐ動けるプロダクトブリーフにまとめてください。',
+    tasks: ['繰り返し出てくるニーズを 3 つ見つけ、それぞれにインタビューの根拠を残してください。', 'その発見をもとに、次のアクション付きの 1 ページのブリーフを書いてください。'],
+    prompts: ['ユーザーインタビューを、すぐ動けるプロダクトブリーフにまとめてください。', '繰り返し出てくるニーズを 3 つ見つけ、それぞれの根拠を残してください。', 'リサーチ結果をもとに、1 ページのプロダクトブリーフを書いてください。'],
+    replies: [
+      '**コラボレーション進行中**\n\nKimi がリサーチを終え、Claude がブリーフを書いています。\n\n1. ニーズと根拠を見つける\n2. ブリーフと次のアクションを書く\n\n最終結果は、この開始元の会話に戻ってきます。',
+      '**優先すべき 3 つのニーズ**\n\n| ニーズ | インタビューでのシグナル |\n| :--- | :--- |\n| 切り替えを減らす | 複数の会話を同時に見たい |\n| 進み具合がわかる | どのステップに自分の確認が必要か知りたい |\n| 流れを保つ | 書きかけの下書きに戻りたい |\n\n**提案**\n\nタスク、進捗、結果をマルチ会話ワークスペースにまとめましょう。\n\nこの発見は次のステップに引き継がれました。',
+      '**プロダクトブリーフ · ドラフト**\n\n### コラボレーションを見える化する\n\n必要なのは Bot を増やすことだけではありません。誰が何をしていて、作業が次にどこへ向かうのかを知ることです。\n\n**次のアクション**\n\n- よく使うワークフローを Bus として保存する。\n- 各ステップに明確なタスクと成果物を決める。\n- 会話ペインで各メンバーの進捗を追う。\n\n受け入れ基準を詰めています…',
+    ],
+  },
 };
 const bots = [['codex', 'Codex', 'gpt-6-astra'], ['kimi', 'Kimi', 'kimi-code/k3'], ['claude', 'Claude', 'claude-opus-5-5'], ['deepseek', 'DeepSeek', 'deepseek-flash'], ['agy', 'Antigravity', 'gemini-4-argon']];
 // README_MOTION_ONLY=1 records only agent-bus-demo-*.gif and keeps the
@@ -50,15 +62,16 @@ const bots = [['codex', 'Codex', 'gpt-6-astra'], ['kimi', 'Kimi', 'kimi-code/k3'
 const motionOnly = process.env.README_MOTION_ONLY === '1';
 const manifestPath = path.join(output, 'agent-bus-capture.json');
 const previous = motionOnly ? JSON.parse(await readFile(manifestPath, 'utf8')) : undefined;
-const tabs = { zh: ['配置', '运行'], en: ['Configuration', 'Run'] };
+const locales = readmeLocaleArgs(process.argv.slice(2));
+const tabs = Object.fromEntries(locales.map(locale => [locale, [readmeText(locale, '配置'), readmeText(locale, '运行')]]));
 const browser = await chromium.launch({ headless: true });
 const images = [], animations = [];
 try {
   await mkdir(output, { recursive: true });
-  for (const locale of ['en', 'zh']) {
+  for (const locale of locales) {
     const data = copy[locale], stateDir = await mkdtemp(path.join(os.tmpdir(), 'tarobot-readme-bus-'));
     const hub = await HubServer.start({ stateDir, clientDir: path.join(root, 'client/dist') });
-    const context = await browser.newContext({ viewport: { width: 1920, height: 1040 }, deviceScaleFactor: 2, locale: locale === 'zh' ? 'zh-CN' : 'en-GB', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
+    const context = await browser.newContext({ viewport: { width: 1920, height: 1040 }, deviceScaleFactor: 2, locale: readmeBrowserLocale(locale), timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
     const errors = [], fixtureProbes = {};
     try {
       await hub.profile.update({ name: data.host, revision: (await hub.profile.read()).revision });
@@ -91,8 +104,9 @@ try {
         const at = new URL(message.location().url || hub.url).pathname, text = message.text();
         // Fixture Bots have no connected runtime and the disposable Hub has no
         // Bot manager, so task/steer probes answer 409/503 and the coordinator's
-        // collaboration-settings read answers 403. Count them; any other error fails.
-        const probe = (/^Failed to load resource: .* (409|503) /.test(text) && /^\/api\/conversations\/[^/]+\/(tasks|steer)$/.test(at)) || (/^Failed to load resource: .* 403 /.test(text) && /^\/api\/bots\/[^/]+\/collaboration$/.test(at)) ? `${text.match(/(403|409|503)/)[1]} ${at.split('/').at(-1)}` : '';
+        // collaboration-settings read answers 403. The runtime-less fixture Bot's
+        // engine-quota read answers 404. Count them; any other error fails.
+        const probe = (/^Failed to load resource: .* (409|503) /.test(text) && /^\/api\/conversations\/[^/]+\/(tasks|steer)$/.test(at)) || (/^Failed to load resource: .* 403 /.test(text) && /^\/api\/bots\/[^/]+\/collaboration$/.test(at)) || (/^Failed to load resource: .* 404 /.test(text) && /^\/api\/engine-quotas\/[^/]+$/.test(at)) ? `${text.match(/(403|404|409|503)/)[1]} ${at.startsWith('/api/engine-quotas/') ? 'engine-quotas' : at.split('/').at(-1)}` : '';
         if (probe) fixtureProbes[probe] = (fixtureProbes[probe] ?? 0) + 1; else errors.push(`${text} @ ${at}`);
       });
       // Only the displayed run is synthetic. Saved definitions, pairing and chats
@@ -102,11 +116,9 @@ try {
         await route.fulfill({ json: new URL(route.request().url()).pathname === '/api/agent-buses' ? { items: [displayed] } : { workspace: displayed, runs: [run] } });
       });
       await page.goto(hub.url);
-      await page.getByLabel('主机名称', { exact: true }).fill(data.host);
+      await page.getByLabel(anyReadmeLabel('主机名称')).fill(data.host);
       await prepareReadmePairing(page, hub);
-      await page.getByRole('button', { name: '配对此设备', exact: true }).click();
-      await hub.auth.approve(await page.getByLabel('配对码', { exact: true }).innerText(), 'local-owner');
-      await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' });
+      await pairReadmeDevice(page, hub);
       await page.locator('.host-workspace:not([hidden]) .connection-pill.online').waitFor();
       await readmePreferences(page, locale, 'conversations');
       await page.reload();
@@ -143,14 +155,14 @@ try {
       assert.ok(bounds && bounds.y + bounds.height < 1040, 'Entire topology must be visible');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await capture('');
-      await page.getByRole('tab', { name: locale === 'zh' ? '配置' : 'Configuration', exact: true }).click();
+      await page.getByRole('tab', { name: tabs[locale][0], exact: true }).click();
       await page.locator('.agent-bus-slots').waitFor();
       await capture('setup', '.agent-bus-panel');
       assert.deepEqual(errors, []);
       }
       // Motion: loaded flow and three member panes -> Configuration (member
       // tasks) -> Run (flow and member results). Read-only synthetic run.
-      const motionContext = await browser.newContext({ viewport: { width: 1760, height: 990 }, deviceScaleFactor: 1.5, locale: locale === 'zh' ? 'zh-CN' : 'en-GB', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
+      const motionContext = await browser.newContext({ viewport: { width: 1760, height: 990 }, deviceScaleFactor: 1.5, locale: readmeBrowserLocale(locale), timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
       try {
         const page = await openBus(motionContext);
         await page.bringToFront();
@@ -183,6 +195,12 @@ try {
       } finally { await motionContext.close(); }
     } finally { await context.close(); await hub.close(); await rm(stateDir, { recursive: true, force: true }); }
   }
+  // A single-locale run keeps the other locales' entries.
+  let earlier = previous;
+  if (!earlier) try { earlier = JSON.parse(await readFile(manifestPath, 'utf8')); } catch {}
+  const keep = items => (items ?? []).filter(item => !locales.includes(item.locale));
+  if (!motionOnly) images.unshift(...keep(earlier?.images));
+  animations.unshift(...keep(earlier?.animations));
   const animationRecord = { animationClientVersion: version, animationProvenance: provenance, animationsCaptured: new Date().toISOString(), animationSource: 'Real built shared desktop client driven by Playwright tab clicks; disposable loopback Hub with a real saved Bus and conversations; the displayed run status and replies are synthetic read-only GET responses. No model invoked; not native acceptance.', animations };
   await writeFile(manifestPath, JSON.stringify(motionOnly ? { ...previous, ...animationRecord } : { clientVersion: version, ...provenance, captured: new Date().toISOString(), source: 'Built shared desktop client, disposable loopback Hub, real saved Bus and conversations, synthetic read-only run status/replies. No model invoked; not native acceptance.', images, ...animationRecord }, null, 2) + '\n');
 } finally { await browser.close(); }

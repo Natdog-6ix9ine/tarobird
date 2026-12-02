@@ -871,7 +871,7 @@ it("keeps a surviving goal's question through a stop routed to its attached turn
     const target = await form(c.id);
     const goal = runtime.activeRuns.get(key)!.abortController as CoreGoalRunController;
     await hub.store.sendMessage("owner", { conversationId: c.id, clientMsgId: "attached_turn", text: "A separate task", attachments: [] });
-    await until(async () => goal.liveConcurrentTurn() !== null);
+    await until(async () => engine.mock.calls.length === 1 && goal.liveConcurrentTurn() !== null);
     expect(await gateway!.onCall!("stop", { conversationId: c.id })).toEqual({ stopped: true });
     await until(async () => !runtime.chatQueue.isBusy(key));
     expect(goal.signal.aborted).toBe(false); expect(runtime.pendingApprovals.size).toBe(1);

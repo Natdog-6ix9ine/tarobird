@@ -48,7 +48,10 @@ const expandedWorkspacePairingSchema = z.object({ ...workspacePairingFields, rou
     && deploymentMatchesRoutes(payload.deployment, payload.routes), "invalid_workspace_invitation_routes");
 const compactWorkspacePairingSchema = z.object({
   ...workspacePairingFields,
-  routes: z.array(routeSchema.omit({ certificateAuthority: true }).extend({ ca: z.number().int().min(0).max(MAX_LOCAL_ROUTES - 1).optional() })).min(1).max(MAX_LOCAL_ROUTES),
+  routes: z.array(z.strictObject({
+    name: routeSchema.shape.name, url: routeSchema.shape.url, label: routeSchema.shape.label,
+    ca: z.number().int().min(0).max(MAX_LOCAL_ROUTES - 1).optional(),
+  })).min(1).max(MAX_LOCAL_ROUTES),
   authorities: z.array(routeSchema.shape.certificateAuthority.unwrap()).min(1).max(MAX_LOCAL_ROUTES),
 }).strict().refine(({ routes, authorities }) => {
   const used = new Set(routes.flatMap(route => route.ca === undefined ? [] : [route.ca]));

@@ -14,13 +14,18 @@ app.setPath('userData',config.profile);
 app.setName('TaroBird Documentation');
 app.commandLine.appendSwitch('host-resolver-rules','MAP studio.test 127.0.0.1');
 void app.whenReady().then(async () => {
-const window = new BrowserWindow({width:1440,height:900,useContentSize:true,frame:false,show:true,webPreferences:{preload:config.preload,contextIsolation:true,nodeIntegration:false,sandbox:true}});
+// enableLargerThanScreen keeps the 1440 × 900 documentation size on a smaller display.
+const window = new BrowserWindow({width:1440,height:900,useContentSize:true,frame:false,show:false,enableLargerThanScreen:true,webPreferences:{preload:config.preload,contextIsolation:true,nodeIntegration:false,sandbox:true}});
+// Visible for capture, but never take keyboard focus from the machine's user.
+window.showInactive(); window.setContentSize(1440,900);
 const browser = new WorkbenchBrowser(window,electron,{emit:payload=>window.webContents.send('readme:browser-event',payload),registry:path.join(config.profile,'browser-registry.json'),partitionRoot:path.join(config.profile,'Partitions')});
 // Electron captures the renderer and native child surfaces separately. Join
 // the unmodified pixels at the actual child bounds, exactly as displayed.
 const capture = async () => {
- const base = await window.webContents.capturePage();
- const {width,height} = base.getSize();
+ // Join at 1× CSS pixels on any display: a HiDPI capture is resized to the
+ // window's content size, matching the child views' DIP bounds below.
+ const [width,height] = window.getContentSize();
+ const base = (await window.webContents.capturePage()).resize({width,height,quality:'best'});
  const pixels = base.toBitmap({scaleFactor:1});
  for (const view of window.contentView.children) {
   if (!view.webContents || view.webContents === window.webContents || view.webContents.isDestroyed() || !view.getVisible()) continue;

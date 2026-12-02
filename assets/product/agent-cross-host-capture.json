@@ -1,0 +1,275 @@
+{
+  "clientVersion": "1.7.0",
+  "sourceRevision": "e3cd3cd68456dcdc78d76268b2a67ab8ada8501e",
+  "sourceDirty": true,
+  "clientEntry": {
+    "file": "assets/index-CtIkm6k5.js",
+    "sha256": "9ced2f6b289513cdc71b3de1a2ce900528fcb7c3efa9d2d42fa9b1b671603bb4",
+    "indexSha256": "db3c2af5cbc6050910bb7c3326dbfa460c047c8e8d35478f0c2898c90af0ce41"
+  },
+  "captured": "2026-11-29T15:45:18.162Z",
+  "source": "Built shared desktop client paired to the disposable \"Studio Mac\" Hub. A second disposable Hub, \"Build PC\", is registered as its cross-host group peer through the test-fixture peer registration the App’s e2e tests use (loopback, no private-network routing), and grants Studio Mac’s groups access to two of its Bots. The group uses parallel replies; the question is typed and sent in the real composer and delivered to both Hosts by the Hubs. Bot replies are published through each Hub’s store; Build PC’s replies return through its real group-mail reply forwarding. No model runs.",
+  "animations": [
+    {
+      "file": "agent-cross-host-demo-zh.gif",
+      "frames": 55,
+      "duration": 10.99,
+      "bytes": 261247,
+      "sha256": "5d0aec5afd67c34ac419934c65d77f8c2db445661837103f29d9cbaa1ce3aad8",
+      "locale": "zh",
+      "viewport": {
+        "width": 1180,
+        "height": 900
+      },
+      "scale": 1.5,
+      "kind": "cross-host-group",
+      "mode": "parallel",
+      "hosts": [
+        "工作室 Mac",
+        "构建 PC"
+      ],
+      "members": [
+        {
+          "host": "工作室 Mac",
+          "bot": "统筹助手",
+          "avatar": "pastel-fox"
+        },
+        {
+          "host": "工作室 Mac",
+          "bot": "研究 Bot",
+          "avatar": "mini-octopus"
+        },
+        {
+          "host": "构建 PC",
+          "bot": "构建与测试",
+          "avatar": "cream-bunny"
+        },
+        {
+          "host": "构建 PC",
+          "bot": "代码审阅",
+          "avatar": "blue-cloud"
+        }
+      ],
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "按 Bot",
+              "width": 61.171875,
+              "fits": true
+            },
+            {
+              "label": "按对话",
+              "width": 62.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 60.890625,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 50.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "pastel-fox",
+        "mini-octopus",
+        "cream-bunny",
+        "blue-cloud"
+      ],
+      "forwardedReplies": 2,
+      "actions": [
+        "Conversation details open with the member list",
+        "Type the question in the composer and send",
+        "研究 Bot replies (工作室 Mac)",
+        "构建与测试 replies (构建 PC, forwarded)",
+        "代码审阅 replies (构建 PC, forwarded)",
+        "统筹助手 replies (工作室 Mac)"
+      ]
+    },
+    {
+      "file": "agent-cross-host-demo-en.gif",
+      "frames": 58,
+      "duration": 11.674,
+      "bytes": 277694,
+      "sha256": "a841ebda93922aed3007acf2e6115e643acfac015fece0aff2f2cc50a5110c5d",
+      "locale": "en",
+      "viewport": {
+        "width": 1180,
+        "height": 900
+      },
+      "scale": 1.5,
+      "kind": "cross-host-group",
+      "mode": "parallel",
+      "hosts": [
+        "Studio Mac",
+        "Build PC"
+      ],
+      "members": [
+        {
+          "host": "Studio Mac",
+          "bot": "Coordinator",
+          "avatar": "pastel-fox"
+        },
+        {
+          "host": "Studio Mac",
+          "bot": "Research Bot",
+          "avatar": "mini-octopus"
+        },
+        {
+          "host": "Build PC",
+          "bot": "Build & test",
+          "avatar": "cream-bunny"
+        },
+        {
+          "host": "Build PC",
+          "bot": "Code review",
+          "avatar": "blue-cloud"
+        }
+      ],
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bots",
+              "width": 47.484375,
+              "fits": true
+            },
+            {
+              "label": "Chats",
+              "width": 56.4375,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 56.4375,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 74.640625,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "pastel-fox",
+        "mini-octopus",
+        "cream-bunny",
+        "blue-cloud"
+      ],
+      "forwardedReplies": 2,
+      "actions": [
+        "Conversation details open with the member list",
+        "Type the question in the composer and send",
+        "Research Bot replies (Studio Mac)",
+        "Build & test replies (Build PC, forwarded)",
+        "Code review replies (Build PC, forwarded)",
+        "Coordinator replies (Studio Mac)"
+      ]
+    },
+    {
+      "file": "agent-cross-host-demo-ja.gif",
+      "frames": 56,
+      "duration": 11.306,
+      "bytes": 285615,
+      "sha256": "dcc590b047fa05f1d6130b6c9fe171ef4e512eaadfa8e0945a40360d0b45bdfb",
+      "locale": "ja",
+      "viewport": {
+        "width": 1180,
+        "height": 900
+      },
+      "scale": 1.5,
+      "kind": "cross-host-group",
+      "mode": "parallel",
+      "hosts": [
+        "スタジオ Mac",
+        "ビルド PC"
+      ],
+      "members": [
+        {
+          "host": "スタジオ Mac",
+          "bot": "統括 Bot",
+          "avatar": "pastel-fox"
+        },
+        {
+          "host": "スタジオ Mac",
+          "bot": "リサーチ Bot",
+          "avatar": "mini-octopus"
+        },
+        {
+          "host": "ビルド PC",
+          "bot": "ビルドとテスト",
+          "avatar": "cream-bunny"
+        },
+        {
+          "host": "ビルド PC",
+          "bot": "コードレビュー",
+          "avatar": "blue-cloud"
+        }
+      ],
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 55.171875,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 80.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 54.890625,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 44.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "pastel-fox",
+        "mini-octopus",
+        "cream-bunny",
+        "blue-cloud"
+      ],
+      "forwardedReplies": 2,
+      "actions": [
+        "Conversation details open with the member list",
+        "Type the question in the composer and send",
+        "リサーチ Bot replies (スタジオ Mac)",
+        "ビルドとテスト replies (ビルド PC, forwarded)",
+        "コードレビュー replies (ビルド PC, forwarded)",
+        "統括 Bot replies (スタジオ Mac)"
+      ]
+    }
+  ]
+}

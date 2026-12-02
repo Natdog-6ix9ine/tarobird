@@ -110,7 +110,7 @@ for (const locale of ["zh", "en"] as const) for (const request of [false, true])
   await enable().click();
   await expect.poll(async () => (await snapshot(page)).calls.filter(c => c.command === "desktop_notification_permission")).toHaveLength(1);
   await expect(enable()).toBeDisabled();
-  await expect(page.locator("#notification-master-detail")).toHaveText(zh ? "正在保存…" : "Saving…");
+  await expect(page.locator("#notification-master-detail")).toHaveText(zh ? "正在等待系统通知授权…" : "Waiting for system notification permission…");
   await expect(quietStart).toBeDisabled();
   await page.evaluate(() => window.desktopNotificationFixture.release("desktop_notification_permission"));
   await expect(page.getByRole("alert")).toHaveText(request

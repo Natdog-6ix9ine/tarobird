@@ -38,7 +38,26 @@ test('phone inbox keeps connection recovery without a persistent hidden-history 
     const home = mobileHome(page), row = home.locator(`[data-conversation-id="${env.direct.id}"]`);
     await expect(row).toBeVisible();
     offline = true; await sockets.at(-1)!.close({code:1012,reason:'fixture interrupted link'});
-    await expect(home.getByRole('status', {name:'主机连接状态',exact:true})).toContainText('断线 5 分钟');
+    const notice = home.getByRole('status', {name:'主机连接状态',exact:true});
+    await expect(notice).toContainText('断线 5 分钟');
+    // One line until opened: the title, retry and close (owner, 2026-11-29).
+    await expect(notice.getByRole('button', {name:'正在连接「example-mac」…',exact:true})).toHaveAttribute('aria-expanded', 'false');
+    await expect(notice.getByText('正在自动重连，断线 5 分钟内保留对话列表。', {exact:true})).toBeHidden();
+    expect((await notice.boundingBox())!.height).toBeLessThanOrEqual(56);
+    await notice.getByRole('button', {name:'正在连接「example-mac」…',exact:true}).click();
+    await expect(notice.getByText('正在自动重连，断线 5 分钟内保留对话列表。', {exact:true})).toBeVisible();
+    await notice.getByRole('button', {name:'正在连接「example-mac」…',exact:true}).click();
+    await expect(notice.getByText('正在自动重连，断线 5 分钟内保留对话列表。', {exact:true})).toBeHidden();
+    // Closing it leaves a dot by the title for this outage; the dot brings it back.
+    await notice.getByRole('button', {name:'关闭连接提示',exact:true}).click();
+    await expect(notice).toHaveCount(0);
+    const dot = home.getByRole('button', {name:'「example-mac」未连接，显示连接提示',exact:true});
+    await expect(dot).toBeVisible();
+    expect(await dot.boundingBox()).toMatchObject({width:44, height:44});
+    await dot.click();
+    await expect(notice).toBeVisible(); await expect(dot).toHaveCount(0);
+    await notice.getByRole('button', {name:'关闭连接提示',exact:true}).click();
+    await expect(dot).toBeVisible();
     await expect(row).toContainText('保留未发送草稿');
     await expect(home).not.toContainText('未连接的 Bot 已隐藏');
     await page.clock.fastForward(299_000);
@@ -47,6 +66,7 @@ test('phone inbox keeps connection recovery without a persistent hidden-history 
     await expect(row).toHaveCount(0); // Hide only after one continuous five-minute outage.
     await expect(home.locator(`[data-conversation-id="${env.group.id}"]`)).toBeVisible();
     await page.screenshot({path:info.outputPath('inbox-interrupted.png')});
+    await dot.click();
     await expect(home.getByRole('status', {name:'主机连接状态',exact:true})).toContainText('example-mac');
     await expect(home).not.toContainText('未连接的 Bot 已隐藏');
     await setListOption(page, '显示未连接 Bot', true);
@@ -58,6 +78,7 @@ test('phone inbox keeps connection recovery without a persistent hidden-history 
     offline = false; await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await waitForClientOnline(page); await expect(row).toBeVisible();
     await expect(home.getByRole('status', {name:'主机连接状态',exact:true})).toHaveCount(0);
+    await expect(home.getByRole('button', {name:'「example-mac」未连接，显示连接提示',exact:true})).toHaveCount(0);
     await expectListOption(page, '显示未连接 Bot', false);
     await selectConversation(page, env.direct.title);
     await expect(page.getByRole('textbox', {name:'消息',exact:true})).toHaveValue('保留未发送草稿');

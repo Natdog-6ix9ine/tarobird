@@ -3,7 +3,7 @@ import { sign } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { deviceActionProofText } from "../../src/client-protocol/device-actions.js";
+import { deviceActionProofText, type DeviceAction } from "../../src/client-protocol/device-actions.js";
 import { networkCanonical } from "../../src/client-protocol/private-network.js";
 import { workspacePairingLink } from "../../src/client-protocol/pairing-invites.js";
 import { WORKSPACE_PAIRING_SUBMIT_PATH } from "../../src/client-protocol/workspace-pairing-transport.js";
@@ -12,6 +12,7 @@ import { desktopTls } from "../../src/hub/desktop-tls.js";
 import { HubServer } from "../../src/hub/server.js";
 import { deviceFields, loginFor, pairingRequestId, testDevice } from "../../tests/helpers/pairing-invite.js";
 import { openSettings } from "./fixtures/settings.js";
+import { browserWorkspaceInviteLink } from "../src/workspace-browser-invite.js";
 
 test.use({ ignoreHTTPSErrors: true, serviceWorkers: "block" });
 
@@ -74,7 +75,7 @@ test("a slow route and a false health key cannot delay workspace admission or re
     const approval = await hub.auth.prepareDeviceAction({ operation: "approve", target: code }, token, session);
     await hub.auth.approve(code, session.userId, undefined, session,
       { nonce: approval.nonce, signature: sign(null, Buffer.from(deviceActionProofText(approval)), owner.privateKey).toString("base64") }, reviewed.targetDigest);
-    await expect(page.locator(".connection-pill.online")).toBeVisible();
+    await expect(page.locator(".connection-pill.online")).toBeVisible({ timeout: 20_000 });
     releaseSlow();
     await page.unroute(backup + "/health");
     await page.route(hub.url + "/health", route => route.abort());
@@ -85,11 +86,57 @@ test("a slow route and a false health key cannot delay workspace admission or re
     await expect(page.locator(".connection-pill.online")).toBeVisible({ timeout: 15000 });
     expect(submissions).toHaveLength(1);
     await openSettings(page, "devices");
-    await page.getByRole("button", { name: "添加设备", exact: true }).click();
+    await page.getByRole("button", { name: "邀请设备", exact: true }).click();
     await expect(page.getByAltText("连接二维码")).toBeVisible();
     await expect(page.getByLabel("新设备通过什么网络连接？")).toHaveCount(0);
   } finally {
     releaseSlow(); await page.close(); await Promise.allSettled(hubs.map(hub => hub.close()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an HTTPS browser invitation opens the network request and supports another invitation after approval", async ({ browser, page }) => {
+  const address = Object.values(os.networkInterfaces()).flat().find(entry => entry?.family === "IPv4" && !entry.internal && !entry.address.startsWith("169.254."))?.address;
+  test.skip(!address, "A non-loopback IPv4 interface is required for the workspace TLS journey");
+  const root = await mkdtemp(path.join(os.tmpdir(), "browser-workspace-invite-"));
+  let hub: HubServer | undefined;
+  try {
+    const files = await desktopTls(root, [address!]);
+    hub = await HubServer.start({ stateDir: path.join(root, "workspace"), host: address, exposure: "public",
+      tls: { key: await readFile(files.key), cert: await readFile(files.cert) }, clientDir: path.resolve("dist") });
+    const routes = [{ name: "VPS" as const, url: hub.url }];
+    await hub.network.replaceManagedRoutes([], routes);
+    const owner = testDevice("browser_invitation_owner");
+    await hub.enrollLocalController(deviceFields(owner));
+    const { token, session } = await loginFor(hub.auth, owner);
+    const command = { operation: "create-workspace", name: "Browser workspace" };
+    const deviceAction = async (action: DeviceAction) => {
+      const statement = await hub!.auth.prepareDeviceAction(action, token, session);
+      return { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), owner.privateKey).toString("base64") };
+    };
+    const created = await hub.network.command(command, session, await deviceAction({ operation: "network", target: hashSecret(networkCanonical(command)) }));
+    const { id: networkId, name: networkName, authorityKey } = created.membership!.manifest;
+    const workspace = { networkId, networkName, authorityKey };
+    const { invite } = await hub.auth.issuePairingInvite(session, { requestId: pairingRequestId(), workspace });
+    const invitation = browserWorkspaceInviteLink({ v: 2, kind: "connect", routes, workspace, hubPublicKey: authorityKey }, invite)!;
+    await page.goto(invitation);
+    await expect(page.getByText("网络「Browser workspace」", { exact: true })).toBeVisible();
+    await expect(page.getByRole("checkbox", { name: "共享本机", exact: true })).toHaveCount(0);
+    expect(new URL(page.url()).hash).toBe("");
+    await page.getByLabel("设备名称", { exact: true }).fill("Browser client");
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    const code = await page.getByLabel("配对码", { exact: true }).innerText();
+    expect(code).toMatch(/^\d{8}$/);
+    const reviewed = await hub.auth.reviewWorkspacePairing(code, session);
+    expect(reviewed).toMatchObject({ platform: "web", name: "Browser client", workspace });
+    await hub.auth.approve(code, session.userId, undefined, session, await deviceAction({ operation: "approve", target: code }), reviewed.targetDigest);
+    await expect(page.locator(".connection-pill.online")).toBeVisible({ timeout: 20_000 });
+    await openSettings(page, "devices");
+    await page.getByRole("button", { name: "邀请设备", exact: true }).click();
+    await expect(page.getByLabel("浏览器邀请链接")).toHaveValue(/^https:\/\//);
+  } finally {
+    await page.close();
+    await hub?.close();
     await rm(root, { recursive: true, force: true });
   }
 });

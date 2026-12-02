@@ -1,39 +1,80 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, useSyncExternalStore } from "react";
 import {
-  AlertTriangle,
-  ArrowRight,
+  Ban,
+  Bell,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Cpu,
+  Clock,
+  CornerDownRight,
   ExternalLink,
-  FileCode2,
   FolderOpen,
   Globe,
+  HelpCircle,
   Layers,
   ListOrdered,
+  LoaderCircle,
   Network,
   RefreshCw,
   ShieldCheck,
   Users,
   X,
+  XCircle,
 } from "lucide-react";
-import { blocksText, type Conversation, type Message } from "../../src/client-protocol/index.js";
-import { engineTaskSnapshotSchema, type EngineTask } from "../../src/client-protocol/engine-tasks.js";
-import { promptQueueSnapshotSchema, type PromptQueueSnapshot } from "../../src/client-protocol/prompt-queue.js";
+import { type Conversation, type Message } from "../../src/client-protocol/index.js";
+import { engineTaskSnapshotSchema, type EngineTask, type SwarmSnapshot } from "../../src/client-protocol/engine-tasks.js";
+import { promptQueueSnapshotSchema } from "../../src/client-protocol/prompt-queue.js";
 import { conversationFilesPageSchema, type ConversationFile } from "../../src/client-protocol/conversation-files.js";
 import { permissionSettingsSchema, type PermissionSettings } from "../../src/client-protocol/permissions.js";
 import { BOT_COMMS_LIMIT, conversationBotCommsSchema, type BotCommItem, type ConversationBotComms } from "../../src/client-protocol/workspace-comms.js";
 import { nativeRun } from "../../src/client-protocol/run.js";
 import { runChangesSummarySchema } from "../../src/client-protocol/run-changes.js";
+import { isAgentBusRecord } from "./agent-bus-record.js";
+import { messageAttention } from "./attention.js";
+import { useAvatarMotion } from "./avatar-motion.js";
+import { BotName } from "./BotName.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { WorkspaceRunChanges } from "./WorkspaceRunChanges.js";
+import { engineTaskStatus } from "./EngineTasks.js";
+import {
+  buildReplyingEntries,
+  createWorkspaceQueueReader,
+  previewWorkspaceMessage,
+  scopePromptQueue,
+  type ScopedPromptQueueState,
+  type WorkspaceQueueReader,
+} from "./workspace-replying.js";
 import { listWorkbenchLibrary, type WorkbenchLibraryEntry } from "./workbench-library.js";
 import type { WorkbenchFileTarget } from "./workbench-library-context.js";
-import { t, useLocale } from "./i18n.js";
+import { quotaReadingAgeLabel, usageTone, type ContextView, type QuotaView } from "./usage-readings.js";
+import { formatQuotaWindowLabel, formatResetCountdown } from "./quota-ui.js";
+import { UsageDetails } from "./UsageIndicators.js";
+import {
+  approvalPlainSummary,
+  EmptyStateArt,
+  fileKindInfo,
+  findApprovalAllowAction,
+  formatElapsedBrief,
+  formatModelDisplayName,
+  HelperCountArt,
+  HostComputerArt,
+  inspectPendingCardMessage,
+  questionPlainSummary,
+  SectionHelpButton,
+  SignalBarsArt,
+  signalStrength,
+  WaitingHandArt,
+  WorkingMotionArt,
+  WorkspaceBotAvatar,
+  type PendingCardResolution,
+} from "./workspace-visuals.js";
+import { localeIntlTag, t, useLocale } from "./i18n.js";
 import { formatFileLimit } from "./files.js";
 import "./conversation-workspace.css";
+import { AllLocalBotsMessaging } from "./AllLocalBotsMessaging.js";
 
 export type WorkspaceTab = "overview" | "comms" | "files";
+type HelpSectionId = "waiting" | "who" | "doing" | "comms" | "made";
 
 const FILES_PAGE_SIZE = 6;
 // A page of Bot messages holds as many whole cards as the rail is tall: four left half of a tall rail empty,
@@ -44,47 +85,54 @@ export function commsPageSize(bodyHeight: number): number {
   return Math.max(COMMS_PAGE_MIN, Math.floor((bodyHeight - COMMS_PAGE_CHROME) / COMMS_CARD_PITCH));
 }
 
+type WorkspaceReadState = "loading" | "ready" | "unavailable";
+
 function formatRelativeTime(timestamp: number, locale: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
   if (diffSec < 45) return t("刚刚");
   if (diffSec < 3600) return t("{0} 分钟前", Math.floor(diffSec / 60));
   if (diffSec < 86400) return t("{0} 小时前", Math.floor(diffSec / 3600));
-  return new Date(timestamp).toLocaleDateString(locale === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric" });
+  return new Date(timestamp).toLocaleDateString(localeIntlTag(locale), { month: "short", day: "numeric" });
 }
 
-function fileBadge(name: string, mime?: string): { label: string; tone: string } {
-  const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
-  if (ext === "md" || ext === "markdown" || mime === "text/markdown") return { label: "MD", tone: "is-md" };
-  if (ext === "pdf" || mime === "application/pdf") return { label: "PDF", tone: "is-pdf" };
-  if (["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ext) || mime?.startsWith("image/")) return { label: "IMG", tone: "is-img" };
-  if (["json", "ts", "tsx", "js", "jsx", "py", "go", "rs", "css", "html", "yml", "yaml", "sh", "sql"].includes(ext)) {
-    return { label: ext.slice(0, 4).toUpperCase(), tone: "is-code" };
-  }
-  return { label: (ext || "FILE").slice(0, 4).toUpperCase(), tone: "" };
+function previewMessage(message: Message | undefined): string {
+  return previewWorkspaceMessage(message, t("附件消息"));
 }
 
-// The wording follows what the conversation itself says about the same events (bot-steer-delivery.ts).
 function commStatusLabel(status: BotCommItem["status"]): string {
   switch (status) {
-    case "needs_approval": return t("待审批");
-    case "running": return t("运行中");
-    case "steered": return t("已并入回复");
-    case "queued": return t("排队中");
-    case "replied": return t("已回传");
-    case "failed": return t("失败");
+    case "needs_approval": return t("等你同意");
+    case "running": return t("正在处理");
+    case "steered": return t("已顺带告诉对方");
+    case "queued": return t("排队等回复");
+    case "replied": return t("已回复");
+    case "failed": return t("失败了");
     case "cancelled": return t("已取消");
-    case "uncertain": return t("结果未确认");
+    case "uncertain": return t("没收到回音");
+  }
+}
+
+function commStatusIcon(status: BotCommItem["status"]) {
+  switch (status) {
+    case "needs_approval": return <Bell size={10} aria-hidden="true"/>;
+    case "running": return <LoaderCircle size={10} className="spin" aria-hidden="true"/>;
+    case "steered": return <CornerDownRight size={10} aria-hidden="true"/>;
+    case "queued": return <Clock size={10} aria-hidden="true"/>;
+    case "replied": return <CheckCircle2 size={10} aria-hidden="true"/>;
+    case "failed": return <XCircle size={10} aria-hidden="true"/>;
+    case "cancelled": return <Ban size={10} aria-hidden="true"/>;
+    case "uncertain": return <HelpCircle size={10} aria-hidden="true"/>;
   }
 }
 
 function commDeliveryLabel(delivery: BotCommItem["delivery"]): string | undefined {
   switch (delivery) {
-    case "steered": return t("已并入正在进行的回复");
-    case "fell_back_to_queue": return t("未能并入，已改为排队");
-    case "queued": return t("经排队投递");
-    case "not_delivered": return t("未投递");
-    case "steer_uncertain": return t("无法确认是否已并入");
-    case "pending": return t("投递中");
+    case "steered": return t("已顺便加进正在进行的回复");
+    case "fell_back_to_queue": return t("没赶上这轮，已排到下一轮");
+    case "queued": return t("按顺序排队送达");
+    case "not_delivered": return t("没有送出去");
+    case "steer_uncertain": return t("不确定对方有没有收到");
+    case "pending": return t("正在送过去");
     default: return undefined;
   }
 }
@@ -94,6 +142,19 @@ function workbenchKindLabel(kind: WorkbenchLibraryEntry["kind"]): string {
   if (kind === "markdown") return t("文档");
   return t("设计稿");
 }
+
+type WaitingApprovalItem = {
+  id: string;
+  kind: "approval" | "question";
+  botName: string;
+  conversationId?: string;
+  messageId: string;
+  title?: string;
+  detail?: string;
+  allowActionId?: string;
+  canOpen: boolean;
+  isLocalMessage: boolean;
+};
 
 const BOT_COMMS_READ_MS = 20_000;
 
@@ -113,8 +174,6 @@ export function useConversationBotComms(
   const scope = `${connection.identity.hubPublicKey}:${conversationId ?? ""}`;
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
-  // One request at a time per conversation: a slow Host must not collect a queue of polls. A read asked for
-  // meanwhile (a reply just ended, the rail just opened) runs once when the current one is back.
   const running = useRef<{ scope: string; again: boolean }>(undefined);
   const available = enabled && !!conversationId && connection.state.status === "online" && !!connection.state.botCommsAvailable;
 
@@ -127,7 +186,6 @@ export function useConversationBotComms(
     setLoading(true);
     let answered = true;
     try {
-      // The general request limit is five minutes; the refresh button waits on this read.
       const raw = await connection.http(`/api/conversations/${encodeURIComponent(conversationId)}/bot-comms`, { signal: AbortSignal.timeout(BOT_COMMS_READ_MS) });
       if (scopeRef.current === reqScope) { setData(conversationBotCommsSchema.parse(raw)); setError(false); }
     } catch {
@@ -146,11 +204,8 @@ export function useConversationBotComms(
     setError(false);
   }, [scope]);
 
-  // Read when the conversation opens, the rail opens, the connection returns, and a reply ends.
   useEffect(() => { if (available) void refresh(); }, [available, visible, turn, refresh]);
 
-  // Between those, only while something is still in progress (quickly with the rail open, slowly for the
-  // badge of a closed one) or slowly with the rail open. A Host that does not answer is asked less often.
   const inProgress = (data?.summary.active ?? 0) > 0;
   useEffect(() => {
     if (!available) return;
@@ -177,6 +232,9 @@ export interface ConversationWorkspaceProps {
   botLabels: ReadonlyMap<string, string>;
   hostName: string;
   connectionSummary: string;
+  contextUsage?: ContextView;
+  /** The direct Bot's engine quota (tightest window), when the Host can read it; same reading as the composer battery. */
+  quotaUsage?: QuotaView;
   streamingBots: string[];
   messages: Message[];
   comms: ConversationBotComms | undefined;
@@ -193,6 +251,8 @@ export interface ConversationWorkspaceProps {
   onOpenAllFiles: () => void;
   onOpenWorkbenchFile: (target: WorkbenchFileTarget) => void;
   onOpenTasksModal?: () => void;
+  footerTools?: ReactNode;
+  onOpenSwarmBoard?: () => void;
 }
 
 export function ConversationWorkspace({
@@ -204,6 +264,8 @@ export function ConversationWorkspace({
   botLabels,
   hostName,
   connectionSummary,
+  contextUsage,
+  quotaUsage,
   streamingBots,
   messages,
   comms,
@@ -218,23 +280,48 @@ export function ConversationWorkspace({
   onOpenAllFiles,
   onOpenWorkbenchFile,
   onOpenTasksModal,
+  footerTools,
+  onOpenSwarmBoard,
 }: ConversationWorkspaceProps) {
   const locale = useLocale();
+  const connState = useSyncExternalStore(cb => connection.subscribe(cb), () => connection.state);
+  const animatedMotion = useAvatarMotion();
   const [tab, setTab] = useState<WorkspaceTab>("overview");
   const [commFilter, setCommFilter] = useState<"all" | "active" | "cross_host">("all");
   const [commPage, setCommPage] = useState(0);
   const [fileFilter, setFileFilter] = useState<"all" | "diff" | "files">("all");
   const [filePage, setFilePage] = useState(0);
   const [expandedComms, setExpandedComms] = useState<ReadonlySet<string>>(() => new Set());
+  const [openHelp, setOpenHelp] = useState<HelpSectionId | undefined>(undefined);
   const [tasks, setTasks] = useState<EngineTask[]>([]);
-  const [queue, setQueue] = useState<PromptQueueSnapshot | undefined>(undefined);
+  const [swarmSnapshot, setSwarmSnapshot] = useState<SwarmSnapshot | undefined>(undefined);
+  const [queueState, setQueueState] = useState<ScopedPromptQueueState | undefined>(undefined);
   const [permissions, setPermissions] = useState<PermissionSettings | undefined>(undefined);
   const [files, setFiles] = useState<ConversationFile[]>([]);
   const [filesHasMore, setFilesHasMore] = useState(false);
+  const [filesRead, setFilesRead] = useState<WorkspaceReadState>("loading");
+  const [workbenchRead, setWorkbenchRead] = useState<WorkspaceReadState>("loading");
+  const [tasksRead, setTasksRead] = useState<WorkspaceReadState>("loading");
+  const [queueReadFailed, setQueueReadFailed] = useState(false);
   const [workbenchItems, setWorkbenchItems] = useState<WorkbenchLibraryEntry[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [approvalLookups, setApprovalLookups] = useState<Record<string, PendingCardResolution>>({});
+  const [approvingId, setApprovingId] = useState<string | undefined>(undefined);
+  const [approvalNotice, setApprovalNotice] = useState<{ id: string; text: string } | undefined>(undefined);
+  const [now, setNow] = useState(Date.now);
+  const [quotaDetailsOpen, setQuotaDetailsOpen] = useState(false);
+  const quotaDetailsId = `${id}-quota-details`;
+  const approveRefreshTimer = useRef<number | undefined>(undefined);
 
-  const online = connection.state.status === "online";
+  useEffect(() => () => {
+    if (approveRefreshTimer.current !== undefined) {
+      window.clearTimeout(approveRefreshTimer.current);
+      approveRefreshTimer.current = undefined;
+    }
+  }, []);
+
+  const online = connState.status === "online";
+  const signal = signalStrength(connState.status, connState.latency);
   const convBots = useMemo(
     () => bots.filter(bot => conversation.botIds.includes(bot.id)),
     [bots, conversation.botIds],
@@ -242,15 +329,29 @@ export function ConversationWorkspace({
   const directBot = conversation.type === "direct" && convBots.length === 1 ? convBots[0] : undefined;
 
   useEffect(() => {
+    if (approveRefreshTimer.current !== undefined) {
+      window.clearTimeout(approveRefreshTimer.current);
+      approveRefreshTimer.current = undefined;
+    }
     setExpandedComms(new Set());
+    setOpenHelp(undefined);
     setCommPage(0);
     setFilePage(0);
     setTasks([]);
-    setQueue(undefined);
+    setSwarmSnapshot(undefined);
+    setQueueState(undefined);
     setPermissions(undefined);
+    setQuotaDetailsOpen(false);
     setFiles([]);
     setFilesHasMore(false);
+    setFilesRead("loading");
+    setWorkbenchRead("loading");
+    setTasksRead("loading");
+    setQueueReadFailed(false);
     setWorkbenchItems([]);
+    setApprovalLookups({});
+    setApprovingId(undefined);
+    setApprovalNotice(undefined);
     // Another conversation may have no changes, and then no "changes" filter to switch back with.
     setFileFilter("all");
   }, [conversation.id, connection.identity.hubPublicKey]);
@@ -263,17 +364,21 @@ export function ConversationWorkspace({
 
   useEffect(() => { setCommPage(0); }, [commFilter]);
   useEffect(() => { setFilePage(0); }, [fileFilter]);
+  useEffect(() => { setOpenHelp(undefined); }, [tab]);
 
   useEffect(() => {
     const abort = new AbortController();
     const convId = conversation.id;
 
+    setWorkbenchRead("loading");
+    setFilesRead(online ? "loading" : "unavailable");
     void listWorkbenchLibrary(connection, { maxScopes: 200, maxEntries: 500 })
       .then(listing => {
         if (abort.signal.aborted) return;
         setWorkbenchItems(listing.entries.filter(entry => entry.conversationId === convId && entry.state !== "missing").slice(0, 12));
+        setWorkbenchRead("ready");
       })
-      .catch(() => undefined);
+      .catch(() => { if (!abort.signal.aborted) setWorkbenchRead("unavailable"); });
 
     if (!online) return () => abort.abort();
 
@@ -284,26 +389,23 @@ export function ConversationWorkspace({
         const page = conversationFilesPageSchema.parse(raw);
         setFiles(page.items.slice(0, 24));
         setFilesHasMore(!!page.nextCursor || page.items.length > 24);
+        setFilesRead("ready");
       })
-      .catch(() => undefined);
+      .catch(() => { if (!abort.signal.aborted) setFilesRead("unavailable"); });
 
     if (directBot) {
-      if (connection.state.engineTasksAvailable && directBot.online) {
-        void connection.http(`/api/conversations/${encodeURIComponent(convId)}/tasks?botId=${encodeURIComponent(directBot.id)}`, { signal: abort.signal })
+      if (connState.engineTasksAvailable && directBot.online) {
+        setTasksRead("loading");
+        // `swarmTasks=1`: opt into post-1.6.0 Swarm task metadata and board snapshots; older Hosts ignore it.
+        void connection.http(`/api/conversations/${encodeURIComponent(convId)}/tasks?botId=${encodeURIComponent(directBot.id)}&swarmTasks=1`, { signal: abort.signal })
           .then(raw => {
             if (abort.signal.aborted) return;
             const snap = engineTaskSnapshotSchema.parse(raw);
             setTasks(snap.tasks);
+            setSwarmSnapshot(snap.swarm);
+            setTasksRead("ready");
           })
-          .catch(() => undefined);
-      }
-      if (connection.state.promptQueueAvailable) {
-        void connection.http(`/api/conversations/${encodeURIComponent(convId)}/queue?${new URLSearchParams({ botId: directBot.id })}`, { signal: abort.signal })
-          .then(raw => {
-            if (abort.signal.aborted) return;
-            setQueue(promptQueueSnapshotSchema.parse(raw));
-          })
-          .catch(() => undefined);
+          .catch(() => { if (!abort.signal.aborted) setTasksRead("unavailable"); });
       }
     }
 
@@ -314,15 +416,86 @@ export function ConversationWorkspace({
     directBot?.id,
     directBot?.online,
     online,
-    connection.state.engineTasksAvailable,
-    connection.state.promptQueueAvailable,
+    connState.engineTasksAvailable,
     refreshTick,
     settledMessageCount,
   ]);
 
+  const queueScope = directBot ? `${connection.identity.hubPublicKey}:${conversation.id}:${directBot.id}` : "";
+  const scopedQueue = useMemo(
+    () => scopePromptQueue(queueState, queueScope, conversation.id, directBot?.id),
+    [queueState, queueScope, conversation.id, directBot?.id],
+  );
+  const queuedItems = scopedQueue?.items ?? [];
+  const dispatchedItems = useMemo(
+    () => queuedItems.filter(item => item.state === "dispatched"),
+    [queuedItems],
+  );
+  const waitingItems = useMemo(
+    () => queuedItems.filter(item => item.state === "queued"),
+    [queuedItems],
+  );
+
+  // Refresh the prompt queue promptly when messages arrive or active replies start/finish.
+  const queueSignal = useMemo(() => {
+    let count = 0;
+    let streaming = "";
+    let lastBot = "";
+    for (const msg of messages) {
+      if (msg.conversationId !== conversation.id) continue;
+      count++;
+      if (msg.authorType !== "bot" || msg.forwardedFrom || isAgentBusRecord(msg)) continue;
+      if (msg.status === "streaming") streaming += `${msg.id}:${msg.replyTo ?? ""};`;
+      else lastBot = `${msg.id}:${msg.status}`;
+    }
+    return `${count}|${streaming}|${lastBot}`;
+  }, [messages, conversation.id]);
+
+  const queueAvailable = online && !!directBot && !!connection.state.promptQueueAvailable;
+  const queueNeedsPoll = queuedItems.length > 0 || (online && streamingBots.length > 0);
+  const queueReaderRef = useRef<WorkspaceQueueReader | undefined>(undefined);
+
+  useEffect(() => {
+    if (!queueAvailable || !directBot) return;
+    const convId = conversation.id;
+    const botId = directBot.id;
+    const scope = queueScope;
+    const reader = createWorkspaceQueueReader({
+      fetch: async signal => {
+        const raw = await connection.http(
+          `/api/conversations/${encodeURIComponent(convId)}/queue?${new URLSearchParams({ botId })}`,
+          { signal },
+        );
+        return promptQueueSnapshotSchema.parse(raw);
+      },
+      onSnapshot: snapshot => {
+        setQueueState({ scope, snapshot });
+        setQueueReadFailed(false);
+      },
+      onError: () => setQueueReadFailed(true),
+    });
+    queueReaderRef.current = reader;
+    const onVisibility = () => reader.onVisibilityChange();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      reader.dispose();
+      if (queueReaderRef.current === reader) queueReaderRef.current = undefined;
+    };
+  }, [connection, conversation.id, directBot?.id, queueAvailable, queueScope]);
+
+  useEffect(() => {
+    if (!queueAvailable) return;
+    queueReaderRef.current?.trigger();
+  }, [queueAvailable, queueScope, queueSignal, refreshTick]);
+
+  useEffect(() => {
+    queueReaderRef.current?.setPolling(queueAvailable && queueNeedsPoll);
+  }, [queueAvailable, queueScope, queueNeedsPoll]);
+
   // The permission mode is a Bot setting, owner-only on the Host: read when the rail opens for a Bot and on a
   // manual refresh, not with every message.
-  const mayReadPermissions = online && connection.state.user?.role === "owner" && !!directBot?.online;
+  const mayReadPermissions = online && connState.user?.role === "owner" && !!directBot?.online;
   useEffect(() => {
     if (!directBot || !mayReadPermissions) return;
     const abort = new AbortController();
@@ -333,7 +506,7 @@ export function ConversationWorkspace({
   }, [connection, directBot?.id, mayReadPermissions, refreshTick]);
 
   const diffMessages = useMemo(() => {
-    if (connection.state.user?.role !== "owner") return [];
+    if (connState.user?.role !== "owner") return [];
     const found: Message[] = [];
     for (let i = messages.length - 1; i >= 0 && found.length < 4; i--) {
       const msg = messages[i]!;
@@ -347,15 +520,190 @@ export function ConversationWorkspace({
       }
     }
     return found;
-  }, [messages, connection.state.user?.role]);
+  }, [messages, connState.user?.role]);
 
-  const activeTasks = useMemo(
-    () => tasks.filter(task => task.status === "running"),
-    [tasks],
+  const activeTasks = useMemo(() => tasks.filter(task => task.status === "running"), [tasks]);
+  const subagentTasks = useMemo(() => activeTasks.filter(task => task.kind === "subagent"), [activeTasks]);
+  const otherActiveTasks = useMemo(() => activeTasks.filter(task => task.kind !== "subagent"), [activeTasks]);
+
+  const localMessagesById = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const msg of messages) {
+      if (msg.conversationId === conversation.id) map.set(msg.id, msg);
+    }
+    return map;
+  }, [messages, conversation.id]);
+
+  const replyingEntries = useMemo(
+    () => buildReplyingEntries({
+      messages,
+      conversationId: conversation.id,
+      online,
+      directBotId: directBot?.id,
+      dispatchedItems,
+      streamingBots,
+      resolveBotName: botId => botLabels.get(botId) ?? bots.find(bot => bot.id === botId)?.name ?? botId,
+      attachmentLabel: t("附件消息"),
+    }),
+    [messages, conversation.id, online, directBot?.id, dispatchedItems, streamingBots, botLabels, bots, locale],
   );
-  const queuedItems = queue?.items ?? [];
-  const waitingItems = queuedItems.filter(item => item.state === "queued");
+
+  const hasReplying = replyingEntries.length > 0;
+  useEffect(() => {
+    if (!hasReplying || !online) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasReplying, online]);
+  const observedNow = now + (connState.serverTimeOffset ?? 0);
+  const hasQuota = !!directBot && !!quotaUsage;
+  useEffect(() => { if (!hasQuota) setQuotaDetailsOpen(false); }, [hasQuota]);
+  const quotaNow = Date.now();
+  const quotaAge = quotaUsage?.stale ? quotaReadingAgeLabel(quotaUsage.observedAt, quotaNow, locale) : "";
   const commItems = comms?.items ?? [];
+
+  const resolveCommPending = useCallback((comm: BotCommItem): PendingCardResolution | undefined => {
+    const msgId = comm.pendingApproval?.messageId;
+    if (!msgId) return undefined;
+    const isIncoming = comm.direction === "incoming";
+    const approvalConvId = isIncoming ? conversation.id : comm.targetConversationId;
+    if (!approvalConvId) return undefined;
+    if (approvalConvId === conversation.id) {
+      const localMsg = localMessagesById.get(msgId);
+      return localMsg ? inspectPendingCardMessage(localMsg) : { kind: "open_only" };
+    }
+    return approvalLookups[`${approvalConvId}:${msgId}`];
+  }, [conversation.id, localMessagesById, approvalLookups]);
+
+  // Pending approvals promoted to the highlighted amber Waiting for you block at the top of Overview.
+  const waitingApprovals = useMemo<WaitingApprovalItem[]>(() => {
+    const items: WaitingApprovalItem[] = [];
+    const seenMessages = new Set<string>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i]!;
+      if (msg.conversationId !== conversation.id || msg.historyContext) continue;
+      if (messageAttention(msg)?.kind !== "approval") continue;
+      const allowActionId = findApprovalAllowAction(msg);
+      const card = msg.blocks.find((b): b is Extract<Message["blocks"][number], { type: "card" }> => b.type === "card");
+      const detail = card ? card.elements.filter(e => e.type === "markdown").map(e => e.text ?? "").join(" ").trim() : "";
+      seenMessages.add(`${msg.conversationId}:${msg.id}`);
+      items.push({
+        id: `msg:${msg.id}`,
+        kind: "approval",
+        botName: botLabels.get(msg.authorId) ?? bots.find(b => b.id === msg.authorId)?.name ?? msg.authorId,
+        conversationId: msg.conversationId,
+        messageId: msg.id,
+        title: card?.title,
+        detail: detail || undefined,
+        allowActionId,
+        canOpen: true,
+        isLocalMessage: true,
+      });
+    }
+    for (const comm of commItems) {
+      if (comm.status !== "needs_approval" || !comm.pendingApproval) continue;
+      const isIncoming = comm.direction === "incoming";
+      const approvalConversationId = isIncoming ? conversation.id : comm.targetConversationId;
+      const msgId = comm.pendingApproval.messageId;
+      const msgKey = `${approvalConversationId ?? ""}:${msgId}`;
+      if (seenMessages.has(msgKey)) continue;
+      const resolution = resolveCommPending(comm);
+      if (resolution?.kind === "excluded") continue;
+      seenMessages.add(msgKey);
+      items.push({
+        id: `comm:${comm.id}`,
+        kind: resolution?.kind === "question" ? "question" : "approval",
+        botName: comm.targetBotName,
+        conversationId: approvalConversationId,
+        messageId: msgId,
+        title: comm.pendingApproval.title,
+        detail: comm.pendingApproval.detail,
+        allowActionId: resolution?.kind === "approval" ? resolution.actionId : undefined,
+        canOpen: isIncoming ? true : (comm.canJumpToTarget && !!comm.targetConversationId),
+        isLocalMessage: isIncoming || approvalConversationId === conversation.id,
+      });
+    }
+    return items;
+  }, [messages, conversation.id, botLabels, bots, commItems, resolveCommPending]);
+
+  // Lazily resolve direct approval button IDs and card kinds for jumpable outgoing Bot-to-Bot items.
+  // Incoming items own their pending card in the current conversation and never fetch targetConversationId/messages.
+  const remotePendingTargets = useMemo(() => {
+    const out: { key: string; convId: string; msgId: string }[] = [];
+    const seen = new Set<string>();
+    for (const comm of commItems) {
+      if (comm.status !== "needs_approval" || comm.direction === "incoming") continue;
+      if (!comm.canJumpToTarget || !comm.targetConversationId || comm.targetConversationId === conversation.id) continue;
+      const msgId = comm.pendingApproval?.messageId;
+      if (!msgId) continue;
+      const key = `${comm.targetConversationId}:${msgId}`;
+      if (seen.has(key) || key in approvalLookups) continue;
+      seen.add(key);
+      out.push({ key, convId: comm.targetConversationId, msgId });
+    }
+    return out;
+  }, [commItems, conversation.id, approvalLookups]);
+
+  const remotePendingSignature = remotePendingTargets.map(target => target.key).join("\n");
+  const remotePendingTargetsRef = useRef(remotePendingTargets);
+  remotePendingTargetsRef.current = remotePendingTargets;
+
+  useEffect(() => {
+    if (!online || !remotePendingSignature) return;
+    const targets = remotePendingTargetsRef.current;
+    if (!targets.length) return;
+    const abort = new AbortController();
+    void Promise.all(targets.map(async ({ key, convId, msgId }) => {
+      let resolution: PendingCardResolution = { kind: "open_only" };
+      try {
+        const cached = await connection.cache.messages(convId).catch(() => []);
+        let target = cached.find(m => m.id === msgId);
+        if (!target) {
+          const raw = await connection.http<{ messages?: Message[] }>(`/api/conversations/${encodeURIComponent(convId)}/messages`, { signal: abort.signal });
+          target = raw.messages?.find(m => m.id === msgId);
+        }
+        resolution = inspectPendingCardMessage(target);
+      } catch {
+        if (abort.signal.aborted) return;
+        resolution = { kind: "open_only" };
+      }
+      if (!abort.signal.aborted) {
+        setApprovalLookups(prev => key in prev ? prev : { ...prev, [key]: resolution });
+      }
+    }));
+    return () => abort.abort();
+  }, [online, connection, remotePendingSignature]);
+
+  const handleApprove = async (item: WaitingApprovalItem) => {
+    if (!online || connection.isReadOnly || !item.conversationId || item.kind !== "approval" || !item.allowActionId) return;
+    setApprovingId(item.id);
+    setApprovalNotice(undefined);
+    let scheduled = false;
+    try {
+      await connection.send({
+        v: 1,
+        type: "interaction.submit",
+        conversationId: item.conversationId,
+        messageId: item.messageId,
+        actionId: item.allowActionId,
+        values: {},
+        clientActionId: `action_${crypto.randomUUID()}`,
+      });
+      onRefreshComms();
+      if (approveRefreshTimer.current !== undefined) window.clearTimeout(approveRefreshTimer.current);
+      scheduled = true;
+      approveRefreshTimer.current = window.setTimeout(() => {
+        approveRefreshTimer.current = undefined;
+        onRefreshComms();
+        setApprovingId(current => current === item.id ? undefined : current);
+      }, 450);
+    } catch {
+      setApprovalNotice({ id: item.id, text: t("暂时无法直接同意，点「去看看」在原对话里处理。") });
+    } finally {
+      if (!scheduled) setApprovingId(current => current === item.id ? undefined : current);
+    }
+  };
+
   const filteredComms = useMemo(() => {
     if (commFilter === "active") {
       return commItems.filter(item => item.status === "needs_approval" || item.status === "running" || item.status === "steered" || item.status === "queued");
@@ -367,6 +715,7 @@ export function ConversationWorkspace({
   }, [commItems, commFilter]);
 
   const body = useRef<HTMLDivElement>(null);
+  const commSection = useRef<HTMLElement>(null);
   const [commPageSize, setCommPageSize] = useState(COMMS_PAGE_MIN);
   useLayoutEffect(() => {
     const node = body.current;
@@ -377,20 +726,25 @@ export function ConversationWorkspace({
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  // The estimate can be one card too many (cards with two lines of text are taller). When the page then
-  // runs past the bottom, it gives one card back, until it fits. An opened card is the person's own choice
-  // to see more than fits, and scrolls. The estimate returns when the rail is resized.
   useLayoutEffect(() => {
     const node = body.current;
-    if (!node || tab !== "comms" || expandedComms.size > 0 || commPageSize <= COMMS_PAGE_MIN) return;
-    if (node.scrollHeight > node.clientHeight + 1) setCommPageSize(size => Math.max(COMMS_PAGE_MIN, size - 1));
-  });
+    const section = commSection.current;
+    if (!node || !section || tab !== "comms" || expandedComms.size > 0) return;
+    // Permissions and receipts load inside this section, independently of a viewport resize.
+    const fitContent = () => {
+      if (node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1) {
+        setCommPageSize(size => Math.max(1, size - 1));
+      }
+    };
+    const observer = new ResizeObserver(fitContent);
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [tab, expandedComms.size]);
   const commTotalPages = Math.max(1, Math.ceil(filteredComms.length / commPageSize));
   useEffect(() => { if (commPage > commTotalPages - 1) setCommPage(commTotalPages - 1); }, [commPage, commTotalPages]);
   const shownCommPage = Math.min(commPage, commTotalPages - 1);
   const pagedComms = filteredComms.slice(shownCommPage * commPageSize, (shownCommPage + 1) * commPageSize);
 
-  // Unified non-diff artifacts (workbench docs + conversation files) for clean pagination & grid
   const fileArtifacts = useMemo(() => [
     ...workbenchItems.map(entry => ({
       kind: "workbench" as const,
@@ -402,15 +756,14 @@ export function ConversationWorkspace({
       entry,
     })),
     ...files.map(file => {
-      const badge = fileBadge(file.name, file.mime);
+      const info = fileKindInfo(file.name, file.mime);
       return {
         kind: "file" as const,
         key: `file:${file.attachmentId}:${file.messageId}`,
         name: file.name,
-        badgeLabel: badge.label,
-        badgeTone: badge.tone,
-        // The same figure as on the card of this file in the conversation.
-        meta: `${formatFileLimit(file.size)} · ${formatRelativeTime(file.createdAt, locale)}`,
+        badgeLabel: info.kind === "image" ? "IMG" : info.ext,
+        badgeTone: info.tone,
+        meta: `${info.label} · ${formatFileLimit(file.size)} · ${formatRelativeTime(file.createdAt, locale)}`,
         file,
       };
     }),
@@ -422,6 +775,15 @@ export function ConversationWorkspace({
   const pagedFileArtifacts = fileArtifacts.slice(shownFilePage * FILES_PAGE_SIZE, (shownFilePage + 1) * FILES_PAGE_SIZE);
 
   const artifactsCount = diffMessages.length + fileArtifacts.length;
+  const artifactsPending = filesRead === "loading" || workbenchRead === "loading";
+  const artifactsUnavailable = !online || filesRead === "unavailable" || workbenchRead === "unavailable";
+  const artifactsStatus = artifactsUnavailable ? t("暂时无法读取产物，请刷新。")
+    : artifactsPending ? t("正在读取产物…") : t("暂无本轮改动、工作台内容或对话文件。");
+  const mayReadTasks = !!directBot?.online && !!connState.engineTasksAvailable;
+  const tasksUnavailable = !online || (mayReadTasks && tasksRead === "unavailable") || (queueAvailable && queueReadFailed);
+  const tasksPending = (mayReadTasks && tasksRead === "loading") || (queueAvailable && !scopedQueue);
+  const tasksStatus = tasksUnavailable ? t("暂时无法读取任务状态，请刷新。")
+    : tasksPending ? t("正在读取任务状态…") : t("当前空闲，无运行中或排队任务。");
   const permissionLabel = useMemo(() => {
     if (!permissions) return undefined;
     return permissions.choices.find(c => c.id === permissions.choice)?.label ?? permissions.choice;
@@ -459,6 +821,8 @@ export function ConversationWorkspace({
     const expanded = expandedComms.has(item.id);
     const deliveryLabel = commDeliveryLabel(item.delivery);
     const needsApproval = item.status === "needs_approval";
+    const pendingResolution = needsApproval ? resolveCommPending(item) : undefined;
+    const isQuestion = needsApproval && pendingResolution?.kind === "question";
     const statusClass =
       item.status === "needs_approval" ? "is-needs-approval"
         : item.status === "replied" ? "is-replied"
@@ -472,13 +836,19 @@ export function ConversationWorkspace({
       <article key={item.id} className={`workspace-comm-card${compact ? " is-compact" : ""}${needsApproval ? " is-needs-approval" : ""}`}>
         <div className="workspace-comm-top">
           <div className="workspace-comm-route">
-            <span title={item.sourceBotName}>{item.sourceBotName}</span>
-            <ArrowRight size={11} aria-hidden="true"/>
-            <span title={item.targetBotName}>{item.targetBotName}</span>
+            <span className="workspace-comm-bot" title={item.sourceBotName}>
+              <WorkspaceBotAvatar hostId={item.sourceHostId} botId={item.sourceBotId} name={item.sourceBotName} size={18} />
+              <span className="workspace-comm-bot-name">{item.sourceBotName}</span>
+            </span>
+            <span className="workspace-comm-arrow" aria-hidden="true">→</span>
+            <span className="workspace-comm-bot" title={item.targetBotName}>
+              <WorkspaceBotAvatar hostId={item.targetHostId} botId={item.targetBotId} name={item.targetBotName} size={18} />
+              <span className="workspace-comm-bot-name">{item.targetBotName}</span>
+            </span>
           </div>
           <span className={`workspace-comm-status ${statusClass}`}>
-            {needsApproval && <AlertTriangle size={10} aria-hidden="true"/>}
-            {commStatusLabel(item.status)}
+            {commStatusIcon(item.status)}
+            <span>{isQuestion ? t("等你回答") : commStatusLabel(item.status)}</span>
           </span>
         </div>
         {!compact && (
@@ -486,7 +856,7 @@ export function ConversationWorkspace({
             {item.crossHost && (
               <span className="workspace-chip is-accent">
                 <Globe size={10} aria-hidden="true"/>
-                {t("跨主机 · {0}", item.direction === "outgoing" ? item.targetHostName : item.sourceHostName)}
+                {t("另一台电脑 · {0}", item.direction === "outgoing" ? item.targetHostName : item.sourceHostName)}
               </span>
             )}
             {item.kind === "agent_bus_stage" && item.workspaceName && (
@@ -495,37 +865,43 @@ export function ConversationWorkspace({
                 {item.workspaceName}
               </span>
             )}
-            {item.direction === "incoming" && <span>{t("协作入站")}</span>}
+            {item.direction === "incoming" && <span>{t("对方来找这边帮忙")}</span>}
             {deliveryLabel && item.kind !== "agent_bus_stage" && <span>{deliveryLabel}</span>}
             <span>{formatRelativeTime(item.updatedAt, locale)}</span>
           </div>
         )}
-        {needsApproval && item.pendingApproval && (
+        {!compact && needsApproval && item.pendingApproval && (
           <div className="workspace-comm-alert-box">
-            <strong>{item.pendingApproval.title || t("下游等待审批或确认")}</strong>
+            <strong>
+              {isQuestion
+                ? questionPlainSummary(item.targetBotName, item.pendingApproval.title)
+                : approvalPlainSummary(item.targetBotName, item.pendingApproval.title, item.pendingApproval.detail)}
+            </strong>
             {item.pendingApproval.detail && <span title={item.pendingApproval.detail}>{item.pendingApproval.detail}</span>}
           </div>
         )}
-        {!expanded && !(needsApproval && item.pendingApproval) && (item.replyExcerpt || item.sentExcerpt) && (
-          <p className="workspace-comm-excerpt" title={item.replyExcerpt ?? item.sentExcerpt}>{item.replyExcerpt ?? item.sentExcerpt}</p>
+        {!expanded && (compact || !(needsApproval && item.pendingApproval)) && (item.replyExcerpt || item.pendingApproval?.detail || item.sentExcerpt) && (
+          <p className="workspace-comm-excerpt" title={item.replyExcerpt ?? item.pendingApproval?.detail ?? item.sentExcerpt}>
+            {item.replyExcerpt ?? item.pendingApproval?.detail ?? item.sentExcerpt}
+          </p>
         )}
         {expanded && (
           <div className="workspace-comm-expanded">
             {item.sentExcerpt && (
               <div>
-                <span className="workspace-comm-expanded-label">{t("发出的指令")}</span>
+                <span className="workspace-comm-expanded-label">{t("托付给对方的话")}</span>
                 <div>{item.sentExcerpt}</div>
               </div>
             )}
             {item.replyExcerpt && (
               <div>
-                <span className="workspace-comm-expanded-label">{item.status === "failed" ? t("失败信息") : t("最新回传")}</span>
+                <span className="workspace-comm-expanded-label">{item.status === "failed" ? t("出了什么错") : t("对方回的话")}</span>
                 <div>{item.replyExcerpt}</div>
               </div>
             )}
             {item.targetConversationTitle && (
               <div>
-                <span className="workspace-comm-expanded-label">{t("协作对话")}</span>
+                <span className="workspace-comm-expanded-label">{t("所在对话")}</span>
                 <div>{item.targetConversationTitle}</div>
               </div>
             )}
@@ -543,10 +919,14 @@ export function ConversationWorkspace({
               type="button"
               className={`workspace-jump-btn${needsApproval ? " is-alert" : ""}`}
               onClick={() => {
-                onJumpConversation(item.targetConversationId!, item.pendingApproval?.messageId ?? item.targetMessageId);
+                if (needsApproval && item.pendingApproval && item.direction === "incoming") {
+                  onLocateMessage(conversation.id, item.pendingApproval.messageId);
+                } else {
+                  onJumpConversation(item.targetConversationId!, item.pendingApproval?.messageId ?? item.targetMessageId);
+                }
               }}
             >
-              <span>{needsApproval ? t("去批准") : t("去协作对话")}</span>
+              <span>{needsApproval ? (isQuestion ? t("去看看") : t("去批准")) : t("去看看")}</span>
               <ExternalLink size={11} aria-hidden="true"/>
             </button>
           )}
@@ -555,7 +935,22 @@ export function ConversationWorkspace({
     );
   };
 
-  // The tabs are one stop for the Tab key; the arrow keys, Home and End move between them.
+  const renderArtifactTile = (artifact: (typeof fileArtifacts)[number]) => (
+    <button
+      key={artifact.key}
+      type="button"
+      className="workspace-file-tile"
+      title={artifact.name}
+      onClick={() => openArtifact(artifact)}
+    >
+      <span className={`workspace-file-badge ${artifact.badgeTone}${artifact.badgeLabel.length > 3 ? " is-long" : ""}`} aria-hidden="true">{artifact.badgeLabel}</span>
+      <span className="workspace-file-tile-text">
+        <span className="workspace-file-tile-name">{artifact.name}</span>
+        <span className="workspace-file-tile-meta">{artifact.meta}</span>
+      </span>
+    </button>
+  );
+
   const tabList = useRef<HTMLDivElement>(null);
   const onTabKey = (event: React.KeyboardEvent) => {
     const order: WorkspaceTab[] = ["overview", "comms", "files"], at = order.indexOf(tab);
@@ -567,17 +962,21 @@ export function ConversationWorkspace({
     setTab(next);
     tabList.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[order.indexOf(next)]?.focus({ preventScroll: true });
   };
-  // Opened on the person's request: the rail takes the focus, so the keyboard continues inside it and not
-  // through every message first. A rail restored with the page leaves the focus where it is.
+
   useEffect(() => {
     if (!takeFocus?.current) return;
     takeFocus.current = false;
     tabList.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
   }, [takeFocus]);
+
   const close = () => {
     onClose();
     returnFocus?.current?.focus({ preventScroll: true });
   };
+
+  const readableModel = directBot ? formatModelDisplayName(directBot.model, directBot.engine) : undefined;
+  const rawModelTitle = directBot ? [directBot.engine, directBot.model, directBot.effort].filter(Boolean).join(" · ") : undefined;
+  const overviewFileSlice = diffMessages.length > 0 ? 2 : 3;
 
   const content = (
     <>
@@ -629,30 +1028,119 @@ export function ConversationWorkspace({
       <div className="workspace-body" ref={body} id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-tab-${tab}`}>
         {tab === "overview" && (
           <>
-            {/* 1. Compact Environment & Context Strip */}
+            {/* 0. Waiting for you: promoted highlighted amber block whenever approvals are pending */}
+            {waitingApprovals.length > 0 && (
+              <section className="workspace-section workspace-waiting-section" aria-label={t("等你确认")}>
+                <div className="workspace-section-header">
+                  <span className="workspace-section-title is-waiting">
+                    <span>{t("等你确认")}</span>
+                    <span className="workspace-waiting-count">{waitingApprovals.length}</span>
+                    <SectionHelpButton
+                      title={t("等你确认")}
+                      description={t("Bot 要运行命令或改动重要内容前，会先停下来请你点头。点「同意」就能继续，或点「去看看」查看完整上下文。")}
+                      art={<WaitingHandArt />}
+                      open={openHelp === "waiting"}
+                      onToggle={() => setOpenHelp(prev => prev === "waiting" ? undefined : "waiting")}
+                      onClose={() => setOpenHelp(undefined)}
+                    />
+                  </span>
+                </div>
+                <div className="workspace-list">
+                  {waitingApprovals.slice(0, 2).map(item => {
+                    const canApprove = item.kind === "approval" && !!item.allowActionId;
+                    return (
+                      <article key={item.id} className="workspace-waiting-card">
+                        <div className="workspace-waiting-body">
+                          <WaitingHandArt />
+                          <div className="workspace-waiting-text">
+                            <strong className="workspace-waiting-title">
+                              {item.kind === "question"
+                                ? questionPlainSummary(item.botName, item.title)
+                                : approvalPlainSummary(item.botName, item.title, item.detail)}
+                            </strong>
+                            {item.detail && (
+                              <span className="workspace-waiting-detail" title={item.detail}>
+                                {item.detail}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {(canApprove || item.canOpen) && (
+                          <div className="workspace-waiting-actions">
+                            {canApprove && (
+                              <button
+                                type="button"
+                                className="workspace-approve-btn"
+                                disabled={connection.isReadOnly || !online || approvingId === item.id}
+                                onClick={() => { void handleApprove(item); }}
+                              >
+                                {approvingId === item.id ? t("正在同意…") : t("同意")}
+                              </button>
+                            )}
+                            {item.canOpen && (
+                              <button
+                                type="button"
+                                className="workspace-open-btn"
+                                onClick={() => {
+                                  if (item.isLocalMessage) onLocateMessage(item.conversationId!, item.messageId);
+                                  else onJumpConversation(item.conversationId!, item.messageId);
+                                }}
+                              >
+                                <span>{t("去看看")}</span>
+                                <ExternalLink size={11} aria-hidden="true"/>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {approvalNotice?.id === item.id && (
+                          <p className="workspace-waiting-notice" role="status">{approvalNotice.text}</p>
+                        )}
+                      </article>
+                    );
+                  })}
+                  {waitingApprovals.length > 2 && (
+                    <div className="workspace-more-hint">{t("还有 {0} 件事在等你同意", waitingApprovals.length - 2)}</div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* 1. Who is helping you (Environment & Context) */}
             <section className="workspace-section" aria-label={t("环境与上下文")}>
               <div className="workspace-section-header">
                 <span className="workspace-section-title">
-                  <Cpu size={12} aria-hidden="true"/>
                   <span>{t("环境与上下文")}</span>
+                  <SectionHelpButton
+                    title={t("环境与上下文")}
+                    description={t("显示现在是谁在陪你聊天、它连在哪台电脑上，以及网络顺不顺畅、上下文还剩多少。")}
+                    art={<HostComputerArt online={online} />}
+                    open={openHelp === "who"}
+                    onToggle={() => setOpenHelp(prev => prev === "who" ? undefined : "who")}
+                    onClose={() => setOpenHelp(undefined)}
+                  />
                 </span>
               </div>
               <div className="workspace-env-card">
                 <div className="workspace-env-top">
                   <span className="workspace-env-host" title={hostName}>
-                    <span className={`status-dot${online ? " online" : ""}`}/>
-                    <span>{hostName}</span>
+                    <HostComputerArt online={online} />
+                    <span className="workspace-env-hostname">{hostName}</span>
                   </span>
-                  <span className="workspace-env-route">{connectionSummary}</span>
+                  <span className={`workspace-env-signal is-${signal.tone}`} title={connectionSummary}>
+                    <SignalBarsArt bars={signal.bars} tone={signal.tone} />
+                    <span>{signal.label}</span>
+                  </span>
                 </div>
                 <div className="workspace-env-meta">
                   {directBot ? (
                     <>
-                      <span className="workspace-env-bot">{botLabels.get(directBot.id) ?? directBot.name}</span>
-                      {(directBot.model || directBot.engine) && (
-                        <span className="workspace-env-model">{[directBot.engine, directBot.model, directBot.effort].filter(Boolean).join(" · ")}</span>
+                      <span className="workspace-env-bot">
+                        <BotName id={directBot.id} name={botLabels.get(directBot.id) ?? directBot.name} bot={directBot} />
+                      </span>
+                      {readableModel && (
+                        <span className="workspace-env-model" title={rawModelTitle}>{readableModel}</span>
                       )}
-                      <span className={`workspace-chip${directBot.online ? " is-online" : ""}`}>
+                      <span className={`workspace-chip${directBot.online ? " is-online" : " is-offline"}`}>
                         {directBot.online ? t("在线") : t("离线")}
                       </span>
                       {permissionLabel && (
@@ -683,70 +1171,170 @@ export function ConversationWorkspace({
                     <span className="workspace-chip">{t("话题 · {0}", group.title)}</span>
                   )}
                 </div>
+                {/* 上下文 and 额度 share one set of columns, so both bars start and end in the same place
+                    whatever their labels and numbers say (owner, 2026-11-29). */}
+                {directBot && (contextUsage || quotaUsage) && <div className="workspace-meters">
+                {contextUsage && (
+                  <div className="workspace-memory-row" title={t("上下文已用 {0}%，还剩 {1}%", 100 - contextUsage.left, contextUsage.left)}>
+                    <span className="workspace-memory-label">{t("上下文")}</span>
+                    <span className="workspace-memory-bar" role="meter" aria-label={t("上下文窗口")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={contextUsage.left}>
+                      <i className={`is-${usageTone(contextUsage.left)}`} style={{ width: `${contextUsage.left}%` }} />
+                    </span>
+                    <span className={`workspace-memory-pct is-${usageTone(contextUsage.left)}`}>
+                      {t("剩 {0}%", contextUsage.left)}
+                    </span>
+                  </div>
+                )}
+                {quotaUsage && (
+                  <div
+                    className={`workspace-memory-row workspace-quota-row${quotaUsage.stale ? " is-stale" : ""}`}
+                    title={quotaUsage.windows.map(window => {
+                      const name = formatQuotaWindowLabel(window, quotaUsage.windows);
+                      const reset = window.resetsAt ? formatResetCountdown(window.resetsAt, quotaNow + (connState.serverTimeOffset ?? 0)).text : "";
+                      return reset ? t("{0} 剩 {1}%，{2}", name, window.left, reset) : t("{0} 剩 {1}%", name, window.left);
+                    }).join("\n")}
+                  >
+                    <span className="workspace-memory-label">{t("额度")}</span>
+                    <span className="workspace-memory-bar" role="meter" aria-label={t("额度")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={quotaUsage.left}
+                      aria-valuetext={quotaUsage.stale ? t("额度可用 {0}%（旧读数 · {1}）", quotaUsage.left, quotaAge) : undefined}>
+                      <i className={`is-${usageTone(quotaUsage.left)}`} style={{ width: `${quotaUsage.left}%` }} />
+                    </span>
+                    <span className={`workspace-memory-pct is-${usageTone(quotaUsage.left)}`}>
+                      {t("剩 {0}%", quotaUsage.left)}
+                    </span>
+                    <button type="button" className="workspace-quota-details-trigger" aria-label={t("额度详情")}
+                      aria-expanded={quotaDetailsOpen} aria-controls={quotaDetailsId} onClick={() => setQuotaDetailsOpen(open => !open)}>
+                      <ChevronDown size={13} aria-hidden="true"/>
+                    </button>
+                    {quotaUsage.stale && <small className="workspace-quota-age">{t("旧读数 · {0}", quotaAge)}</small>}
+                  </div>
+                )}
+                </div>}
+                {directBot && quotaUsage && <div id={quotaDetailsId} className="workspace-quota-details" hidden={!quotaDetailsOpen}>
+                  {quotaDetailsOpen && <UsageDetails quota={quotaUsage} serverTimeOffset={connState.serverTimeOffset}/>}
+                </div>}
               </div>
             </section>
 
-            {/* 2. Live Tasks & Queue */}
-            <section className="workspace-section" aria-label={t("进行中与队列")}>
+            {/* 2. Doing now (deduplicated replying vs waiting queue + helper count) */}
+            <section className="workspace-section" aria-label={t("任务")}>
               <div className="workspace-section-header">
                 <span className="workspace-section-title">
-                  <ListOrdered size={12} aria-hidden="true"/>
-                  <span>{t("进行中与队列")}</span>
+                  <span>{t("任务")}</span>
+                  <SectionHelpButton
+                    title={t("任务")}
+                    description={t("看 Bot 这会儿正在忙什么、有没有请小帮手分担，以及后面还有几条话在排队等着处理。")}
+                    art={<HelperCountArt />}
+                    open={openHelp === "doing"}
+                    onToggle={() => setOpenHelp(prev => prev === "doing" ? undefined : "doing")}
+                    onClose={() => setOpenHelp(undefined)}
+                  />
                 </span>
-                {onOpenTasksModal && directBot && connection.state.engineTasksAvailable && (
-                  <button type="button" className="workspace-section-action" onClick={onOpenTasksModal}>
-                    {t("全部任务")}
-                  </button>
-                )}
+                <span className="workspace-section-right">
+                  {waitingItems.length > 0 && (
+                    <span className="workspace-queue-pill">
+                      {t("排队 {0}", waitingItems.length)}
+                    </span>
+                  )}
+                  {onOpenSwarmBoard && swarmSnapshot && (
+                    <button type="button" className="workspace-section-action" onClick={onOpenSwarmBoard}>
+                      {t("查看看板")}
+                    </button>
+                  )}
+                  {onOpenTasksModal && directBot && connState.engineTasksAvailable && (
+                    <button type="button" className="workspace-section-action" onClick={onOpenTasksModal}>
+                      {t("全部任务")}
+                    </button>
+                  )}
+                </span>
               </div>
-              {activeTasks.length > 0 || queuedItems.length > 0 || streamingBots.length > 0 ? (
+              {activeTasks.length > 0 || waitingItems.length > 0 || replyingEntries.length > 0 || swarmSnapshot ? (
                 <div className="workspace-list">
-                  {streamingBots.length > 0 && activeTasks.length === 0 && (
+                  {swarmSnapshot && (
                     <div className="workspace-item-row">
-                      <span className="workspace-item-icon"><span className="status-dot online"/></span>
+                      <span className="workspace-item-icon"><span className={`status-dot${swarmSnapshot.active ? " online" : ""}`}/></span>
                       <span className="workspace-item-main">
-                        <span className="workspace-item-title">{t("正在回复")}</span>
-                        <span className="workspace-item-meta">{streamingBots.join("、")}</span>
+                        <span className="workspace-item-title">{swarmSnapshot.title || "Swarm"}</span>
+                        <span className="workspace-item-meta">
+                          {swarmSnapshot.active
+                            ? t("Swarm 进行中 · {0} 位活跃成员，{1} 条看板动态", swarmSnapshot.members.filter(m => m.state === "working" || m.state === "waiting" || m.state === "paused").length, swarmSnapshot.posts.length)
+                            : swarmSnapshot.statusText === "Stopped by user"
+                              ? t("Swarm 已停止 · {0} 位成员，{1} 条看板动态", swarmSnapshot.members.length, swarmSnapshot.posts.length)
+                              : t("Swarm 已结束 · {0} 位成员，{1} 条看板动态", swarmSnapshot.members.length, swarmSnapshot.posts.length)}
+                        </span>
                       </span>
                     </div>
                   )}
-                  {activeTasks.slice(0, 2).map(task => (
+                  {replyingEntries.map(entry => (
+                    <div key={entry.key} className="workspace-item-row workspace-replying-row">
+                      <span className="workspace-item-icon"><WorkingMotionArt animated={animatedMotion} /></span>
+                      <span className="workspace-item-main">
+                        <span className="workspace-item-title" title={entry.text || undefined}>{entry.text || t("正在回复")}</span>
+                        <span className="workspace-item-meta">
+                          {entry.text ? t("正在回复 · {0}", entry.botName) : entry.botName}
+                          {entry.startedAt ? ` · ${t("已做 {0}", formatElapsedBrief(entry.startedAt, observedNow))}` : ""}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                  {subagentTasks.length > 0 && (
+                    <div className="workspace-item-row workspace-helper-row">
+                      <span className="workspace-item-icon"><HelperCountArt /></span>
+                      <span className="workspace-item-main">
+                        <span className="workspace-item-title">
+                          {subagentTasks.length === 1 ? t("请了 1 个小帮手") : t("请了 {0} 个小帮手", subagentTasks.length)}
+                        </span>
+                        <span className="workspace-item-meta" title={subagentTasks.map(task => task.label || task.id).join(" · ")}>
+                          {subagentTasks.slice(0, 2).map(task => task.label || task.id).join(" · ")}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+                  {otherActiveTasks.slice(0, 2).map(task => (
                     <div key={task.id} className="workspace-item-row">
-                      <span className="workspace-item-icon"><span className="status-dot online"/></span>
+                      <span className="workspace-item-icon"><WorkingMotionArt animated={animatedMotion} /></span>
                       <span className="workspace-item-main">
                         <span className="workspace-item-title">{task.label || task.id}</span>
-                        <span className="workspace-item-meta">{task.kind === "subagent" ? t("子代理") : task.kind === "shell" ? t("后台命令") : t("后台任务")}</span>
+                        <span className="workspace-item-meta">{task.swarmState ? `${t("Swarm Worker")} · ${engineTaskStatus(task)}` : task.kind === "shell" ? t("正在运行命令") : t("后台小任务")}</span>
                       </span>
                     </div>
                   ))}
-                  {queuedItems.slice(0, 2).map((item, idx) => (
-                    <div key={item.message.id} className="workspace-item-row">
+                  {waitingItems.slice(0, 2).map((item, idx) => (
+                    <div key={item.message.id} className="workspace-item-row workspace-queue-row">
                       <span className="workspace-item-icon"><ListOrdered size={12}/></span>
                       <span className="workspace-item-main">
-                        <span className="workspace-item-title">{blocksText(item.message.blocks).trim() || t("排队消息 #{0}", idx + 1)}</span>
-                        {/* A message already handed to the Bot is no longer waiting in line. */}
-                        <span className="workspace-item-meta">{item.state === "queued" ? t("队列第 {0} 位", waitingItems.indexOf(item) + 1) : t("处理中")}</span>
+                        <span className="workspace-item-title" title={previewMessage(item.message) || undefined}>{previewMessage(item.message) || t("排队消息 #{0}", idx + 1)}</span>
+                        <span className="workspace-item-meta">{online ? t("队列第 {0} 位", idx + 1) : t("{0} · {1}", t("队列第 {0} 位", idx + 1), t("离线"))}</span>
                       </span>
                     </div>
                   ))}
-                  {(activeTasks.length > 2 || queuedItems.length > 2) && (
+                  {(otherActiveTasks.length > 2 || waitingItems.length > 2) && (
                     <div className="workspace-more-hint">
-                      {[activeTasks.length > 2 ? t("还有 {0} 个后台任务", activeTasks.length - 2) : "", queuedItems.length > 2 ? t("还有 {0} 条排队消息", queuedItems.length - 2) : ""].filter(Boolean).join(" · ")}
+                      {[otherActiveTasks.length > 2 ? t("还有 {0} 个后台任务", otherActiveTasks.length - 2) : "", waitingItems.length > 2 ? t("另有 {0} 条排队消息", waitingItems.length - 2) : ""].filter(Boolean).join(" · ")}
                     </div>
                   )}
                 </div>
               ) : (
-                <div className="workspace-idle-strip">{t("当前空闲，无运行中或排队任务。")}</div>
+                <div className="workspace-idle-strip">
+                  <span role="status">{tasksStatus}</span>
+                </div>
               )}
             </section>
 
-            {/* 3. Bot-to-Bot Comms (auto-hidden in Overview when 0 items; capped to 2 compact cards) */}
+            {/* 3. Bot-to-Bot Comms (the ONE place with Bot avatars; auto-hidden in Overview when 0 items) */}
             {commItems.length > 0 && (
               <section className="workspace-section" aria-label={t("Bot 间通信")}>
                 <div className="workspace-section-header">
                   <span className="workspace-section-title">
-                    <Network size={12} aria-hidden="true"/>
                     <span>{t("Bot 间通信")}</span>
+                    <SectionHelpButton
+                      title={t("Bot 间通信")}
+                      description={t("当你的 Bot 请别的 Bot 帮忙（甚至在另一台电脑上），它们谁找谁、进展到哪一步、回说了什么，都会用头像连线展示在这里。")}
+                      art={<EmptyStateArt kind="comms" />}
+                      open={openHelp === "comms"}
+                      onToggle={() => setOpenHelp(prev => prev === "comms" ? undefined : "comms")}
+                      onClose={() => setOpenHelp(undefined)}
+                    />
                   </span>
                   {commItems.length > 2 && (
                     <button type="button" className="workspace-section-action" onClick={() => setTab("comms")}>
@@ -760,12 +1348,19 @@ export function ConversationWorkspace({
               </section>
             )}
 
-            {/* 4. Artifacts & Run Changes (compact Diff bar + 2-column file tile grid) */}
-            <section className="workspace-section" aria-label={t("产物与本轮改动")}>
+            {/* 4. What was made (code changes summary + bar + cute file-type art & thumbnails) */}
+            <section className="workspace-section" aria-label={t("产物与改动")}>
               <div className="workspace-section-header">
                 <span className="workspace-section-title">
-                  <FileCode2 size={12} aria-hidden="true"/>
-                  <span>{t("产物与本轮改动")}</span>
+                  <span>{t("产物与改动")}</span>
+                  <SectionHelpButton
+                    title={t("产物与改动")}
+                    description={t("汇总这轮聊天里新做的文档、图片、表格，还有改过的代码行数，点一下就能打开或看详细改动。")}
+                    art={<EmptyStateArt kind="files" />}
+                    open={openHelp === "made"}
+                    onToggle={() => setOpenHelp(prev => prev === "made" ? undefined : "made")}
+                    onClose={() => setOpenHelp(undefined)}
+                  />
                 </span>
                 {artifactsCount > 0 && (
                   <button type="button" className="workspace-section-action" onClick={() => setTab("files")}>
@@ -774,27 +1369,15 @@ export function ConversationWorkspace({
                 )}
               </div>
               {diffMessages.length === 0 && fileArtifacts.length === 0 ? (
-                <div className="workspace-idle-strip">{t("暂无本轮改动、工作台内容或对话文件。")}</div>
+                <div className="workspace-idle-strip">
+                  <span role="status">{artifactsStatus}</span>
+                </div>
               ) : (
                 <div className="workspace-list">
                   {diffMessages.slice(0, 1).map(msg => <WorkspaceRunChanges key={`diff:${msg.id}`} connection={connection} message={msg}/>)}
                   {fileArtifacts.length > 0 && (
                     <div className="workspace-file-grid">
-                      {fileArtifacts.slice(0, diffMessages.length > 0 ? 2 : 3).map(artifact => (
-                        <button
-                          key={artifact.key}
-                          type="button"
-                          className="workspace-file-tile"
-                          title={artifact.name}
-                          onClick={() => openArtifact(artifact)}
-                        >
-                          <span className={`workspace-file-badge ${artifact.badgeTone}`}>{artifact.badgeLabel}</span>
-                          <span className="workspace-file-tile-text">
-                            <span className="workspace-file-tile-name">{artifact.name}</span>
-                            <span className="workspace-file-tile-meta">{artifact.meta}</span>
-                          </span>
-                        </button>
-                      ))}
+                      {fileArtifacts.slice(0, overviewFileSlice).map(renderArtifactTile)}
                     </div>
                   )}
                 </div>
@@ -804,16 +1387,17 @@ export function ConversationWorkspace({
         )}
 
         {tab === "comms" && (
-          <section className="workspace-section" aria-label={t("Bot 间通信")}>
+          <section ref={commSection} className="workspace-section workspace-comms-section" aria-label={t("Bot 间通信")}>
+            {connState.user?.role === "owner" && online && !connection.isReadOnly && <AllLocalBotsMessaging connection={connection} active={tab === "comms"} refreshKey={refreshTick} />}
             <div className="workspace-filter-bar">
               <button type="button" className="workspace-filter-pill" aria-pressed={commFilter === "all"} onClick={() => setCommFilter("all")}>
                 {t("全部")} ({commItems.length})
               </button>
               <button type="button" className="workspace-filter-pill" aria-pressed={commFilter === "active"} onClick={() => setCommFilter("active")}>
-                {t("进行中 / 待审批")} ({comms?.summary.active ?? 0})
+                {t("进行中 / 等你同意")} ({comms?.summary.active ?? 0})
               </button>
               <button type="button" className="workspace-filter-pill" aria-pressed={commFilter === "cross_host"} onClick={() => setCommFilter("cross_host")}>
-                {t("跨主机")} ({commItems.filter(i => i.crossHost).length})
+                {t("跨电脑")} ({commItems.filter(i => i.crossHost).length})
               </button>
             </div>
             {pagedComms.length > 0 ? (
@@ -829,13 +1413,20 @@ export function ConversationWorkspace({
               </>
             ) : (
               <div className="workspace-empty">
-                {commItems.length > 0
-                  ? t("当前筛选下没有匹配的通信记录。")
-                  : comms !== undefined
-                    ? t("这个对话里还没有 Bot 之间的往来。Bot 互相委托、跨主机调用和多 Bot 协作会自动显示在这里。")
-                    : commsError && !commsLoading
-                      ? t("暂时读不到 Bot 之间的往来，请稍后再刷新。")
-                      : t("正在读取…")}
+                <EmptyStateArt kind={commsError && !commsLoading ? "error" : "comms"} />
+                {commItems.length > 0 ? (
+                  <p>{t("当前筛选下没有匹配的往来记录。")}</p>
+                ) : comms !== undefined ? (
+                  <p>{t("这个对话里还没有 Bot 互相找过对方。需要多个 Bot 配合时，往来记录会出现在这里。")}</p>
+                ) : commsError && !commsLoading ? (
+                  <>
+                    <p>{t("暂时读不到 Bot 之间的往来，可以点一下重试。")}</p>
+                    <button type="button" className="workspace-retry-btn" onClick={onRefreshComms}>{t("重试")}</button>
+                    <small className="workspace-error-code">comms_unavailable</small>
+                  </>
+                ) : (
+                  <p>{t("正在读取…")}</p>
+                )}
               </div>
             )}
             {commItems.length >= BOT_COMMS_LIMIT && (
@@ -845,51 +1436,40 @@ export function ConversationWorkspace({
         )}
 
         {tab === "files" && (
-          <section className="workspace-section" aria-label={t("文件与改动")}>
+          <section className="workspace-section" aria-label={t("产物与改动")}>
             <div className="workspace-filter-bar">
               <button type="button" className="workspace-filter-pill" aria-pressed={fileFilter === "all"} onClick={() => setFileFilter("all")}>
                 {t("全部")} ({artifactsCount})
               </button>
               {diffMessages.length > 0 && (
                 <button type="button" className="workspace-filter-pill" aria-pressed={fileFilter === "diff"} onClick={() => setFileFilter("diff")}>
-                  {t("本轮改动")} ({diffMessages.length})
+                  {t("代码改动")} ({diffMessages.length})
                 </button>
               )}
               <button type="button" className="workspace-filter-pill" aria-pressed={fileFilter === "files"} onClick={() => setFileFilter("files")}>
-                {t("附件与文档")} ({fileArtifacts.length})
+                {t("文件与画板")} ({fileArtifacts.length})
               </button>
             </div>
 
             {artifactsCount === 0 ? (
-              <div className="workspace-empty">{t("暂无本轮改动、工作台内容或对话文件。")}</div>
+              <div className="workspace-empty">
+                <EmptyStateArt kind="files" />
+                <p role="status">{artifactsStatus}</p>
+              </div>
             ) : (
               <div className="workspace-list">
                 {fileFilter !== "files" && diffMessages.length > 0 && (
                   <>
-                    <div className="workspace-group-label">{t("本轮改动")}</div>
+                    <div className="workspace-group-label">{t("代码改动")}</div>
                     {diffMessages.map(msg => <WorkspaceRunChanges key={`diff:${msg.id}`} connection={connection} message={msg}/>)}
                   </>
                 )}
 
                 {fileFilter !== "diff" && pagedFileArtifacts.length > 0 && (
                   <>
-                    <div className="workspace-group-label">{t("附件与文档")}</div>
+                    <div className="workspace-group-label">{t("文件与画板")}</div>
                     <div className="workspace-file-grid">
-                      {pagedFileArtifacts.map(artifact => (
-                        <button
-                          key={artifact.key}
-                          type="button"
-                          className="workspace-file-tile"
-                          title={artifact.name}
-                          onClick={() => openArtifact(artifact)}
-                        >
-                          <span className={`workspace-file-badge ${artifact.badgeTone}`}>{artifact.badgeLabel}</span>
-                          <span className="workspace-file-tile-text">
-                            <span className="workspace-file-tile-name">{artifact.name}</span>
-                            <span className="workspace-file-tile-meta">{artifact.meta}</span>
-                          </span>
-                        </button>
-                      ))}
+                      {pagedFileArtifacts.map(renderArtifactTile)}
                     </div>
                   </>
                 )}
@@ -919,8 +1499,6 @@ export function ConversationWorkspace({
   return (
     <aside id={id} className="conversation-workspace-rail" aria-label={t("会话工作区")}
       onKeyDown={event => {
-        // Only an Escape pressed in the rail itself: one that closes a dialog opened from here (the changes
-        // viewer) reaches this handler too, through React's tree or from inside the rail's own element.
         const target = event.target as Element;
         if (event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.contains(target) || target.closest("dialog,[role='dialog'],[role='menu']")) return;
         event.preventDefault(); close();
@@ -953,6 +1531,11 @@ export function ConversationWorkspace({
         </div>
       </header>
       {content}
+      {footerTools && (
+        <footer className="workspace-rail-footer">
+          {footerTools}
+        </footer>
+      )}
     </aside>
   );
 }

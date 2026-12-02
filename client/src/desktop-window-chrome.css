@@ -11,7 +11,7 @@
    wordmark; ellipsize its flex item before it can paint over Agent Bus. */
 :root[data-window-chrome=mac-overlay] .sidebar>.brand .wordmark-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
 @media(min-width:761px){
-  :root[data-window-chrome=mac-overlay]:not([data-window-fullscreen]) :is(.app-shell,.adhd-shell)>.sidebar>.brand{padding-left:calc(var(--window-controls-width) - 10px)}
+  :root[data-window-chrome=mac-overlay]:not([data-window-fullscreen]) :is(.app-shell,.adhd-shell,.overview-shell)>.sidebar>.brand{padding-left:calc(var(--window-controls-width) - 10px)}
   :root[data-window-chrome=mac-overlay]:not([data-window-fullscreen]) .image-preview-toolbar{padding-left:var(--window-controls-width)}
 }
 /* Narrow desktops hide the sidebar while details are open; the header takes the corner. */

@@ -321,6 +321,42 @@ HTTP/instance ports or its control socket. The default outbound rules must let
 the computer reach VPS 7443. A raw IPv4 entry needs the current relay's no-SNI
 support; do not deploy an older bundle merely because the phone app is current.
 
+### Add a watchdog to an existing relay
+
+Use the current CLI to attach a timer to the exact enabled, running relay
+service and its existing IPv4 loopback `healthPort`. Replace the example
+SSH alias and port with values from that service's unit and config.
+
+```sh
+tarobird hub relay watchdog --host my-vps --unit tarobot-relay.service --health-port 19878 --dry-run
+tarobird hub relay watchdog --host my-vps --unit tarobot-relay.service --health-port 19878
+```
+
+Dry run gives the timer and check unit names without connecting to SSH. Apply
+requires systemd, `flock`, `ss`, `curl` and the usual verified SSH host key
+and root or passwordless sudo access. It verifies the actual main process and
+listener before adding the timer. The relay unit, ports, certificate files and
+pairings stay in place.
+
+Set up each instance separately with its own unit and health port. Literal
+custom names and concrete instances such as `relay@office.service` are
+supported when the main process runs `node /absolute/path/relay.mjs --config /absolute/path/relay.json`
+directly. `relay-runtime.mjs` is also accepted. Wrappers that remain the main
+process, aliases, missing listeners and non-loopback health endpoints require
+operator inspection. Review any existing custom health timer before adding
+another. The managed `tarocub-relay.service` uses
+[its own installer and timer](relay-deployment.md#relay-process-recovery).
+A relay process serving several Hosts needs one timer. Recovering that
+process reconnects every Host tunnel it owns.
+
+The watchdog waits for three failed local probes, attempts one recovery and
+waits for a successful health response before rearming. An offline Host or
+stopped relay does not trigger recovery. Before maintenance, stop the timer
+and its corresponding check unit using the names returned by dry run.
+Start the timer again after the local relay responds. To opt out, disable and
+stop the timer and stop the check unit. Repeating the attach command leaves an
+existing timer's enablement unchanged.
+
 ## 5. Append the original Hub configuration — computer
 
 Keep the original `host`, `port`, `instancePort`, LAN/Tailscale listeners and
@@ -515,3 +551,44 @@ a phone's TLS ends at its own Hub. Each computer also has its own connection
 limit. What they share is the VPS's bandwidth and this one relay process; a flood
 of unauthenticated connections to the tunnel port can hold up new connections for
 all of them while it lasts, as it could for the one before.
+
+## Optional UDP boost for remote screens
+
+For a new relay, choose **TCP only (default)** or **TCP + experimental screen
+UDP**. TCP alone supports regular connections and screen viewing. For UDP, use a
+compatible relay, Host and viewer. With no transport flag or saved setting in the
+deployment file, apply first checks the dedicated VPS over read-only SSH and
+preserves its installed preference. Only a fresh interactive install asks.
+Press 1 or Enter for TCP, 2 to enter the VPS public IPv4, or q to cancel.
+A fresh non-interactive install defaults to TCP. To choose TCP explicitly, pass
+`--tcp-only` with a file that omits `relay.screenUdp`. For UDP, add
+`--screen-udp <VPS public IPv4>` to `hub relay deploy`. `--dry-run --human`
+shows the local plan and leaves the installed preference unknown.
+
+The installer adds IPv4 UDP on the shared tunnel port. Open **UDP on that same
+port** in the cloud security group. Viewers keep their HTTPS entry and pairing.
+All qualities share the **UDP boost (experimental)** checkbox, off by default.
+Compatible Host and viewer versions can negotiate UDP at 720p/1080p. 2K and
+Up to 3K require HD UDP on both ends ([#307](https://github.com/cloveric/tarobird/pull/307));
+either missing capability or failed UDP leaves H.264 over TCP. Retain existing
+relay settings when adding another host.
+
+On a shared VPS, use the existing service and upgrade procedure. In the relay
+runtime configuration, add `"screenUdp": { "address": "<VPS public IPv4>" }`.
+For a pilot, include `"hosts": ["<pilot mTLS client SHA-256 fingerprint>"]`
+in that object. Add the matching UDP rule to the existing firewall and cloud
+security group. Coordinate the relay restart with the operator who owns the
+shared service. To roll back, remove `screenUdp` and its UDP rule, then restart
+using that procedure. Remove the field before rolling back to a runtime that
+parses the TCP-only schema.
+
+Run `tarobird relay screen-udp-check <VPS name or IPv4> <tunnel port>` from
+outside the VPS. This checks for a correlated STUN reply over UDP. Then enable
+**Screen control → UDP boost (experimental)** on the controlled computer and open
+an authorized screen from a different network. In **… → Performance overlay →
+Active route**, check for **UDP · VPS relay** while frames render. The relay's local
+status reports per-Host forwarded bytes and dropped packets. Report configuration,
+UDP reachability from the test network, and screen media connectivity separately.
+Mark untested items as unverified. See the
+[screen UDP verification guide](screen-udp-transport.md) for the negative and
+fallback checks.

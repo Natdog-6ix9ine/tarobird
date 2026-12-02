@@ -1,0 +1,275 @@
+{
+  "clientVersion": "1.7.0",
+  "sourceRevision": "7bd0ee3aef58a8eb93941a153a26b8ce0e2ef6d5",
+  "sourceDirty": true,
+  "clientEntry": {
+    "file": "assets/index-CtIkm6k5.js",
+    "sha256": "9ced2f6b289513cdc71b3de1a2ce900528fcb7c3efa9d2d42fa9b1b671603bb4",
+    "indexSha256": "db3c2af5cbc6050910bb7c3326dbfa460c047c8e8d35478f0c2898c90af0ce41"
+  },
+  "captured": "2026-11-29T14:59:19.289Z",
+  "source": "Built shared desktop client and a disposable loopback Hub with the seven README demo Bots. Local grants are made by clicking the App’s one-click row; the Bot-to-Bot request uses the Hub’s real local message path (hub.botMessages.local) in the coordinator’s active turn; Bot replies and delivery states are written through the Hub store. No model runs. While the rail waits for its own periodic refresh, no frames are recorded (idleCutSeconds per GIF).",
+  "animations": [
+    {
+      "file": "agent-local-demo-zh.gif",
+      "frames": 71,
+      "duration": 12.931,
+      "idleCutSeconds": 8.655,
+      "bytes": 252604,
+      "sha256": "04e03fe6c0c66dd203385d10ac290b9a75fdff4749e3ebd83f0121e6df0358fb",
+      "locale": "zh",
+      "viewport": {
+        "width": 1240,
+        "height": 680
+      },
+      "clip": {
+        "x": 272,
+        "y": 0,
+        "width": 968,
+        "height": 680
+      },
+      "scale": 1.5,
+      "host": "工作室 Mac",
+      "bots": [
+        "统筹助手",
+        "审阅 Bot",
+        "研究 Bot",
+        "写作 Bot",
+        "设计 Bot",
+        "数据 Bot",
+        "笔记 Bot"
+      ],
+      "avatars": {
+        "codex": "pastel-fox",
+        "claude": "peach-patch-cat",
+        "kimi": "cream-bunny",
+        "deepseek": "mini-octopus",
+        "gemini": "mini-matcha",
+        "agy": "mini-clownfish",
+        "studio": "mini-bluebird"
+      },
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "按 Bot",
+              "width": 61.171875,
+              "fits": true
+            },
+            {
+              "label": "按对话",
+              "width": 62.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 60.890625,
+              "fits": true
+            },
+            {
+              "label": "全览",
+              "width": 50.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "pastel-fox",
+        "peach-patch-cat",
+        "mini-bluebird",
+        "mini-matcha",
+        "mini-clownfish",
+        "mini-octopus"
+      ],
+      "grants": 42,
+      "actions": [
+        "一键开通",
+        "统筹助手 → 审阅 Bot: 排队等回复",
+        "正在处理",
+        "已回复",
+        "展开详情 · 对方回的话",
+        "统筹助手: final message"
+      ]
+    },
+    {
+      "file": "agent-local-demo-en.gif",
+      "frames": 70,
+      "duration": 12.9,
+      "idleCutSeconds": 8.654,
+      "bytes": 265159,
+      "sha256": "1c4b30b1ccb97e84d4ecd16355808745e6609ff056c92f85004c54946866ac0e",
+      "locale": "en",
+      "viewport": {
+        "width": 1240,
+        "height": 680
+      },
+      "clip": {
+        "x": 272,
+        "y": 0,
+        "width": 968,
+        "height": 680
+      },
+      "scale": 1.5,
+      "host": "Studio Mac",
+      "bots": [
+        "Coordinator",
+        "Review Bot",
+        "Research Bot",
+        "Writing Bot",
+        "Design Bot",
+        "Data Bot",
+        "Notes Bot"
+      ],
+      "avatars": {
+        "codex": "pastel-fox",
+        "claude": "peach-patch-cat",
+        "kimi": "cream-bunny",
+        "deepseek": "mini-octopus",
+        "gemini": "mini-matcha",
+        "agy": "mini-clownfish",
+        "studio": "mini-bluebird"
+      },
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bots",
+              "width": 47.484375,
+              "fits": true
+            },
+            {
+              "label": "Chats",
+              "width": 56.4375,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 56.4375,
+              "fits": true
+            },
+            {
+              "label": "Overview",
+              "width": 74.640625,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "pastel-fox",
+        "peach-patch-cat",
+        "mini-clownfish",
+        "mini-matcha",
+        "mini-bluebird",
+        "cream-bunny"
+      ],
+      "grants": 42,
+      "actions": [
+        "Allow all",
+        "Coordinator → Review Bot: Waiting in line",
+        "Working",
+        "Replied",
+        "Show details · What came back",
+        "Coordinator: final message"
+      ]
+    },
+    {
+      "file": "agent-local-demo-ja.gif",
+      "frames": 67,
+      "duration": 12.825,
+      "idleCutSeconds": 8.648,
+      "bytes": 291408,
+      "sha256": "b2a940101468a8e9aa93d38293b974ed2c845f90fb65b627abd1eddb1c2bc9b0",
+      "locale": "ja",
+      "viewport": {
+        "width": 1240,
+        "height": 680
+      },
+      "clip": {
+        "x": 272,
+        "y": 0,
+        "width": 968,
+        "height": 680
+      },
+      "scale": 1.5,
+      "host": "スタジオ Mac",
+      "bots": [
+        "統括 Bot",
+        "レビュー Bot",
+        "リサーチ Bot",
+        "執筆 Bot",
+        "デザイン Bot",
+        "データ Bot",
+        "メモ Bot"
+      ],
+      "avatars": {
+        "codex": "pastel-fox",
+        "claude": "peach-patch-cat",
+        "kimi": "cream-bunny",
+        "deepseek": "mini-octopus",
+        "gemini": "mini-matcha",
+        "agy": "mini-clownfish",
+        "studio": "mini-bluebird"
+      },
+      "palette": "mono",
+      "monoAccent": "warm-gray",
+      "theme": "light",
+      "accentFill": "#e7e2dc",
+      "layoutSwitches": [
+        {
+          "width": 247,
+          "buttons": [
+            {
+              "label": "Bot 別",
+              "width": 55.171875,
+              "fits": true
+            },
+            {
+              "label": "チャット別",
+              "width": 80.46875,
+              "fits": true
+            },
+            {
+              "label": "ADHD",
+              "width": 54.890625,
+              "fits": true
+            },
+            {
+              "label": "全体",
+              "width": 44.46875,
+              "fits": true
+            }
+          ]
+        }
+      ],
+      "visibleAvatars": [
+        "pastel-fox",
+        "peach-patch-cat",
+        "mini-clownfish",
+        "mini-bluebird",
+        "mini-matcha",
+        "cream-bunny"
+      ],
+      "grants": 42,
+      "actions": [
+        "すべて許可",
+        "統括 Bot → レビュー Bot: 返信待ちの順番待ち",
+        "処理中",
+        "返信済み",
+        "詳細を表示 · 相手からの返信",
+        "統括 Bot: final message"
+      ]
+    }
+  ]
+}

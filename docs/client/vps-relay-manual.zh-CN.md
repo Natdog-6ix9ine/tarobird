@@ -305,6 +305,31 @@ curl --fail --max-time 5 http://127.0.0.1:19878/health
 VPS 的 7443。公网 IPv4 入口需要当前中转程序支持无 SNI 连接，不能因为手机是最新版
 就部署旧中转程序。
 
+### 为现有中继添加健康守护
+
+从现有服务和配置确认确切的 systemd 服务名及 IPv4 回环 `healthPort`，再用当前 CLI
+添加独立定时器。部署命令保留中继服务、端口、证书和配对。以下别名和端口仅为示例。
+
+```sh
+tarobird hub relay watchdog --host my-vps --unit tarobot-relay.service --health-port 19878 --dry-run
+tarobird hub relay watchdog --host my-vps --unit tarobot-relay.service --health-port 19878
+```
+
+`--dry-run` 无需 SSH，会列出新定时器和检查服务的名称。正式应用要求 VPS 有
+systemd、`flock`、`ss` 和 `curl`，SSH 主机密钥已核验，且有 root 或免密 sudo。
+只有已启用、正在运行且主进程确实持有该健康监听的中继才能添加。自定义名称和
+`relay@office.service` 之类的具体实例需逐一指定，各用现有的独立端口。主进程须
+直接运行 `node /绝对路径/relay.mjs --config /绝对路径/relay.json`（也支持
+`relay-runtime.mjs`）。服务别名、包装器占用主 PID、监听缺失或不在回环时，先由
+管理员核对。若已有自定义守护，也请先检查。`tarocub-relay.service` 走
+[标准安装器的升级路径](relay-deployment.md#relay-process-recovery)。
+同一中继进程服务多台主机时只需一个定时器，恢复该进程会让它持有的各条隧道重连。
+
+同次服务启动连续三次本地探测失败才尝试一次重启，恢复健康后才重新开始计数。
+电脑暂时离线、UDP 不可用或主动停止中继均不会触发恢复。维护时先停定时器和检查
+服务，确认回环恢复后再启动定时器。长期停用可禁用定时器并停止两者；重复运行添加
+命令会保留已安装定时器的启停状态。
+
 ## 5. 追加原 Hub 配置（电脑）
 
 备份 `config.json`，保留原来的 `host`、`port`、`instancePort`、局域网／Tailscale
@@ -477,3 +502,32 @@ VPS 和原电脑都要保持在线，电脑不应休眠。部署文件与密钥�
 那台电脑，手机的 TLS 也只在自己的主机上终止。连接数上限也是每台电脑各算各的。共用的是
 VPS 的带宽和这一个中转程序；有人用未认证的连接大量占用隧道端口时，所有电脑的新连接在此
 期间都可能建立不了，这一点和只接一台电脑时相同。
+
+## 可选的远程屏幕 UDP 加速
+
+新建中转可选 **仅 TCP（默认）** 或 **TCP + 实验性屏幕 UDP**。仅 TCP 可照常连接和传屏。
+若未传传输旗标且部署文件未指定模式，正式应用先通过只读 SSH 检测 VPS，再沿用已有
+TCP 或 UDP 偏好。只有首次交互安装才会询问。按 1 或回车选 TCP，按 2 后填写
+VPS 公网 IPv4，按 q 取消。首次非交互安装默认走 TCP；如要明确选 TCP，在省略
+`relay.screenUdp` 的部署文件上使用 `--tcp-only`。选择 UDP 时，专用 VPS 可在
+`hub relay deploy` 后加 `--screen-udp <VPS 公网 IPv4>`。
+`--dry-run --human` 仅查看本地方案及端口，无法确认 VPS 上已安装的偏好。
+部署工具会为共享隧道端口添加 IPv4 UDP 防火墙规则。云安全组也要放行**同一端口的
+UDP 入站**。查看器沿用原 HTTPS 入口和配对。各画质共用默认关闭的
+**UDP 加速（实验性）**复选框。兼容的两端可在 720p/1080p 协商 UDP。2K 和最高 3K
+还要求主机和查看器都支持高清 UDP（[#307](https://github.com/cloveric/tarobird/pull/307)），
+能力不足或 UDP 失败时继续使用 H.264/TCP。
+
+共享 VPS 沿用现有服务和升级流程。在中继运行时配置中添加
+`"screenUdp": { "address": "<VPS 公网 IPv4>" }`。只开一台主机试点时，在这个对象中
+添加 `"hosts": ["<试点主机 mTLS 客户端证书 SHA-256 指纹>"]`。在现有防火墙和云安全组
+添加同一隧道号的 UDP 规则，由共享服务运维协调重启。回滚时移除 `screenUdp` 和新增 UDP
+规则，再按相同流程重启。回退到仅支持 TCP 配置的旧运行时之前，先移除该配置项。
+
+从 VPS 之外执行 `tarobird relay screen-udp-check <VPS 域名或 IPv4> <隧道端口>`，验证
+关联的 STUN UDP 回包。随后在被控电脑开启 **屏幕控制设置 → UDP 加速（实验性）**，
+用不同网络的已授权设备打开屏幕，在 **… → 性能数据覆盖层 → 当前链路** 验证画面
+刷新时是否显示 **UDP · VPS 中转**。中继本地状态提供按主机统计的转发字节和丢包。
+分别报告配置结果、测试网络的 UDP 可达性和屏幕媒体连通情况。未测的项目标为未验证。
+拒绝授权和回退的步骤见
+[UDP 传屏验证指南](screen-udp-transport.md)。

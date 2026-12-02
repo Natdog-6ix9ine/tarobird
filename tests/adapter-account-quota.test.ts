@@ -5,9 +5,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerAdapter, type AppServerSpawnCodex } from "../src/codex/app-server-adapter.js";
 import { ProcessCodexAdapter } from "../src/codex/process-adapter.js";
-import { ClaudeStreamAdapter } from "../src/codex/claude-stream-adapter.js";
+import { buildClaudeCommandInvocation, ClaudeStreamAdapter } from "../src/codex/claude-stream-adapter.js";
+import { resolveClaudeConfigDir } from "../src/codex/claude-side-question.js";
 import { AdapterQuotaCache } from "../src/codex/adapter-account-quota.js";
 import { gatewayEngineQuota } from "../src/gateway/engine-quota.js";
+import { executableCandidates, npmShimEntrypoint, resolveEngineExecutable } from "../src/runtime/engine-process.js";
 
 const roots: string[] = [];
 const disposals: Array<() => unknown> = [];
@@ -37,11 +39,14 @@ class Child extends EventEmitter {
   event(value: unknown) { this.stdout.emit("data", JSON.stringify(value) + "\n"); }
   kill() { this.killCount++; if (!this.closed) setTimeout(() => { if (this.closed) return; this.closed = true; this.emit("close", 0); }, this.closeDelayMs); }
 }
+function codexIdToken(subject: string) {
+  return `fixture.${Buffer.from(JSON.stringify({ iss: "https://fixture.invalid", sub: subject })).toString("base64url")}.fixture`;
+}
 async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "quota-scope-")); roots.push(root);
   const home = path.join(root, "home"), codexHome = path.join(home, ".codex");
   await mkdir(codexHome, { recursive: true });
-  await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ tokens: { access_token: "synthetic-fixture", account_id: "fixture-account" } }));
+  await writeFile(path.join(codexHome, "auth.json"), JSON.stringify({ tokens: { access_token: "synthetic-fixture", account_id: "fixture-account", id_token: codexIdToken("first-user") } }));
   return { root, home, codexHome, env: { HOME: home, CODEX_HOME: codexHome, PATH: process.env.PATH } };
 }
 it("cached quota reads never spawn; active Process reads close the owned child before resolving", async () => {
@@ -82,6 +87,38 @@ it("an external login switch cannot attribute a live old worker to new on-disk c
   disposals.push(() => adapter.destroy());
   await (adapter as any).startChildAndInitialize(["app-server"]);
   await writeFile(path.join(f.codexHome, "auth.json"), JSON.stringify({ tokens: { access_token: "changed", account_id: "other" } }));
+  const result = await adapter.getAccountQuota({ refresh: true });
+  expect(result.snapshot.reason).toBe("auth_changed"); expect(child.methods).not.toContain("account/read"); expect(child.killCount).toBe(0);
+});
+it("a token refresh or an unrelated config.toml rewrite keeps the live worker's quota readable (#204)", async () => {
+  const f = await fixture(), child = new Child(), adapter = new CodexAppServerAdapter("codex", f.root, f.env, () => child);
+  disposals.push(() => adapter.destroy());
+  await (adapter as any).startChildAndInitialize(["app-server"]);
+  // Same account: Codex rotated the access token, and another tool rewrote an unrelated config key.
+  await writeFile(path.join(f.codexHome, "auth.json"), JSON.stringify({ tokens: { access_token: "rotated-fixture", account_id: "fixture-account", id_token: codexIdToken("first-user") } }));
+  await writeFile(path.join(f.codexHome, "config.toml"), 'model = "fixture-model"\n[tui]\nnotifications = true\n');
+  const result = await adapter.getAccountQuota({ refresh: true });
+  expect(result.snapshot.reason).toBeUndefined();
+  expect(result.snapshot.pools[0].windows[0]).toMatchObject({ usedPercent: 25 });
+  expect(child.methods).toContain("account/rateLimits/read"); expect(child.killCount).toBe(0);
+});
+it("a new user in the same ChatGPT workspace disowns the old quota worker", async () => {
+  const f = await fixture(), child = new Child(), adapter = new CodexAppServerAdapter("codex", f.root, f.env, () => child);
+  disposals.push(() => adapter.destroy());
+  await (adapter as any).startChildAndInitialize(["app-server"]);
+  await writeFile(path.join(f.codexHome, "auth.json"), JSON.stringify({
+    tokens: { access_token: "changed", account_id: "fixture-account", id_token: codexIdToken("another-user") },
+  }));
+  const result = await adapter.getAccountQuota({ refresh: true });
+  expect(result.snapshot).toMatchObject({ reason: "auth_changed", pools: [] });
+  expect(child.methods).not.toContain("account/read");
+});
+
+it("a credential-source change in config.toml still disowns the live worker", async () => {
+  const f = await fixture(), child = new Child(), adapter = new CodexAppServerAdapter("codex", f.root, f.env, () => child);
+  disposals.push(() => adapter.destroy());
+  await (adapter as any).startChildAndInitialize(["app-server"]);
+  await writeFile(path.join(f.codexHome, "config.toml"), 'forced_chatgpt_workspace_id = "other-workspace"\n');
   const result = await adapter.getAccountQuota({ refresh: true });
   expect(result.snapshot.reason).toBe("auth_changed"); expect(child.methods).not.toContain("account/read"); expect(child.killCount).toBe(0);
 });
@@ -725,4 +762,503 @@ describe("native Codex rate limiting on the quota read", () => {
     expect(recovered).toMatchObject({ state: "ready" }); expect(recovered.reason).toBeUndefined();
     expect(recovered.pools[0]?.windows[0]).toMatchObject({ usedPercent: 25 });
   });
+
+  it("produces matching Hub-keyed account proofs across distinct Codex adapters on the same account without colliding revisions", async () => {
+    const f = await fixture();
+    const sharedHubKey = Buffer.alloc(32, 0x42);
+    const otherHubKey = Buffer.alloc(32, 0x99);
+    const adapterA = new ProcessCodexAdapter("codex", f.env, () => new Child(), undefined, undefined, undefined, f.root);
+    const adapterB = new ProcessCodexAdapter("codex", f.env, () => new Child(), undefined, undefined, undefined, f.root);
+    disposals.push(() => adapterA.destroy(), () => adapterB.destroy());
+
+    const resA = await adapterA.getAccountQuota({ refresh: true, accountProofKey: sharedHubKey });
+    const resB = await adapterB.getAccountQuota({ refresh: true, accountProofKey: sharedHubKey });
+    expect(resA.revision).not.toBe(resB.revision);
+    expect(resA.proof?.accountKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(resA.proof?.accountKey).toBe(resB.proof?.accountKey);
+    expect(resA.proof?.scopeStamp).toBe(resA.revision);
+    expect(resB.proof?.scopeStamp).toBe(resB.revision);
+
+    // Cached reads retain the proof for the same Hub key, and strip it if the Hub key changes
+    const cachedSame = await adapterA.getAccountQuota({ refresh: false, accountProofKey: sharedHubKey });
+    expect(cachedSame.proof?.accountKey).toBe(resA.proof?.accountKey);
+    const cachedRotated = await adapterA.getAccountQuota({ refresh: false, accountProofKey: otherHubKey });
+    expect(cachedRotated.proof).toBeUndefined();
+  });
+});
+
+describe("Windows Host Claude quota home resolution, invocation, and framing", () => {
+  it("prefers USERPROFILE over HOME on win32 (e.g. Git for Windows / MSYS HOME) and supports case-insensitive keys", async () => {
+    const f = await fixture();
+    const msysHome = path.join(f.root, "msys-home");
+    const winProfile = path.join(f.root, "win-profile");
+    await mkdir(path.join(msysHome, ".claude"), { recursive: true });
+    await mkdir(path.join(winProfile, ".claude"), { recursive: true });
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-a" } }));
+
+    const env = { HOME: msysHome, UserProfile: winProfile };
+    const winCache = new AdapterQuotaCache("claude", "claude", env, f.root, undefined, "win32");
+    const first = winCache.capture("usage");
+    expect(first.authMode).toBe("subscription");
+    expect(first.verifiable).toBe(true);
+
+    // Changing credentials under USERPROFILE changes credentialRevision; changing MSYS HOME does not.
+    await writeFile(path.join(msysHome, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-ignored" } }));
+    expect(winCache.capture("usage").credentialRevision).toBe(first.credentialRevision);
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-b" } }));
+    expect(winCache.capture("usage").credentialRevision).not.toBe(first.credentialRevision);
+
+    // POSIX platforms continue preferring HOME over USERPROFILE.
+    const emptyHome = path.join(f.root, "empty-home");
+    await mkdir(emptyHome, { recursive: true });
+    const linuxCache = new AdapterQuotaCache("claude", "claude", { HOME: emptyHome, USERPROFILE: winProfile }, f.root, undefined, "linux");
+    expect(linuxCache.capture("usage").authMode).toBe("unknown");
+    expect(linuxCache.capture("usage").verifiable).toBe(false);
+
+    // Case-insensitive env keys work on win32 for CLAUDE_CONFIG_DIR and cloud flags.
+    const customDir = path.join(f.root, "custom-claude");
+    await mkdir(customDir, { recursive: true });
+    const bedrockCache = new AdapterQuotaCache("claude", "claude", { UserProfile: winProfile, Claude_Config_Dir: customDir, claude_code_use_bedrock: "1" }, f.root, undefined, "win32");
+    expect(bedrockCache.capture("usage")).toMatchObject({ authMode: "other", verifiable: true });
+    expect(resolveClaudeConfigDir({ HOME: msysHome, UserProfile: winProfile }, "win32")).toBe(path.join(winProfile, ".claude"));
+    expect(resolveClaudeConfigDir({ HOME: msysHome, UserProfile: winProfile, Claude_Config_Dir: customDir }, "win32")).toBe(customDir);
+  });
+
+  it("keeps win32 quota aligned with macOS: stream rate_limit_event frames do not flip revision or shadow get_usage", async () => {
+    const f = await fixture();
+    const msysHome = path.join(f.root, "msys-home");
+    const winProfile = path.join(f.root, "win-profile");
+    await mkdir(path.join(msysHome, ".claude"), { recursive: true });
+    await mkdir(path.join(winProfile, ".claude"), { recursive: true });
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-sub" } }));
+
+    const child = new Child();
+    child.answers.get_usage = usageReply();
+    const adapter = new ClaudeStreamAdapter("claude", {
+      childEnv: { HOME: msysHome, USERPROFILE: winProfile },
+      spawnFn: () => child,
+      workspacePath: f.root,
+      idleSweepIntervalMs: 0,
+      platform: "win32",
+    });
+    disposals.push(() => adapter.destroy());
+
+    const worker = await (adapter as any).getOrCreateWorker("tarobot-win", null, null, "normal", f.root);
+    const run = gatewayEngineQuota({ botId: "bot-win", engine: "claude", read: options => adapter.getAccountQuota(options) });
+    const initial = await run({ scopeId: "bot-win", refresh: false });
+    expect(initial.value).toMatchObject({ state: "unknown", reason: "not_loaded", authMode: "subscription", capability: { mode: "active" } });
+
+    // A partial rate_limit_event (single window or status-only) arrives during a turn.
+    // On Windows this must neither change the scope revision nor masquerade as a full ready reading.
+    child.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.05 } });
+    const afterEvent = await run({ scopeId: "bot-win", refresh: false });
+    expect(afterEvent.revision).toBe(initial.revision);
+    expect(afterEvent.value).toMatchObject({ state: "unknown", reason: "not_loaded" });
+    expect(child.controls).toEqual([]);
+
+    // Explicit refresh succeeds with expectedRevision (no auth_changed) and reads both windows from get_usage.
+    const refreshed = await run({ scopeId: "bot-win", refresh: true, expectedRevision: initial.revision });
+    expect(refreshed.revision).toBe(initial.revision);
+    expect(refreshed.value).toMatchObject({ state: "ready", authMode: "subscription", capability: { mode: "active" } });
+    expect(refreshed.value.pools[0]?.windows.map(window => [window.id, window.metric === "percent" && window.usedPercent])).toEqual([["five_hour", 12], ["seven_day", 61.5]]);
+    expect(child.controls).toEqual(["get_usage"]);
+
+    // Retiring the worker keeps the reading under the same revision; changing USERPROFILE credentials drops it.
+    worker.retired = true;
+    expect((await adapter.getAccountQuota({ refresh: false })).revision).toBe(initial.revision);
+    expect((await adapter.getAccountQuota({ refresh: false })).snapshot.pools[0]?.windows).toHaveLength(2);
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-other" } }));
+    const switched = await adapter.getAccountQuota({ refresh: false });
+    expect(switched.revision).not.toBe(initial.revision);
+    expect(switched.snapshot.pools).toEqual([]);
+  });
+
+  it("still falls back to passive rate_limit_event on win32 when an older CLI refuses get_usage", async () => {
+    const f = await fixture();
+    const winProfile = path.join(f.root, "win-profile");
+    await mkdir(path.join(winProfile, ".claude"), { recursive: true });
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-old-cli" } }));
+
+    const child = new Child();
+    child.refuse.add("get_usage");
+    const adapter = new ClaudeStreamAdapter("claude", {
+      childEnv: { USERPROFILE: winProfile },
+      spawnFn: () => child,
+      workspacePath: f.root,
+      idleSweepIntervalMs: 0,
+      platform: "win32",
+    });
+    disposals.push(() => adapter.destroy());
+
+    const worker = await (adapter as any).getOrCreateWorker("tarobot-win-old", null, null, "normal", f.root);
+    const listed = await adapter.getAccountQuota({ refresh: false });
+    child.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.25 } });
+    // Before get_usage is asked, the worker stays active so the App asks get_usage first.
+    expect((await adapter.getAccountQuota({ refresh: false })).snapshot).toMatchObject({ state: "unknown", reason: "not_loaded" });
+
+    // Once the CLI refuses get_usage, the already-observed passive event is promoted and later events keep updating it.
+    const promoted = await adapter.getAccountQuota({ refresh: true, expectedRevision: listed.revision });
+    expect(promoted.snapshot.pools[0]?.windows[0]).toMatchObject({ id: "five_hour", usedPercent: 25 });
+    child.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.5 } });
+    expect((await adapter.getAccountQuota({ refresh: false })).snapshot.pools[0]?.windows[0]).toMatchObject({ usedPercent: 50 });
+
+    // Retiring the worker clears the passive-only reading.
+    worker.retired = true;
+    expect((await adapter.getAccountQuota({ refresh: false })).snapshot.pools).toEqual([]);
+  });
+
+  it("handles win32 command invocation, npm shim resolution, and slow/chunked CRLF UTF-8 get_usage responses", async () => {
+    expect(buildClaudeCommandInvocation('"C:\\Users\\Example\\AppData\\Roaming\\npm\\claude.cmd"', ["-p"], "win32")).toEqual({
+      command: "C:\\Users\\Example\\AppData\\Roaming\\npm\\claude.cmd",
+      args: ["-p"],
+      shell: false,
+    });
+    expect(buildClaudeCommandInvocation("C:\\Tools\\claude.ps1", ["-p"], "win32")).toEqual({
+      command: "C:\\Tools\\claude.ps1",
+      args: ["-p"],
+      shell: false,
+    });
+
+    const f = await fixture();
+    const npmBin = path.join(f.root, "npm-bin");
+    const cliEntry = path.join(npmBin, "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+    await mkdir(path.dirname(cliEntry), { recursive: true });
+    await writeFile(cliEntry, "// fixture");
+    const cmdShim = path.join(npmBin, "claude.cmd");
+    await writeFile(cmdShim, '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n');
+    expect(executableCandidates("claude", { Path: "C:\\Users\\Example\\AppData\\Roaming\\npm", PATHEXT: ".EXE;.CMD" }, "win32")).toEqual([
+      "C:\\Users\\Example\\AppData\\Roaming\\npm\\claude.EXE",
+      "C:\\Users\\Example\\AppData\\Roaming\\npm\\claude.CMD",
+    ]);
+    expect(npmShimEntrypoint(cmdShim)).toBe(cliEntry);
+    if (process.platform === "win32") expect(resolveEngineExecutable("claude", { PATH: npmBin, PATHEXT: ".EXE;.CMD" }, "win32")?.toLowerCase()).toBe(cmdShim.toLowerCase());
+
+    const winProfile = path.join(f.root, "win-profile");
+    await mkdir(path.join(winProfile, ".claude"), { recursive: true });
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-slow" } }));
+
+    const child = new Child();
+    let requestId: string | undefined;
+    child.stdin.write = ((line: string, callback?: (error?: Error | null) => void) => {
+      const request = JSON.parse(line);
+      if (request.type === "control_request" && request.request?.subtype === "get_usage") {
+        child.controls.push("get_usage");
+        requestId = request.request_id;
+        callback?.(null);
+        return true;
+      }
+      return true;
+    }) as typeof child.stdin.write;
+
+    const adapter = new ClaudeStreamAdapter(cmdShim, {
+      childEnv: { USERPROFILE: winProfile },
+      spawnFn: () => child,
+      workspacePath: f.root,
+      idleSweepIntervalMs: 0,
+      platform: "win32",
+    });
+    disposals.push(() => adapter.destroy());
+    await (adapter as any).getOrCreateWorker("tarobot-win-chunked", null, null, "normal", f.root);
+
+    // Slow initial read times out at timeoutMs, while usageQuestion stays open for the late answer.
+    expect((await adapter.getAccountQuota({ refresh: true, timeoutMs: 20 })).snapshot).toMatchObject({ state: "unavailable", reason: "timeout" });
+
+    // Deliver the late answer split across multi-byte UTF-8 Buffer chunks with CRLF endings.
+    const payload = Buffer.from(JSON.stringify({
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: requestId,
+        response: {
+          rate_limits_available: true,
+          note: "Windows 额度",
+          rate_limits: {
+            five_hour: { utilization: 18, resets_at: future(4) },
+            seven_day: { utilization: 42, resets_at: future(100) },
+          },
+        },
+      },
+    }) + "\r\n", "utf8");
+    const splitPoint = payload.indexOf("额度") + 2;
+    child.stdout.emit("data", payload.subarray(0, splitPoint));
+    child.stdout.emit("data", payload.subarray(splitPoint));
+
+    await vi.waitFor(async () => {
+      const kept = (await adapter.getAccountQuota({ refresh: false })).snapshot;
+      expect(kept.state).toBe("ready");
+      expect(kept.pools[0]?.windows.map(window => [window.id, window.metric === "percent" && window.usedPercent])).toEqual([["five_hour", 18], ["seven_day", 42]]);
+    });
+    expect(child.controls).toEqual(["get_usage"]);
+  });
+
+  it("does not regress passive quota to an older worker's buffered snapshot when multiple workers refuse get_usage", async () => {
+    const f = await fixture();
+    const winProfile = path.join(f.root, "win-profile");
+    await mkdir(path.join(winProfile, ".claude"), { recursive: true });
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-multi-refuse" } }));
+
+    const child1 = new Child(); child1.refuse.add("get_usage");
+    const child2 = new Child(); child2.refuse.add("get_usage");
+    const spawn = vi.fn().mockReturnValueOnce(child1).mockReturnValueOnce(child2);
+    const adapter = new ClaudeStreamAdapter("claude", {
+      childEnv: { USERPROFILE: winProfile },
+      spawnFn: spawn,
+      workspacePath: f.root,
+      idleSweepIntervalMs: 0,
+      platform: "win32",
+    });
+    disposals.push(() => adapter.destroy());
+
+    const baseNow = Date.now();
+    let fakeNow = baseNow;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    const w1 = await (adapter as any).getOrCreateWorker("tarobot-w1", null, null, "normal", f.root);
+    const w2 = await (adapter as any).getOrCreateWorker("tarobot-w2", null, null, "normal", f.root);
+    w1.lastActivityAt = baseNow + 10;
+    w2.lastActivityAt = baseNow + 20;
+
+    // W1 buffers an older reading; W2 buffers a newer reading, refuses get_usage, and later receives an even newer reading.
+    fakeNow = baseNow + 100;
+    child1.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.20 } });
+    fakeNow = baseNow + 200;
+    child2.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.50 } });
+
+    const first = await adapter.getAccountQuota({ refresh: true });
+    expect(child2.controls).toEqual(["get_usage"]);
+    expect(child1.controls).toEqual([]);
+    expect(first.snapshot.pools[0]?.windows[0]).toMatchObject({ id: "five_hour", usedPercent: 50 });
+
+    fakeNow = baseNow + 300;
+    child2.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.80 } });
+    const beforeW1 = await adapter.getAccountQuota({ refresh: false });
+    expect(beforeW1.revision).toBe(first.revision);
+    expect(beforeW1.snapshot.capability.mode).toBe("active");
+    expect(beforeW1.snapshot.pools[0]?.windows[0]).toMatchObject({ usedPercent: 80 });
+
+    // Next refresh asks W1; W1 refuses get_usage, but its older 20% snapshot must NOT overwrite W2's 80% or flip revision.
+    fakeNow = baseNow + 350;
+    const afterW1 = await adapter.getAccountQuota({ refresh: true, expectedRevision: beforeW1.revision });
+    expect(child1.controls).toEqual(["get_usage"]);
+    expect(afterW1.revision).toBe(beforeW1.revision);
+    expect(afterW1.snapshot.observedAt).toBe(beforeW1.snapshot.observedAt);
+    expect(afterW1.snapshot.pools[0]?.windows[0]).toMatchObject({ usedPercent: 80 });
+    expect((await adapter.getAccountQuota({ refresh: false })).snapshot).toMatchObject({ capability: { mode: "passive" } });
+
+    // Same-millisecond tie-breaking: a newly observed event on W1 after W2 still promotes W1 when it is newer by arrival order.
+    fakeNow = baseNow + 300;
+    child1.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.90 } });
+    const afterNewerW1 = await adapter.getAccountQuota({ refresh: false });
+    expect(afterNewerW1.snapshot.pools[0]?.windows[0]).toMatchObject({ usedPercent: 90 });
+    nowSpy.mockRestore();
+  });
+
+  it("keeps active keptUsage authoritative over passive quotaSource across workers in both directions", async () => {
+    const f = await fixture();
+    const winProfile = path.join(f.root, "win-profile");
+    await mkdir(path.join(winProfile, ".claude"), { recursive: true });
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-win-mixed-workers" } }));
+
+    // Direction 1: W1 refuses get_usage first (passive quotaSource), then W2 answers get_usage (active keptUsage).
+    const oldChild = new Child(); oldChild.refuse.add("get_usage");
+    const newChild = new Child(); newChild.answers.get_usage = usageReply();
+    const spawn1 = vi.fn().mockReturnValueOnce(oldChild).mockReturnValueOnce(newChild);
+    const adapter1 = new ClaudeStreamAdapter("claude", {
+      childEnv: { USERPROFILE: winProfile },
+      spawnFn: spawn1,
+      workspacePath: f.root,
+      idleSweepIntervalMs: 0,
+      platform: "win32",
+    });
+    disposals.push(() => adapter1.destroy());
+
+    const wOld = await (adapter1 as any).getOrCreateWorker("tarobot-old", null, null, "normal", f.root);
+    oldChild.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.25 } });
+    const passive = await adapter1.getAccountQuota({ refresh: true });
+    expect(passive.snapshot.pools[0]?.windows).toHaveLength(1);
+
+    await (adapter1 as any).getOrCreateWorker("tarobot-new", null, null, "normal", f.root);
+    const active = await adapter1.getAccountQuota({ refresh: true, expectedRevision: passive.revision });
+    expect(active.revision).not.toBe(passive.revision);
+    expect(active.snapshot).toMatchObject({ state: "ready", capability: { mode: "active" } });
+    expect(active.snapshot.pools[0]?.windows.map(window => [window.id, window.metric === "percent" && window.usedPercent])).toEqual([["five_hour", 12], ["seven_day", 61.5]]);
+
+    // Subsequent passive frames on W1 and retiring W1 must NOT re-pin quotaSource or flip revision.
+    oldChild.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.95 } });
+    const afterOldEvent = await adapter1.getAccountQuota({ refresh: false });
+    expect(afterOldEvent.revision).toBe(active.revision);
+    expect(afterOldEvent.snapshot.pools[0]?.windows).toHaveLength(2);
+
+    wOld.retired = true;
+    const afterOldRetire = await adapter1.getAccountQuota({ refresh: false });
+    expect(afterOldRetire.revision).toBe(active.revision);
+    expect(afterOldRetire.snapshot.pools[0]?.windows).toHaveLength(2);
+
+    // Direction 2: W1 populates active keptUsage first, then W2 refuses get_usage (both without and with a passive event).
+    const activeChild = new Child(); activeChild.answers.get_usage = usageReply();
+    const refusingNoEvent = new Child(); refusingNoEvent.refuse.add("get_usage");
+    const refusingWithEvent = new Child(); refusingWithEvent.refuse.add("get_usage");
+    const spawn2 = vi.fn()
+      .mockReturnValueOnce(activeChild)
+      .mockReturnValueOnce(refusingNoEvent)
+      .mockReturnValueOnce(refusingWithEvent);
+    const adapter2 = new ClaudeStreamAdapter("claude", {
+      childEnv: { USERPROFILE: winProfile },
+      spawnFn: spawn2,
+      workspacePath: f.root,
+      idleSweepIntervalMs: 0,
+      platform: "win32",
+    });
+    disposals.push(() => adapter2.destroy());
+
+    const wActive = await (adapter2 as any).getOrCreateWorker("tarobot-a", null, null, "normal", f.root);
+    const baseline = await adapter2.getAccountQuota({ refresh: true });
+    expect(baseline.snapshot.pools[0]?.windows).toHaveLength(2);
+
+    const wRefuseEmpty = await (adapter2 as any).getOrCreateWorker("tarobot-b", null, null, "normal", f.root);
+    wActive.lastActivityAt = 1_000;
+    wRefuseEmpty.lastActivityAt = 2_000;
+    const afterEmptyRefuse = await adapter2.getAccountQuota({ refresh: true, expectedRevision: baseline.revision });
+    expect(refusingNoEvent.controls).toEqual(["get_usage"]);
+    expect(afterEmptyRefuse.revision).toBe(baseline.revision);
+    expect(afterEmptyRefuse.snapshot).toMatchObject({ state: "ready", capability: { mode: "active" } });
+    expect(afterEmptyRefuse.snapshot.reason).toBeUndefined();
+    expect(afterEmptyRefuse.snapshot.pools[0]?.windows).toHaveLength(2);
+
+    const wRefusePassive = await (adapter2 as any).getOrCreateWorker("tarobot-c", null, null, "normal", f.root);
+    wRefusePassive.lastActivityAt = 3_000;
+    refusingWithEvent.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.77 } });
+    const afterPassiveRefuse = await adapter2.getAccountQuota({ refresh: true, expectedRevision: baseline.revision });
+    expect(refusingWithEvent.controls).toEqual(["get_usage"]);
+    expect(afterPassiveRefuse.revision).toBe(baseline.revision);
+    expect(afterPassiveRefuse.snapshot).toMatchObject({ state: "ready", capability: { mode: "active" } });
+    expect(afterPassiveRefuse.snapshot.pools[0]?.windows.map(window => [window.id, window.metric === "percent" && window.usedPercent])).toEqual([["five_hour", 12], ["seven_day", 61.5]]);
+
+    // Direction 1b: an unsupported get_usage answer also clears any prior passive quotaSource.
+    const oldChild3 = new Child(); oldChild3.refuse.add("get_usage");
+    const unsupportedChild3 = new Child(); unsupportedChild3.answers.get_usage = { rate_limits_available: false, rate_limits: null };
+    const spawn3 = vi.fn().mockReturnValueOnce(oldChild3).mockReturnValueOnce(unsupportedChild3);
+    const adapter3 = new ClaudeStreamAdapter("claude", {
+      childEnv: { USERPROFILE: winProfile },
+      spawnFn: spawn3,
+      workspacePath: f.root,
+      idleSweepIntervalMs: 0,
+      platform: "win32",
+    });
+    disposals.push(() => adapter3.destroy());
+    await (adapter3 as any).getOrCreateWorker("tarobot-u1", null, null, "normal", f.root);
+    oldChild3.event({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.30 } });
+    const priorPassive = await adapter3.getAccountQuota({ refresh: true });
+    expect(priorPassive.snapshot.pools[0]?.windows).toHaveLength(1);
+    await (adapter3 as any).getOrCreateWorker("tarobot-u2", null, null, "normal", f.root);
+    const unsupported = await adapter3.getAccountQuota({ refresh: true, expectedRevision: priorPassive.revision });
+    expect(unsupported.snapshot).toMatchObject({ state: "unsupported", reason: "mode_not_supported", pools: [] });
+    expect((await adapter3.getAccountQuota({ refresh: false })).snapshot).toMatchObject({ reason: "not_loaded", pools: [] });
+  });
+
+  it("handles win32 case-insensitive env lookup and normalization for antigravity", async () => {
+    const f = await fixture();
+    const winProfile = path.join(f.root, "win-profile");
+    await mkdir(winProfile, { recursive: true });
+
+    const apiEnv: NodeJS.ProcessEnv = { UserProfile: winProfile, Gemini_Api_Key: "key-1" };
+    const agyApi = new AdapterQuotaCache("antigravity", "agy", apiEnv, f.root, undefined, "win32");
+    const scope1 = agyApi.capture("process");
+    expect(scope1).toMatchObject({ authMode: "api_key", verifiable: true });
+    expect(agyApi.response(scope1, { refresh: false })?.snapshot).toMatchObject({ state: "unsupported", reason: "mode_not_supported", authMode: "api_key" });
+
+    apiEnv.Gemini_Api_Key = "key-2";
+    const scope2 = agyApi.capture("process");
+    expect(scope2.credentialRevision).not.toBe(scope1.credentialRevision);
+
+    const adcEnv: NodeJS.ProcessEnv = { UserProfile: winProfile, Google_Application_Credentials: path.join(f.root, "adc-a.json") };
+    const agyAdc = new AdapterQuotaCache("antigravity", "agy", adcEnv, f.root, undefined, "win32");
+    const adcScope1 = agyAdc.capture("process");
+    expect(adcScope1).toMatchObject({ authMode: "adc", verifiable: true });
+    expect(agyAdc.response(adcScope1, { refresh: false })?.snapshot).toMatchObject({ state: "unsupported", reason: "mode_not_supported", authMode: "adc" });
+    adcEnv.Google_Application_Credentials = path.join(f.root, "adc-b.json");
+    expect(agyAdc.capture("process").credentialRevision).not.toBe(adcScope1.credentialRevision);
+
+    // POSIX remains case-sensitive for antigravity env vars.
+    const linuxAgy = new AdapterQuotaCache("antigravity", "agy", { HOME: winProfile, Gemini_Api_Key: "key-1" }, f.root, undefined, "linux");
+    const linuxScope = linuxAgy.capture("process");
+    expect(linuxScope.authMode).toBe("unknown");
+    expect(linuxAgy.response(linuxScope, { refresh: false })?.snapshot).toMatchObject({ state: "login_required", reason: "login_required" });
+  });
+
+  it("handles case-colliding Windows env keys consistently across AdapterQuotaCache and resolveClaudeConfigDir", async () => {
+    const f = await fixture();
+    const winProfile = path.join(f.root, "win-profile");
+    const customDir = path.join(f.root, "custom-claude");
+    await mkdir(path.join(winProfile, ".claude"), { recursive: true });
+    await mkdir(customDir, { recursive: true });
+    await writeFile(path.join(winProfile, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "synthetic-default-dir" } }));
+
+    // 1. Mutating either colliding case variant changes credentialRevision (neither entry is silently dropped).
+    const dupEnv: NodeJS.ProcessEnv = { USERPROFILE: winProfile, ANTHROPIC_API_KEY: "key-a", Anthropic_Api_Key: "key-b" };
+    const dupCache = new AdapterQuotaCache("claude", "claude", dupEnv, f.root, undefined, "win32");
+    const rev1 = dupCache.capture("usage").credentialRevision;
+    dupEnv.ANTHROPIC_API_KEY = "key-c";
+    const rev2 = dupCache.capture("usage").credentialRevision;
+    expect(rev2).not.toBe(rev1);
+    dupEnv.Anthropic_Api_Key = "key-d";
+    const rev3 = dupCache.capture("usage").credentialRevision;
+    expect(rev3).not.toBe(rev2);
+
+    // 2. Explicit canonical empty override ("") clears an inherited mixed-case key instead of falling back to it.
+    const clearedKeyEnv: NodeJS.ProcessEnv = { USERPROFILE: winProfile, ANTHROPIC_API_KEY: "", Anthropic_Api_Key: "stale-key" };
+    const clearedKeyCache = new AdapterQuotaCache("claude", "claude", clearedKeyEnv, f.root, undefined, "win32");
+    expect(clearedKeyCache.capture("usage")).toMatchObject({ authMode: "subscription", verifiable: true });
+
+    // 3. Explicit empty or whitespace CLAUDE_CONFIG_DIR overrides agree between AdapterQuotaCache and resolveClaudeConfigDir.
+    for (const override of ["", "   "]) {
+      const dirEnv: NodeJS.ProcessEnv = { USERPROFILE: winProfile, CLAUDE_CONFIG_DIR: override, Claude_Config_Dir: customDir };
+      expect(resolveClaudeConfigDir(dirEnv, "win32")).toBe(path.join(winProfile, ".claude"));
+      // customDir has no .credentials.json while winProfile/.claude does; verifiable subscription proves AdapterQuotaCache chose winProfile/.claude too.
+      const dirCache = new AdapterQuotaCache("claude", "claude", dirEnv, f.root, undefined, "win32");
+      expect(dirCache.capture("usage")).toMatchObject({ authMode: "subscription", verifiable: true });
+    }
+  });
+});
+
+it("disowns a live quota worker when the selected model provider endpoint changes tables", async () => {
+  const f = await fixture(), child = new Child(), adapter = new CodexAppServerAdapter("codex", f.root, f.env, () => child);
+  disposals.push(() => adapter.destroy());
+  const config = path.join(f.codexHome, "config.toml");
+  const providers = (first: string, second: string) => [
+    'model_provider = "selected"',
+    '[model_providers.' + first + ']',
+    'name = "Proxy A"',
+    'base_url = "https://proxy-a.invalid/v1"',
+    'requires_openai_auth = true',
+    '[model_providers.' + second + ']',
+    'name = "Proxy B"',
+    'base_url = "https://proxy-b.invalid/v1"',
+    'requires_openai_auth = true',
+  ].join("\n");
+  await writeFile(config, providers("selected", "unused"));
+  await (adapter as any).startChildAndInitialize(["app-server"]);
+  await writeFile(config, providers("unused", "selected"));
+  const result = await adapter.getAccountQuota({ refresh: true });
+  expect(result.snapshot.reason).toBe("auth_changed");
+  expect(child.methods).not.toContain("account/read");
+});
+
+it("detects a change to an inline provider's credential command arguments", async () => {
+  const f = await fixture();
+  const config = path.join(f.codexHome, "config.toml");
+  const settings = (profile: string) => `model_provider = "selected"
+model_providers = { selected = { name = "Example", auth = { command = "fixture-helper", args = ["${profile}"] } } }`;
+  const cache = new AdapterQuotaCache("codex", "codex", f.env, f.root);
+  await writeFile(config, settings("first"));
+  const before = cache.capture("live");
+  await writeFile(config, settings("second"));
+  expect(cache.capture("live").accountIdentity).not.toBe(before.accountIdentity);
+});
+
+it("treats a quoted keyring store setting the same as a bare TOML key", async () => {
+  const f = await fixture();
+  await writeFile(path.join(f.codexHome, "config.toml"), '"cli_auth_credentials_store" = "keyring"\n');
+  const cache = new AdapterQuotaCache("codex", "codex", f.env, f.root);
+  expect(cache.capture("live").verifiable).toBe(false);
 });

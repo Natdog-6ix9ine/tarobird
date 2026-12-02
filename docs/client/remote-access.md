@@ -20,14 +20,15 @@ Hub 会得到另一台独立主机，不会自动出现电脑上的 Bot 或历�
 
 适合能访问运行主机的 Codex、Claude Code 等 Agent。Agent 需要本地文件与
 终端权限、仓库访问权限，以及你授权使用的 VPS SSH 登录；普通聊天窗口不能
-仅凭一句话完成部署。以下说明可直接复制，再替换尖括号中的内容。
+仅凭一句话完成部署。在 App 的「连接」中打开「给部署 Bot 的 VPS 中转说明」即可复制。
+也可复制以下完整说明，再替换尖括号中的内容。
 
 ```text
-请为 TaroBot 配置手机通过 VPS 连接现有电脑主机的线路，并实际验证连通。
+请为 TaroBird 配置手机通过 VPS 连接现有电脑主机的线路，并实际验证连通。
 
 仓库：https://github.com/cloveric/tarobird
 运行 Bot 的电脑系统：<macOS / Linux / Windows>
-TaroBot 安装位置或源码目录：<路径>
+TaroBird 安装位置或源码目录：<路径>
 现有 Hub 状态目录：<路径；不确定时请先从正在运行的主机确认>
 VPS SSH 别名：<例如 tarobot-relay>
 SSH 私钥的本地路径：<只给路径，不粘贴私钥内容>
@@ -35,6 +36,7 @@ VPS 系统与公网地址：<系统、IPv4>
 VPS 已有服务：<网站、游戏等；不确定时先检查>
 VPS 上是否已有本项目的中转：<有 / 没有；不确定时先检查>
 入口选择：<已有域名，或公网 IPv4 + 受信任的 IP 证书>
+新建中转的屏幕传输：<仅 TCP（默认） / TCP + 实验性屏幕 UDP；留空请先问我>
 
 先读 AGENTS.md、docs/entrypoint-map.md、docs/client/remote-access.md、
 docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md。
@@ -47,6 +49,12 @@ docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md。
    隧道端口，只新增一个手机入口端口，不另装一套；原有电脑的配置、端口和线路
    保持不变。没有时再选择空闲的公网 HTTPS 与 mTLS 隧道端口。共享 VPS 不运行
    专用服务器防火墙安装器，不覆盖现有网站、证书或服务，不把本地管理接口暴露到公网。
+   新建中转前，请明确让我选择「仅 TCP（默认，连接和传屏照常）」或
+   「TCP + 实验性屏幕 UDP」，等我确认再部署。已有中转沿用现有设置。
+   选择 UDP 时，按手动教程仅在共享隧道端口额外放行 IPv4 UDP（含云安全组）。
+   各主机的 HTTPS 入口和原 mTLS 隧道继续用 TCP。画质共用默认关闭的 UDP 加速
+   复选框。兼容的两端可在 720p/1080p 协商 UDP。2K 和最高 3K 还要求主机、查看器
+   均支持高清 UDP，否则继续使用 H.264/TCP。共享中继由现有运维协调试点。
 3. 生成独立的隧道凭据，给原 Hub 增加 loopback TLS 监听与出站中转配置。
    业务 HTTPS 私钥、Hub 身份私钥、API 密钥、聊天数据库留在原主机。
 4. 配置可信域名或 IP 证书、自动续期、主机接收新证书并安全加载的完整流程；
@@ -56,9 +64,14 @@ docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md。
    多台电脑共用中转时，确认每个入口应答的是各自那台主机，其他电脑的线路仍在线。
 6. 给我手机实际填写的 HTTPS 地址、准确的设置路径、必须保持在线的机器、
    已验证项和仍需我在真机验证的项目。不得只以 /health 成功宣称全部完成。
+   分别报告中转配置结果、从哪个网络验证了共享隧道端口的 UDP 可达性、屏幕 UDP
+   媒体是否连通。选了 UDP 时，提示在被控电脑开启「屏幕控制设置 → UDP 加速（实验性）」，
+   再从其他网络用获授权的查看器打开「… → 性能数据覆盖层 → 当前链路」，确认画面
+   刷新时是否实际走「UDP · VPS 中转」。未测的项目标为未验证。若只收到外网
+   screen-udp-check 的 STUN 回包，只报告 UDP 可达。仅 TCP 时标明 UDP 检查不适用。
 
 不要把密钥、真实服务器配置、API 凭据或聊天数据提交到 GitHub；只在需要时
-向我询问缺少的信息。部署目标是 TaroBot 远程连接，不是部署其他应用。
+向我询问缺少的信息。部署目标是 TaroBird 远程连接，不是部署其他应用。
 ```
 
 如果 VPS 上已有服务，Agent 应按实际环境追加中转。仓库自带

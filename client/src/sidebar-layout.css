@@ -1,5 +1,10 @@
 .sidebar-layout-switch{display:flex;flex:none;gap:2px;margin:6px 2px 4px;padding:3px;background:var(--surface-alt);border-radius:var(--radius)}
 .sidebar-layout-switch>button{flex:1;min-width:0;min-height:28px;padding:4px 6px;gap:6px;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--muted);font-size:12px;white-space:nowrap}
+/* Four views (with 全览) fit the sidebar as words only; squeezed icons would shrink to dots. */
+.sidebar-layout-switch.has-overview>button{flex:1 1 auto;padding-inline:4px}
+.sidebar-layout-switch.has-overview>button>svg{display:none}
+.sidebar-layout-switch.has-overview{container-type:inline-size}
+@container (max-width:230px){.sidebar-layout-switch.has-overview>button{padding-inline:1px;font-size:11px}}
 .sidebar-layout-switch>button[aria-pressed=true]{background:var(--raised);color:var(--text);box-shadow:var(--elev-1)}
 .sidebar-layout-switch>button:hover{color:var(--text)}
 /* Keyboard location is distinct from the selected white segment, without a
@@ -38,7 +43,25 @@
   .adhd-picker-row .adhd-picker-attention{width:6px;height:6px;font-size:0;border-radius:50%;background:currentColor}
   @media(forced-colors:active){.adhd-picker-row .adhd-picker-attention{background:CanvasText;forced-color-adjust:none}}
 }
-@media(max-width:760px){.sidebar-layout-switch{display:none}}
+@media(max-width:760px){.sidebar-layout-switch,.sidebar-unread-filter{display:none}}
+
+/* With 本主机 a fourth chip may not fit a narrow sidebar: it moves to a second line instead of overlapping. */
+.sidebar-unread-filter{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:2px 4px;margin:2px 2px 4px;padding:0;min-width:0}
+.sidebar-filter-chip{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:0;min-height:26px;padding:3px 10px;border:0;border-radius:999px;background:transparent;color:var(--muted);font-size:12px;font-weight:500;line-height:1.2;white-space:nowrap;cursor:pointer}
+.sidebar-unread-filter.has-host-scope{column-gap:2px}
+.sidebar-unread-filter.has-host-scope .sidebar-filter-chip{padding-inline:7px}
+.sidebar-filter-chip:hover{background:var(--canvas-hover);color:var(--text)}
+.sidebar-filter-chip[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.sidebar-filter-chip:focus-visible{outline:none}
+:root:not([data-focus-intent=pointer]) .sidebar-filter-chip:focus-visible{color:var(--text);text-decoration:underline;text-decoration-color:var(--focus);text-decoration-thickness:1px;text-underline-offset:4px}
+:root:not([data-focus-intent=pointer]) .sidebar-filter-chip[aria-pressed=false]:focus-visible{background:var(--canvas-hover)}
+.sidebar-unread-total,.sidebar-pending-total{display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:999px;background:#d13e42;color:#fff;font-size:10.5px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+/* Same amber as the Workspace's 「等你确认」, so "waiting for you" reads alike everywhere. */
+.sidebar-pending-total{background:var(--orange);color:var(--bg)}
+@media(forced-colors:active){
+  .sidebar-filter-chip[aria-pressed=true]{outline:1px solid Highlight;outline-offset:-1px}
+  .sidebar-unread-total,.sidebar-pending-total{background:CanvasText;color:Canvas;forced-color-adjust:none}
+}
 
 .sidebar-host-grouping{display:flex;flex:none;align-items:center;gap:6px;min-height:28px;margin:0 8px 2px;color:var(--muted);font-size:11px;cursor:pointer}
 .sidebar-host-grouping input[type=checkbox]{width:14px;height:14px;min-height:0;margin:0;padding:0}

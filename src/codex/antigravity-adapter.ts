@@ -17,14 +17,16 @@ import type {
   EngineQuotaReadResult,
   EngineStreamEvent,
 } from "./adapter.js";
-import { EngineIncompleteResponseError } from "./adapter.js";
+import { AntigravityCommandStreamInterruptedError, EngineIncompleteResponseError } from "./adapter.js";
 import { AdapterQuotaCache } from "./adapter-account-quota.js";
 import { cancelOwnedAntigravityQuotaReads, readOwnedAntigravityQuota } from "./antigravity-account-quota.js";
+import type { AntigravityLocalProbeDeps } from "./antigravity-local-server.js";
 import { killProcessTree } from "./process-tree.js";
 import { appStopKillOptions } from "../runtime/turn-cancellation.js";
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
 import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode, type ApprovalMode } from "../state/approval-mode.js";
 import { ANTIGRAVITY_EFFORT_LEVELS, resolveEngineOverride } from "../state/instance-config.js";
+import { discoverAntigravityModels } from "./antigravity-models.js";
 
 type SpawnOptions = {
   stdio: ["pipe", "pipe", "pipe"];
@@ -166,6 +168,7 @@ type AntigravityPendingTurn = {
   emittedTools: Map<number, string>;
   toolProgress: Map<number, string>;
   completedTools: Set<number>;
+  activeCommands: Set<number>;
   onProgress?: CodexUserMessageInput["onProgress"];
   onEngineEvent?: CodexUserMessageInput["onEngineEvent"];
   abortCleanup?: () => void;
@@ -190,6 +193,7 @@ type AntigravityWorker = {
   userEchoMode: "unknown" | "present" | "absent";
   pendingTurn: AntigravityPendingTurn | null;
   lastActivityAt: number;
+  quotaCredentialAtSpawn: string;
   logDir?: string;
   removed: boolean;
 };
@@ -317,6 +321,12 @@ function isNativeGoalCommand(text: string): boolean {
   return /^\/goal(?:\s|$)/i.test(text.trimStart());
 }
 
+/** Matches any native Antigravity slash command (`/swarm`, `/grill-me`, `/plan`, `/goal`, etc.)
+ * while rejecting absolute file paths such as `/workspace/src/file.ts` (second `/` before whitespace). */
+function isNativeAntigravitySlashCommand(text: string): boolean {
+  return /^\/[A-Za-z][\w.:-]*(?:\s|$)/.test(text.trimStart());
+}
+
 function buildAntigravityPrompt(input: {
   instructions: string | null;
   turnInstructions?: string;
@@ -324,12 +334,12 @@ function buildAntigravityPrompt(input: {
   files: string[];
 }): string {
   const parts: string[] = [];
-  const nativeGoal = isNativeGoalCommand(input.text);
-  if (nativeGoal) parts.push(input.text.trimStart());
+  const nativeSlash = isNativeAntigravitySlashCommand(input.text);
+  if (nativeSlash) parts.push(input.text.trimStart());
   if (input.instructions) parts.push(renderPrivateInstructions(input.instructions));
   const turnInstructions = renderPrivateTurnInstructions(input.turnInstructions);
   if (turnInstructions) parts.push(turnInstructions);
-  if (!nativeGoal) parts.push(["<user_message>", input.text, "</user_message>"].join("\n"));
+  if (!nativeSlash) parts.push(["<user_message>", input.text, "</user_message>"].join("\n"));
   if (input.files.length > 0) {
     parts.push(input.files.map((file) => `Attachment: ${file}`).join("\n"));
   }
@@ -425,6 +435,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
     private readonly inactivityTimeoutMs: number | null = ANTIGRAVITY_PROCESS_INACTIVITY_TIMEOUT_MS,
     private readonly idleWorkerTtlMs: number = DEFAULT_IDLE_WORKER_TTL_MS,
     idleSweepIntervalMs: number = DEFAULT_IDLE_SWEEP_INTERVAL_MS,
+    private readonly localQuotaProbe?: boolean | Partial<AntigravityLocalProbeDeps>,
   ) {
     const buildChildEnv = () => {
       const env = { ...process.env };
@@ -449,18 +460,30 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
   async getAccountQuota(options: EngineQuotaReadOptions): Promise<EngineQuotaReadResult> {
     const captureScope = () => this.quotaCache.capture("process");
     const scope = captureScope();
-    if (this.destroyed) return this.quotaCache.failure(scope, "cancelled");
+    if (this.destroyed || this.destroyPromise) return this.quotaCache.failure(scope, "cancelled");
     const cached = this.quotaCache.response(scope, options);
     if (cached) return cached;
+    const preferredPids = [...new Set([...this.workers.values()]
+      .filter(worker => !worker.removed
+        && worker.quotaCredentialAtSpawn === scope.credentialRevision
+        && typeof worker.child.pid === "number" && worker.child.pid > 0)
+      .map(worker => worker.child.pid as number))];
+    const cwd = this.workspacePath ?? process.cwd();
     return readOwnedAntigravityQuota({
       executable: this.antigravityExecutable,
-      cwd: this.workspacePath ?? process.cwd(),
+      cwd,
       env: this.childEnv,
       spawn: this.spawnAntigravity,
       cache: this.quotaCache,
       scope,
       options,
       captureScope,
+      preferredPids,
+      localProbe: this.localQuotaProbe ?? (this.spawnAntigravity === (spawnEngine as unknown as SpawnAntigravity)),
+      // Real spawner only, like the local probe: injected fakes stay hermetic.
+      modelCatalog: this.spawnAntigravity === (spawnEngine as unknown as SpawnAntigravity) ? () => discoverAntigravityModels(this.childEnv, false, undefined, {
+        executable: this.antigravityExecutable, credentialRevision: scope.credentialRevision, cwd,
+      }) : undefined,
     });
   }
 
@@ -525,18 +548,20 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
 
     const workspace = input.workspaceOverride ?? this.workspacePath;
     let logicalSession = isLogicalTelegramSessionId(sessionId);
+    const nativeSlash = isNativeAntigravitySlashCommand(input.text);
     const nativeGoal = isNativeGoalCommand(input.text);
-    if (nativeGoal) {
+    if (nativeSlash) {
       const requestedGoalSessionId = sessionId;
+      const commandKind = nativeGoal ? "/goal" : "slash command";
       if (this.nativeGoalSessions.has(sessionId) || this.pendingWorkers.has(sessionId)) {
-        throw new Error("Antigravity session already has a native /goal in flight");
+        throw new Error(`Antigravity session already has a native ${commandKind} in flight`);
       }
       this.nativeGoalSessions.add(requestedGoalSessionId);
       try {
         const existing = this.workers.get(sessionId);
         if (existing && !existing.removed) {
           if (existing.pendingTurn) {
-            throw new Error("Cannot run Antigravity /goal while another turn is in flight");
+            throw new Error(`Cannot run Antigravity ${commandKind} while another turn is in flight`);
           }
           sessionId = existing.currentSessionId ?? sessionId;
           logicalSession = isLogicalTelegramSessionId(sessionId);
@@ -752,6 +777,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       ...(workspace ? ["--add-dir", workspace] : []),
     ];
     const invocation = buildCommandInvocation(this.antigravityExecutable, args);
+    const quotaCredentialAtSpawn = this.quotaCache.capture("spawn").credentialRevision;
     let child: ProcessChildLike;
     try {
       child = this.spawnAntigravity(invocation.command, invocation.args, {
@@ -784,6 +810,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       userEchoMode: "unknown",
       pendingTurn: null,
       lastActivityAt: Date.now(),
+      quotaCredentialAtSpawn,
       ...(logDir ? { logDir } : {}),
       removed: false,
     };
@@ -841,6 +868,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
         emittedTools: new Map(),
         toolProgress: new Map(),
         completedTools: new Set(),
+        activeCommands: new Set(),
         onProgress: input.onProgress,
         onEngineEvent: input.onEngineEvent,
         timeoutDisabled: input.disableRuntimeTimeout === true,
@@ -976,6 +1004,11 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       }
       if (step.step_type === "tool" && index !== undefined) {
         const info = (asRecord(step.tool_info) ?? {}) as AntigravityToolInfo;
+        if (step.state === "DONE" || step.state === "ERROR") {
+          pending.activeCommands.delete(index);
+        } else if (!pending.completedTools.has(index) && (step.tool_name ?? info.name) === "run_command") {
+          pending.activeCommands.add(index);
+        }
         this.emitPersistentToolUse(worker, pending, step, index, info);
         const progress = publicToolProgress(pending.toolProgress, index, info.output);
         if (progress && step.state !== "DONE" && step.state !== "ERROR" && !pending.completedTools.has(index)) this.emitPersistentEngineEvent(pending, { type: "tool_progress", toolUseId: `${worker.currentSessionId ?? "antigravity"}:${index}`, text: progress, sessionId: worker.currentSessionId });
@@ -1189,9 +1222,11 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
     // the conversation and blocks safe releases until the six-hour hard cap.
     pending.inactivityTimeout = setTimeout(() => {
       if (worker.pendingTurn !== pending) return;
-      this.failAndStopWorker(worker, new Error(
-        `Antigravity process turn became inactive after ${Math.max(1, Math.round(this.inactivityTimeoutMs! / 60_000))} minutes`,
-      ));
+      const message = `Antigravity process turn became inactive after ${Math.max(1, Math.round(this.inactivityTimeoutMs! / 60_000))} minutes`;
+      const error = pending.activeCommands.size > 0
+        ? new AntigravityCommandStreamInterruptedError(message)
+        : new Error(message);
+      this.failAndStopWorker(worker, error);
     }, this.inactivityTimeoutMs);
     pending.inactivityTimeout.unref?.();
   }
@@ -1239,7 +1274,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       && error.message !== "Task was stopped by user") error = new EngineIncompleteResponseError(error.message, "interrupted");
     if (worker.removed) return;
     const stderr = worker.stderrTail.trim();
-    const diagnosed = stderr && !error.message.includes(stderr)
+    const diagnosed = stderr && !error.message.includes(stderr) && !(error instanceof AntigravityCommandStreamInterruptedError)
       ? error instanceof EngineIncompleteResponseError
         ? new EngineIncompleteResponseError(`${error.message}\n\nAntigravity stderr:\n${stderr}`, error.reason, error.requestRejection)
         : new Error(`${error.message}\n\nAntigravity stderr:\n${stderr}`)

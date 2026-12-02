@@ -31,7 +31,10 @@ export function piThinkingLevels(model: Pick<PiModel, "reasoning" | "thinkingLev
 }
 
 export type PiModelChoice = { id: string; label: string; provider: string; modelId: string; efforts: ("" | PiThinkingLevel)[] };
-export function parsePiModels(rows: unknown): PiModelChoice[] {
+export function parsePiModels(
+  rows: unknown,
+  thinkingLevels: (model: PiModel) => PiThinkingLevel[] = piThinkingLevels,
+): PiModelChoice[] {
   if (!Array.isArray(rows)) return [];
   const choices: PiModelChoice[] = [], seen = new Set<string>();
   for (const row of rows) {
@@ -48,7 +51,7 @@ export function parsePiModels(rows: unknown): PiModelChoice[] {
       ? model.name.trim().slice(0, 160) : model.id;
     seen.add(id);
     choices.push({ id, label: `${name} · ${model.provider}`, provider: model.provider, modelId: model.id,
-      efforts: ["", ...piThinkingLevels(model)] });
+      efforts: ["", ...thinkingLevels(model)] });
   }
   const labels = new Map<string, number>();
   for (const choice of choices) labels.set(choice.label, (labels.get(choice.label) ?? 0) + 1);

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import AdmZip from 'adm-zip';
 import { preparationEnvironment } from './build-environment.mjs';
+import { assertWindowsX64, prepareDesktopPty } from './prepare-desktop-pty.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
@@ -48,6 +49,7 @@ await cp('dist/standalone-package', output, { recursive: true });
 const npm = path.join(extracted, windows ? 'node_modules/npm/bin/npm-cli.js' : 'lib/node_modules/npm/bin/npm-cli.js');
 const env = { ...preparationEnvironment(), PATH: path.dirname(node) + path.delimiter + process.env.PATH };
 execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--no-audit', '--no-fund', ...(windows ? ['--ignore-scripts', '--os=win32', '--cpu=x64'] : [])], { cwd: output, stdio: 'inherit', env });
+await prepareDesktopPty(output, platform, arch);
 if (windows) {
   // N-API binary published by node-sqlite3 6.0.1. Fail closed on a changed
   // upstream asset; never silently fall back to compiling for the Mac builder.
@@ -62,8 +64,7 @@ if (windows) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) await checkNative(file);
       else if (entry.name.endsWith('.node') || entry.name.endsWith('.dll')) {
-        const data = await readFile(file), pe = data.length > 64 ? data.readUInt32LE(60) : 0;
-        if (!pe || pe + 6 > data.length || data.toString('ascii', pe, pe + 4) !== 'PE\0\0' || data.readUInt16LE(pe + 4) !== 0x8664) throw new Error(`Wrong Windows x64 addon: ${file}`);
+        await assertWindowsX64(file);
       }
     }
   }
@@ -79,6 +80,7 @@ if (windows) {
 await cp(path.join(extracted, 'LICENSE'), path.join(output, 'NODE-LICENSE'));
 if (platform === process.platform && arch === process.arch) {
   execFileSync(node, ['--input-type=module', '-e', 'await import("sqlite3"); await import("./dist/src/hub/desktop.js"); console.log("Bundled host dependencies load successfully")'], { cwd: output, stdio: 'inherit', env });
+  execFileSync(node, ['scripts/verify-standalone-pty.mjs'], { cwd: output, stdio: 'inherit', env, timeout: 10_000 });
 } else console.log('Cross-built host: native execution is required on the target OS.');
 await writeFile(path.join(output, 'runtime-receipt.json'), JSON.stringify({ node: version, archive, sha256: expected, platform, arch, sdk: 'standalone-no-feishu', ...(hostLauncher ? { hostLauncher } : {}) }, null, 2));
 console.log(`Desktop host resource bundle ready (${platform}-${arch}).`);

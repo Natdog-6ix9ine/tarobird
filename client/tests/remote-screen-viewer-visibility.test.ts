@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ScreenJoin } from "../../src/client-protocol/remote-screen.js";
+import { SCREEN_RTC_HD_PROBE_MS } from "../../src/client-protocol/screen-rtc-browser.js";
 import { writeScreenFrame } from "../../src/client-protocol/screen-wire.js";
 const bridge = vi.hoisted(() => ({ invoke: vi.fn(async (_command: string, _args?: unknown) => undefined) }));
 vi.mock("../src/desktop-bridge.js", () => ({ invoke: bridge.invoke }));
@@ -15,7 +16,7 @@ const join: ScreenJoin = {
     display: { id: "display", nativeId: "1", name: "Synthetic display", revision: 1, x: 0, y: 0, width: 640, height: 360, scale: 1, rotation: 0 } },
   controlTicket: "c".repeat(43), mediaTicket: "m".repeat(43), expiresAt: 31000, serverTime: 1000,
 };
-async function fixture() {
+async function fixture(rtc: boolean | "hd" = false) {
   const window = new EventTarget(), origin = "https://screen-fixture.invalid";
   const bounds = vi.fn(() => ({ left: 10, top: 20, width: 640, height: 360 }));
   const drawImage = vi.fn(), canvas = { width: 640, height: 360, getBoundingClientRect: bounds, getContext: () => ({ drawImage }), focus() {} };
@@ -31,7 +32,12 @@ async function fixture() {
     decode(chunk: { timestamp: number }) { this.callbacks.output({ timestamp: chunk.timestamp, close() {} }); }
   });
   const port = { onmessage: undefined as ((event: { data: unknown }) => void) | undefined, postMessage: vi.fn(), start() {}, close() {} };
-  const viewer = new RemoteScreenViewer(join, canvas as unknown as HTMLCanvasElement, () => {});
+  const rtcSignaling = { request: vi.fn(), signOffer: vi.fn(), verifyAnswer: vi.fn() };
+  const hd = rtc === "hd";
+  const width = hd ? 2560 : 640, height = hd ? 1440 : 360;
+  const codec = hd ? "h264" : "vp8", codecString = hd ? "avc1.640033" : "vp8";
+  const viewer = new RemoteScreenViewer(rtc ? { ...join, rtc: true, ...(hd ? { quality: "qhd" } : {}) } : join, canvas as unknown as HTMLCanvasElement, () => {},
+    rtc ? { rtcSignaling } : {});
   cleanups.push(() => viewer.dispose()); await viewer.open({});
   const args = bridge.invoke.mock.calls.find(call => call[0] === "screen_viewer_open")![1] as { channelId: string };
   const attach = () => {
@@ -40,10 +46,10 @@ async function fixture() {
     window.dispatchEvent(event);
   };
   const message = async (data: unknown) => { port.onmessage!({ data }); await Promise.resolve(); };
-  const stream = (generation: number) => message({ type: "stream", streamGeneration: generation, geometryRevision: 1, codec: "vp8", codecString: "vp8", width: 640, height: 360, contentRect: { x: 0, y: 0, width: 640, height: 360 } });
-  const frame = (sequence: number, generation: number) => message(writeScreenFrame({ key: true, codec: "vp8", sequence, geometryRevision: 1, streamGeneration: generation, captureMs: 1000, width: 640, height: 360 }, new Uint8Array([1, 2, 3])).buffer);
+  const stream = (generation: number) => message({ type: "stream", streamGeneration: generation, geometryRevision: 1, codec, codecString, width, height, contentRect: { x: 0, y: 0, width, height } });
+  const frame = (sequence: number, generation: number) => message(writeScreenFrame({ key: true, codec, sequence, geometryRevision: 1, streamGeneration: generation, captureMs: 1000, width, height }, new Uint8Array([1, 2, 3])).buffer);
   const commands = () => port.postMessage.mock.calls.map(([value]) => value as Record<string, unknown>);
-  return { viewer, attach, message, stream, frame, commands, drawImage, bounds };
+  return { viewer, attach, message, stream, frame, commands, drawImage, bounds, rtcSignaling };
 }
 it("keeps the Host's first generation decodable after hide/show before port delivery", async () => {
   const f = await fixture(); f.viewer.visibility(false); f.viewer.visibility(true); f.attach();
@@ -183,4 +189,41 @@ it("a new movement after a delayed timer supersedes it without a duplicate send"
     await vi.advanceTimersByTimeAsync(40);
     expect(f.inputs().map(v => v.event)).toEqual([{ kind: "move", x: .1, y: .5 }, { kind: "move", x: .8, y: .5 }]);
   } finally { clock.mockRestore(); }
+});
+
+it("clears the retired UDP diagnosis while waiting for a new picture after resuming", async () => {
+  const { viewer } = await fixture(true);
+  viewer.state.rtcProgress = "trying";
+  viewer.state.rtcHdDecoderUnavailable = true;
+  viewer.visibility(false);
+  viewer.visibility(true);
+  expect(viewer.state).toMatchObject({ rtcProgress: "waiting", rtcHdDecoderUnavailable: false, fresh: false });
+});
+
+it.each(["hide", "disconnect", "disabled"] as const)("cancels a pending HD retry when the viewer is %s", async action => {
+  const decodingInfo = vi.fn(() => new Promise<{ supported: boolean }>(() => {}));
+  vi.stubGlobal("navigator", { mediaCapabilities: { decodingInfo } });
+  const f = await fixture("hd");
+  f.attach(); await f.stream(1); await f.frame(1, 1);
+  expect(decodingInfo).toHaveBeenCalledTimes(1);
+  if (action !== "disabled") {
+    f.viewer.setRoute("tcp_default"); // A missing Host status is not an explicit off.
+    await vi.advanceTimersByTimeAsync(SCREEN_RTC_HD_PROBE_MS);
+    expect(decodingInfo).toHaveBeenCalledTimes(2);
+  }
+  if (action === "hide") f.viewer.visibility(false);
+  if (action === "disconnect") await f.message({ type: "closed", reason: "screen_session_closed" });
+  if (action === "disabled") f.viewer.setRoute("tcp_default", { udpRequested: false });
+  await vi.advanceTimersByTimeAsync(SCREEN_RTC_HD_PROBE_MS * 3);
+  if (action === "disabled") {
+    await f.frame(2, 1);
+    expect(f.drawImage).toHaveBeenCalledTimes(2);
+    f.viewer.setRoute("tcp_default", { udpRequested: true });
+    f.viewer.visibility(false); f.viewer.visibility(true);
+    await f.stream(2); await f.frame(3, 2);
+    expect(f.drawImage).toHaveBeenCalledTimes(3);
+    expect(f.viewer.state.rtcProgress).toBe("not_negotiated");
+  }
+  expect(decodingInfo).toHaveBeenCalledTimes(action === "disabled" ? 1 : 2);
+  expect(f.rtcSignaling.request).not.toHaveBeenCalled();
 });

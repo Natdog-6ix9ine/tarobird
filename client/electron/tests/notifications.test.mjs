@@ -39,6 +39,29 @@ test('a permission read never carries a confirmation; a request forwards only a 
   } finally { notifications.dispose(); }
 });
 
+test('macOS authorization shares a pending native prompt without blocking permission reads', async () => {
+  let finish;
+  const calls = [];
+  const native = addon({ notificationPermission: async request => {
+    calls.push(request);
+    if (!request) return 'granted';
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const notifications = service(native, { platform: 'darwin' });
+  try {
+    const first = notifications.request('desktop_notification_permission', { request: true });
+    const retry = notifications.request('desktop_notification_permission', { request: true });
+    assert.equal(await notifications.request('desktop_notification_permission', { request: false }), 'granted');
+    assert.deepEqual(calls, [true, false]);
+    finish('denied');
+    assert.deepEqual(await Promise.all([first, retry]), ['denied', 'denied']);
+    const next = notifications.request('desktop_notification_permission', { request: true });
+    finish('granted');
+    assert.equal(await next, 'granted');
+    assert.deepEqual(calls, [true, false, true]);
+  } finally { notifications.dispose(); }
+});
+
 test('diagnostics are Windows-only, path-free JSON plus a bounded OS version', async () => {
   const native = addon();
   const windows = service(native, { platform: 'win32', release: () => '10.0.22631' });

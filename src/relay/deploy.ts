@@ -3,10 +3,11 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { RELAY_MAX_HOSTS, relayHosts, relayServerSchema } from "./config.js";
+import { RELAY_MAX_HOSTS, relayHosts, relayScreenUdpSchema, relayServerSchema } from "./config.js";
 import { ntfyDeploymentSchema, peerRelayDeploymentSchema, prepareCompanions } from "./companions.js";
 import { companionStatusSchema } from "./health.js";
 import { relayUpdateConfigSchema } from "./update.js";
+import { relayWatchdog } from "./watchdog.js";
 
 const runtimeSchema = z.object({ version: z.string().regex(/^24\.\d+\.\d+$/), x64: z.string().regex(/^[a-f0-9]{64}$/), arm64: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 export const relayDeploymentSchema = z.object({ relay: relayServerSchema, runtime: runtimeSchema.optional(), updates: relayUpdateConfigSchema.optional(), ntfy: ntfyDeploymentSchema.optional(), peerRelay: peerRelayDeploymentSchema.optional() }).strict();
@@ -37,9 +38,63 @@ function encodedFile(name: string, content: string | Buffer): string {
   // Names are fixed by this module. Data can never become shell syntax.
   return `base64 --decode > "$stage/${name}" <<'TAROCUB_DATA'\n${Buffer.from(content).toString("base64")}\nTAROCUB_DATA\n`;
 }
-export async function prepareRelayDeployment(configFile: string, bundleFile: string, fetcher: Fetch = globalThis.fetch): Promise<{ script: string; summary: Record<string, unknown> }> {
+const installedScreenTransportSchema = z.discriminatedUnion("installed", [
+  z.object({ installed: z.literal(false) }).strict(),
+  z.object({ installed: z.literal(true), screenUdp: relayScreenUdpSchema.nullable() }).strict(),
+]);
+type InstalledScreenTransport = z.infer<typeof installedScreenTransportSchema>;
+
+function installedScreenTransportCommand(expected?: InstalledScreenTransport): string {
+  const absent = '{"installed":false}';
+  // Keep the snapshot literal and out of the process arguments.
+  const snapshot = expected ? ` verify <<'TAROBIRD_SCREEN_TRANSPORT'
+${JSON.stringify(expected)}
+TAROBIRD_SCREEN_TRANSPORT` : "";
+  const readAbsent = expected ? (expected.installed ? "false" : ":") : `printf '%s\\n' '${absent}'`;
+  return `if test ! -e ${root}/current && test ! -L ${root}/current; then
+  ${readAbsent}
+else
+  ${root}/current/node -e '
+    try {
+      const { readFileSync } = require("node:fs");
+      const config = JSON.parse(readFileSync(process.argv[1], "utf8"));
+      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error();
+      const actual = { installed: true, screenUdp: config.screenUdp ?? null };
+      if (process.argv[2] === "verify") {
+        const expected = JSON.parse(readFileSync(0, "utf8"));
+        if (!require("node:util").isDeepStrictEqual(actual, expected)) process.exitCode = 1;
+      } else console.log(JSON.stringify(actual));
+    } catch {
+      console.error("Cannot read installed screen transport");
+      process.exitCode = 1;
+    }
+  ' ${root}/current/relay.json${snapshot}
+fi`;
+}
+
+export async function prepareRelayDeployment(configFile: string, bundleFile: string, fetcher: Fetch = globalThis.fetch, options?: {
+  screenUdpAddress?: string;
+  tcpOnly?: boolean;
+  selectScreenUdpAddress?: () => Promise<string | undefined>;
+  readInstalledScreenTransport?: () => Promise<InstalledScreenTransport>;
+  promptForFreshInstall?: boolean;
+}) {
   const config = relayDeploymentSchema.parse(JSON.parse(await readFile(configFile, "utf8")));
-  const relay = config.relay; const runtime = config.runtime ?? await resolveRelayRuntime(fetcher);
+  const relay = config.relay;
+  const configuredUdp = relay.screenUdp;
+  if (options?.tcpOnly && relay.screenUdp) throw new Error("--tcp-only conflicts with relay.screenUdp in the deployment file.");
+  const explicitAddress = options?.screenUdpAddress === undefined ? undefined : z.ipv4().parse(options.screenUdpAddress);
+  const installed = !configuredUdp && !options?.tcpOnly && options?.readInstalledScreenTransport
+    ? installedScreenTransportSchema.parse(await options.readInstalledScreenTransport()) : undefined;
+  const savedUdp = configuredUdp ?? (installed?.installed ? installed.screenUdp ?? undefined : undefined);
+  const canPrompt = !savedUdp && !installed?.installed && !options?.tcpOnly && (!installed || options?.promptForFreshInstall);
+  const screenUdpAddress = explicitAddress ?? (canPrompt ? await options?.selectScreenUdpAddress?.() : undefined);
+  const screenTransportResolved = !!(configuredUdp || options?.tcpOnly || installed || screenUdpAddress);
+  if (screenUdpAddress) relay.screenUdp = relayScreenUdpSchema.parse({ ...savedUdp, address: screenUdpAddress });
+  else if (savedUdp) relay.screenUdp = savedUdp;
+  relayServerSchema.parse(relay);
+  const runtime = config.runtime ?? await resolveRelayRuntime(fetcher);
+  if (relay.screenUdp && config.peerRelay?.port === relay.tunnelPort) throw new Error("Screen UDP and the peer relay need separate UDP ports");
   if (relay.publicHost !== "0.0.0.0" || relay.tunnelHost !== "0.0.0.0") throw new Error("Deployment expects IPv4 public listeners on 0.0.0.0");
   const healthPort = relay.healthPort ?? 9877;
   const companions = await prepareCompanions(config, configFile);
@@ -86,36 +141,44 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 `;
-  const health = `#!/bin/sh\nset -eu\n${companions.health}if ! curl --fail --silent --max-time 5 http://127.0.0.1:${healthPort}/health >/dev/null; then systemctl restart tarocub-relay.service; fi\n`;
-  const healthUnit = "[Unit]\nDescription=Check the TaroBird relay process\n[Service]\nType=oneshot\nExecStart=/usr/bin/flock -n -E 0 /opt/tarocub-relay/deploy.lock /opt/tarocub-relay/check-health\n";
-  const healthTimer = "[Unit]\nDescription=TaroBird relay health interval\n[Timer]\nOnBootSec=60\nOnUnitActiveSec=60\nRandomizedDelaySec=5\n[Install]\nWantedBy=timers.target\n";
+  const watchdog = relayWatchdog("tarocub-relay.service", healthPort,
+    { name: "tarocub-relay-health", script: `${root}/check-health`, lock: `${root}/deploy.lock` }, companions.health);
   const updateUnit = `[Unit]\nDescription=Install a signed TaroBird relay release\nAfter=network-online.target\n[Service]\nType=oneshot\nExecStart=${root}/current/node ${root}/current/relay.mjs update --config ${root}/updates.json\nTimeoutStartSec=180\nSuccessExitStatus=75\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=${root}\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n`;
   const updateTimer = "[Unit]\nDescription=Daily signed TaroBird relay updates\n[Timer]\nOnBootSec=15min\nOnUnitActiveSec=24h\nRandomizedDelaySec=1h\nPersistent=true\n[Install]\nWantedBy=timers.target\n";
   const firewallService = "[Unit]\nDescription=TaroBird dedicated relay firewall\nBefore=tarocub-relay.service\nAfter=network-pre.target\nWants=network-pre.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/opt/tarocub-relay/apply-firewall\n[Install]\nWantedBy=multi-user.target\n";
   // Atomic nft transaction replaces only our own table. It never flushes the host ruleset.
   const firewallApply = "#!/bin/sh\nset -eu\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\nif nft list table inet tarocub_relay >/dev/null 2>&1; then echo 'delete table inet tarocub_relay' > \"$tmp\"; fi\ncat /opt/tarocub-relay/firewall.nft >> \"$tmp\"\nnft --check --file \"$tmp\"\nnft --file \"$tmp\"\n";
+  const checkInstalledTransport = installed ? `if ! (
+${installedScreenTransportCommand(installed)}
+); then
+  echo 'Installed screen transport changed or could not be verified. Review the VPS preference and rerun deployment to generate a fresh plan.' >&2
+  exit 1
+fi
+` : "";
   const script = `#!/bin/bash
 set -Eeuo pipefail
 umask 077
 test "$(id -u)" = 0 || { echo 'Root or passwordless sudo is required' >&2; exit 1; }
 command -v apt-get >/dev/null || { echo 'Supported VPS: Debian or Ubuntu with systemd' >&2; exit 1; }
+command -v flock >/dev/null || { echo 'The VPS needs flock from util-linux before deployment' >&2; exit 1; }
 ${companions.preflight}test -d /run/systemd/system || { echo 'systemd must be running' >&2; exit 1; }
 ssh_port="$TAROCUB_SSH_PORT"
 case "$ssh_port" in ''|*[!0-9]*) echo 'Cannot determine current SSH port' >&2; exit 1;; esac
 test "$ssh_port" -ge 1 && test "$ssh_port" -le 65535
-stage=$(mktemp -d)
+if ! test -d ${root}; then mkdir -p -m 0755 ${root}; fi
+exec 9>>${root}/deploy.lock
+flock -n 9 || { echo 'Another relay deployment is running' >&2; exit 1; }
+${checkInstalledTransport}stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl xz-utils nftables unattended-upgrades util-linux
-install -d -m 0755 ${root} ${root}/releases
-exec 9>${root}/deploy.lock
-flock -n 9 || { echo 'Another relay deployment is running' >&2; exit 1; }
+apt-get install -y -qq ca-certificates curl iproute2 xz-utils nftables unattended-upgrades util-linux
+install -d -m 0755 ${root}/releases
 if ! id tarocub-relay >/dev/null 2>&1; then useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin tarocub-relay; fi
 test "$(id -u tarocub-relay)" != 0
 test "$(getent passwd tarocub-relay | cut -d: -f6,7)" = '/nonexistent:/usr/sbin/nologin' || { echo 'Existing tarocub-relay account is not a dedicated service account' >&2; exit 1; }
 ${Object.entries(files).map(([name, value]) => encodedFile(name, value)).join("")}
-${encodedFile("relay.service", unit)}${encodedFile("health", health)}${encodedFile("health.service", healthUnit)}${encodedFile("health.timer", healthTimer)}${encodedFile("firewall.service", firewallService)}${encodedFile("firewall-apply", firewallApply)}
+${encodedFile("relay.service", unit)}${encodedFile("health", watchdog.check)}${encodedFile("health.service", watchdog.service)}${encodedFile("health.timer", watchdog.timer)}${encodedFile("firewall.service", firewallService)}${encodedFile("firewall-apply", firewallApply)}
 ${Object.entries(companions.transient).map(([name, value]) => encodedFile(name, value)).join("")}
 ${Object.entries(companions.units).map(([name, value]) => encodedFile(name, value)).join("")}
 ${config.updates ? encodedFile("updates.json", JSON.stringify(config.updates) + "\n") + encodedFile("update.service", updateUnit) + encodedFile("update.timer", updateTimer) : ""}
@@ -150,6 +213,8 @@ if test -n "$previous"; then
 fi
 managed_files='${["/etc/systemd/system/tarocub-relay.service", "/etc/systemd/system/tarocub-relay-health.service", "/etc/systemd/system/tarocub-relay-health.timer", "/etc/systemd/system/tarocub-relay-firewall.service", "/etc/systemd/system/tarocub-relay-update.service", "/etc/systemd/system/tarocub-relay-update.timer", "/etc/systemd/system/tarocub-ntfy.service", "/etc/systemd/system/tarocub-tailscaled.service", `${root}/check-health`, `${root}/apply-firewall`, `${root}/firewall.nft`, `${root}/updates.json`].join(" ")}'
 managed_services='tarocub-relay.service tarocub-relay-health.timer tarocub-relay-firewall.service tarocub-relay-update.timer tarocub-ntfy.service tarocub-tailscaled.service'
+new_health_timer=0
+if ! test -e /etc/systemd/system/tarocub-relay-health.timer; then new_health_timer=1; fi
 mkdir "$stage/backup" "$stage/service-state"
 for file in $managed_files; do
  if test -L "$file"; then echo 'Managed file must not be a symlink' >&2; exit 1; fi
@@ -188,9 +253,6 @@ for file in ${service === "tarocub-ntfy.service" ? "ntfy ntfy.json ntfy-cert.pem
 changed=0
 install_changed() { if ! cmp -s "$1" "$2"; then install -o root -g root -m "$3" "$1" "$2"; changed=1; fi; }
 install_changed "$stage/relay.service" /etc/systemd/system/tarocub-relay.service 0644
-install_changed "$stage/health" ${root}/check-health 0755
-install_changed "$stage/health.service" /etc/systemd/system/tarocub-relay-health.service 0644
-install_changed "$stage/health.timer" /etc/systemd/system/tarocub-relay-health.timer 0644
 install_changed "$stage/firewall.service" /etc/systemd/system/tarocub-relay-firewall.service 0644
 install_changed "$stage/firewall-apply" ${root}/apply-firewall 0755
 ${config.updates ? `install_changed "$stage/updates.json" ${root}/updates.json 0600\ninstall_changed "$stage/update.service" /etc/systemd/system/tarocub-relay-update.service 0644\ninstall_changed "$stage/update.timer" /etc/systemd/system/tarocub-relay-update.timer 0644` : "systemctl disable --now tarocub-relay-update.timer >/dev/null 2>&1 || true"}
@@ -205,6 +267,7 @@ table inet tarocub_relay {
   ip protocol icmp accept
   meta l4proto ipv6-icmp accept
   tcp dport { $ssh_port, ${publicPorts.join(", ")}, ${relay.tunnelPort} } accept
+  ${relay.screenUdp ? `ip protocol udp udp dport ${relay.tunnelPort} accept` : ""}
   ${config.peerRelay ? `udp dport ${config.peerRelay.port} accept` : ""}
  }
 }
@@ -213,13 +276,17 @@ firewall_changed=0
 if ! cmp -s "$stage/firewall.nft" ${root}/firewall.nft; then install -m 0600 "$stage/firewall.nft" ${root}/firewall.nft; firewall_changed=1; fi
 ${root}/apply-firewall
 if test "$previous" != "$release"; then ln -sfn "$release" ${root}/next; mv -Tf ${root}/next ${root}/current; changed=1; fi
+relay_changed=$changed
+install_changed "$stage/health" ${root}/check-health 0755
+install_changed "$stage/health.service" /etc/systemd/system/tarocub-relay-health.service 0644
+install_changed "$stage/health.timer" /etc/systemd/system/tarocub-relay-health.timer 0644
 systemctl daemon-reload
 ${companions.services.map((service, i) => `systemctl enable ${service} >/dev/null
 if test "$companion_changed_${i}" = 1; then systemctl restart ${service}; else systemctl start ${service}; fi`).join("\n")}
 ${companions.activate}
-systemctl enable tarocub-relay.service tarocub-relay-health.timer tarocub-relay-firewall.service >/dev/null
-if test "$changed" = 1; then systemctl restart tarocub-relay.service; else systemctl start tarocub-relay.service; fi
-systemctl start tarocub-relay-health.timer
+systemctl enable tarocub-relay.service tarocub-relay-firewall.service >/dev/null
+if test "$relay_changed" = 1; then systemctl restart tarocub-relay.service; else systemctl start tarocub-relay.service; fi
+if test "$new_health_timer" = 1; then systemctl enable --now tarocub-relay-health.timer >/dev/null; fi
 ${config.updates ? "systemctl enable --now tarocub-relay-update.timer >/dev/null" : ""}
 healthy=0
 for attempt in 1 2 3 4 5 6 7 8 9 10; do if systemctl is-active --quiet tarocub-relay.service && curl --fail --silent --max-time 2 http://127.0.0.1:${healthPort}/health > "$stage/status.json"; then healthy=1; break; fi; sleep 1; done
@@ -232,7 +299,9 @@ printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unatten
 printf 'TAROCUB_DEPLOYED revision=%s changed=%s firewallChanged=%s\n' "$revision" "$changed" "$firewall_changed"
 cat "$stage/status.json"
 `;
-  return { script, summary: { service: "tarocub-relay", revision, serverName: relay.serverName, ports: { public: relay.publicPort, ...(publicPorts.length > 1 ? { additionalPublic: publicPorts.slice(1) } : {}), tunnel: relay.tunnelPort, health: `127.0.0.1:${healthPort}`, ssh: "preserve current SSH server port" }, runtime: runtime.version, files: Object.keys(files), firewall: "dedicated VPS: allow established traffic, loopback, Tailscale, ICMP, SSH, public and tunnel ports; drop other inbound traffic", updates: config.updates ? { relay: "daily signed release feed", url: config.updates.url, minRelease: config.updates.minRelease, os: "signed distribution security updates", node: "idempotent redeploy" } : "OS security updates; relay code and Node runtime updated by idempotent redeploy", companions: companions.summary, rollback: "restore previous release, managed unit/config files, service states and firewall on failure", secrets: "only explicit tunnel and optional companion credentials are transferred; no Hub identity or Hub TLS key is read; enrollment keys are removed with the private temporary staging directory" } };
+  const udpCheck = relay.screenUdp ? { address: relay.screenUdp.address, port: relay.tunnelPort } : undefined;
+  const screenTransport = udpCheck ? "tcp-with-experimental-screen-udp" : "tcp-only";
+  return { script, ...(udpCheck ? { udpCheck } : {}), summary: { service: "tarocub-relay", revision, serverName: relay.serverName, screenTransport, screenTransportResolved, ports: { public: relay.publicPort, ...(publicPorts.length > 1 ? { additionalPublic: publicPorts.slice(1) } : {}), tunnel: relay.tunnelPort, ...(udpCheck ? { screenUdp: udpCheck.port } : {}), health: `127.0.0.1:${healthPort}`, ssh: "preserve current SSH server port" }, runtime: runtime.version, files: Object.keys(files), firewall: "dedicated VPS: allow established traffic, loopback, Tailscale, ICMP, SSH, public and tunnel ports; drop other inbound traffic", updates: config.updates ? { relay: "daily signed release feed", url: config.updates.url, minRelease: config.updates.minRelease, os: "signed distribution security updates", node: "idempotent redeploy" } : "OS security updates; relay code and Node runtime updated by idempotent redeploy", companions: companions.summary, rollback: "restore previous release, managed unit/config files, service states and firewall on failure", secrets: "only explicit tunnel and optional companion credentials are transferred; no Hub identity or Hub TLS key is read; enrollment keys are removed with the private temporary staging directory" } };
 }
 export type SshRunner = (host: string, command: string, input?: string) => Promise<string>;
 export const runRelaySsh: SshRunner = (host, command, input) => new Promise((resolve, reject) => {
@@ -243,17 +312,30 @@ export const runRelaySsh: SshRunner = (host, command, input) => new Promise((res
   const timer = setTimeout(() => { child.kill("SIGTERM"); reject(new Error("SSH relay operation timed out")); }, 15 * 60_000); timer.unref();
   child.on("close", (code) => { clearTimeout(timer); if (code === 0) resolve(output); else reject(new Error(`SSH relay operation failed (${code}): ${error}`)); });
 });
+/** Read only the existing transport choice, using the installer identity.
+ * Do not read or transfer its private keys. A partial installation is an error. */
+export async function readInstalledScreenTransport(host: string, runner: SshRunner = runRelaySsh): Promise<InstalledScreenTransport> {
+  const command = 'if test "$(id -u)" = 0; then sh -s -- tarobird-screen-preference; else sudo -n sh -s -- tarobird-screen-preference; fi';
+  const input = `set -eu\n${installedScreenTransportCommand()}\n`;
+  return installedScreenTransportSchema.parse(JSON.parse(await runner(host, command, input)));
+}
+
 export async function deployRelay(host: string, plan: Awaited<ReturnType<typeof prepareRelayDeployment>>, runner: SshRunner = runRelaySsh): Promise<string> {
+  return (await deployRelayWithReceipt(host, plan, runner)).output;
+}
+export async function deployRelayWithReceipt(host: string, plan: Awaited<ReturnType<typeof prepareRelayDeployment>>, runner: SshRunner = runRelaySsh) {
   validateSshHost(host);
   // SSH_CONNECTION is evaluated only on the remote host, before sudo strips it.
   const output = await runner(host, "set -- $SSH_CONNECTION; test -n \"$4\" || exit 1; if test \"$(id -u)\" = 0; then TAROCUB_SSH_PORT=$4 bash -s; else sudo -n env TAROCUB_SSH_PORT=$4 bash -s; fi", plan.script);
-  const marker = output.indexOf(`TAROCUB_DEPLOYED revision=${String(plan.summary.revision)} `);
+  const marker = output.indexOf(`TAROCUB_DEPLOYED revision=${plan.summary.revision} `);
   if (marker < 0) throw new Error("Relay installation returned no verified receipt");
-  relayHealthSchema.parse(JSON.parse(output.slice(output.indexOf("\n", marker) + 1)));
-  return output;
+  const health = relayHealthSchema.parse(JSON.parse(output.slice(output.indexOf("\n", marker) + 1)));
+  return { output, health };
 }
 const relayHealthSchema = z.object({ service: z.literal("tarocub-relay"), connected: z.boolean(), pending: z.number().int().min(0), connections: z.number().int().min(0), publicPort: z.number().int().min(1).max(65535), tunnelPort: z.number().int().min(1).max(65535),
-  hosts: z.array(z.object({ publicPort: z.number().int().min(1).max(65535), connected: z.boolean() })).max(RELAY_MAX_HOSTS).optional() });
+  hosts: z.array(z.object({ publicPort: z.number().int().min(1).max(65535), connected: z.boolean() })).max(RELAY_MAX_HOSTS).optional(),
+  screenUdp: z.object({ listening: z.boolean(), hosts: z.array(z.object({ publicPort: z.number().int().positive(), bytesForwarded: z.number().nonnegative(), droppedPackets: z.number().nonnegative(), pairs: z.number().int().nonnegative() })).max(RELAY_MAX_HOSTS) }).optional(),
+});
 export async function inspectRemoteRelay(host: string, runner: SshRunner = runRelaySsh): Promise<unknown> {
   validateSshHost(host);
   const command = `if test "$(id -u)" = 0; then cat ${root}/current/relay.json; else sudo -n cat ${root}/current/relay.json; fi`;

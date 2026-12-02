@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { Json } from "../client-protocol/index.js";
 import { historyNativeAnchorSchema, historyNativeResultSchema, type HistoryAction, type HistoryCapabilities, type HistoryInternalSnapshot, type HistoryNativeResult, type HistoryReason } from "../client-protocol/conversation-history.js";
 import type { SessionHistoryBinding, SessionHistoryFinalization } from "../state/session-store.js";
-import { bridgeConversationLockId, withBridgeTurnLock } from "./turn-lock.js";
+import { bridgeConversationLockId, withBridgeHistorySnapshotLock, withBridgeTurnLock } from "./turn-lock.js";
 import { z } from "zod";
 import type { CodexAdapter, NativeHistoryAnchor, NativeHistoryState } from "../codex/adapter.js";
 
@@ -11,6 +11,8 @@ export interface ConversationHistoryScope {
   chatId: number; conversationKey: string; workspaceOverride?: string;
   isCurrentSession?: () => Promise<boolean>;
 }
+/** Bridge-only provenance, stripped before the Gateway sends the snapshot. */
+export type ConversationHistoryRead = HistoryInternalSnapshot & { cachedWhilePending?: true };
 export interface ConversationHistoryApply extends ConversationHistoryScope {
   operationId: string; expectedRevision: string; action: HistoryAction; nativeAnchor?: Json;
 }
@@ -24,7 +26,7 @@ export function nativeHistoryAnchor(event: unknown): NativeHistoryAnchor | undef
   const result = z.object({ type: z.literal("history_anchor"), anchor: historyNativeAnchorSchema }).safeParse(event);
   return result.success ? result.data.anchor : undefined;
 }
-export type NativeConversationHistoryAdapter = Pick<CodexAdapter, "getHistoryState" | "forkHistory" | "rewindHistory">;
+export type NativeConversationHistoryAdapter = Pick<CodexAdapter, "canInterruptHistorySnapshot" | "getHistoryState" | "forkHistory" | "rewindHistory">;
 export interface HistorySessionManager {
   getLockNamespace?(): Promise<string>;
   getHistoryBinding?(scope: ConversationHistoryScope): Promise<SessionHistoryBinding | null>;
@@ -52,16 +54,26 @@ export class ConversationHistoryController {
   private readonly known = new Map<string, HistoryCapabilities>();
   constructor(private readonly sessions: HistorySessionManager, private readonly adapter: NativeConversationHistoryAdapter,
     private readonly hasNativeReader: (sessionId: string) => boolean = () => false,
-    private readonly claim?: (sessionId: string) => (() => void) | undefined) {}
+    private readonly claim?: (sessionId: string) => (() => void) | undefined,
+    private readonly hasSideReader: (sessionId: string) => boolean = () => false) {}
 
   private supported(): boolean {
     return !!(this.adapter.getHistoryState && this.sessions.getHistoryBinding && this.sessions.reserveHistory && this.sessions.releaseHistory && this.sessions.finalizeHistory);
   }
 
-  async get(input: ConversationHistoryScope): Promise<HistoryInternalSnapshot> {
+  /** `turnPending`: a turn for this conversation is queued or running. Answer
+   * as when busy, from the binding and the capabilities last read, without the
+   * turn lock or a native read. Interruptible readers also skip the first read
+   * while a turn is pending. */
+  async get(input: ConversationHistoryScope, options: { turnPending?: boolean } = {}): Promise<ConversationHistoryRead> {
     if (!this.supported()) return { supported: false };
+    const interruptible = this.adapter.canInterruptHistorySnapshot === true;
+    if (options.turnPending && (interruptible || this.known.has(input.conversationKey))) {
+      return { ...await this.busySnapshot(input), cachedWhilePending: true };
+    }
     try {
-      const snapshot = await this.idleLock(input, () => this.inspect(input));
+      const controller = interruptible ? new AbortController() : undefined;
+      const snapshot = await this.idleLock(input, () => this.inspect(input, controller), controller);
       this.known.delete(input.conversationKey);
       if (snapshot.supported && snapshot.capabilities) {
         this.known.set(input.conversationKey, snapshot.capabilities);
@@ -69,19 +81,21 @@ export class ConversationHistoryController {
       }
       return snapshot;
     } catch (error) {
-      if (error instanceof Error && error.message === "history_busy") {
-        const capabilities = this.known.get(input.conversationKey);
-        // The binding is a store read, not a turn. With it the Hub still lists
-        // this session's anchors, so message entries show disabled as well.
-        const binding = await this.sessions.getHistoryBinding!(input).catch(() => null);
-        return { supported: true, blocked: "busy", ...(capabilities ? { capabilities } : {}),
-          ...(binding?.record.historyGeneration ? { sourceSessionId: binding.record.codexSessionId, bindingGeneration: binding.record.historyGeneration } : {}) };
-      }
+      if (error instanceof Error && error.message === "history_busy") return await this.busySnapshot(input);
       throw error;
     }
   }
 
-  private async inspect(input: ConversationHistoryScope): Promise<HistoryInternalSnapshot> {
+  private async busySnapshot(input: ConversationHistoryScope): Promise<HistoryInternalSnapshot> {
+    const capabilities = this.known.get(input.conversationKey);
+    // The binding is a store read, not a turn. With it the Hub still lists
+    // this session's anchors, so message entries show disabled as well.
+    const binding = await this.sessions.getHistoryBinding!(input).catch(() => null);
+    return { supported: true, blocked: "busy", ...(capabilities ? { capabilities } : {}),
+      ...(binding?.record.historyGeneration ? { sourceSessionId: binding.record.codexSessionId, bindingGeneration: binding.record.historyGeneration } : {}) };
+  }
+
+  private async inspect(input: ConversationHistoryScope, controller?: AbortController): Promise<HistoryInternalSnapshot> {
     if (input.isCurrentSession && !await input.isCurrentSession()) return { supported: false };
     const binding = await this.sessions.getHistoryBinding!(input);
     if (!binding) return { supported: false };
@@ -90,7 +104,8 @@ export class ConversationHistoryController {
     // Some native reads load/replay a session. They must not race an owned
     // prompt even though they do not change its conversation history.
     const native = await this.idleLock(binding.record.codexSessionId,
-      () => this.adapter.getHistoryState!(binding.record.codexSessionId, { workspaceOverride }));
+      () => this.adapter.getHistoryState!(binding.record.codexSessionId, { workspaceOverride, ...(controller ? { signal: controller.signal } : {}) }),
+      controller);
     if (!native) return { supported: false };
     if (native.head === null) return { supported: true, capabilities: capabilities(native), blocked: native.blocked ?? "not_ready" };
     const current = await this.sessions.getHistoryBinding!(input);
@@ -101,6 +116,7 @@ export class ConversationHistoryController {
       ...(current.record.historyFence ? { blocked: "outcome_unknown" as const, pendingOperation: current.record.historyFence.operationId }
         : binding.shared ? { blocked: "shared_session" as const }
         : this.hasNativeReader(binding.record.codexSessionId) ? { blocked: "busy" as const }
+        : this.hasSideReader(binding.record.codexSessionId) ? { blocked: "side_session" as const }
         : native.blocked ? { blocked: native.blocked } : {}),
     };
   }
@@ -118,8 +134,9 @@ export class ConversationHistoryController {
         const sessionId = binding.record.codexSessionId;
         return this.idleLock(sessionId, async () => {
           if (this.hasNativeReader(sessionId)) return reject("busy");
+          if (this.hasSideReader(sessionId)) return reject("side_session");
           const release = this.claim?.(sessionId);
-          if (this.claim && !release) return reject("busy");
+          if (this.claim && !release) return reject(this.hasSideReader(sessionId) ? "side_session" : "busy");
           try {
           const workspaceOverride = input.workspaceOverride ?? binding.record.resume?.workspacePath;
           const native = await this.adapter.getHistoryState!(sessionId, { workspaceOverride });
@@ -207,8 +224,9 @@ export class ConversationHistoryController {
     });
   }
 
-  private async idleLock<T>(scope: ConversationHistoryScope | string, task: () => Promise<T>): Promise<T> {
+  private async idleLock<T>(scope: ConversationHistoryScope | string, task: () => Promise<T>, snapshot?: AbortController): Promise<T> {
     const id = typeof scope === "string" ? scope : bridgeConversationLockId(scope, await this.sessions.getLockNamespace?.());
+    if (snapshot) return withBridgeHistorySnapshotLock(id, snapshot, task);
     const controller = new AbortController();
     const busy = new Error("history_busy");
     return withBridgeTurnLock(id, task, { signal: controller.signal, waitNotifyAfterMs: 0, onWait: () => controller.abort(busy) });

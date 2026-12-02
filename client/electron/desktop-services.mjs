@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { canvasNetworkRequest } from './canvas-network.mjs';
 import { z } from 'zod';
 import { DESKTOP_EVENT } from './contract.mjs';
 import { DesktopFiles, FILE_COMMANDS } from './files.mjs';
@@ -8,6 +9,7 @@ import { captureScreenshot } from './screenshot.mjs';
 import { DesktopUpdates, UPDATE_COMMANDS } from './updater.mjs';
 import { BROWSER_COMMANDS, BROWSER_EVENT, WorkbenchBrowser } from './browser.mjs';
 import { prepareDesignQuit, cancelDesignQuit } from './design-quit.mjs';
+import { resolveElectronLocale, pickElectronCopy } from './locale.mjs';
 import { windowsUnreadBadge } from './windows-unread-badge.mjs';
 import { readClipboardImage } from './clipboard-image.mjs';
 
@@ -22,7 +24,7 @@ const schemas = {
   desktop_context_menu: z.object({ items: z.array(z.object({ item: z.enum([...Object.keys(menus), 'Separator']), text: z.string().max(80).optional() }).strict()).min(1).max(12), point }).strict(),
   desktop_open_url: z.object({ url: z.string().max(8192) }).strict(),
   desktop_launch_links: empty, desktop_autostart_get: empty, desktop_autostart_set: enabled,
-  unread_count: z.object({ count: z.number().int().min(0).max(1000000) }).strict(), desktop_notification_settings: empty,
+  unread_count: z.object({ count: z.number().int().min(0).max(1000000) }).strict(), desktop_notification_settings: empty, desktop_network_settings: empty,
 };
 
 export function externalURL(raw) {
@@ -78,6 +80,7 @@ export class DesktopServices {
   emit(name, payload) { if (!this.window.isDestroyed()) this.window.webContents.send(DESKTOP_EVENT, { name, payload }); }
   async request(command, input, active) {
     if (!active()) throw new Error('native_document_retired');
+    if (command === 'desktop_canvas_network') return canvasNetworkRequest(input, active);
     if (command === 'desktop_clipboard_image') return readClipboardImage(this.window, this.electron.clipboard, input, active);
     if (UPDATE_COMMANDS.includes(command)) {
       if (this.migration && !this.migration.ready && ['github_update_install', 'restart_client'].includes(command)) throw new Error('migration_not_complete');
@@ -153,7 +156,11 @@ export class DesktopServices {
         try { await shell.openExternal(url); }
         catch {
           if (active() && !w.isDestroyed()) await this.electron.dialog.showMessageBox(w, { type: 'error', title: 'TaroBird',
-            message: app.getLocale().startsWith('en') ? 'Could not open this link in your browser. Copy the link and try again.' : '无法在浏览器中打开链接，请复制链接后重试。' });
+            message: pickElectronCopy(resolveElectronLocale({ app }), {
+              zh: '无法在浏览器中打开链接，请复制链接后重试。',
+              en: 'Could not open this link in your browser. Copy the link and try again.',
+              ja: 'ブラウザでこのリンクを開けませんでした。リンクをコピーしてもう一度お試しください。',
+            }) });
           throw new Error('external_open_failed');
         }
         return null;
@@ -166,7 +173,12 @@ export class DesktopServices {
       case 'unread_count':
         if (this.platform === 'win32') {
           this.unreadBadge ??= windowsUnreadBadge(this.electron.nativeImage);
-          const description = args.count ? (app.getLocale().startsWith('en') ? `${args.count} unread messages` : `${args.count} 条未读消息`) : '';
+          const loc = resolveElectronLocale({ app });
+          const description = args.count ? pickElectronCopy(loc, {
+            zh: `${args.count} 条未读消息`,
+            en: `${args.count} unread messages`,
+            ja: `${args.count} 件の未読メッセージ`,
+          }) : '';
           const overlay = [this.unreadBadge(args.count), description];
           w.setOverlayIcon(...overlay);
           this.unreadOverlay = overlay;
@@ -177,6 +189,10 @@ export class DesktopServices {
           if (await shell.openPath('/System/Applications/System Settings.app')) throw new Error('notification_settings_unavailable');
         } else if (this.platform === 'win32') await shell.openExternal('ms-settings:notifications');
         else throw new Error('notification_settings_unavailable');
+        return null;
+      case 'desktop_network_settings':
+        if (this.platform === 'win32') await shell.openExternal('ms-settings:network-status');
+        else throw new Error('network_settings_unavailable');
         return null;
       default: throw new Error('unknown_desktop_command');
     }

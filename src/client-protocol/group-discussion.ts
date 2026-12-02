@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { conversationSchema, idSchema } from "./index.js";
+import { remoteGroupRosterSchema } from "./group-recipients.js";
 
 export const GROUP_DISCUSSION_CAPABILITY = "groups.discussion.v1";
 export const GROUP_DISCUSSION_COMPOSER_CAPABILITY = "groups.discussion.composer.v1";
@@ -24,7 +25,7 @@ export const GROUP_STANCE_FENCE = "group_stance";
  * actual prose, emoji or scripts. Historical reads remain permissive. */
 export const hasVisibleGroupText = (text: string): boolean => /[^\s\p{Default_Ignorable_Code_Point}]/u.test(text);
 
-export const groupDiscussionModeSchema = z.enum(["mentions", "parallel", "sequential", "independent"]);
+export const groupDiscussionModeSchema = z.enum(["designated", "mentions", "parallel", "sequential", "independent"]);
 export function automaticGroupDiscussion(mode: string): mode is "sequential" | "independent" {
   return mode === "sequential" || mode === "independent";
 }
@@ -130,6 +131,7 @@ export const groupDiscussionRunSchema = z.object({
 });
 export type GroupDiscussionRun = z.infer<typeof groupDiscussionRunSchema>;
 export const groupDiscussionViewSchema = z.object({
+  remoteMembers: remoteGroupRosterSchema.optional(),
   settings: groupSettingsSnapshotSchema, run: groupDiscussionRunSchema.nullable(),
   /** Opaque reader-specific cache token; older Hosts/clients omit or ignore it. */
   viewRevision: z.string().min(1).max(260).optional(),

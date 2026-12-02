@@ -40,10 +40,29 @@ export function ClearHistoryControl({ connection, conversationId, disabled = fal
     if (!plan || pending.current || !available) return;
     const target = plan, current = generation.current; pending.current = true; setBusy(true); setError("");
     const valid = () => current === generation.current;
+    const user = connection.state.user;
+    const canContinue = () => valid() && !connection.isReadOnly && connection.state.messageClearAvailable
+      && connection.state.user?.id === user?.id && connection.state.user?.role === user?.role;
+    const connected = () => connection.state.status === "online" && !connection.state.syncProgress;
     try {
       await clearMessageHistory({ ...target, count: remaining }, async throughId => {
-        if (!valid()) throw new Error("message_clear_closed");
-        return connection.clearMessagesBatch(conversationId, throughId);
+        let retryUntil: number | undefined;
+        // Reconnect at most twice for this page. A verified receipt must
+        // advance the same confirmed plan before the next page can start.
+        for (let attempt = 0; ; attempt++) {
+          if (!canContinue()) throw new Error("message_clear_closed");
+          try {
+            return await connection.clearMessagesBatch(conversationId, throughId);
+          } catch (cause) {
+            if (attempt >= 2 || !(cause instanceof HubHttpError) || cause.status !== 0
+              || cause.code !== "message_clear_transport_interrupted") throw cause;
+            retryUntil ??= performance.now() + 8_000;
+            while (canContinue() && !connected() && performance.now() < retryUntil) {
+              await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            if (!canContinue() || !connected() || performance.now() >= retryUntil) throw cause;
+          }
+        }
       }, async result => {
         // Do not show completion while this device still displays deleted text.
         await connection.confirmHistoryClear(conversationId, result.seq);

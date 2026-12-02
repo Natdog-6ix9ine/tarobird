@@ -352,9 +352,21 @@ test("a late fullscreen close cannot remove the same Host viewer reopened after 
  await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeEnabled();
 });
 
+test("quality menu labels options by resolution and shows actual stream resolution in tooltip once connected",async({page})=>{
+ const select=page.getByLabel("画面清晰度",{exact:true});
+ await expect(select).toHaveValue("balanced");
+ await expect(select.locator("option")).toHaveText(["720p","1080p","2K（1440p）","最高 3K"]);
+ await expect(select).toHaveAttribute("title","当前 1280×720 · 720p 节省带宽，最高 3K 保留更多文字细节");
+ await page.evaluate(()=>(window as any).screenDenyControl("screen_takeover_unavailable"));
+ await expect(page.getByRole("status")).toContainText("目标 Mac 的本机接管检测未就绪");
+ await expect(select).toHaveAttribute("title","当前 1280×720 · 720p 节省带宽，最高 3K 保留更多文字细节");
+ await page.getByRole("button",{name:"断开",exact:true}).click();
+ await expect(select).toHaveAttribute("title","720p 节省带宽，最高 3K 保留更多文字细节");
+});
+
 test("Sharp requires a compatible high-resolution decoder before any replacement session is created",async({page})=>{
  await page.evaluate(()=>{const original=VideoDecoder.isConfigSupported.bind(VideoDecoder);VideoDecoder.isConfigSupported=async config=>config.codec==="avc1.640033"?{supported:false,config}:original(config);});
- await page.getByLabel("画面清晰度",{exact:true}).selectOption("sharp");await expect(page.getByRole("status")).toContainText("此设备不支持清晰画质解码");
+ await page.getByLabel("画面清晰度",{exact:true}).selectOption("sharp");await expect(page.getByRole("status")).toContainText("此设备不支持最高 3K 解码");
  expect(await page.evaluate(()=>(window as any).screenFixture.requests.length)).toBe(1);
  await page.getByLabel("画面清晰度",{exact:true}).selectOption("smooth");await page.getByRole("button",{name:"连接屏幕",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeEnabled();
  expect(await page.evaluate(()=>(window as any).screenFixture.requests.at(-1).quality)).toBe("smooth");
@@ -376,8 +388,22 @@ test("an unreachable old Host cannot block opening the newly selected Host",asyn
 
 test("a device without the high-resolution decoder disables Sharp while keeping standard viewing usable",async({page})=>{
  await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/remote-screen.html?no-sharp");
- await expect(page.getByLabel("画面清晰度",{exact:true}).locator('option[value="sharp"]')).toBeDisabled();
+ const select=page.getByLabel("画面清晰度",{exact:true});
+ await expect(select.locator('option[value="sharp"]')).toBeDisabled();
+ await expect(select.locator('option[value="qhd"]')).toBeEnabled();
+ await select.selectOption("qhd");
  await page.getByRole("button",{name:"连接屏幕",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeEnabled();
+ expect(await page.evaluate(()=>(window as any).screenFixture.requests.at(-1))).toMatchObject({quality:"qhd",codecs:["h264"]});
+});
+
+test("a Host with only the original quality capability keeps 2K disabled and 3K available",async({page})=>{
+ await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/remote-screen.html?old-host");
+ const select=page.getByLabel("画面清晰度",{exact:true});
+ await expect(select.locator('option[value="qhd"]')).toBeDisabled();
+ await expect(select.locator('option[value="sharp"]')).toBeEnabled();
+ await select.selectOption("sharp");
+ await page.getByRole("button",{name:"连接屏幕",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeEnabled();
+ expect(await page.evaluate(()=>(window as any).screenFixture.requests.at(-1).quality)).toBe("sharp");
 });
 
 test("Fit fills a large fullscreen proportionally and keeps remote pointer coordinates on the actual picture",async({page})=>{
@@ -529,3 +555,185 @@ test("controlling a Windows target hides the local pointer over the picture too,
  await page.getByRole("button",{name:"停止控制",exact:true}).click();await expect(page.getByRole("button",{name:"开始控制",exact:true})).toBeVisible();
  expect(await cursor()).not.toBe("none");
 });
+
+test("performance overlay tracks live route failovers, keeps desktop control when toggled from More menu, stays pinned when zoomed, and clears fullscreen chrome",async({page})=>{
+ // Start remote control first, then toggle the overlay from More menu -> control must NOT drop.
+ await page.getByRole("button",{name:"开始控制",exact:true}).click();
+ await expect(page.getByRole("button",{name:"停止控制",exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"屏幕更多操作",exact:true}).click();
+ const overlayCheckbox=page.getByRole("checkbox",{name:"性能数据覆盖层",exact:true});
+ await overlayCheckbox.click();
+ await page.getByRole("button",{name:"屏幕更多操作",exact:true}).click();
+ const overlay=page.getByRole("region",{name:"屏幕性能数据",exact:true});
+ await expect(overlay).toBeVisible();
+ await expect(page.getByRole("button",{name:"停止控制",exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>document.activeElement===document.querySelector(".screen-viewport canvas"))).toBe(true);
+
+ // Active route reports LAN direct initially and reacts live to Tailscale & VPS failovers.
+ await expect(overlay).toContainText("TCP · 局域网直连");
+ await page.evaluate(()=>(window as any).screenSetRoute("Tailscale"));
+ await expect(overlay).toContainText("TCP · Tailscale");
+ await page.evaluate(()=>(window as any).screenSetRoute("VPS"));
+ await expect(overlay).toContainText("TCP · VPS 中转");
+
+ // Zoom to 200% and scroll the viewport -> overlay stays pinned inside the visible stage.
+ await page.getByLabel("画面缩放",{exact:true}).selectOption("2");
+ const pinned=await page.evaluate(()=>{
+  const vp=document.querySelector(".screen-viewport")!;
+  vp.scrollTop=600;vp.scrollLeft=600;
+  const o=document.querySelector(".screen-metrics-overlay")!.getBoundingClientRect();
+  const s=document.querySelector(".screen-stage")!.getBoundingClientRect();
+  return{scrolled:vp.scrollTop>0&&vp.scrollLeft>0,inside:o.left>=s.left-0.5&&o.top>=s.top-0.5&&o.right<=s.right+0.5&&o.bottom<=s.bottom+0.5};
+ });
+ expect(pinned).toEqual({scrolled:true,inside:true});
+
+ // Fullscreen with revealed chrome -> overlay does not collide with .screen-chrome and stays inside viewport.
+ await page.getByRole("button",{name:"全屏",exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>!!document.fullscreenElement)).toBe(true);
+ const fsLayout=await page.evaluate(()=>{
+  const o=document.querySelector(".screen-metrics-overlay")!.getBoundingClientRect();
+  const c=document.querySelector(".screen-chrome")!.getBoundingClientRect();
+  const s=document.querySelector(".screen-stage")!.getBoundingClientRect();
+  return{clearsChrome:o.top>=c.bottom-0.5,inside:o.left>=s.left-0.5&&o.right<=s.right+0.5&&o.bottom<=s.bottom+0.5};
+ });
+ expect(fsLayout).toEqual({clearsChrome:true,inside:true});
+});
+
+test("performance uses the Host TCP hint even while another viewer is on UDP", async ({ page }) => {
+  await page.getByRole("button", { name: "断开", exact: true }).click();
+  await page.evaluate(() => {
+    (window as any).screenFixture.hostUdpStatus = {
+      enabled: true, state: "connected", route: "udp_connected", tcpRoute: "tcp_tailscale",
+    };
+  });
+  await page.getByRole("button", { name: "连接屏幕", exact: true }).click();
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "屏幕更多操作", exact: true }).click();
+  await page.getByRole("checkbox", { name: "性能数据覆盖层", exact: true }).click();
+  const overlay = page.getByRole("region", { name: "屏幕性能数据", exact: true });
+  await expect(overlay).toContainText("TCP · Tailscale");
+  await expect(overlay).toContainText("本次会话未协商 UDP");
+  await expect(overlay).not.toContainText("UDP 未连通");
+  await expect(overlay).not.toContainText("UDP ·");
+});
+
+test("shows HD TCP when the current viewer and Host have not negotiated HD UDP", async ({ page }) => {
+  await page.getByRole("button", { name: "断开", exact: true }).click();
+  await page.evaluate(() => {
+    (window as any).screenFixture.hostUdpStatus = { enabled: true, state: "connected", route: "udp_connected", tcpRoute: "tcp_tailscale" };
+  });
+  await page.getByLabel("画面清晰度", { exact: true }).selectOption("qhd");
+  await page.getByRole("button", { name: "连接屏幕", exact: true }).click();
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "屏幕更多操作", exact: true }).click();
+  await page.getByRole("checkbox", { name: "性能数据覆盖层", exact: true }).click();
+  const overlay = page.getByRole("region", { name: "屏幕性能数据", exact: true });
+  await expect(overlay).toContainText("TCP · Tailscale");
+  await expect(overlay).toContainText("本次会话未协商高清 UDP");
+  await expect(overlay).not.toContainText("UDP 未连通");
+});
+
+test("shows viewers where UDP boost is configured before connecting", async ({ page }) => {
+  await page.getByRole("button", { name: "断开", exact: true }).click();
+  await page.getByRole("button", { name: "屏幕更多操作", exact: true }).click();
+  const menu = page.getByRole("region", { name: "屏幕更多操作", exact: true });
+  await expect(menu.getByText("UDP 加速（实验性）", { exact: true })).toBeVisible();
+  await expect(menu.getByText("在被控电脑的「屏幕控制设置」中更改 UDP 加速。")).toBeVisible();
+  await expect(menu.getByRole("checkbox", { name: /UDP/ })).toHaveCount(0);
+});
+
+test("viewer distinguishes an enabled UDP policy from an idle or TCP-only quality session", async ({ page }) => {
+  await page.getByRole("button", { name: "断开", exact: true }).click();
+  await page.evaluate(() => {
+    (window as any).screenFixture.hostUdpStatus = {
+      enabled: true, state: "fallback_tcp", route: "tcp_vps_relay", reasonCode: "udp_transport_unavailable",
+    };
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.getByRole("button", { name: "屏幕更多操作", exact: true }).click();
+  const menu = page.getByRole("region", { name: "屏幕更多操作", exact: true });
+  await expect(menu.getByText("已开启 · 尚无查看会话", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "屏幕更多操作", exact: true }).click();
+  await page.getByLabel("画面清晰度", { exact: true }).selectOption("qhd");
+  await page.getByRole("button", { name: "连接屏幕", exact: true }).click();
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "屏幕更多操作", exact: true }).click();
+  await expect(menu.getByText("本次会话未协商高清 UDP", { exact: true })).toBeVisible();
+  await page.getByRole("checkbox", { name: "性能数据覆盖层", exact: true }).click();
+  const overlay = page.getByRole("region", { name: "屏幕性能数据", exact: true });
+  await expect(overlay).toContainText("TCP · VPS 中转");
+  await expect(overlay).not.toContainText("UDP 未连通");
+});
+
+for (const quality of ["balanced", "qhd", "sharp"]) {
+test(`watching at ${quality} distinguishes UDP negotiation in progress from a relay lease rejection`, async ({ page }) => {
+  await page.getByRole("button", { name: "断开", exact: true }).click();
+  await page.evaluate(() => {
+    const fixture = (window as any).screenFixture;
+    fixture.hostUdpStatus = { enabled: true, state: "fallback_tcp", route: "tcp_vps_relay" };
+    fixture.holdRelayLease = true;
+  });
+  await page.getByLabel("画面清晰度", { exact: true }).selectOption(quality);
+  await page.getByRole("button", { name: "连接屏幕", exact: true }).click();
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "显示性能数据", exact: true }).click();
+  const overlay = page.getByRole("region", { name: "屏幕性能数据", exact: true });
+  await expect(overlay).toContainText("正在尝试 UDP");
+  await expect(overlay).toContainText("TCP · VPS 中转");
+  await expect.poll(() => page.evaluate(() => (window as any).screenFixture.relayLeaseWaiting)).toBe(true);
+  await page.evaluate(() => (window as any).screenFixture.rejectRelayLease());
+  await expect(overlay).toContainText("VPS 未提供本次会话的 UDP 中继");
+  await expect(overlay).toContainText("TCP · VPS 中转");
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+});
+}
+
+for (const changeQuality of [false, true]) {
+test(changeQuality ? "changing quality cancels a pending HD decoder retry" : "exhausting HD decoder probes keeps the viewer on TCP", async ({ page }) => {
+  await page.getByRole("button", { name: "断开", exact: true }).click();
+  await page.evaluate((changeQuality) => {
+    const fixture = (window as any).screenFixture, connection = (window as any).screenConnection;
+    fixture.hostUdpStatus = { enabled: true, state: "fallback_tcp", route: "tcp_vps_relay" };
+    fixture.rtcRequests = 0;
+    fixture.hdProbes = [];
+    const open = connection.screenOpen;
+    connection.screenOpen = async (input: unknown) => {
+      const result = await open(input);
+      if ((input as { quality?: string }).quality !== "qhd") return result;
+      return { ...result, join: { ...result.join, rtc: true }, rtcSignaling: {
+        request: async () => { fixture.rtcRequests++; throw new Error("unexpected UDP request"); },
+        signOffer: async () => "", verifyAnswer: () => false,
+      } };
+    };
+    Object.defineProperty(navigator.mediaCapabilities, "decodingInfo", {
+      value: () => new Promise(resolve => { fixture.hdProbes.push(resolve); }),
+    });
+    if (changeQuality) fixture.delayStop = true;
+  }, changeQuality);
+  await page.getByLabel("画面清晰度", { exact: true }).selectOption("qhd");
+  await page.getByRole("button", { name: "连接屏幕", exact: true }).click();
+  await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  if (changeQuality) {
+    await expect.poll(() => page.evaluate(() => (window as any).screenFixture.hdProbes.length)).toBe(2);
+    await page.getByLabel("画面清晰度", { exact: true }).selectOption("smooth");
+    await expect.poll(() => page.evaluate(() => !!(window as any).screenFixture.resumeStop)).toBe(true);
+    await page.evaluate(() => {
+      const fixture = (window as any).screenFixture;
+      for (const settle of fixture.hdProbes) settle({ supported: true });
+      fixture.delayStop = false;
+      fixture.resumeStop();
+    });
+    await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+    expect(await page.evaluate(() => (window as any).screenFixture.requests.at(-1).quality)).toBe("smooth");
+  } else {
+    await page.getByRole("button", { name: "显示性能数据", exact: true }).click();
+    const overlay = page.getByRole("region", { name: "屏幕性能数据", exact: true });
+    await expect(overlay).toContainText("此查看端未确认当前尺寸的高清 UDP 解码");
+    await expect(overlay).toContainText("TCP · VPS 中转");
+    await expect(page.getByRole("button", { name: "开始控制", exact: true })).toBeEnabled();
+  }
+  expect(await page.evaluate(() => (window as any).screenFixture.rtcRequests)).toBe(0);
+  expect(await page.evaluate(() => (window as any).screenFixture.hdProbes.length)).toBe(2);
+});
+}

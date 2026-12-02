@@ -225,3 +225,82 @@ test("a pre-write read arriving after a failed post-write refresh cannot erase t
     await expect(page.getByRole("dialog", { name: "放弃未保存的修改？", exact: true })).toHaveCount(0);
   } finally { release(); await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test("a first macOS permission prompt leaves Settings usable and can be retried without restarting", async ({ page, context }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "notification-first-enable-"));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+  const other = await context.newPage();
+  const writes: { enabled: boolean; quietStart: string }[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/notifications" && request.method() === "PUT") {
+      const { enabled, quietStart } = request.postDataJSON();
+      writes.push({ enabled, quietStart });
+    }
+  });
+  try {
+    await page.goto(hub.url);
+    await preparePairing(page, hub);
+    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+    await waitForClientOnline(page);
+    await other.goto(hub.url); await waitForClientOnline(other);
+    await openSettings(other, "notifications"); await openQuietHours(other);
+    // Pair over the browser transport, then supply a controllable macOS permission
+    // callback. Preferences still go through the actual Hub and Settings dialog.
+    const permission = await page.evaluateHandle(() => {
+      let pending: ((value: string) => void) | undefined;
+      let granted = false, requests = 0;
+      let heldRead: Promise<void> | undefined, releaseRead: (() => void) | undefined;
+      let reading = false;
+      Object.defineProperty(window, "tarobotDesktop", { configurable: true, value: {
+        version: 1, engine: "electron", platform: "darwin",
+        on: () => () => {}, openSocket: () => Promise.reject(new Error("unexpected socket")),
+        async invoke(command: string, args?: { request?: boolean }) {
+          if (command === "desktop_notifications_supported") return true;
+          if (command !== "desktop_notification_permission") return undefined;
+          if (!args?.request) {
+            if (heldRead) { reading = true; await heldRead; }
+            return granted ? "granted" : "prompt";
+          }
+          requests++;
+          return new Promise<string>(resolve => { pending = resolve; });
+        },
+      } });
+      return {
+        requests: () => requests,
+        grant: () => { granted = true; pending?.("granted"); },
+        holdRead: () => { heldRead = new Promise<void>(resolve => { releaseRead = resolve; }); },
+        reading: () => reading,
+        releaseRead: () => { heldRead = undefined; releaseRead?.(); },
+      };
+    });
+    await openSettings(page, "notifications");
+    const toggle = page.getByRole("switch", { name: "消息提醒", exact: true });
+    await toggle.click();
+    await expect.poll(() => permission.evaluate(f => f.requests())).toBe(1);
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: /^通用/ })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "关闭设置", exact: true })).toBeEnabled();
+    await closeSettings(page);
+    await permission.evaluate(f => f.grant());
+    await openSettings(page, "notifications");
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(writes).toEqual([]);
+    await openQuietHours(page);
+    await permission.evaluate(f => f.holdRead());
+    await toggle.click();
+    await expect.poll(() => permission.evaluate(f => f.reading())).toBe(true);
+    // A second window can update this device while the OS status read is pending.
+    await other.getByLabel("勿扰开始", { exact: true }).fill("21:00");
+    await other.getByLabel("勿扰结束", { exact: true }).fill("07:00");
+    await other.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.getByLabel("勿扰开始", { exact: true })).toHaveValue("21:00");
+    await permission.evaluate(f => f.releaseRead());
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(writes).toEqual([{ enabled: true, quietStart: "21:00" }]);
+    expect(await permission.evaluate(f => f.requests())).toBe(1);
+  } finally {
+    await page.close(); await other.close(); await hub.close(); await rm(root, { recursive: true, force: true });
+  }
+});

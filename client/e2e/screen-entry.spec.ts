@@ -29,6 +29,43 @@ test("toolbar opens the current Host without capture; close/reopen and Host swit
  expect(await page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>v.startsWith("configure:")))).toEqual([]);
 });
 
+test("an open viewer follows the Host into its other conversations until it is closed",async({page},info)=>{
+ await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/screen-entry.html?two");
+ const conv=async(title:string)=>{await page.locator(".conversation-row").filter({has:page.getByText(title,{exact:true})}).first().click();await expect(page.getByRole("heading",{name:title,exact:true,level:1})).toBeVisible();};
+ const rail=page.getByRole("button",{name:"会话工作区",exact:true});
+ await entry(page).click();await expect(panel(page)).toBeVisible();
+ // Another conversation of the same Host keeps the same viewer in its right column.
+ await conv("主机 A 的第二个对话");await expect(panel(page)).toBeVisible();await expect(entry(page)).toHaveAttribute("aria-expanded","true");
+ await page.screenshot({path:info.outputPath("screen-follows-second-conversation.png")});
+ // A panel opened here takes the column and the viewer hides; closing it shows the viewer again.
+ await rail.click();await expect(rail).toHaveAttribute("aria-expanded","true");await expect(panel(page)).toBeHidden();
+ await expect(entry(page)).toHaveAttribute("aria-expanded","false");
+ await rail.click();await expect(panel(page)).toBeVisible();
+ await conv("主机 A 的工作对话");await expect(panel(page)).toBeVisible();
+ // Its close button closes it for every conversation of this Host.
+ await panel(page).getByRole("button",{name:"断开并关闭屏幕",exact:true}).first().click();await expect(panel(page)).toHaveCount(0);
+ await conv("主机 A 的第二个对话");await expect(panel(page)).toHaveCount(0);await expect(entry(page)).toHaveAttribute("aria-expanded","false");
+ // Each Host keeps its own: the other Host does not show this one's viewer.
+ await entry(page).click();await expect(panel(page)).toBeVisible();
+ await page.getByRole("button",{name:"Switch fixture host"}).click();await expect(panel(page)).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).screenEntryFixture.calls.filter((v:string)=>/^(open|configure):/.test(v)))).toEqual([]);
+});
+
+test("a side conversation opened in a conversation takes the column there; closing it shows the Host viewer again",async({page})=>{
+ await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/screen-entry.html?two");
+ const conv=async(title:string)=>{await page.locator(".conversation-row").filter({has:page.getByText(title,{exact:true})}).first().click();await expect(page.getByRole("heading",{name:title,exact:true,level:1})).toBeVisible();};
+ const side=page.locator(".conversation-header").getByRole("button",{name:"侧边对话",exact:true});
+ await entry(page).click();await expect(panel(page)).toBeVisible();
+ await conv("主机 A 的第二个对话");await expect(panel(page)).toBeVisible();
+ await side.click();await expect(side).toHaveAttribute("aria-expanded","true");await expect(panel(page)).toBeHidden();
+ await conv("主机 A 的工作对话");await expect(panel(page)).toBeVisible();
+ await conv("主机 A 的第二个对话");await expect(side).toHaveAttribute("aria-expanded","true");await expect(panel(page)).toBeHidden();
+ // The viewer button brings the viewer in front of the side conversation, which stays open underneath.
+ await entry(page).click();await expect(panel(page)).toBeVisible();await expect(side).toHaveAttribute("aria-expanded","false");
+ await side.click();await expect(side).toHaveAttribute("aria-expanded","true");await expect(panel(page)).toBeHidden();
+ await side.click();await expect(side).toHaveAttribute("aria-expanded","false");await expect(panel(page)).toBeVisible();
+});
+
 test("unready shortcut stays discoverable, explains readiness and opens settings without granting access",async({page})=>{
  await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/screen-entry.html");await expect(entry(page)).toBeVisible();
  await page.evaluate(()=>{(window as any).screenEntryFixture.statuses.a.permission="none";});await entry(page).click();
@@ -98,4 +135,30 @@ test("phone and non-Electron headers do not offer an unsupported viewer",async({
  await page.setViewportSize({width:390,height:844});await page.goto(server.resolvedUrls!.local[0]+"e2e/fixtures/screen-entry.html");
  await page.getByRole("listitem").filter({hasText:"主机 A 的工作对话"}).getByRole("button").click();
  await expect(page.getByRole("textbox",{name:"消息",exact:true})).toBeVisible();await expect(entry(page)).toHaveCount(0);
+});
+
+test("a wide iOS workspace keeps the screen viewer with the conversation that opened it", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      webkit: { messageHandlers: { bridge: {} } },
+      Capacitor: {
+        PluginHeaders: [{ name: "App", methods: [{ name: "getState", rtype: "promise" }, { name: "addListener", rtype: "callback" }, { name: "removeListener", rtype: "promise" }] }],
+        nativePromise: async (_plugin: string, method: string) => method === "getState" ? { isActive: true } : {},
+        nativeCallback: () => "app-listener",
+      },
+    });
+  });
+  await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/screen-entry.html?web&two");
+  await page.getByRole("button", { name: "更多聊天操作", exact: true }).click();
+  await page.getByRole("button", { name: "查看屏幕", exact: true }).click();
+  const viewer = page.locator(".remote-screen-panel.screen-mobile");
+  await expect(viewer).toBeVisible();
+
+  const second = "主机 A 的第二个对话";
+  const row = page.locator(".conversation-row").filter({ has: page.getByText(second, { exact: true }) }).first();
+  // The mobile viewer overlays the navigation. Select the row with a hardware keyboard.
+  await row.press("Enter");
+  await expect(page.getByRole("heading", { name: second, exact: true, level: 1 })).toBeVisible();
+  await expect(viewer).toBeHidden();
 });

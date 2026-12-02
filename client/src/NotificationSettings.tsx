@@ -8,7 +8,7 @@ import { Info, MessageCircle, FileText, CircleAlert, Bell, Eye, Volume2, Chevron
 import { openSystemNotificationSettings, supportsSystemNotificationSettings } from "./notification-system-settings.js";
 import { createDesktopNotificationShortcut, DesktopNotificationPermissionError, DesktopNotificationShortcutError, type DesktopNotificationDiagnostics } from "./desktop-notifications.js";
 import { nativePlatform, autostartEnabled, setAutostart } from "./native.js";
-import { enableNotifications, updateNotificationPreferences, type NotificationState } from "./notifications.js";
+import { authorizeDesktopNotifications, enableNotifications, SystemNotificationPermissionError, updateNotificationPreferences, type NotificationState } from "./notifications.js";
 import { RuntimeHostContext } from "./RuntimeHost.js";
 import { SettingsGroupHeading } from "./SettingsParts.js";
 import type { UnifiedRegistration } from "./unifiedpush-controller.js";
@@ -17,6 +17,7 @@ import { version } from "../package.json";
 import "./notification-settings.css";
 
 type Platform = ReturnType<typeof nativePlatform>;
+type NotificationWork = "toggle" | "choice" | "quiet" | "repair";
 type Blocker = { title: string; detail: string; recheck: boolean };
 const browserBlocked = () => "Notification" in window && Notification.permission === "denied";
 const blockedBrowser = (): Blocker => ({ title: t("浏览器已阻止通知"), detail: t("请在浏览器的网站设置中允许此网站发送通知，然后点「重新检查」。"), recheck: true });
@@ -61,7 +62,7 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
   const snapshot = useSyncExternalStore((notify) => connection.subscribe(notify), () => connection.state);
   const state = snapshot.notifications, online = snapshot.status === "online";
   const [error, setError] = useState<{ area: "status" | "quiet"; text: string; systemPermission?: boolean; shortcut?: boolean; diagnostics?: DesktopNotificationDiagnostics }>();
-  const [busy, setBusy] = useState<"toggle" | "choice" | "quiet" | "repair">(), busyRef = useRef(false);
+  const [busy, setBusy] = useState<NotificationWork | "permission">(), busyRef = useRef(false);
   const [loading, setLoading] = useState(false), [loadFailed, setLoadFailed] = useState(false);
   const [saved, setSaved] = useState(false), [unifiedBusy, setUnifiedBusy] = useState(false);
   const [openingSystem, setOpeningSystem] = useState(false), [systemError, setSystemError] = useState<"failed" | "unknown">();
@@ -84,18 +85,27 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
     if (online) void load(); else setLoading(false);
     return () => { request.current++; };
   }, [load, online]);
-  useEffect(() => { busyRef.current = false; setBusy(undefined); setError(undefined); setQuietDraft(undefined); setReceipt(undefined); setSaved(false); setUnifiedActive(undefined); setUnifiedBusy(false); setOpeningSystem(false); setSystemError(undefined); return () => { lifetime.current++; systemRequest.current++; }; }, [connection]);
+  useLayoutEffect(() => () => { lifetime.current++; systemRequest.current++; }, [connection]);
+  useEffect(() => { busyRef.current = false; setBusy(undefined); setError(undefined); setQuietDraft(undefined); setReceipt(undefined); setSaved(false); setUnifiedActive(undefined); setUnifiedBusy(false); setOpeningSystem(false); setSystemError(undefined); }, [connection]);
   const quietStart = quietDraft?.quietStart ?? preferences?.quietStart ?? "", quietEnd = quietDraft?.quietEnd ?? preferences?.quietEnd ?? "";
   const quietDirty = !!quietDraft && (quietDraft.quietStart !== preferences?.quietStart || quietDraft.quietEnd !== preferences?.quietEnd);
   const working = !!busy || unifiedBusy;
+  const saving = busy !== "permission" && working;
   useLayoutEffect(() => { dirtyChange?.(quietDirty); }, [quietDirty, dirtyChange]);
-  useLayoutEffect(() => { busyChange?.(working); }, [working, busyChange]);
-  const act = async (kind: "toggle" | "choice" | "quiet" | "repair", work: () => Promise<NotificationState["preferences"] | void>) => {
+  useLayoutEffect(() => { busyChange?.(saving); }, [saving, busyChange]);
+  const act = async (kind: NotificationWork, work: () => Promise<NotificationState["preferences"] | void>, authorize?: (active: () => boolean) => Promise<void>) => {
     if (busyRef.current || unifiedBusy || connection.state.status !== "online") return;
     busyRef.current = true; request.current++; setLoading(false); const epoch = lifetime.current;
-    setBusy(kind); setError(undefined); setSaved(false);
+    setBusy(authorize ? "permission" : kind); setError(undefined); setSaved(false);
     if (kind === "toggle") setSystemError(undefined);
     try {
+      if (authorize) {
+        const session = connection.sessionEpoch;
+        const active = () => epoch === lifetime.current && session === connection.sessionEpoch && connection.state.status === "online";
+        await authorize(active);
+        if (!active()) return;
+        setBusy(kind);
+      }
       const accepted = await work();
       if (epoch !== lifetime.current) return;
       if (accepted) { connection.acceptNotificationPreferences(accepted); setReceipt(connection.state.notifications); }
@@ -104,7 +114,7 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
       void load();
     } catch (e) {
       if (epoch === lifetime.current) setError({ area: kind === "quiet" ? "quiet" : "status", text: e instanceof Error ? e.message : t("设置失败"),
-        systemPermission: e instanceof DesktopNotificationPermissionError && e.systemSettings, shortcut: e instanceof DesktopNotificationShortcutError,
+        systemPermission: e instanceof DesktopNotificationPermissionError && e.systemSettings || e instanceof SystemNotificationPermissionError, shortcut: e instanceof DesktopNotificationShortcutError,
         diagnostics: e instanceof DesktopNotificationPermissionError || e instanceof DesktopNotificationShortcutError ? e.diagnostics : undefined });
     } finally { if (epoch === lifetime.current) { busyRef.current = false; setBusy(undefined); } }
   };
@@ -119,6 +129,24 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
   const zoneDirty = activeQuiet && deviceZone !== preferences.timeZone;
   const custom = state.customization === true;
   const desktop = platform === "macos" || platform === "windows";
+  const toggleAlerts = () => {
+    if (platform === "macos" && !enabled) {
+      void act("toggle", async () => {
+        const current = connection.state.notifications?.preferences;
+        if (!current || current.enabled) return;
+        const next = { ...current, enabled: true };
+        await updateNotificationPreferences(connection, next);
+        // A newer accepted snapshot arriving during the save already owns the UI.
+        if (connection.state.notifications?.preferences === current) return next;
+      }, authorizeDesktopNotifications);
+      return;
+    }
+    void act("toggle", async () => {
+      const next = { ...preferences, enabled: !enabled };
+      if (enabled) await updateNotificationPreferences(connection, next); else await enableNotifications(connection, currentState);
+      return next;
+    });
+  };
   const editPreference = (key: "replyCompleted" | "filesReceived" | "needsAttention" | "showPreview") => {
     if (!custom) return;
     void act("choice", async () => {
@@ -149,13 +177,13 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
     <div className="settings-group notification-master">
       <div className="settings-row notification-option">
         <Bell size={20} aria-hidden="true"/>
-        <div className="settings-row-text"><span id="notification-master-label">{t("消息提醒")}</span><small id="notification-master-detail">{busy === "toggle" ? t("正在保存…") : enabled ? t("已开启") : blocker ? t("暂不可用") : t("已关闭")}</small></div>
-        <button type="button" className="model-brand-toggle" role="switch" aria-labelledby="notification-master-label" aria-describedby="notification-master-detail" aria-checked={enabled} disabled={working || !online || !enabled && !!blocker} onClick={() => { void act("toggle", async () => { const next = { ...preferences, enabled: !enabled }; if (enabled) await updateNotificationPreferences(connection, next); else await enableNotifications(connection, currentState); return next; }); }}><span className="model-brand-toggle-track" aria-hidden="true"/></button>
+        <div className="settings-row-text"><span id="notification-master-label">{t("消息提醒")}</span><small id="notification-master-detail" aria-live="polite">{busy === "permission" ? t("正在等待系统通知授权…") : busy === "toggle" ? t("正在保存…") : enabled ? t("已开启") : blocker ? t("暂不可用") : t("已关闭")}</small></div>
+        <button type="button" className="model-brand-toggle" role="switch" aria-labelledby="notification-master-label" aria-describedby="notification-master-detail" aria-checked={enabled} disabled={working || !online || !enabled && !!blocker} onClick={toggleAlerts}><span className="model-brand-toggle-track" aria-hidden="true"/></button>
       </div>
       {blocker && <div className="settings-callout" role="note"><Info size={16} aria-hidden="true"/><div><strong>{blocker.title}</strong><details className="settings-help"><summary>{t("如何开启提醒")}</summary><p>{blocker.detail}</p></details>{blocker.recheck && !loadFailed && retry}</div></div>}
     </div>
     <p className="settings-note muted">{desktop ? t("使用其他应用时接收系统通知；点按通知回到对应对话。完全退出 TaroBird 后不再提醒。") : t("离开 TaroBird 或锁屏后接收系统通知；点按通知回到对应对话。")}</p>
-    {enabled && <NotificationReadiness connection={connection} state={state} online={online} working={working} refresh={load} repair={(work) => act("repair", work)} renderDiagnostics={value => <NotificationDiagnostics value={value}/>}/>}
+    {enabled && <NotificationReadiness connection={connection} state={state} online={online} working={working} refresh={load} repair={(work) => act("repair", work)} renderDiagnostics={value => <NotificationDiagnostics value={value}/>} openSystemSettings={platform !== "web" && supportsSystemNotificationSettings() ? () => void systemSettings() : undefined} openingSystem={openingSystem}/>}
     {loadNotice}
     {error?.area === "status" && <>
       <p role="alert" className="error-text">{error.text}</p>
@@ -163,10 +191,10 @@ export function NotificationSettings({ connection, dirtyChange, busyChange }: { 
         <p>{t("TaroBird 会在开始菜单中创建快捷方式，然后发出一条确认通知。")}</p>
         <button type="button" className="primary" disabled={working || !online} onClick={() => { void act("toggle", async () => { await createDesktopNotificationShortcut(); await enableNotifications(connection, currentState); return { ...preferences, enabled: true }; }); }}>{t("创建快捷方式并开启")}</button>
       </div></div>}
-      {desktop && error.systemPermission && <div className="settings-callout notification-permission-help"><Info size={16} aria-hidden="true"/><div>
-        <p>{systemFallback} {t("允许 TaroBird 通知后，返回此页重新开启消息提醒。")}</p>
+      {(desktop || platform === "android" || platform === "ios") && error.systemPermission && <div className="settings-callout notification-permission-help"><Info size={16} aria-hidden="true"/><div>
+        <p>{platform === "android" ? t("允许 TaroBird 通知后，返回此页重新开启消息提醒。") : `${systemFallback} ${t("允许 TaroBird 通知后，返回此页重新开启消息提醒。")}`}</p>
         <button type="button" className="secondary" disabled={openingSystem || !supportsSystemNotificationSettings()} onClick={() => void systemSettings()}>{openingSystem ? t("正在打开…") : t("前往系统设置")}</button>
-        {systemError && <p role={systemError === "failed" ? "alert" : "status"}>{systemError === "failed" ? systemFallback : t("也可手动打开系统设置，选择「通知 → TaroBird」。")}</p>}
+        {systemError && <p role={systemError === "failed" ? "alert" : "status"}>{systemError === "failed" || platform === "android" ? systemFallback : t("也可手动打开系统设置，选择「通知 → TaroBird」。")}</p>}
       </div></div>}
       {platform === "windows" && error.diagnostics && <NotificationDiagnostics value={error.diagnostics}/>}
     </>}

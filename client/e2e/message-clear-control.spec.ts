@@ -9,7 +9,7 @@ import { ClearHistoryControl } from '/src/ClearHistoryControl.tsx';
 import { HubConnection } from '/src/connection.ts'; import { HubHttpError } from '/src/http-error.ts';
 const f = window.clearFixture = {cursor:0,posts:[],mode:'normal',conversation:'chat',count:3};
 const c = f.connection = Object.create(HubConnection.prototype), listeners = new Set();
-c.closed=false; c.networkBlocked=false; c.deviceRevoked=false;
+c.closed=false; c.networkBlocked=false; c.deviceRevoked=false; c.httpEpoch=new AbortController();
 c.state={status:'online',messageClearAvailable:true};
 c.subscribe=notify=>{listeners.add(notify);return()=>listeners.delete(notify)};
 c.update=value=>{c.state={...c.state,...value};listeners.forEach(fn=>fn())};
@@ -17,6 +17,13 @@ c.cache={cursor:async()=>f.cursor,isClosed:false};
 c.http=async(route,init)=>{
   if(init?.method!=='POST')return {throughId:'original',count:f.count};
   f.posts.push({route,...JSON.parse(init.body)});
+  if(f.mode==='reconnect') {
+    f.mode='normal';
+    c.httpEpoch.abort(); c.httpEpoch=new AbortController();
+    c.update({status:'offline'});
+    f.recover=()=>{ f.cursor=50; c.update({status:'online'}); };
+    throw new DOMException('The request was aborted.', 'AbortError');
+  }
   if(f.mode==='active')throw new HubHttpError(409,'message_clear_active');
   if(f.mode==='hold')return new Promise(resolve=>f.release=()=>resolve({throughId:'original',clearedIds:['a'],remaining:2,seq:20}));
   return {throughId:'original',clearedIds:[],remaining:0,seq:50};
@@ -75,4 +82,32 @@ test("changing conversations during an outstanding request cannot clear or repor
   await page.getByRole("button", { name: "清理聊天记录", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "清理 3 条聊天记录？", exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).clearFixture.posts)).toEqual([{ route: "/api/conversations/chat/messages/clear", throughId: "original" }]);
+});
+
+
+test("a lost connection resumes only the confirmed history range after reauthentication", async ({ page }) => {
+  await page.evaluate(() => { (window as any).clearFixture.mode = "reconnect"; });
+  await page.getByRole("button", { name: "清理聊天记录", exact: true }).click();
+  await page.getByRole("button", { name: "清理记录", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).clearFixture.posts.length)).toBe(1);
+  await expect(page.getByRole("button", { name: "正在清理…", exact: true })).toBeDisabled();
+  await page.evaluate(() => (window as any).clearFixture.recover());
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("聊天记录已清理，Bot 上下文保持不变。", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).clearFixture.posts.map((p: any) => p.throughId))).toEqual(["original", "original"]);
+});
+
+test("a revoked device does not resume deletion after the interrupted request", async ({ page }) => {
+  await page.evaluate(() => { (window as any).clearFixture.mode = "reconnect"; });
+  await page.getByRole("button", { name: "清理聊天记录", exact: true }).click();
+  await page.getByRole("button", { name: "清理记录", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).clearFixture.posts.length)).toBe(1);
+  await page.evaluate(() => {
+    const f = (window as any).clearFixture;
+    f.connection.deviceRevoked = true;
+    f.recover();
+  });
+  await expect(page.getByRole("alert")).toContainText("清理未完成");
+  await expect(page.getByRole("button", { name: "继续清理", exact: true })).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).clearFixture.posts.length)).toBe(1);
 });

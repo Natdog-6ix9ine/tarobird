@@ -7,7 +7,7 @@ const exec = promisify(execFile);
  * This verifies real Bash control flow/file rollback, not Linux/systemd behavior. */
 export async function installerHarness(directory: string) {
   const box = path.join(directory, "box"), bin = path.join(directory, "bin");
-  await Promise.all([bin, `${box}/etc/systemd/system`, `${box}/etc/apt/apt.conf.d`, `${box}/run/systemd/system`, `${box}/dev/net`, `${box}/tmp`].map((p) => mkdir(p, { recursive: true })));
+  await Promise.all([bin, `${box}/etc/systemd/system`, `${box}/etc/apt/apt.conf.d`, `${box}/run/systemd/system`, `${box}/run/lock`, `${box}/dev/net`, `${box}/tmp`].map((p) => mkdir(p, { recursive: true })));
   await writeFile(`${box}/dev/net/tun`, "fixture");
   const program = `#!${process.execPath}
 const fs=require('fs'),p=require('path'),cp=require('child_process');
@@ -54,14 +54,14 @@ else if(tool==='tar'){
 `;
   const script = path.join(bin, "mock-tool"); await writeFile(script, program); await chmod(script, 0o755);
   for (const name of ["id", "getent", "uname", "apt-get", "useradd", "flock", "sleep", "sha256sum", "install", "cp", "mv", "nft", "curl", "systemctl", "tar"]) await symlink(script, path.join(bin, name));
-  function relocate(value: string): string { return value.replaceAll("/opt/tarocub-relay", `${box}/opt/tarocub-relay`).replaceAll("/etc/", `${box}/etc/`).replaceAll("/run/systemd/system", `${box}/run/systemd/system`).replaceAll("test -c /dev/net/tun", `test -f ${box}/dev/net/tun`); }
+  function relocate(value: string): string { return value.replaceAll("/opt/tarocub-relay", `${box}/opt/tarocub-relay`).replaceAll("/etc/", `${box}/etc/`).replaceAll("/run/systemd/system", `${box}/run/systemd/system`).replaceAll("/run/lock/", `${box}/run/lock/`).replaceAll("/proc/", `${box}/proc/`).replaceAll("test -c /dev/net/tun", `test -f ${box}/dev/net/tun`); }
   return {
-    box, root: `${box}/opt/tarocub-relay`,
-    async run(input: string) {
+    box, bin, root: `${box}/opt/tarocub-relay`,
+    async run(input: string, environment?: NodeJS.ProcessEnv) {
       // Embedded files must receive the same relocation as the outer installer.
       const rewritten = relocate(input.replace(/(<<'TAROCUB_DATA'\n)([A-Za-z0-9+/=\n]+)(\nTAROCUB_DATA)/g, (_all, before: string, data: string, after: string) => before + Buffer.from(relocate(Buffer.from(data, "base64").toString())).toString("base64") + after));
       const filename = path.join(directory, "install.sh"); await writeFile(filename, rewritten, { mode: 0o600 });
-      return exec("bash", [filename], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: `${box}/tmp`, TAROCUB_SSH_PORT: "2222", TEST_RELAY_BOX: box }, timeout: 30_000, maxBuffer: 128_000 });
+      return exec("bash", [filename], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: `${box}/tmp`, TAROCUB_SSH_PORT: "2222", TEST_RELAY_BOX: box, ...environment }, timeout: 30_000, maxBuffer: 128_000 });
     },
     async commands(): Promise<Array<{ tool: string; args: string[] }>> { return (await readFile(`${box}/commands.jsonl`, "utf8")).trim().split("\n").map((s) => JSON.parse(s)); },
   };

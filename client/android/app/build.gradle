@@ -19,8 +19,8 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // Increase the code for each installable build so Android can update
         // the existing app without discarding its paired hosts and local data.
-        versionCode providers.gradleProperty('tarobotVersionCode').orElse('2026110416').get().toInteger()
-        versionName providers.gradleProperty('tarobotVersionName').orElse('1.6.0').get()
+        versionCode providers.gradleProperty('tarobotVersionCode').orElse('2026112902').get().toInteger()
+        versionName providers.gradleProperty('tarobotVersionName').orElse('1.7.0').get()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // Public OAuth application identity only. User credentials stay in AndroidKeyStore.
         def updateRepository = inAppUpdates ? providers.gradleProperty('tarobotUpdateRepository').orElse(providers.environmentVariable('TAROBOT_GITHUB_REPOSITORY')).getOrElse('') : ''
