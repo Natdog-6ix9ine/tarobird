@@ -70,12 +70,12 @@ enum CloudNative {
         case unavailable, invalid
     }
 
-    static func request(_ path: String, post: Bool = false, body: [String: Any]? = nil, token: String? = nil) async throws -> Receipt {
+    static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, token: String? = nil) async throws -> Receipt {
         guard let origin, let url = URL(string: path, relativeTo: origin)?.absoluteURL,
               url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port else { throw RequestError.unavailable }
         // Each caller supplies a compiled-in route.
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.httpMethod = post ? "POST" : "GET"
+        request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
@@ -163,7 +163,7 @@ public class CloudAccountPlugin: CAPPlugin, CAPBridgedPlugin {
             let operation = call.getString("operation") ?? ""
             let input = call.getObject("input") ?? [:]
             let path: String
-            var post = true
+            var method = "POST"
             var token: String?
             var body: [String: Any]?
             switch operation {
@@ -176,12 +176,26 @@ public class CloudAccountPlugin: CAPPlugin, CAPBridgedPlugin {
                 else { call.reject("cloud_invalid_input"); return }
                 path = "/v1/device-auth/poll"
                 body = ["id": id, "deviceCode": code]
+            case "checkout", "cancelCheckout", "pendingCheckout":
+                token = input["accessToken"] as? String
+                guard CloudNative.tokenValid(token) else { call.reject("cloud_invalid_input"); return }
+                if operation == "checkout" {
+                    guard input["store"] as? String == "app_store" else { call.reject("cloud_invalid_input"); return }
+                    path = "/v1/me/subscription/checkout"
+                    body = ["store": "app_store"]
+                } else {
+                    guard let raw = input["checkoutId"] as? String, let id = UUID(uuidString: raw)
+                    else { call.reject("cloud_invalid_input"); return }
+                    path = "/v1/me/subscription/checkout/" + id.uuidString.lowercased() + (operation == "pendingCheckout" ? "/pending" : "")
+                    let pending = operation == "pendingCheckout"
+                    method = pending ? "POST" : "DELETE"
+                }
             case "me", "refresh", "logout":
                 token = input["accessToken"] as? String
                 guard CloudNative.tokenValid(token) else { call.reject("cloud_invalid_input"); return }
                 if operation == "me" {
                     path = "/v1/me"
-                    post = false
+                    method = "GET"
                 } else {
                     path = operation == "refresh" ? "/v1/me/subscription/refresh" : "/v1/device-auth/logout"
                 }
@@ -191,7 +205,7 @@ public class CloudAccountPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             Task {
                 do {
-                    let receipt = try await CloudNative.request(path, post: post, body: body, token: token)
+                    let receipt = try await CloudNative.request(path, method: method, body: body, token: token)
                     var result: [String: Any] = ["status": receipt.status, "body": receipt.body]
                     if let delay = receipt.retryAfter { result["retryAfter"] = delay }
                     call.resolve(result)

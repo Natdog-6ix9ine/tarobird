@@ -17,6 +17,7 @@ const pollSchema = z.discriminatedUnion("status", [
 const membershipSchema = z.object({
   id: z.uuid(),
   entitlement: z.object({ status: z.string(), expiresAt: z.iso.datetime().nullable() }),
+  storeSubscriptions: z.array(z.object({ store: storeName, expiresAt: z.iso.datetime(), state: z.enum(["active", "grace"]) })).max(2).optional(),
   subscription: z.object({ status: z.enum(["none", "active", "grace", "expired", "revoked"]), expiresAt: z.iso.datetime().nullable(), store: storeName.nullable() }).optional(),
 });
 export type CloudMembership = z.infer<typeof membershipSchema>;
@@ -24,6 +25,8 @@ export type CloudMembership = z.infer<typeof membershipSchema>;
 type Response = { status: number; body: unknown; retryAfter?: number };
 type CloudRequest = { operation: "start" }
   | { operation: "poll"; input: Pick<CloudLoginFlow, "id" | "deviceCode"> }
+  | { operation: "checkout"; input: { accessToken: string; store: CloudStoreName } }
+  | { operation: "cancelCheckout" | "pendingCheckout"; input: { accessToken: string; checkoutId: string } }
   | { operation: "me" | "refresh" | "logout"; input: Pick<CloudSession, "accessToken"> };
 interface CloudAccountBridge {
   capabilities(): Promise<{ available: boolean }>;
@@ -51,7 +54,7 @@ interface CloudStoreBridge {
   capabilities(): Promise<{ available: boolean; store?: CloudStoreName }>;
   bind(input: Pick<CloudSession, "accessToken">): Promise<{ store: CloudStoreName; appUserId: string }>;
   offerings(): Promise<{ packages: unknown }>;
-  purchase(input: { packageId: string }): Promise<{ status: "submitted" | "cancelled" | "pending" }>;
+  purchase(input: { packageId: string }): Promise<{ paymentPending?: boolean; status: "submitted" | "cancelled" | "pending" }>;
   restore(): Promise<{ status: "submitted" | "cancelled" | "pending" }>;
   manage(): Promise<void>;
   clear(): Promise<void>;
@@ -121,4 +124,22 @@ export async function bindCloudStore(store: NonNullable<CloudAccountSurface["sto
 export async function getCloudOffers(bridge: CloudStoreBridge) {
   return offerSchema.array().max(20).parse((await bridge.offerings()).packages)
     .filter(offer => /^P[1-9][0-9]{0,2}[DWMY]$/.test(offer.period ?? ""));
+}
+
+const checkoutSchema = z.discriminatedUnion("allowed", [
+  z.object({ allowed: z.literal(true), account: membershipSchema, checkoutId: z.uuid() }),
+  z.object({ allowed: z.literal(false), account: membershipSchema, retryAt: z.iso.datetime().optional(),
+    reason: z.string().optional() }),
+]);
+
+export async function confirmCloudCheckout(account: CloudAccountBridge, session: CloudSession, store: CloudStoreName) {
+  return checkoutSchema.parse(check(await account.request({ operation: "checkout", input: {accessToken: session.accessToken, store} }), 200));
+}
+
+export async function cancelCloudCheckout(account: CloudAccountBridge, session: CloudSession, checkoutId: string) {
+  check(await account.request({ operation: "cancelCheckout", input: {accessToken: session.accessToken, checkoutId} }), 204);
+}
+
+export async function reportPendingCheckout(account: CloudAccountBridge, session: CloudSession, checkoutId: string) {
+  check(await account.request({ operation: "pendingCheckout", input: {accessToken: session.accessToken, checkoutId} }), 204);
 }

@@ -4,7 +4,10 @@ import type { CloudAccountSurface } from "../../src/cloud-account.js";
 import { setLocale } from "../../src/i18n.js";
 
 setLocale("en");
-const phone = new URL(location.href).searchParams.get("platform") === "ios";
+const query = new URL(location.href).searchParams;
+const phone = query.has("platform");
+const scenario = query.get("scenario");
+const source = query.get("platform") === "android" ? "play_store" : "app_store";
 const id = "62b62ca8-96c7-4ecc-910c-66a4a366f840";
 const session = { accessToken: `tb_device_${"X".repeat(43)}`, expiresAt: new Date(Date.now() + 120_000).toISOString() };
 let credits = phone ? "none" : "active";
@@ -24,14 +27,23 @@ const account: CloudAccountSurface["account"] = {
   openMemberSite: async () => {},
   request: async ({ operation }) => {
     document.body.dataset.lastAccountOperation = operation;
+    if (operation === "checkout") {
+      if (scenario === "offline") return {status: 503, body: {}};
+      if (scenario === "overlap") return {status: 200, body: {allowed: false, account: {...state(),
+        storeSubscriptions: ["app_store", "play_store"].map(store => ({store, state: "active", expiresAt: session.expiresAt}))}}};
+      if (scenario === "reserved") return {status: 200, body: {allowed: false, reason: "checkout_in_progress", retryAt: session.expiresAt, account: state()}};
+      return {status: 200, body: {allowed: true, checkoutId: id, account: state()}};
+    }
+    if (operation === "pendingCheckout") return {status: 204, body: null};
+    if (operation === "cancelCheckout") return {status: 204, body: null};
     if (operation === "logout") return { status: 204, body: null };
     if (operation === "refresh" && purchases > 1) credits = "active";
     return { status: 200, body: state() };
   },
 };
-const store: NonNullable<CloudAccountSurface["store"]> = { name: "app_store", bridge: {
+const store: NonNullable<CloudAccountSurface["store"]> = { name: source, bridge: {
   capabilities: async () => ({ available: true, store: "app_store" }),
-  bind: async () => { bound = true; catalog = false; return { store: "app_store", appUserId: id }; },
+  bind: async () => { bound = true; catalog = false; return { store: source, appUserId: id }; },
   offerings: async () => {
     if (!bound) throw new Error("missing account");
     catalog = true;
@@ -41,7 +53,8 @@ const store: NonNullable<CloudAccountSurface["store"]> = { name: "app_store", br
     if (!bound || !catalog || packageId !== "monthly") throw new Error("missing package");
     document.body.dataset.storeOperation = "purchase";
     purchases++;
-    return { status: "submitted" };
+    if (scenario === "pending") return {status: "pending", paymentPending: true};
+    return { status: scenario === "cancel" ? "cancelled" : "submitted" };
   },
   restore: async () => {
     if (!bound) throw new Error("missing account");

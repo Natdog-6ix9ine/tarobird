@@ -32,7 +32,7 @@ public final class CloudAccountPlugin extends Plugin {
         CloudPlatform.inApp(this, call, () -> {
             String operation = call.getString("operation", "");
             String path;
-            boolean post = true;
+            String method = "POST";
             JSObject input = call.getObject("input", new JSObject());
             JSONObject body = null;
             String token = null;
@@ -47,15 +47,30 @@ public final class CloudAccountPlugin extends Plugin {
                     body = new JSObject().put("id", id).put("deviceCode", code);
                     path = "/v1/device-auth/poll";
                 }
+                case "checkout", "cancelCheckout", "pendingCheckout" -> {
+                    token = input.getString("accessToken");
+                    if (BuildConfig.TAROBOT_IN_APP_UPDATES || !CloudPlatform.tokenValid(token)) { call.reject("cloud_invalid_input"); return; }
+                    path = "/v1/me/subscription/checkout";
+                    if (operation.equals("checkout")) {
+                        if (!"play_store".equals(input.getString("store"))) { call.reject("cloud_invalid_input"); return; }
+                        body = new JSObject().put("store", "play_store");
+                    } else {
+                        String id = input.getString("checkoutId");
+                        if (!CloudPlatform.uuid(id)) { call.reject("cloud_invalid_input"); return; }
+                        path += "/" + id;
+                        if (operation.equals("pendingCheckout")) path += "/pending";
+                        else method = "DELETE";
+                    }
+                }
                 case "me", "refresh", "logout" -> {
                     token = input.getString("accessToken");
                     if (!CloudPlatform.tokenValid(token)) { call.reject("cloud_invalid_input"); return; }
                     path = operation.equals("me") ? "/v1/me" : operation.equals("refresh") ? "/v1/me/subscription/refresh" : "/v1/device-auth/logout";
-                    post = !operation.equals("me");
+                    if (operation.equals("me")) method = "GET";
                 }
                 default -> { call.reject("cloud_invalid_operation"); return; }
             }
-            CloudPlatform.request(path, post, body, token, new CloudPlatform.Receipt() {
+            CloudPlatform.request(path, method, body, token, new CloudPlatform.Receipt() {
                 @Override public void received(int status, Object body, Integer retryAfter) {
                     JSObject result = new JSObject().put("status", status).put("body", body);
                     if (retryAfter != null) result.put("retryAfter", retryAfter.intValue());

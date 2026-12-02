@@ -362,7 +362,7 @@ flowchart TB
 | **VPS 中转** | 外出使用，手机无需安装 VPN | 一台云服务器（多台电脑可共用），推荐交由 AI 部署 |
 | **自建 Cloudflare Tunnel** | 已在用 Cloudflare，不想自备服务器 | 电脑上运行 `cloudflared`，并有 Cloudflare 账号；TLS 在 Cloudflare 边缘终止。[设置与信任模型](docs/client/cloudflare-tunnel-diy.md) |
 
-**TaroBird Cloud 预览**支持用 Apple 或 Google 登录，在手机和电脑上共享会员。桌面端查看会员状态。订阅与恢复购买分别在 iOS 的 App Store 和支持 Google Play 的 Android 版本中办理。预览需要配置云服务并通过商店沙盒验证。[账号与商店架构](docs/client/cloud-membership.md)
+**TaroBird Cloud 预览**支持用 Apple 或 Google 登录，在手机和电脑上共享会员。桌面端查看会员状态。订阅与恢复购买分别在 iOS 的 App Store 和支持 Google Play 的 Android 版本中办理。iPhone 和 Android 登录同一个 TaroBird 账号即可共用一份订阅，续费在原购买商店管理。预览需要配置云服务并通过商店沙盒验证。[账号与商店架构](docs/client/cloud-membership.md)
 
 > [!TIP]
 > **可以让你自己的 Agent 帮忙配置 VPS 中转。** 将[可直接复制的部署说明](docs/client/remote-access.md#方式一让有终端和-ssh-能力的-agent-配置)交给 Codex、Claude Code 等 Agent，让它按项目文档完成部署与连通验证。Agent 需要运行主机上的终端权限，以及你授权的 VPS SSH 访问权限。

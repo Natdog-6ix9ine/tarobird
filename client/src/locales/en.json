@@ -7391,5 +7391,13 @@
   "暂未找到与当前账号关联的有效订阅。": "No active subscription was found for this account.",
   "商店已受理，请稍后刷新会员状态。": "The store received your request. Refresh membership in a moment.",
   "订阅方案已变化，请重新确认。": "Subscription plans changed. Review the updated options.",
-  "订阅和恢复购买请使用商店版 TaroBird 手机 App。": "Use the store version of the TaroBird mobile app to subscribe or restore purchases."
+  "订阅和恢复购买请使用商店版 TaroBird 手机 App。": "Use the store version of the TaroBird mobile app to subscribe or restore purchases.",
+  "此账号已有购买请求正在处理，请稍后再试。": "A purchase is already in progress on this account. Try again later.",
+  "此账号暂时无法订阅，请核对云账号和原购买商店。": "This account cannot subscribe right now. Check your cloud account and original store.",
+  "这份订阅可在同一云账号的 iPhone、Android 和电脑上使用。": "This subscription works on iPhone, Android and desktop with the same cloud account.",
+  "两个商店都有有效订阅，请分别检查自动续费。": "You have active subscriptions in both stores. Check auto-renewal in each store.",
+  "要换用另一种登录方式，请在当前账号内关联 Apple 或 Google。": "To use another sign-in method, link Apple or Google while signed in to this account.",
+  "已经订阅？请先使用购买时登录的 Apple 或 Google 身份，取回已有会员。": "Already subscribed? Sign in with the Apple or Google identity you used when you purchased.",
+  "App Store 正在等待付款或审批，请在 App Store 检查进度。": "Payment or approval is pending in the App Store. Check its status there.",
+  "Google Play 正在等待付款，请在 Google Play 检查进度。": "Payment is pending in Google Play. Check its status there."
 }

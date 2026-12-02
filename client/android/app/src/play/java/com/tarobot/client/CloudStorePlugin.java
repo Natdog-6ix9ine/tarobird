@@ -65,7 +65,7 @@ public final class CloudStorePlugin extends Plugin {
             Long revision = begin(call, false);
             if (revision == null) return;
             dropBinding();
-            CloudPlatform.request("/v1/billing/mobile?store=" + STORE, false, null, token, new CloudPlatform.Receipt() {
+            CloudPlatform.request("/v1/billing/mobile?store=" + STORE, "GET", null, token, new CloudPlatform.Receipt() {
                 @Override public void received(int status, Object body, Integer retryAfter) {
                     UI.post(() -> {
                         if (generation != revision) { finish(call, revision); return; }
@@ -188,7 +188,7 @@ public final class CloudStorePlugin extends Plugin {
             if (!revalidate) { run(call, revision, operation); return; }
             // The signed-in page may have been suspended while its token expired.
             // Ask the Cloud authority before opening a charge or restoration flow.
-            CloudPlatform.request("/v1/billing/mobile?store=" + STORE, false, null, boundAccessToken, new CloudPlatform.Receipt() {
+            CloudPlatform.request("/v1/billing/mobile?store=" + STORE, "GET", null, boundAccessToken, new CloudPlatform.Receipt() {
                 @Override public void received(int status, Object body, Integer retryAfter) {
                     UI.post(() -> {
                         if (generation != revision) { finish(call, revision); return; }
@@ -240,6 +240,6 @@ public final class CloudStorePlugin extends Plugin {
     }
 
     private void result(PluginCall call, long revision, String status) {
-        UI.post(() -> { if (finish(call, revision)) call.resolve(new JSObject().put("status", status)); });
+        UI.post(() -> { if (finish(call, revision)) call.resolve(new JSObject().put("status", status).put("paymentPending", "pending".equals(status))); });
     }
 }

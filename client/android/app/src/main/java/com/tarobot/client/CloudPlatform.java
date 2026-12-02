@@ -91,7 +91,7 @@ final class CloudPlatform {
         void failed(String code);
     }
 
-    static void request(String path, boolean post, JSONObject body, String token, Receipt receipt) {
+    static void request(String path, String method, JSONObject body, String token, Receipt receipt) {
         HttpUrl base = origin();
         if (base == null) { receipt.failed("cloud_unavailable"); return; }
         // All callers use compiled-in paths on this origin.
@@ -102,7 +102,8 @@ final class CloudPlatform {
         }
         Request.Builder request = new Request.Builder().url(url).header("Accept", "application/json").header("Cache-Control", "no-store");
         if (token != null) request.header("Authorization", "Bearer " + token);
-        if (post) request.post(body == null ? RequestBody.create("", null) : RequestBody.create(body.toString(), JSON));
+        if ("DELETE".equals(method)) request.delete();
+        else if ("POST".equals(method)) request.post(body == null ? RequestBody.create("", null) : RequestBody.create(body.toString(), JSON));
         HTTP.newCall(request.build()).enqueue(new Callback() {
             @Override public void onFailure(Call call, IOException error) { receipt.failed("cloud_network_error"); }
             @Override public void onResponse(Call call, Response response) {

@@ -101,7 +101,7 @@ private final class CloudStoreState {
                 guard finish(call, revision) else { return }
                 switch (error as NSError).asErrorCode {
                 case .purchaseCancelledError: call.resolve(["status": "cancelled"])
-                case .paymentPendingError: call.resolve(["status": "pending"])
+                case .paymentPendingError: call.resolve(["status": "pending", "paymentPending": true])
                 default: call.reject("cloud_store_failed")
                 }
             }

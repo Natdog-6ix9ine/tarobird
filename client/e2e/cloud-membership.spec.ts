@@ -36,3 +36,43 @@ test("mobile purchase and restore wait for the Cloud membership", async ({ page 
   await expect(page.getByRole("button", { name: "Manage subscription" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
+
+for (const scenario of ["overlap", "reserved", "offline", "cancel"]) {
+  test(`Android checkout handles ${scenario} before another store charge`, async ({page}) => {
+    await page.goto(fixture("?platform=android&scenario=" + scenario));
+    await page.getByRole("button", {name: "View subscription plans"}).click();
+    await page.getByRole("button", {name: "Subscribe with Google Play"}).click();
+    if (scenario === "cancel") {
+      await expect(page.locator("body")).toHaveAttribute("data-last-account-operation", "cancelCheckout");
+    } else {
+      await expect(page.locator("body")).toHaveAttribute("data-last-account-operation", "checkout");
+      await expect(page.locator("body")).not.toHaveAttribute("data-store-operation", "purchase");
+      if (scenario === "overlap") {
+        await expect(page.getByText("You have active subscriptions in both stores.", {exact: false})).toBeVisible();
+        await expect(page.getByRole("button", {name: "Manage subscription"})).toBeVisible();
+        await expect(page.getByText("Manage your subscription in App Store.", {exact: false})).toBeVisible();
+      } else if (scenario === "offline") await expect(page.getByRole("alert")).toBeVisible();
+      else await expect(page.getByText("A purchase is already in progress", {exact: false})).toBeVisible();
+      await page.getByRole("button", {name: "Restore purchases"}).click();
+      await expect(page.locator("body")).toHaveAttribute("data-store-operation", "restore");
+    }
+  });
+}
+
+for (const [platform, store] of [["ios", "App Store"], ["android", "Google Play"]]) {
+  test(`${store} reports pending payment and leaves membership unchanged`, async ({page}) => {
+    const now = Date.now();
+    await page.clock.install({time: now});
+    await page.goto(fixture("?platform=" + platform + "&scenario=pending"));
+    await page.getByRole("button", {name: "View subscription plans"}).click();
+    await page.getByRole("button", {name: "Subscribe with " + store}).click();
+    await expect(page.locator("body")).toHaveAttribute("data-last-account-operation", "pendingCheckout");
+    await expect(page.getByText("Inactive", {exact: true})).toBeVisible();
+    await expect(page.getByText(/pending in (the App Store|Google Play)/)).toBeVisible();
+    await expect(page.getByRole("button", {name: "View subscription plans"})).toHaveCount(0);
+    await expect(page.getByRole("button", {name: "Restore purchases"})).toBeEnabled();
+    await page.clock.setSystemTime(now + 73 * 3_600_000);
+    await page.getByRole("button", {name: "Refresh membership"}).click();
+    await expect(page.getByRole("button", {name: "View subscription plans"})).toBeVisible();
+  });
+}

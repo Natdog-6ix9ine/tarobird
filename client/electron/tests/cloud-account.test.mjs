@@ -35,6 +35,9 @@ test('desktop Cloud API keeps an exact origin, protected session and no billing 
   assert.equal(requests[0].url, origin + '/v1/me');
   assert.equal(requests[0].options.redirect, 'error');
   assert.equal(requests[0].options.headers.Authorization, 'Bearer ' + session.accessToken);
+  for (const operation of ['checkout', 'cancelCheckout', 'pendingCheckout']) {
+    await assert.rejects(call('request', { operation, input: { accessToken: session.accessToken } }), /cloud_account_request_invalid/);
+  }
   await assert.rejects(call('request', { operation: 'refresh', input: { accessToken: session.accessToken } }), /cloud_account_request_invalid/);
   await assert.rejects(call('request', { operation: 'me', input: { accessToken: session.accessToken, url: origin } }), /cloud_account_request_invalid/);
   assert.equal(requests.length, 1);
