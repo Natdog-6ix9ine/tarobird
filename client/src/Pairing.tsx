@@ -404,7 +404,6 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     } catch (e) {
       if (attempt.signal.aborted) return;
       if (e instanceof Error && e.message === "device_already_registered") { showError(t("已批准，正在重新连接。无需再次配对。")); pendingConnection.resume(true); }
-      if (e instanceof Error && e.message === "device_already_registered") { showError(t("已批准，正在重新连接。无需再次配对。")); pendingConnection.resume(true); }
       else if (!(e instanceof Error && e.message === "pairing_request_changed")) {
         if (e instanceof PairingRequestError && ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used"].includes(e.code)) {
           const { invite: _invite, ...receipt } = request;
@@ -468,7 +467,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       {another && !createdIdentity && pendingConnection?.identity.pendingPairing && <button type="button" className="pairing-host-cancel" disabled={busy} onClick={() => { setAnother(false); showError(""); }}><ChevronLeft size={16}/>{t("返回配对申请")}</button>}
       {useLocal && <button type="button" className="pairing-host-cancel pairing-return-conversations" disabled={busy} onClick={useLocal}><ArrowLeft size={16} aria-hidden="true"/>{desktop && joiningDesktop && !pending ? t("暂不加入，使用本机") : t("返回会话")}</button>}
     </nav>}
-    <BrandMark/>{joiningDesktop && pending && !pendingWorkspace && <ol className="pairing-journey" aria-label={t("加入步骤")}><li>{t("准备电脑")}</li><li aria-current="step">{t("手机确认连接")}</li><li>{t("确认加入网络")}</li></ol>}<h1>{pending ? t("用已配对设备确认") : t("加入网络")}</h1>
+    <BrandMark/>{joiningDesktop && pending && !pendingWorkspace && <ol className="pairing-journey" aria-label={t("加入步骤")}><li>{t("准备电脑")}</li><li aria-current="step">{t("手机确认连接")}</li><li>{t("确认加入网络")}</li></ol>}<h1>{pending ? t("用已配对设备确认") : platform === "web" && !workspace ? t("连接你的 TaroBird") : t("加入网络")}</h1>
     {sharingNotice && <p role="status">{sharingNotice}</p>}
     {pending?.request?.sharing && <p role="status">{t("设备访问和本机共享等待同一配对码的确认。")}</p>}
     {pending ? <section className="pairing-waiting">
@@ -519,7 +518,13 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         <button type="button" className="pairing-scan full" disabled={busy} onClick={() => { setInputMode("image"); setScan(true); }}><ImagePlus size={18}/>{t("导入二维码图片")}</button>
         <button type="button" className="pairing-scan full" disabled={busy} onClick={(event) => { event.currentTarget.focus(); setInputMode("scan"); setScan(true); }}><QrCode size={20} aria-hidden="true"/>{t("扫描连接二维码")}</button>
         </div>}
-        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("网络「{0}」", workspace.networkName) : fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong>{!workspace && <p className="muted">{address ? directHost || address : t("VPS 中转")}</p>}{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
+        {expectedKey && <div className="pairing-import" role="status"><Monitor size={18}/><div><strong>{workspace ? t("网络「{0}」", workspace.networkName) : fromBrowserLink ? t("已读取浏览器配对链接") : t("已读取主机信息")}</strong>{!workspace && <p className="muted">{importedDirects.length > 1 ? t("{0} 等 {1} 个候选地址{2}", directHost || address, importedDirects.length, relays.length ? " + 中转" : "") : routeSummary}</p>}{reviewing && <p className="pairing-import-state">{t("尚未连接，请继续完成下方配对。")}</p>}</div><button type="button" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("更换连接信息")}</button></div>}
+        {!workspace && existingStatus && <div className="pairing-existing-host" role="status">
+          <p>{existingStatus === "revoked"
+            ? t("此浏览器在该主机上的旧授权已失效。请先在「此设备的连接」中移除旧连接，再点击下方「配对此设备」。")
+            : t("此浏览器已配对这台主机。如需重新配对，请先在「此设备的连接」中移除旧连接，或返回会话继续使用。")}</p>
+          {manageConnections && <button type="button" className="secondary" disabled={busy} onClick={manageConnections}>{t("打开此设备的连接")}</button>}
+        </div>}
         {desktop && workspace && <div className="workspace-sharing-option">
           <label><input type="checkbox" checked={shareHost} disabled={busy || preparingSharing || !shareAvailable} onChange={event => setShareHost(event.target.checked)}/>{t("共享本机")}</label>
           <p className="muted">{t("授权设备可以使用本机的 Bot。")}</p>

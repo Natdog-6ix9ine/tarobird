@@ -85,6 +85,7 @@ const errorText = (error: unknown) => {
   if (error instanceof Error && error.message === "network_upgrade_required") return t("请先将网络内的所有主机升级到支持独立设备成员的版本，再重试。");
   if (error instanceof Error && error.message === "network_recovery_upgrade_required") return t("请先将网络内所有主机和 App 更新到最新版本后再恢复主机。");
   if (error instanceof Error && error.message === "network_local_desktop_required") return t("这是网络中的最后一台主机，请在该主机的桌面版中解散网络，或在该主机终端运行 tarobot network leave --yes。");
+  if (error instanceof Error && error.message === "workspace_pending_host_approval") return t("有主机正在等待加入审批。请处理申请或等它过期后再解散网络。");
   if (error instanceof Error && error.message === "network_authority_has_peers") return t("协调主机不能直接退出仍有其他成员的网络。");
   if (error instanceof Error && error.message === "network_join_in_progress") return t("主机正在完成加入，请稍后刷新状态再操作。");
   if (error instanceof Error && error.message === "network_request_expired") return t("本次加入已超时，请重新确认后再试。");
@@ -177,7 +178,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
   const [leaveFailed, setLeaveFailed] = useState<Record<string, boolean>>({});
   const [networkChange, setNetworkChange] = useState<{ sourceKey: string; view: NetworkView }>();
   const [changeConsent, setChangeConsent] = useState(false);
-  const [confirm, setConfirm] = useState<{ operation: "leave" | "remove"; publicKey: string; networkId: string; authorityKey: string; name: string; state: "pending" | "active"; expectedAdmissionNonce?: string; workspace?: boolean; dissolve?: boolean }>();
+  const [confirm, setConfirm] = useState<{ operation: "leave" | "remove"; publicKey: string; networkId: string; authorityKey: string; name: string; state: "pending" | "active"; expectedAdmissionNonce?: string; dissolve?: boolean }>();
   const [confirmConsent, setConfirmConsent] = useState(false);
   const [reinstateConfirm, setReinstateConfirm] = useState<{ publicKey: string; networkId: string; name: string; generation: number }>();
   const [reinstateConsent, setReinstateConsent] = useState(false);
@@ -627,8 +628,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
       {removable && dangerRow(t("移出网络"), t("由协调主机「{0}」直接移出，不等待这台主机确认。", authorityName), t("移出网络"), () => {
         const canRejoin = network.v === 3 && connectionOf(authority)?.workspaceRejoinAvailable;
         setConfirm({ operation: "remove", publicKey: details, networkId: network.id, authorityKey: network.authorityKey, name: detailName,
-          state: "active", workspace: canRejoin, expectedAdmissionNonce: canRejoin ? detailHost.workspaceAdmission?.nonce : undefined });
-        setError("");
+          state: "active", expectedAdmissionNonce: canRejoin ? detailHost.workspaceAdmission?.nonce : undefined });
+        setConfirmConsent(false); setError("");
       })}
     </>;
     if (canSelfAct || removable) return rows;
@@ -1004,7 +1005,9 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           <li>{t("手机和其他设备对这台主机的访问授权将撤销，再次连接需要重新扫码配对。")}</li>
         </ul>
       </> : confirm.state === "pending" ? <p className="network-note">{t("取消需要协调主机在线确认。这台主机尚未向网络开放，取消后可以重新申请加入；Bot、对话和文件保留。")}</p> : <>
-        <p className="network-warning-lead">{confirm.operation === "remove"
+        <p className="network-warning-lead">{network?.v === 3
+          ? t("此主机的工作室授权会失效。找回主机后，可扫描新的工作室邀请并确认 8 位码，重新共享这台主机。")
+          : confirm.operation === "remove"
           ? t("移出后，当前网络不再自动接受这台主机。之后如果想让它重新加入，必须先在协调主机「{0}」明确允许恢复，再重新发起加入。", authorityName)
           : t("退出后，当前网络不再自动接受这台主机。之后如果想让它重新加入，必须先在协调主机「{0}」明确允许恢复，再重新发起加入。", authorityName)}</p>
         <ul className="network-departure-effects">
@@ -1012,14 +1015,10 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
           <li>{t("手机和其他网络设备留在原网络，不能再访问这台主机。")}</li>
           <li>{t("这台主机如需手机访问，需要重新扫码配对。")}</li>
         </ul>
-        <p className="network-note">{confirm.workspace && confirm.operation === "remove"
-          ? t("此主机的工作室授权会失效。找回主机后，可扫描新的工作室邀请并确认 8 位码，重新共享这台主机。")
-          : t("此网络不再接受该主机身份；再次加入需要新的主机身份。")}</p>
       </>}
       {!confirm.dissolve && confirm.operation === "leave" && confirm.state === "active" && <p className="network-note">{t("退出需要协调主机在线确认，确认完成前会保留当前网络关系。")}</p>}
       {confirm.operation === "remove" && <p className="network-note">{t("由协调主机直接移出，不等待这台主机确认。离线主机需要重新连接后才能获知成员变更。")}</p>}
-{network?.v !== 3 && <>
-      {(confirm.state === "active" || confirm.dissolve) && <div className="network-confirm-help">
+      {network?.v !== 3 && (confirm.state === "active" || confirm.dissolve) && <div className="network-confirm-help">
         <p>{t("如果只是暂时连不上（例如 Tailscale、局域网或中转线路异常），无需退出网络。")}</p>
         {troubleshootEntry && <button type="button" className="network-text-button" disabled={busy} onClick={() => { setError(""); setConnectionFor(troubleshootEntry.host.publicKey); }}>{t("检查连接状态与线路")}</button>}
         {!confirm.dissolve && <button type="button" className="network-text-button" disabled={busy} onClick={event => { event.currentTarget.focus({ preventScroll: true }); manageConnections(); }}>{t("只想从此设备移除这台主机的连接？")}</button>}
@@ -1028,11 +1027,12 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         <input type="checkbox" checked={confirmConsent} disabled={busy} onChange={event => setConfirmConsent(event.target.checked)}/>
         <span>{confirm.dissolve
           ? t("我已知晓解散后原网络无法恢复，仍要解散「{0}」", confirm.name)
-          : confirm.operation === "remove"
-            ? t("我已知晓移出后需要协调主机重新允许才能恢复，仍要将「{0}」移出网络", confirm.name)
+          : network?.v === 3
+            ? t("我已知晓「{0}」的网络访问和共享授权会失效", confirm.name)
+            : confirm.operation === "remove"
+              ? t("我已知晓移出后需要协调主机重新允许才能恢复，仍要将「{0}」移出网络", confirm.name)
             : t("我已知晓退出后需要协调主机重新允许才能恢复，仍要让「{0}」退出网络", confirm.name)}</span>
       </label>}
-</>}
       {error && <p role="alert" className="error-text">{error}</p>}
       <footer className="network-actions"><button type="button" disabled={busy} onClick={() => { setConfirm(undefined); setConfirmConsent(false); setError(""); }}>{t("返回")}</button><button type="button" className="text-danger" disabled={busy || ((confirm.state === "active" || !!confirm.dissolve) && !confirmConsent)} onClick={() => void run(async () => {
         const owner = entries.find(entry => entry.host.publicKey === (confirm.operation === "remove" ? confirm.authorityKey : confirm.publicKey));

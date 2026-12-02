@@ -6256,6 +6256,8 @@
   "移出后，当前网络不再自动接受这台主机。之后如果想让它重新加入，必须先在协调主机「{0}」明确允许恢复，再重新发起加入。": "Once removed, this network will not accept this host back automatically. To rejoin later, you must first explicitly allow recovery on coordinator \"{0}\" and rejoin.",
   "退出后，当前网络不再自动接受这台主机。之后如果想让它重新加入，必须先在协调主机「{0}」明确允许恢复，再重新发起加入。": "Once it leaves, this network will not accept this host back automatically. To rejoin later, you must first explicitly allow recovery on coordinator \"{0}\" and rejoin.",
   "如果只是暂时连不上（例如 Tailscale、局域网或中转线路异常），无需退出网络。": "If you are only having trouble connecting (for example over Tailscale, LAN or a relay), you do not need to leave the network.",
+  "我已知晓「{0}」的网络访问和共享授权会失效": "I understand that network access and sharing for \"{0}\" will be revoked",
+  "有主机正在等待加入审批。请处理申请或等它过期后再解散网络。": "A host is awaiting approval. Resolve the request or wait for it to expire before dissolving the network.",
   "我已知晓解散后原网络无法恢复，仍要解散「{0}」": "I understand this network cannot be restored once dissolved, and want to dissolve \"{0}\"",
   "我已知晓移出后需要协调主机重新允许才能恢复，仍要将「{0}」移出网络": "I understand rejoining requires explicit coordinator recovery approval, and want to remove \"{0}\" from the network",
   "我已知晓退出后需要协调主机重新允许才能恢复，仍要让「{0}」退出网络": "I understand rejoining requires explicit coordinator recovery approval, and want \"{0}\" to leave the network",

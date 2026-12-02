@@ -264,7 +264,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   // Reads can finish out of order across retries, reconnects and acknowledged
   // writes. Only the latest read in the mounted connection may replace the list.
   const load = useCallback(async () => {
-    if (!deviceMounted.current || connection.state.status !== "online" || connection.state.user?.role !== "owner" || connection.state.workspaceControl) return;
+    if (!deviceMounted.current || connection.state.status !== "online" || connection.state.user?.role !== "owner") return;
     const request = ++deviceRequest.current;
     setDevicesLoading(true);
     try {
@@ -382,7 +382,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
   const otherDevices = namedDevices.filter(device => !device.revoked && device.id !== current);
   const revokedDevices = namedDevices.filter(device => !!device.revoked && device.id !== current);
   const detailDevice = namedDevices.find(device => device.id === selectedDevice) ?? deviceTarget?.device;
-  const editableTarget = !deviceTarget || !state.workspaceControl && devicesLoaded && namedDevices.some(device => device.id === deviceTarget.device.id);
+  const editableTarget = !deviceTarget || devicesLoaded && namedDevices.some(device => device.id === deviceTarget.device.id);
   const closeDevice = () => {
     if (busyRef.current) return;
     if (selectedDevice && deviceDrafts[selectedDevice]) setDiscardDeviceDraft(true);
@@ -670,7 +670,6 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     {connectionOpen && <ConnectionPanel connection={connection} close={() => setConnectionOpen(false)} backLabel={t("返回网络与连接")}/>}
     {detailDevice && <CreationDialog mobilePage title={deviceTarget ? deviceDisplayName(detailDevice) : t("管理设备")} close={closeDevice} closeLabel={t("返回设备列表")} busy={busy} back={phone} showHost={false} className="device-detail">
       {!online && <p role="status" className="settings-offline">{t("连接恢复后即可操作")}</p>}
-      {deviceTarget && state.workspaceControl && <p className="settings-note muted">{t("协调主机已暂停共享。请在协调主机本机修改设备名称和访问权限。")}</p>}
       {devicesReadError && <p role="alert" className="settings-warning">{t("设备列表未能刷新，已完成的操作仍然有效。")}</p>}
       <div className="device-detail-heading"><PlatformIcon platform={detailDevice.platform}/><div><strong>{deviceDisplayName(detailDevice)}</strong><p className="muted">{platformName(detailDevice.platform)}{detailDevice.id === current && ` · ${t("你正在使用")}`}</p></div></div>
       {revokeFacts(detailDevice)}

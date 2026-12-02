@@ -181,7 +181,10 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     expect(await dissolve.evaluate(button => !!(button.closest("footer")?.previousElementSibling?.matches(".network-members")))).toBe(true);
     await dissolve.click();
     const confirmation = page.getByRole("dialog", { name: "解散「家庭工作室」？", exact: true });
-    await expect(confirmation.getByRole("button", { name: "解散网络", exact: true })).toBeVisible();
+    const confirmDissolve = confirmation.getByRole("button", { name: "解散网络", exact: true });
+    await expect(confirmDissolve).toBeDisabled();
+    await confirmation.getByRole("checkbox").check();
+    await expect(confirmDissolve).toBeEnabled();
     await confirmation.getByRole("button", { name: "返回", exact: true }).last().click();
     await desktopSettings.getByRole("button", { name: "关闭设置", exact: true }).click();
     await clickAppAction(page, "网络与连接");

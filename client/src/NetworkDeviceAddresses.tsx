@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HOST_LAN_SELECTION_PATH, HOST_ROUTES_PATH, hostRoutesOf, hostRoutesViewSchema } from "../../src/client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
-import { networkCanonical, networkHostRoutes, sharedRoutesSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_PROOF_PATH, type NetworkHost, type NetworkView } from "../../src/client-protocol/private-network.js";
+import { networkCanonical, networkHostRoutes, sharedRoutesSchema, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, type NetworkHost, type NetworkView } from "../../src/client-protocol/private-network.js";
 import { WORKSPACE_ROUTES_PATH, workspaceRoutesViewSchema } from "../../src/client-protocol/pairing-invites.js";
 import { deploymentMatchesRoutes, localRoutesSchema, routeUrlSchema, type Route } from "../../src/client-protocol/routes.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
@@ -25,9 +25,9 @@ export function NetworkDeviceAddresses({ connection, host, directory, local, blo
   const identity = useDesktopLocalHost(connection?.identity.hubPublicKey);
   const isLocal = local || identity.localHost;
   const online = state?.status === "online";
-  const canEdit = !!connection && identity.resolved && !blocked && (directory
-    ? !!host && online && directory.connection.state.status === "online"
-    : !isLocal || online && state.user?.role === "owner" && state.networkAvailable);
+  const canEdit = identity.resolved && !blocked && (directory
+    ? host?.state === "active" && !host.revoked && directory.connection.state.status === "online" && directory.connection.state.user?.role === "owner"
+    : !!connection && (!isLocal || online && state.user?.role === "owner" && state.networkAvailable));
   const view = state?.network;
   const published = host ? networkHostRoutes(host) : view?.host.workspaceRoutes ?? view?.host.routes ?? [];
   const saved = connection?.identity.routes ?? [];
@@ -80,7 +80,7 @@ export function NetworkDeviceAddresses({ connection, host, directory, local, blo
   const options = uniqueAddresses([...prepared, ...candidates, ...addresses]);
   const finish = () => { setEditing(false); setSelected(""); setUrl(""); setError(""); };
   async function save(removeOnly = false) {
-    if (!connection || !canEdit || working || request.current) return;
+    if (!canEdit || working || request.current) return;
     request.current = true; setBusy(true); setError(""); setNotice("");
     try {
       const parsed = routeUrlSchema.safeParse(removeOnly ? selected : url);
@@ -91,12 +91,33 @@ export function NetworkDeviceAddresses({ connection, host, directory, local, blo
       if (directory && host) {
         const remove = host.workspaceRouteEdits?.routes.some(item => item.url === selected) && (removeOnly || selected !== parsed.data) ? selected : undefined;
         if (removeOnly && !remove) return;
-        const add = removeOnly ? undefined : signedWorkspaceRouteSchema.parse(await connection.http(WORKSPACE_ROUTE_PROOF_PATH, {
-          method: "POST", body: JSON.stringify({ networkId: directory.networkId, url: parsed.data }), signal: timeoutSignal(8000),
-        }));
+        const endpoint = { networkId: directory.networkId, host: host.publicKey, url: parsed.data };
+        let add;
+        if (!removeOnly) {
+          // The existing authenticated origin can sign its already verified routes.
+          // A new candidate receives only a narrow signed challenge, never a session.
+          if (verified && connection && online) {
+            add = await connection.http(WORKSPACE_ROUTE_PROOF_PATH, {
+              method: "POST", body: JSON.stringify({ networkId: endpoint.networkId, url: endpoint.url }), signal: timeoutSignal(5_000),
+            }).then(value => signedWorkspaceRouteSchema.parse(value)).catch(() => undefined);
+          }
+          if (!add) {
+            const signal = timeoutSignal(8_000);
+            const challenge = signedWorkspaceRouteChallengeSchema.parse(await directory.connection.http(WORKSPACE_ROUTE_CHALLENGE_PATH, {
+              method: "POST", body: JSON.stringify(endpoint), signal,
+            }));
+            const response = await hubFetch(endpoint.url, WORKSPACE_ROUTE_ATTEST_PATH, endpoint.host, {
+              method: "POST", body: JSON.stringify(challenge), signal, credentials: "omit", cache: "no-store",
+            });
+            if (!response.ok) throw new Error(t("无法核对该地址上的主机身份。"));
+            add = signedWorkspaceRouteSchema.parse(await response.json());
+            if (add.attestation.host !== endpoint.host || add.attestation.networkId !== endpoint.networkId
+              || add.attestation.route.url !== endpoint.url) throw new Error(t("无法核对该地址上的主机身份。"));
+          }
+        }
         await directory.connection.networkCommand({ operation: "edit-workspace-route", networkId: directory.networkId,
           host: host.publicKey, revision: reviewedRevision.current, add, remove });
-      } else if (isLocal) {
+      } else if (connection && isLocal) {
         if (!verified) {
           // Never forward credentials to a candidate. Manual addresses use
           // system trust; an existing certificate stays scoped to its origin.
@@ -117,16 +138,16 @@ export function NetworkDeviceAddresses({ connection, host, directory, local, blo
         }
         // A saved managed candidate can also be used as an invitation route.
         setAdvertised(old => uniqueAddresses([...prepared, route, ...old.filter(item => item.url !== original?.url)]));
-      } else {
+      } else if (connection) {
         const remaining = expected.current.filter(item => item.url !== selected);
         const routes = localRoutesSchema.safeParse(uniqueAddresses([route, ...remaining]));
         if (!routes.success) throw new Error(t("地址数量已达上限，请编辑一个已保存的地址。"));
         const deployment = deploymentMatchesRoutes(connection.identity.deployment, routes.data) ? connection.identity.deployment : undefined;
         await connection.updateRoutes(routes.data, { expected: expected.current, deployment, reason: "user" });
-      }
+      } else return;
       setNotice(t("地址已保存。")); finish();
     } catch (cause) {
-      setError(cause instanceof Error && cause.message === "routes_changed"
+      setError(cause instanceof Error && ["routes_changed", "network_host_state_changed"].includes(cause.message)
         ? t("主机地址已更新。请取消编辑，然后重新打开再保存。")
         : cause instanceof Error && /[\u3400-\u9fff]/.test(cause.message) ? cause.message : t("未能保存地址，请核对连接后重试。"));
     } finally { request.current = false; setBusy(false); }
