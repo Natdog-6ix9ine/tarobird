@@ -306,6 +306,20 @@ it.each([true, false])("gives a slower backup time before retrying a cooled rout
   await vi.advanceTimersByTimeAsync(5500);
 });
 
+it("gives an unfailed backup time even after the faster failed socket's cooldown has expired", async () => {
+  const { connection, connect } = fixture();
+  Reflect.set(connection, "failedRoutes", new Map([[direct.url, { attempts: 1, until: Date.now() - 1 }]]));
+  io.fetch.mockImplementation(async (url: string) => {
+    await new Promise(resolve => setTimeout(resolve, url === direct.url ? 15 : 420));
+    return Response.json({ ok: true, publicKey: "trusted" });
+  });
+  const pending = connect();
+  await vi.advanceTimersByTimeAsync(650);
+  await pending;
+  expect(io.socket).toHaveBeenCalledOnce();
+  expect(io.socket).toHaveBeenCalledWith(relay.url, "trusted");
+});
+
 it("aborts the old probe batch after saving routes and keeps the live socket", async () => {
   const { connection, identity, probe, ws } = fixture();
   identity.routes = [relay, ...Array.from({ length: 7 }, (_, i) => ({ name: "VPS" as const, url: `https://relay${i}.example` }))];
@@ -324,6 +338,26 @@ it("aborts the old probe batch after saving routes and keeps the live socket", a
   io.fetch.mockImplementation(async () => Response.json({ ok: true, publicKey: "trusted" }));
   await probe();
   expect(connection.state.routeHealth?.map(route => route.url)).toEqual([direct.url, relay.url]);
+});
+
+it("never dials a removed route after a configuration save during startup", async () => {
+  const { connection, connect } = fixture();
+  // start() still owns the first connect, so resume(true) cannot supersede it.
+  Reflect.set(connection, "starting", Promise.resolve());
+  let backupProbes = 0;
+  io.fetch.mockImplementation(async (url, _path, _key, { signal }) => {
+    if (url === relay.url && ++backupProbes === 1) {
+      return new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    return Response.json({ ok: true, publicKey: "trusted" });
+  });
+  const initial = connect();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(connection.state.routeHealth?.some(route => route.url === direct.url)).toBe(true);
+  await connection.updateRoutes([relay]);
+  await initial;
+  expect(io.socket).toHaveBeenCalledExactlyOnceWith(relay.url, "trusted");
+  expect(backupProbes).toBe(2);
 });
 
 it("does not hand off a live HTTP mutation, and never replays it to another route", async () => {

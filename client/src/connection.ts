@@ -522,7 +522,7 @@ export class HubConnection {
     const attemptErrors = new Map<string, unknown>();
     let localFailure: string | undefined, cursor = 0;
     let release: (() => void) | undefined;
-    let grace: ReturnType<typeof setTimeout> | undefined, coolingGrace: ReturnType<typeof setTimeout> | undefined;
+    let grace: ReturnType<typeof setTimeout> | undefined, fallbackGrace: ReturnType<typeof setTimeout> | undefined;
     const early = allowCooldown ? new Promise<void>(resolve => { release = resolve; }) : undefined;
     const probe = async (route: Route): Promise<RouteHealth> => {
       const started = performance.now();
@@ -553,19 +553,20 @@ export class HubConnection {
         this.update({ routeHealth: settled.filter((value): value is RouteHealth => !!value) });
         // A blackholed route must not delay a reachable alternative. Late
         // health results are informational; only the authenticated WS is live.
-        if (release && !grace) {
-          if (result.status === "reachable") grace = setTimeout(release, 200);
-          // A working health endpoint can coexist with a recently failed WebSocket.
-          // Give an uncooled route more time before retrying that socket, without
-          // waiting out every black hole when it is the only available path.
-          else if (result.status === "cooldown" && !coolingGrace) coolingGrace = setTimeout(release, 1000);
+        if (release && !grace && (result.status === "reachable" || result.status === "cooldown")) {
+          // HTTP health alone has not cleared a past WebSocket failure, even
+          // after the cooldown expires. Currently unfailed routes get first
+          // choice, with a deadline if every other route is a black hole.
+          if (result.status === "reachable" && !this.failedRoutes.has(result.url)) grace = setTimeout(release, 200);
+          else if (!fallbackGrace) fallbackGrace = setTimeout(release, 1000);
         }
       }
     };
     const all = Promise.all(Array.from({ length: Math.min(parallel, routes.length) }, worker));
     const completion = all.then(() => undefined); this.probeCompletion = completion;
     void completion.finally(() => { if (this.probeCompletion === completion) this.probeCompletion = undefined; controller.abort(); }).catch(() => undefined);
-    await (early ? Promise.race([all, early]) : all); clearTimeout(grace); clearTimeout(coolingGrace); release = undefined;
+    await (early ? Promise.race([all, early]) : all); clearTimeout(grace); clearTimeout(fallbackGrace); release = undefined;
+    if (!current()) throw new Error("route_probe_superseded");
     const probes = this.routePerformance.rank(settled.filter((value): value is RouteHealth => !!value), Date.now());
     const candidate = (allowCooldown ? probes.find(probe => probe.status === "reachable" && !this.failedRoutes.has(probe.url)) : undefined)
       ?? probes.find(probe => probe.status === "reachable")
@@ -606,10 +607,21 @@ export class HubConnection {
       // the cold-start race can select the faster relay forever. Consume the
       // verified target once; edits, expiry and failures restore normal probing.
       // The new socket still performs the full TLS/Hub identity handshake.
-      const chosen = handoff && handoff.routes === this.identity.routes && handoff.expiresAt > Date.now()
-        && (this.failedRoutes.get(handoff.route.url)?.until ?? 0) <= Date.now()
-        ? { route: handoff.route, latency: handoff.latency } : await this.selectRoute(true, generation);
-      if (generation !== this.generation || this.closed) return;
+      let chosen: { route: Route; latency: number } | undefined;
+      do {
+        const routes = this.identity.routes;
+        try {
+          chosen = handoff && handoff.routes === routes && handoff.expiresAt > Date.now()
+            && (this.failedRoutes.get(handoff.route.url)?.until ?? 0) <= Date.now()
+            ? { route: handoff.route, latency: handoff.latency } : await this.selectRoute(true, generation);
+        } catch (error) {
+          if (routes === this.identity.routes) throw error;
+        }
+        if (generation !== this.generation || this.closed) return;
+        // Before the first connect returns, resume() is still blocked by
+        // bootstrap. A save during that interval needs a fresh selection here.
+        if (routes !== this.identity.routes) chosen = undefined;
+      } while (!chosen);
       const handshakeStarted = performance.now();
       this.update({ ...chosen, routeDiagnosis: undefined, ...(this.state.routeDiagnosis ? { error: undefined } : {}) }); const ws = hubSocket(chosen.route.url, this.identity.hubPublicKey); this.ws = ws;
       let preparation: "socket" | "cache" | "host" | "signature" = "socket";
