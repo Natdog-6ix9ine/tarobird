@@ -392,13 +392,14 @@ export class PrivateNetwork {
     const generations = (await this.load()).retiredAccessNetworks.filter(entry => entry.includes(":"));
     return generations.length ? hashSecret(networkCanonical(generations)) : undefined;
   }
-  async verifyWorkspaceSharingInTransaction(workspace: WorkspacePairingScope, device: { deviceId: string; publicKey: string }, requestId: string, signed: SignedNetworkProposal, inviteRevision?: number): Promise<void> {
+  async verifyWorkspaceSharingInTransaction(workspace: WorkspacePairingScope, device: { deviceId: string; publicKey: string }, requestId: string, signed: SignedNetworkProposal, inviteRevision?: number, existingDevice = false): Promise<void> {
     const state = await this.load(), manifest = this.authority(state), proposal = signed.proposal;
     if (manifest.v !== 3 || proposal.v !== 2 || proposal.host.protocol !== 2 || proposal.host.publicKey === this.auth.publicKey
       || proposal.networkId !== manifest.id || proposal.authorityKey !== manifest.authorityKey || proposal.workspaceSharing.workspaceName !== manifest.name
       || !sameWorkspacePairingScope(workspace, { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey })
       || proposal.workspaceSharing.deviceId !== device.deviceId || proposal.workspaceSharing.deviceKey !== device.publicKey || proposal.workspaceSharing.requestId !== requestId)
       throw new HubError("workspace_sharing_mismatch", 403);
+    if (existingDevice) this.requireWorkspaceDeviceBinding(manifest, device, true, proposal.host.publicKey);
     this.validDeadline(proposal.expiresAt);
     if (!verify(null, Buffer.from(networkProposalProof(proposal)), parsePublicKey(proposal.host.publicKey), Buffer.from(signed.signature, "base64")))
       throw new HubError("network_signature_invalid", 403);
@@ -414,6 +415,14 @@ export class PrivateNetwork {
     if (existing && !existing.revoked && (existing.state === "active" || existing.expiresAt! > this.now())) throw new HubError("network_already_joined", 409);
     if (manifest.cancelledProposals?.some(item => item.host === proposal.host.publicKey && item.nonce === proposal.nonce)) throw new HubError("network_proposal_cancelled", 409);
   }
+  private requireWorkspaceDeviceBinding(manifest: NetworkManifest, device: { deviceId: string; publicKey: string }, existingDevice: boolean, sharingHost?: string): NetworkDevice {
+    const binding = manifest.devices.find(item => item.id === device.deviceId && item.host === this.auth.publicKey);
+    if (!binding || binding.revoked || binding.publicKey !== device.publicKey || existingDevice && !binding.workspaceInvite)
+      throw new HubError("workspace_device_revoked", 403);
+    if (sharingHost && binding.workspaceHost && binding.workspaceHost !== sharingHost)
+      throw new HubError("workspace_sharing_mismatch", 403);
+    return binding;
+  }
   /** Called after inserting the enrolled device, inside the same approval transaction. */
   async approveWorkspaceDeviceInTransaction(review: WorkspacePairingReview, inviteRevision?: number): Promise<string[]> {
     const state = await this.load(), manifest = structuredClone(this.authority(state));
@@ -421,13 +430,11 @@ export class PrivateNetwork {
     if (manifest.v < 3 || !sameWorkspacePairingScope(workspace, review.workspace)) throw new HubError("workspace_invitation_mismatch", 403);
     const own = manifest.hosts.find(host => host.publicKey === this.auth.publicKey)!;
     if (!review.existingDevice) this.publish(manifest, own, [{ id: review.deviceId, name: review.name, platform: review.platform, publicKey: review.publicKey, host: own.publicKey, scope: "network" }]);
-    const binding = manifest.devices.find(device => device.id === review.deviceId && device.host === own.publicKey);
-    if (!binding || binding.revoked || binding.publicKey !== review.publicKey || review.existingDevice && !binding.workspaceInvite) throw new HubError("workspace_device_revoked", 403);
-    binding.workspaceInvite = true;
     const proposal = review.sharing?.proposal;
+    const binding = this.requireWorkspaceDeviceBinding(manifest, review, !!review.existingDevice, proposal?.host.publicKey);
+    binding.workspaceInvite = true;
     if (proposal?.v === 2) {
       await this.verifyWorkspaceSharingInTransaction(review.workspace, review, proposal.workspaceSharing.requestId, review.sharing!, inviteRevision);
-      if (binding.workspaceHost && binding.workspaceHost !== proposal.host.publicKey) throw new HubError("workspace_sharing_mismatch", 403);
       if (manifest.hosts.filter(host => host.state === "pending" && !host.revoked && host.expiresAt! > this.now()).length >= 16) throw new HubError("network_pending_limit", 409);
       const host: NetworkHost = { ...proposal.host, state: "pending", revoked: false, proposalNonce: proposal.nonce, expiresAt: proposal.expiresAt, workspaceSharing: false,
         workspaceAdmission: { deviceId: review.deviceId, deviceKey: review.publicKey, nonce: proposal.nonce, admissionKey: proposal.admissionKey } };

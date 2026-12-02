@@ -446,7 +446,7 @@ export class HubServer {
       revision: () => this.network.workspaceRevisionInTransaction(),
       localInviteEpoch: () => this.network.localInviteEpochInTransaction(),
       approve: (review, inviteRevision) => this.network.approveWorkspaceDeviceInTransaction(review, inviteRevision),
-      verifySharing: (workspace, device, requestId, sharing, inviteRevision) => this.network.verifyWorkspaceSharingInTransaction(workspace, device, requestId, sharing, inviteRevision),
+      verifySharing: (workspace, device, requestId, sharing, inviteRevision, existingDevice) => this.network.verifyWorkspaceSharingInTransaction(workspace, device, requestId, sharing, inviteRevision, existingDevice),
     });
     this.workspacePairingTransport = new WorkspacePairingTransport(auth);
     this.hostRoutes = new HostRoutes({ store, network: this.network, publicKey: auth.publicKey, stateDir: options.stateDir, listeners: () => this.managedListeners() });
@@ -661,14 +661,14 @@ export class HubServer {
       deviceId => [...this.clients].some(c => c.session?.deviceId === deviceId && c.foreground && c.ws.readyState === WebSocket.OPEN && Date.now() - c.lastSeenAt <= foregroundTimeoutMs), Date.now,
       async device => (await this.network.workspaceSessionInTransaction(device)).scope === "full");
     this.http = options.tls ? createTlsServer(options.tls) : createServer();
-    this.attachListener(this.http, options.host ?? "127.0.0.1", options.port ?? 0, !!options.tls, !options.tls, options.exposure);
+    this.attachListener(this.http, options.host ?? "127.0.0.1", options.port ?? 0, !!options.tls, !options.tls, options.exposure, false, certificateAuthorityFromChain(options.tls?.cert));
     if (options.tls) this.attachListener(createServer(), "127.0.0.1", options.instancePort ?? 0, false, true);
     // Dedicated non-instance loopback listener exclusively for edge-terminated
     // tunnels (e.g. DIY Cloudflare Tunnel). Local vs remote trust and instance
     // privileges are enforced by listener boundary, never by HTTP headers.
     this.edgeHttp = createServer();
     this.attachListener(this.edgeHttp, "127.0.0.1", options.edgePort ?? 0, false, false, "private", false, undefined, true);
-    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, listener.managed ? certificateAuthorityFromChain(listener.tls.cert) : undefined);
+    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, certificateAuthorityFromChain(listener.tls.cert));
     this.disposers.push(store.subscribe((event) => {
       this.trackTask(this.broadcast(event).catch(() => options.onWarning?.("broadcast_failed")));
       // The input is already committed. App projection/read latency or failure
@@ -2209,7 +2209,7 @@ export class HubServer {
       if (!certificate || address.origin !== new URL(`https://${req.headers.host}`).origin
         || port !== Number(address.port || 443)
         || !(isIP(hostname) ? req.socket.localAddress && sourceAddress(req.socket.localAddress) === sourceAddress(hostname) && certificate.checkIP(hostname)
-          : certificate.checkHost(hostname)))
+          : req.socket.servername === hostname && certificate.checkHost(hostname)))
         throw new HubError("workspace_route_proof_invalid", 403);
       const candidate = { name: "Direct" as const, url: address.origin, ...(listener.authority ? { certificateAuthority: listener.authority } : {}) };
       this.json(res, 200, await this.network.attestWorkspaceRoute(signed, candidate)); return;

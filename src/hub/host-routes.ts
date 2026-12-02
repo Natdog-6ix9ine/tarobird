@@ -29,7 +29,7 @@ export async function desktopNetworkOptIn(directory: string): Promise<Record<Hos
   return { lan: await read("lan"), tailscale: await read("tailscale") };
 }
 
-/** The private CA that issued the leaf actually served by a managed listener.
+/** The private CA that issued the leaf in a configured listener’s TLS chain.
  * Only public certificate material is returned; the leaf must verify under it. */
 export function certificateAuthorityFromChain(chain: unknown): string | undefined {
   const text = Buffer.isBuffer(chain) ? chain.toString("utf8") : typeof chain === "string" ? chain : undefined;

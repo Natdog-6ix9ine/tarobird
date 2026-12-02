@@ -1,4 +1,6 @@
+import { X509Certificate } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { get } from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -177,8 +179,21 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
     const candidate = member.hub.urls.find(url => url.startsWith("https:") && url !== member.route.url);
     expect(candidate).toBeDefined();
     await third.run("network", "edit-workspace-route", member.hub.auth.publicKey, "--address", candidate!, "--yes", "--workspace-from", delegated);
-    expect(result().view.membership.manifest.hosts.find((host: { publicKey: string }) => host.publicKey === member.hub.auth.publicKey)
-      ?.workspaceRouteEdits.routes).toEqual([{ name: "Direct", url: candidate }]);
+    const published = result().view.membership.manifest.hosts.find((host: { publicKey: string }) => host.publicKey === member.hub.auth.publicKey)
+      ?.workspaceRouteEdits.routes;
+    expect(published).toEqual([{ name: "Direct", url: candidate, certificateAuthority: tls.certificateAuthority }]);
+    const newRoute = published[0], newCa = new X509Certificate(Buffer.from(newRoute.certificateAuthority, "base64")).toString();
+    const newIdentity = await new Promise<unknown>((resolve, reject) => {
+      get(new URL("/health", newRoute.url), { ca: newCa }, response => {
+        const parts: Buffer[] = [];
+        response.on("data", chunk => parts.push(chunk));
+        response.on("error", reject);
+        response.on("end", () => {
+          try { resolve(JSON.parse(Buffer.concat(parts).toString("utf8"))); } catch (error) { reject(error); }
+        });
+      }).on("error", reject);
+    });
+    expect(newIdentity).toMatchObject({ publicKey: member.hub.auth.publicKey });
     await third.run("devices", "revoke", freshReview.deviceId, "--yes", "--workspace-from", delegated);
     expect(result()).toEqual({ ok: true });
     await expect(third.run("network", "remove", member.hub.auth.publicKey, "--yes", "--workspace-from", delegated, "--out", proofFile)).rejects.toThrow("EEXIST");

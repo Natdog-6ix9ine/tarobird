@@ -516,6 +516,9 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
     const removal = (expectedAdmissionNonce: string, actor = phone, token = phoneToken) =>
       manage(actor, token, { operation: "remove", networkId, publicKey: memberKey, expectedState: "active", expectedAdmissionNonce });
     const accept = (membership: SignedNetworkManifest, nonce: string) => manage(memberController, memberLocal, { operation: "join-workspace", membership, nonce }, member);
+    const localClaim = await propose(controller, await issue(local));
+    const unapprovable = await http("/api/network/workspace/sharing-request", { workspace, sharing: localClaim.sharing }, local);
+    expect(unapprovable).toEqual({ status: 403, body: { error: "workspace_device_revoked" } });
     const firstClaim = await propose(oldDevice, await issue(phoneToken));
     const waitingApproval = await http<{ code: string }>("/api/pair", firstClaim);
     expect(waitingApproval.status).toBe(201);
@@ -553,13 +556,17 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
       const target = { url: candidate! };
       const tampered = { ...challenge, signature: Buffer.alloc(64).toString("base64") };
       expect((await http(WORKSPACE_ROUTE_ATTEST_PATH, tampered, undefined, target)).status).toBe(403);
+      expect((await http(WORKSPACE_ROUTE_ATTEST_PATH, challenge, undefined, target, "POST",
+        { Origin: "https://app.example.invalid", Cookie: "session=fixture" })).status).toBe(403);
+      expect((await http(WORKSPACE_ROUTE_ATTEST_PATH, challenge, undefined, target, "POST",
+        { Origin: "https://app.example.invalid", Authorization: "Bearer fixture" })).status).toBe(403);
       const verified = await http(WORKSPACE_ROUTE_ATTEST_PATH, challenge, undefined, target, "POST", { Origin: "https://app.example.invalid" });
       expect(verified.status).toBe(200);
       const alternate = signedWorkspaceRouteSchema.parse(verified.body);
       const extended = await manage(phone, phoneToken, { ...edit, revision: published.body.view.membership!.manifest.revision, add: alternate });
       expect(extended.status, JSON.stringify(extended.body)).toBe(200);
       expect(extended.body.view.membership!.manifest.hosts.find(host => host.publicKey === memberKey)?.workspaceRouteEdits?.routes)
-        .toContainEqual({ name: "Direct", url: candidate });
+        .toContainEqual({ name: "Direct", url: candidate, certificateAuthority: tls.certificateAuthority });
     }
     expect((await manage(phone, phoneToken, { operation: "dissolve-workspace", networkId })).status).toBe(409);
     const visitor = testDevice("offline_revocation_visitor");

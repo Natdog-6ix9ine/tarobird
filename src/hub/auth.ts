@@ -47,7 +47,7 @@ type WorkspacePairing = {
   revision: () => Promise<number>;
   localInviteEpoch: () => Promise<string | undefined>;
   approve: (review: WorkspacePairingReview, inviteRevision?: number) => Promise<string[]>;
-  verifySharing: (workspace: WorkspacePairingScope, device: InviteCreator, requestId: string, sharing: SignedNetworkProposal, inviteRevision?: number) => Promise<void>;
+  verifySharing: (workspace: WorkspacePairingScope, device: InviteCreator, requestId: string, sharing: SignedNetworkProposal, inviteRevision?: number, existingDevice?: boolean) => Promise<void>;
 };
 /** Rate-limit key for a caller; never an authorization input. Addresses are
  * canonicalized like relay sources (dotted or hex IPv4-mapped forms become
@@ -236,7 +236,7 @@ export class HubAuth {
         const device = { deviceId: row.id, publicKey: row.public_key, name: row.name, platform: row.platform };
         await this.requireWorkspaceApprover(device, workspace);
         const requestId = sharing.proposal.v === 2 ? sharing.proposal.workspaceSharing.requestId : "";
-        await this.workspacePairing!.verifySharing(workspace, device, requestId, sharing);
+        await this.workspacePairing!.verifySharing(workspace, device, requestId, sharing, undefined, true);
         const fingerprint = pairingFingerprint({ ...device, requestId, workspace, sharing });
         const now = this.now();
         for (const [id, earlier] of this.workspaceSharingCodes) if (earlier.expiresAt <= now) this.workspaceSharingCodes.delete(id);
@@ -344,7 +344,7 @@ export class HubAuth {
       if (this.workspacePairingWindowExpired(row, context)) continue;
       const device = this.pairingDevice(row);
       try {
-        await this.workspacePairing!.verifySharing(workspace, device, context.requestId, context.sharing, context.inviteRevision);
+        await this.workspacePairing!.verifySharing(workspace, device, context.requestId, context.sharing, context.inviteRevision, context.existingDevice);
         return true;
       } catch (error) {
         if (!(error instanceof HubError)) throw error;
