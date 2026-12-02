@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HOST_LAN_SELECTION_PATH, HOST_ROUTES_PATH, hostRoutesOf, hostRoutesViewSchema } from "../../src/client-protocol/host-routes.js";
 import { isLoopbackOrUnspecified } from "../../src/client-protocol/loopback-address.js";
-import { networkCanonical, networkHostRoutes, sharedRoutesSchema, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, type NetworkHost, type NetworkView } from "../../src/client-protocol/private-network.js";
+import { networkCanonical, networkHostRoutes, sharedRoutesSchema, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, workspaceRouteProbeCandidates, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, type NetworkHost, type NetworkView } from "../../src/client-protocol/private-network.js";
 import { WORKSPACE_ROUTES_PATH, workspaceRoutesViewSchema } from "../../src/client-protocol/pairing-invites.js";
 import { deploymentMatchesRoutes, localRoutesSchema, routeUrlSchema, type Route } from "../../src/client-protocol/routes.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
@@ -9,7 +9,7 @@ import type { HubConnection } from "./connection.js";
 import { t } from "./i18n.js";
 import { mergeNetworkInviteRoute } from "./network-routes.js";
 import { RepairHostRoute } from "./RepairHostRoute.js";
-import { hubFetch } from "./transport.js";
+import { hubFetch, usesPinnedTransport } from "./transport.js";
 import { useDesktopHostAccess } from "./useDesktopHostAccess.js";
 import { useDesktopLocalHost } from "./useDesktopLocalHost.js";
 
@@ -106,13 +106,18 @@ export function NetworkDeviceAddresses({ connection, host, directory, local, blo
             const challenge = signedWorkspaceRouteChallengeSchema.parse(await directory.connection.http(WORKSPACE_ROUTE_CHALLENGE_PATH, {
               method: "POST", body: JSON.stringify(endpoint), signal,
             }));
-            const response = await hubFetch(endpoint.url, WORKSPACE_ROUTE_ATTEST_PATH, endpoint.host, {
-              method: "POST", body: JSON.stringify(challenge), signal, credentials: "omit", cache: "no-store",
-            });
-            if (!response.ok) throw new Error(t("无法核对该地址上的主机身份。"));
-            add = signedWorkspaceRouteSchema.parse(await response.json());
-            if (add.attestation.host !== endpoint.host || add.attestation.networkId !== endpoint.networkId
-              || add.attestation.route.url !== endpoint.url) throw new Error(t("无法核对该地址上的主机身份。"));
+            const candidates = workspaceRouteProbeCandidates(host, endpoint.url);
+            const attempts = usesPinnedTransport() ? candidates : candidates.slice(0, 1);
+            add = await Promise.any(attempts.map(async candidate => {
+              const response = await hubFetch(endpoint.url, WORKSPACE_ROUTE_ATTEST_PATH, endpoint.host, {
+                method: "POST", body: JSON.stringify(challenge), signal, credentials: "omit", cache: "no-store",
+              }, { certificateAuthority: candidate.certificateAuthority, edgeTls: candidate.name === "Cloudflare" });
+              if (!response.ok) throw new Error("workspace_route_unavailable");
+              const receipt = signedWorkspaceRouteSchema.parse(await response.json());
+              if (receipt.attestation.host !== endpoint.host || receipt.attestation.networkId !== endpoint.networkId
+                || receipt.attestation.route.url !== endpoint.url) throw new Error("workspace_route_proof_invalid");
+              return receipt;
+            })).catch(() => { throw new Error(t("无法核对该地址上的主机身份。")); });
           }
         }
         await directory.connection.networkCommand({ operation: "edit-workspace-route", networkId: directory.networkId,

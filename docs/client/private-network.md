@@ -16,7 +16,7 @@ A discovered direct HTTPS address can be tested by an authorized device.
 The coordinator issues a short-lived challenge for one Host, URL and
 admission. The device contacts the candidate endpoint without forwarding
 its session. The Host signs the address after checking its HTTPS listener
-and certificate. The coordinator verifies the proof before publishing it.
+and certificate. A native device can use a custom CA that the directory already publishes for the target Host. The coordinator verifies the proof before publishing it.
 A configured route can also be confirmed over an established Host connection.
 
 ## Installers
@@ -67,7 +67,7 @@ For a network of A, B and C, leaving C removes C and its Bots from the network's
 
 Signed device bindings distinguish a host controller from a network controller. A host controller is identified by its exact device key enrolled through trusted local desktop IPC, not by a self-reported platform or name. Other paired owners become network controllers. Derived per-host keys retain the source member's scope. Existing signed bindings without a scope keep their legacy meaning until the originating host publishes the verified scope; explicit scopes cannot silently change and revoked keys cannot become active again.
 
-Before voluntary departure, every independent device on the departing host must have an active authorization on at least one remaining host; legacy unclassified devices must first reconnect or complete native identity migration. Otherwise departure is refused with instructions to open the phone app and connect to another host. An administrator can still forcibly remove a host. Dissolving the last host requires its trusted local desktop controller; a phone cannot accidentally remove its own only access path.
+Before voluntary departure, every independent device on the departing host must have an active authorization on at least one remaining host; legacy unclassified devices must first reconnect or complete native identity migration. Otherwise departure is refused with instructions to open the phone app and connect to another host. An administrator can still forcibly remove a host. In a v2 network, the last host can be dissolved by its trusted local desktop controller. In a v3 workspace, an authorized enrolled device can also dissolve the last host after explicitly confirming the loss of access.
 
 The departing host revokes its previous non-local device authorizations, sessions and push deliveries and clears unfinished pairing requests. This is a one-time retirement boundary for that network, so later pairing a new phone is not undone by a repeated removal snapshot. A successful departure receipt is verified even when the initiating remote connection is revoked as part of leaving. A failed request never reports a completed departure.
 

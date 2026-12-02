@@ -700,14 +700,15 @@ export class HubServer {
   }
   private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, authority?: string, edgeProxy = false): void {
     assertSafeBind(host, tls, exposure);
-    this.listeners.push({ server, host, port, tls, instance, ...(edgeProxy ? { edgeProxy: true } : {}), managed, ...(authority ? { authority } : {}) });
+    const listener: HubServer["listeners"][number] = { server, host, port, tls, instance, ...(edgeProxy ? { edgeProxy: true } : {}), managed, ...(authority ? { authority } : {}) };
+    this.listeners.push(listener);
     server.on("connection", (socket) => {
       this.connections.add(socket);
       socket.once("close", () => this.connections.delete(socket));
     });
     server.on("request", (req, res) => {
       if (this.stopping) { res.setHeader("Connection", "close"); this.respondError(res, new HubError("hub_stopping", 503)); return; }
-      const task = this.request(req, res, instance, edgeProxy).catch(async (e: unknown) => {
+      const task = this.request(req, res, listener).catch(async (e: unknown) => {
         if (req.url?.startsWith("/api/bot-messages/") || req.url?.startsWith("/api/instance/bot-messages") || req.headers["x-tarobot-message-passport"]) {
           await this.store.audit("bot-message.rejected", null, { stage: "http", reason: e instanceof HubError ? e.code.slice(0, 256) : "invalid_request" });
         }
@@ -2061,11 +2062,16 @@ export class HubServer {
     if (bucket.remaining < 1) throw new HubError("rate_limited", 429);
     bucket.remaining--;
   }
-  private async request(req: IncomingMessage, res: ServerResponse, instanceAllowed: boolean, edgeProxy = false): Promise<void> {
+  private async request(req: IncomingMessage, res: ServerResponse, listener: HubServer["listeners"][number]): Promise<void> {
+    const { instance: instanceAllowed, edgeProxy = false } = listener;
     const source = this.requestSource(req, edgeProxy);
     const url = new URL(req.url ?? "/", this.url); const route = url.pathname;
     const isCanvasAgentBridgeRoute = /^\/api\/canvas-agent\/(?:state|activate|result)$/.test(route);
-    if (!this.originAllowed(req) || route.startsWith("/api/canvas-agent/") && req.headers.origin === "null") throw new HubError("origin_forbidden", 403);
+    // This one endpoint accepts only coordinator-signed, credential-free
+    // challenges. A browser served by another Host needs its CORS response.
+    const crossOriginRouteProof = route === WORKSPACE_ROUTE_ATTEST_PATH
+      && (req.method === "POST" || req.method === "OPTIONS") && !req.headers.authorization && !req.headers.cookie;
+    if (!crossOriginRouteProof && !this.originAllowed(req) || route.startsWith("/api/canvas-agent/") && req.headers.origin === "null") throw new HubError("origin_forbidden", 403);
     if (req.headers.origin) { res.setHeader("Access-Control-Allow-Origin", req.headers.origin); res.setHeader("Vary", "Origin"); }
     res.setHeader("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges, Date");
     if (req.method === "OPTIONS") { res.writeHead(204, { "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range", "Access-Control-Max-Age": "600" }); res.end(); return; }
@@ -2187,8 +2193,14 @@ export class HubServer {
     }
     if (route === WORKSPACE_ROUTE_ATTEST_PATH && req.method === "POST") {
       this.networkRate(source, "workspace-pairing");
-      if (!(req.socket instanceof TLSSocket) || !req.headers.host) throw new HubError("tls_required", 426);
+      if (!crossOriginRouteProof) throw new HubError("workspace_route_proof_invalid", 403);
       const signed = signedWorkspaceRouteChallengeSchema.parse(await this.jsonBody(req, 4096));
+      if (edgeProxy && isLoopback(req.socket.remoteAddress ?? "")) {
+        const edge = this.workspaceEdgeRoutes().find(candidate => candidate.url === signed.challenge.url);
+        if (!edge) throw new HubError("workspace_route_unavailable", 409);
+        this.json(res, 200, await this.network.attestWorkspaceRoute(signed, edge)); return;
+      }
+      if (!(req.socket instanceof TLSSocket) || !req.headers.host) throw new HubError("tls_required", 426);
       const address = new URL(signed.challenge.url);
       const hostname = address.hostname.replace(/^\[|\]$/g, "");
       const leaf = req.socket.getCertificate();
@@ -2196,11 +2208,11 @@ export class HubServer {
       const port = req.socket.localPort;
       if (!certificate || address.origin !== new URL(`https://${req.headers.host}`).origin
         || port !== Number(address.port || 443)
-        || !(isIP(hostname) ? certificate.checkIP(hostname) : certificate.checkHost(hostname)))
+        || !(isIP(hostname) ? req.socket.localAddress && sourceAddress(req.socket.localAddress) === sourceAddress(hostname) && certificate.checkIP(hostname)
+          : certificate.checkHost(hostname)))
         throw new HubError("workspace_route_proof_invalid", 403);
-      const authority = this.listeners.find(listener => listener.tls && listener.authority
-        && listener.server.listening && (listener.server.address() as { port?: number } | null)?.port === port)?.authority;
-      this.json(res, 200, await this.network.attestWorkspaceRoute(signed, authority)); return;
+      const candidate = { name: "Direct" as const, url: address.origin, ...(listener.authority ? { certificateAuthority: listener.authority } : {}) };
+      this.json(res, 200, await this.network.attestWorkspaceRoute(signed, candidate)); return;
     }
     if (route === "/api/network/peer" && req.method === "POST") {
       this.networkRate(source, "peer");

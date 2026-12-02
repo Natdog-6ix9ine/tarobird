@@ -113,7 +113,7 @@ async function encodeBody(body: BodyInit | null | undefined): Promise<string | n
   return btoa(binary);
 }
 
-export async function hubFetch(origin: string, path: string, hubKey: string | undefined, init: RequestInit = {}): Promise<Response> {
+export async function hubFetch(origin: string, path: string, hubKey: string | undefined, init: RequestInit = {}, trust?: ReturnType<typeof routeTrust>): Promise<Response> {
   if (!usesPinnedTransport()) return fetch(origin + path, { ...init, redirect: "error" });
   const life = documentLife;
   const controller = new AbortController();
@@ -150,7 +150,7 @@ export async function hubFetch(origin: string, path: string, hubKey: string | un
       else if (init.body instanceof Blob && init.body.type) headers.set("Content-Type", init.body.type);
     }
     const head = await invoke<{ status: number; headers: [string, string][] }>("net_http_open", {
-      id, input: { origin, path, hubKey: hubKey ?? null, ...routeTrust(origin, hubKey), method, headers: [...headers], body },
+      id, input: { origin, path, hubKey: hubKey ?? null, ...(trust ?? routeTrust(origin, hubKey)), method, headers: [...headers], body },
     });
     if (signal?.aborted) throw abortError(signal);
     const responseInit = { status: head.status, headers: head.headers };

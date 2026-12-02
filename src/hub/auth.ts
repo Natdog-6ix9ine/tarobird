@@ -312,11 +312,12 @@ export class HubAuth {
       WHERE r.code_hash=? AND r.status IN ('pending','workspace-pending')`, [hashSecret(code)]);
     if (!row || row.expires_at <= this.now()) throw new HubError("pairing_expired_or_invalid", 403);
     const context = this.pairingContext(row);
-    if (context) {
-      const record = this.invites.admitted(pairingFingerprint({ ...this.pairingDevice(row), requestId: context.requestId, workspace: context.workspace, sharing: context.sharing }));
-      if (record && this.invites.bindingExpired(record)) throw new HubError("pairing_expired_or_invalid", 403);
-    }
+    if (context && this.workspacePairingWindowExpired(row, context)) throw new HubError("pairing_expired_or_invalid", 403);
     return row;
+  }
+  private workspacePairingWindowExpired(row: PendingPairingRow, context: WorkspaceRequestContext): boolean {
+    const record = this.invites.admitted(pairingFingerprint({ ...this.pairingDevice(row), requestId: context.requestId, workspace: context.workspace, sharing: context.sharing }));
+    return !!record && this.invites.bindingExpired(record);
   }
   private workspaceReview(row: PendingPairingRow, context: WorkspaceRequestContext): WorkspacePairingReview {
     const device = this.pairingDevice(row);
@@ -340,9 +341,8 @@ export class HubAuth {
       const context = this.pairingContext(row);
       if (!context?.sharing || !sameWorkspacePairingScope(context.workspace, workspace)
         || !await this.inviteCreatorValid(context.creator, workspace)) continue;
+      if (this.workspacePairingWindowExpired(row, context)) continue;
       const device = this.pairingDevice(row);
-      const record = this.invites.admitted(pairingFingerprint({ ...device, requestId: context.requestId, workspace, sharing: context.sharing }));
-      if (record && this.invites.bindingExpired(record)) continue;
       try {
         await this.workspacePairing!.verifySharing(workspace, device, context.requestId, context.sharing, context.inviteRevision);
         return true;

@@ -918,7 +918,8 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
     const action = await network.workspaceRouteCommand(host, {
       address: v.address, remove: v["remove-address"], proof: v.from ? await readJson(v.from) : undefined,
     }, requestWorkspaceRouteAttestation);
-    await output(await network.command(action), v.out);
+    const transfer = await executeNetworkTransfer(directory, action, v.out, () => network.command(action));
+    await output(transfer.document);
   };
 
   if (workspaceFrom) {
@@ -931,7 +932,8 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
         if (sub === "status") { await output(view); return; }
         yes();
         const action = network.membershipCommand(view, sub === "remove" ? "remove" : "dissolve-workspace", argument);
-        await output(await network.command(action), v.out);
+        const transfer = await executeNetworkTransfer(directory, action, v.out, () => network.command(action));
+        await output(transfer.document);
         return;
       }
       if (sub === "list") { await output(await management.devices()); return; }

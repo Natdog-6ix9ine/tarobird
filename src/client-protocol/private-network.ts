@@ -66,6 +66,15 @@ export function networkHostRoutes(host: NetworkHostDescriptor & Partial<Pick<Net
   const routes = host.workspaceRoutes ?? [...host.routes, ...(host.edgeRoutes ?? [])];
   return host.workspaceRouteEdits ? collectWorkspaceRoutes([...host.workspaceRouteEdits.routes, ...routes]) : routes;
 }
+/** A one-off probe can use a CA already signed into this Host's directory.
+ * The caller must still verify the Host key on the candidate connection. */
+export function workspaceRouteProbeCandidates(host: NetworkHost, url: string): Route[] {
+  const routes = networkHostRoutes(host);
+  const exact = routes.find(route => route.url === url);
+  if (exact) return [exact];
+  const authorities = new Set(routes.flatMap(route => route.certificateAuthority ? [route.certificateAuthority] : []));
+  return [{ name: "Direct", url }, ...[...authorities].map(certificateAuthority => ({ name: "Direct" as const, url, certificateAuthority }))];
+}
 export const networkEnrollmentSchema = z.object({ id, publicKey: key, host: key, name: hostNameSchema, platform: z.enum(["web", "macos", "windows", "android", "ios"]) }).strict();
 export type NetworkEnrollment = z.infer<typeof networkEnrollmentSchema>;
 export const networkPublishedEnrollmentSchema = networkEnrollmentSchema.extend({ scope: z.enum(["host", "network"]).optional() }).strict();

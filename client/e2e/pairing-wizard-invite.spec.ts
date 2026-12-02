@@ -230,10 +230,7 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await expect(addresses.getByRole("option", { name: `https://${tailscaleHost}:8443`, exact: true })).toHaveCount(1);
     await expect.poll(() => addressReads).toBeGreaterThan(0);
     await host.getByRole("button", { name: "取消", exact: true }).click();
-    await host.getByRole("button", { name: "从此设备移除", exact: true }).click();
-    const saved = first!.getByRole("dialog", { name: `从此设备移除「${hostName}」？`, exact: true });
-    await expect(saved.getByRole("button", { name: "确认移除", exact: true })).toBeVisible();
-    await saved.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(host.getByRole("button", { name: "从此设备移除", exact: true })).toHaveCount(0);
     await host.getByRole("button", { name: "返回网络与设备", exact: true }).click();
     await network.getByRole("button", { name: "邀请设备", exact: true }).click();
     const phoneInvite = first!.getByRole("dialog", { name: "邀请设备", exact: true });
@@ -246,20 +243,23 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await enroll(page, second!, "第二台手机");
     await devices.getByRole("button", { name: /第二台手机/ }).click();
     const pausedDetail = first!.getByRole("dialog", { name: "第二台手机", exact: true });
-    await expect(pausedDetail.getByRole("button", { name: "撤销授权", exact: true })).toBeDisabled();
-    await expect(pausedDetail).toContainText("请在协调主机本机修改设备名称和访问权限。");
-
-    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: "完成", exact: true }).click();
-    await clickAppAction(page, "网络与连接");
-    await quick.getByRole("button", { name: "全部网络设置", exact: true }).click();
-    await desktopNetwork.getByRole("region", { name: "设备", exact: true }).getByRole("button", { name: /第二台手机/ }).click();
-    const secondDetail = page.getByRole("dialog", { name: "第二台手机", exact: true });
-    await secondDetail.getByRole("button", { name: "撤销授权", exact: true }).click();
-    await page.getByRole("dialog", { name: "撤销设备授权？", exact: true }).getByRole("button", { name: "撤销授权", exact: true }).click();
-    await expect(secondDetail.getByText("已撤销授权", { exact: true })).toBeVisible();
+    const revoke = pausedDetail.getByRole("button", { name: "撤销授权", exact: true });
+    await expect(revoke).toBeEnabled();
+    await revoke.click();
+    await first!.getByRole("dialog", { name: "撤销设备授权？", exact: true }).getByRole("button", { name: "撤销授权", exact: true }).click();
+    await expect(pausedDetail.getByText("已撤销授权", { exact: true })).toBeVisible();
     const records = await coordinator.store.devices("owner");
     expect(records.find(device => device.name === "第二台手机")?.revoked).toBe(1);
     expect(records.find(device => device.name === "第一台手机")?.revoked).toBe(0);
+    await pausedDetail.getByRole("button", { name: "返回设备列表", exact: true }).click();
+
+    await network.getByRole("button", { name: "解散网络", exact: true }).click();
+    const phoneConfirmation = first!.getByRole("dialog", { name: "解散「家庭工作室」？", exact: true });
+    const submit = phoneConfirmation.getByRole("button", { name: "解散网络", exact: true });
+    await expect(submit).toBeDisabled();
+    await phoneConfirmation.getByRole("checkbox").check();
+    await submit.click();
+    await expect.poll(async () => (await coordinator.network.view()).sync).toBe("standalone");
   } finally { await Promise.all(contexts.map(context => context.close())); await page.close(); await fixture.close(); }
 });
 

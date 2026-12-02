@@ -521,6 +521,8 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
     expect(waitingApproval.status).toBe(201);
     const blockedDissolution = await manage<Record<string, unknown>>(phone, phoneToken, { operation: "dissolve-workspace", networkId });
     expect(blockedDissolution).toEqual({ status: 409, body: { error: "workspace_pending_host_approval" } });
+    const blockedLeave = await manage<Record<string, unknown>>(controller, local, { operation: "leave", networkId, expectedState: "active" });
+    expect(blockedLeave).toEqual(blockedDissolution);
     await approve(waitingApproval, phone, phoneToken);
     const { token: oldDeviceToken } = await loginFor(hub.auth, oldDevice);
     const first = (await getDirectory(oldDeviceToken)).body.membership;
@@ -551,7 +553,7 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
       const target = { url: candidate! };
       const tampered = { ...challenge, signature: Buffer.alloc(64).toString("base64") };
       expect((await http(WORKSPACE_ROUTE_ATTEST_PATH, tampered, undefined, target)).status).toBe(403);
-      const verified = await http(WORKSPACE_ROUTE_ATTEST_PATH, challenge, undefined, target);
+      const verified = await http(WORKSPACE_ROUTE_ATTEST_PATH, challenge, undefined, target, "POST", { Origin: "https://app.example.invalid" });
       expect(verified.status).toBe(200);
       const alternate = signedWorkspaceRouteSchema.parse(verified.body);
       const extended = await manage(phone, phoneToken, { ...edit, revision: published.body.view.membership!.manifest.revision, add: alternate });

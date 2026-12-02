@@ -1,10 +1,10 @@
 import { createHash, verify } from "node:crypto";
-import { networkHostRoutes, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_REJOIN_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, workspaceDissolutionProof, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { workspaceRouteProbeCandidates, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_REJOIN_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, workspaceDissolutionProof, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema, hostRoutesViewSchema, type HostRoutesView } from "../client-protocol/host-routes.js";
 import { hashSecret, parsePublicKey } from "../hub/auth.js";
 import { HostCliError, LocalHostClient } from "./client.js";
 import { WORKSPACE_INVITATIONS_CAPABILITY } from "../client-protocol/pairing-invites.js";
-import { routeUrlSchema } from "../client-protocol/routes.js";
+import { routeUrlSchema, type Route } from "../client-protocol/routes.js";
 
 export type CliNetworkCommand = Exclude<NetworkCommand, { operation: "attest" }>;
 const CLI_OPERATIONS = new Set(["create", "create-workspace", "routes", "propose", "propose-workspace", "admit", "join", "reinstate", "join-workspace", "set-workspace-sharing", "leave", "remove", "dissolve-workspace", "edit-workspace-route"]);
@@ -89,7 +89,7 @@ export class HostNetwork {
   }
 
   async workspaceRouteCommand(hostKey: string, options: { address?: string; remove?: string; proof?: unknown },
-    attest: (route: ReturnType<typeof networkHostRoutes>[number], key: string, challenge: unknown) => Promise<unknown>): Promise<CliNetworkCommand> {
+    attest: (route: Route, key: string, challenge: unknown) => Promise<unknown>): Promise<CliNetworkCommand> {
     const view = await this.view(), manifest = view.membership?.manifest;
     if (manifest?.v !== 3 || manifest.authorityKey !== this.client.publicKey) throw new HostCliError("network_not_authority");
     const host = manifest.hosts.find(item => item.publicKey === hostKey && item.state === "active" && !item.revoked);
@@ -98,11 +98,12 @@ export class HostNetwork {
     let add = options.proof === undefined ? undefined : signedWorkspaceRouteSchema.parse(options.proof);
     if (options.address !== undefined) {
       const url = routeUrlSchema.parse(options.address);
-      const route = networkHostRoutes(host).find(item => item.url === url) ?? { name: "Direct" as const, url };
       const challenge = signedWorkspaceRouteChallengeSchema.parse(await this.client.request(WORKSPACE_ROUTE_CHALLENGE_PATH, "POST", {
         networkId: manifest.id, host: hostKey, url,
       }));
-      add = signedWorkspaceRouteSchema.parse(await attest(route, hostKey, challenge));
+      add = await Promise.any(workspaceRouteProbeCandidates(host, url).map(async route =>
+        signedWorkspaceRouteSchema.parse(await attest(route, hostKey, challenge))))
+        .catch(() => { throw new HostCliError("workspace_route_unavailable"); });
       if (add.attestation.route.url !== url) throw new HostCliError("workspace_route_proof_invalid");
     }
     if (add && (add.attestation.host !== hostKey || add.attestation.networkId !== manifest.id)) throw new HostCliError("workspace_route_proof_invalid");

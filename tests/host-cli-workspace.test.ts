@@ -85,7 +85,9 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
       const directory = path.join(root, name);
       const run = (...args: string[]) => runHostCli([...args, "--state-dir", directory, "--json"]);
       await run("init", "--name", name);
-      const hub = await HubServer.start({ stateDir: directory, host: address, exposure: "public", tls: { key: await readFile(tls.key), cert: await readFile(tls.cert) } });
+      const hostTls = { key: await readFile(tls.key), cert: await readFile(tls.cert) };
+      const hub = await HubServer.start({ stateDir: directory, host: address, exposure: "public", tls: hostTls,
+        tlsListeners: name === "Workstation" ? [{ host: address, port: 0, exposure: "public", tls: hostTls }] : undefined });
       close.unshift(() => hub.close());
       const stopControl = await startHubControl(directory, { running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }, () => {},
         { enrollController: controller => hub.enrollLocalController(controller) });
@@ -172,8 +174,15 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
     await third.run("network", "edit-workspace-route", member.hub.auth.publicKey, "--remove-address", member.route.url, "--yes", "--workspace-from", delegated);
     expect(result().view.membership.manifest.hosts.find((host: { publicKey: string }) => host.publicKey === member.hub.auth.publicKey)
       ?.workspaceRouteEdits.routes).toEqual([]);
+    const candidate = member.hub.urls.find(url => url.startsWith("https:") && url !== member.route.url);
+    expect(candidate).toBeDefined();
+    await third.run("network", "edit-workspace-route", member.hub.auth.publicKey, "--address", candidate!, "--yes", "--workspace-from", delegated);
+    expect(result().view.membership.manifest.hosts.find((host: { publicKey: string }) => host.publicKey === member.hub.auth.publicKey)
+      ?.workspaceRouteEdits.routes).toEqual([{ name: "Direct", url: candidate }]);
     await third.run("devices", "revoke", freshReview.deviceId, "--yes", "--workspace-from", delegated);
     expect(result()).toEqual({ ok: true });
+    await expect(third.run("network", "remove", member.hub.auth.publicKey, "--yes", "--workspace-from", delegated, "--out", proofFile)).rejects.toThrow("EEXIST");
+    expect((await authority.hub.network.view()).membership!.manifest.hosts.find(host => host.publicKey === member.hub.auth.publicKey)?.revoked).toBe(false);
     await third.run("network", "remove", member.hub.auth.publicKey, "--yes", "--workspace-from", delegated);
     expect(result().membership.manifest.hosts).toContainEqual(expect.objectContaining({ publicKey: member.hub.auth.publicKey, revoked: true }));
     await third.run("network", "dissolve", "--yes", "--workspace-from", delegated);

@@ -483,7 +483,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         ? legacyDesktopJoin ? t("已连接，正在继续加入网络…")
           : pendingWorkspace ? t("已连接，正在验证工作室授权…") : t("已连接，正在打开聊天…")
         : !pending.code ? busy ? t("正在核对申请…") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : status.awaitingApproval ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
-      {status.error && <p className="error-text" role="alert">{status.error}</p>}
+      {displayedError && <p ref={failure} className="error-text" role="alert">{displayedError}</p>}
       <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { showError(""); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
       {!pending.code && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
       {((!!pending.code && !remaining) || ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "")) && <>

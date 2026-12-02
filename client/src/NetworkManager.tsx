@@ -747,7 +747,7 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         <header><h3>{t("未加入网络")}</h3></header>
         <div className="network-member-list">{unjoined.map(entry => row(connectionOf(entry)?.state.network?.host ?? { publicKey: entry.host.publicKey, name: hostName(entry), routes: [], state: "active", revoked: false }, entry, joinReason(entry)))}</div>
       </section>}
-      {!!revokedHosts.length && <section className="network-members network-revoked-hosts" aria-label={t("曾退出或移出的主机")}>
+      {network.v !== 3 && !!revokedHosts.length && <section className="network-members network-revoked-hosts" aria-label={t("曾退出或移出的主机")}>
         <header><h3>{t("曾退出或移出的主机")}</h3></header>
         <div className="network-member-list">{revokedHosts.map(host => {
           const entry = entryOf(host.publicKey);
@@ -885,7 +885,8 @@ export function NetworkManager({ entries, close, addHost, manageConnections, con
         <div><span className="network-member-title">{tags(details)}{detailHost ? <span className="network-detail-state">{detailHost.state === "pending" ? t("待完成加入") : t("网络成员")}</span> : detailRevokedHost ? <span className="network-detail-state">{detailRevokedHost.reinstated === hostGen(detailRevokedHost) + 1 ? t("已允许恢复加入") : t("已退出或移出")}</span> : <span className="network-detail-state">{t("未加入网络")}</span>}</span><p className="network-fingerprint">{t("主机身份")} · {fingerprint(details)}</p></div>
       </div>
       {!embedded && network && details === network.authorityKey && <p className="network-note">{t("协调主机：负责确认新主机和新设备，日常对话无需通过它转发。")}</p>}
-      {!canManage(detailEntry) && <p className="network-note" role="status">{!detailEntry?.connection ? t("此设备尚未连接这台主机。") : detailEntry.host.networkBlocked ? t("此设备的授权已失效，请重新配对后管理这台主机。") : detailEntry.connection.state.status !== "online" ? t("连接这台主机后，才能修改名称或共享线路。") : !detailEntry.connection.state.user ? t("正在读取网络管理权限…") : detailEntry.connection.state.user.role !== "owner" ? t("此设备没有这台主机的管理权限，无法修改名称或共享线路。") : detailEntry.connection.state.networkAvailable === false ? t("这台主机需要更新后，才能在此修改名称或共享线路。") : t("正在读取网络管理能力…")}</p>}
+      {network?.v === 3 && detailRevokedHost && <p className="network-note">{t("此主机的工作室授权会失效。找回主机后，可扫描新的工作室邀请并确认 8 位码，重新共享这台主机。")}</p>}
+      {!canManage(detailEntry) && <p className="network-note" role="status">{!detailEntry?.connection ? t("此设备尚未连接这台主机。") : detailEntry.host.networkBlocked ? t("此设备的授权已失效，请重新配对后管理这台主机。") : detailEntry.connection.state.status !== "online" ? network?.v === 3 && embedded ? t("连接这台主机后，才能修改名称。") : t("连接这台主机后，才能修改名称或共享线路。") : !detailEntry.connection.state.user ? t("正在读取网络管理权限…") : detailEntry.connection.state.user.role !== "owner" ? network?.v === 3 && embedded ? t("此设备没有这台主机的管理权限，无法修改名称。") : t("此设备没有这台主机的管理权限，无法修改名称或共享线路。") : detailEntry.connection.state.networkAvailable === false ? t("这台主机需要更新后，才能在此修改名称或共享线路。") : t("正在读取网络管理能力…")}</p>}
       {embedded && localHostStart && details === localHostKey && <div className="network-local-start"><LocalHostStartButton control={localHostStart} className="network-secondary"/><LocalHostStartError control={localHostStart} live/></div>}
       {embedded && (network?.v === 3 && details === localHostKey && localEntry?.connection?.state.workspaceSharingAvailable
         && (authority?.connection || localNetwork?.id === network.id)

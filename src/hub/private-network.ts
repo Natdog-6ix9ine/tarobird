@@ -371,18 +371,18 @@ export class PrivateNetwork {
     });
   }
   /** Return a proof only at the challenged HTTPS origin, for this admission. */
-  async attestWorkspaceRoute(raw: unknown, certificateAuthority?: string) {
+  async attestWorkspaceRoute(raw: unknown, route: Route) {
     const { challenge, signature } = signedWorkspaceRouteChallengeSchema.parse(raw);
     return this.store.db.serial(async () => {
       const manifest = this.active(await this.load());
       const own = manifest.hosts.find(host => host.publicKey === this.auth.publicKey)!;
       if (manifest.v !== 3 || challenge.networkId !== manifest.id || challenge.host !== own.publicKey
-        || challenge.admissionNonce !== own.workspaceAdmission?.nonce
+        || challenge.admissionNonce !== own.workspaceAdmission?.nonce || challenge.url !== route.url
         || challenge.expiresAt <= this.now() || challenge.expiresAt > this.now() + REQUEST_MS
         || !verifyAdmission(manifest.authorityKey, workspaceRouteChallengeProof(challenge), signature))
         throw new HubError("workspace_route_proof_invalid", 403);
       const attestation = { networkId: manifest.id, host: own.publicKey,
-        route: { name: "Direct" as const, url: challenge.url, ...(certificateAuthority ? { certificateAuthority } : {}) }, expiresAt: challenge.expiresAt,
+        route, expiresAt: challenge.expiresAt,
         ...(challenge.admissionNonce ? { admissionNonce: challenge.admissionNonce } : {}) };
       return { attestation, signature: this.auth.signWorkspaceRoute(attestation) };
     });
@@ -1215,10 +1215,7 @@ export class PrivateNetwork {
         const actor = await this.auth.validateSessionInTransaction(session);
         if (!(await this.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key })).canInvite)
           throw new HubError("workspace_invitation_authority_required", 403);
-        if (manifest.hosts.some(host => host.publicKey !== this.auth.publicKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > this.now())))
-          throw new HubError("network_authority_has_peers", 409);
-        if (await this.auth.hasPendingWorkspaceHostInTransaction({ networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey }))
-          throw new HubError("workspace_pending_host_approval", 409);
+        await this.requireSingletonDeparture(manifest);
         const receipt = { networkId: manifest.id, authorityKey: manifest.authorityKey, nonce: statement.nonce };
         dissolution = { dissolution: receipt, signature: this.auth.signWorkspaceDissolution(receipt) };
         await this.leave(state, revoked);
@@ -1230,7 +1227,7 @@ export class PrivateNetwork {
         if (state.membership?.manifest.v === 3 && own?.state === "pending" && !(await this.auth.localDesktopControllersInTransaction()).has(session.deviceId))
           throw new HubError("local_controller_required", 403);
         if (state.imported[session.deviceId]) throw new HubError("network_local_owner_required", 403);
-        if (state.membership?.manifest.authorityKey === this.auth.publicKey && state.membership.manifest.hosts.some(host => host.publicKey !== this.auth.publicKey && !host.revoked && (host.state === "active" || host.expiresAt! > this.now()))) throw new HubError("network_authority_has_peers", 409);
+        if (state.membership?.manifest.authorityKey === this.auth.publicKey) await this.requireSingletonDeparture(state.membership.manifest);
         if (own?.state === "active" && state.membership!.manifest.authorityKey === this.auth.publicKey && !(await this.auth.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("network_local_desktop_required", 409);
         if (own?.state === "pending" && !own.revoked && ownsAdmission(state, own)) outgoing = { state: structuredClone(state), request: await this.request(state, name, undefined, "cancel") };
         else if (own?.state === "active" && !own.revoked && ownsAdmission(state, own) && state.membership!.manifest.authorityKey !== this.auth.publicKey) outgoing = { state: structuredClone(state), request: await this.request(state, name, undefined, "retire") };
@@ -1302,6 +1299,12 @@ export class PrivateNetwork {
     if (!remaining.size) return; // Explicitly dissolving a singleton network.
     const continued = new Set(manifest.devices.filter(device => !device.revoked && remaining.has(device.host)).map(device => device.memberId));
     for (const device of manifest.devices) if (device.host === departing && !device.revoked && (device.scope === undefined || device.scope === "network" && !continued.has(device.memberId))) throw new HubError("network_devices_not_ready", 409);
+  }
+  private async requireSingletonDeparture(manifest: NetworkManifest): Promise<void> {
+    if (manifest.hosts.some(host => host.publicKey !== this.auth.publicKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > this.now())))
+      throw new HubError("network_authority_has_peers", 409);
+    if (manifest.v === 3 && await this.auth.hasPendingWorkspaceHostInTransaction({ networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey }))
+      throw new HubError("workspace_pending_host_approval", 409);
   }
   private async leave(state: NetworkState, revoked: string[]): Promise<void> {
     const manifest = state.membership?.manifest, own = manifest?.hosts.find(host => host.publicKey === this.auth.publicKey);

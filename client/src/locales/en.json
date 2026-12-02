@@ -3088,6 +3088,8 @@
   "{0} 台待加入": "{0} pending",
   "此设备尚未连接这台主机。": "This device is not connected to this host yet.",
   "此设备的授权已失效，请重新配对后管理这台主机。": "Access has expired on this device. Pair again to manage this host.",
+  "连接这台主机后，才能修改名称。": "Connect to this host before changing its name.",
+  "此设备没有这台主机的管理权限，无法修改名称。": "This device does not have permission to rename this host.",
   "连接这台主机后，才能修改名称或共享线路。": "Connect to this host to rename it or share routes.",
   "此设备没有这台主机的管理权限，无法修改名称或共享线路。": "This device cannot manage this host, rename it or share routes.",
   "这台主机需要更新后，才能在此修改名称或共享线路。": "Update this host to rename it or share routes here.",
