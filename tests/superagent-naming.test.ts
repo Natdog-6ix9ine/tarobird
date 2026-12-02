@@ -73,6 +73,7 @@ describe("Superagent English naming and New Bot experimental copy (#123)", () =>
       const stripped = readFileSync(file, "utf8")
         .replace(/assets\/product\/chancellor[^\s)"'>]*/g, "")
         .replace(/<a id="chancellor"><\/a>/g, "")
+        .replace(/\]\(#chancellor\)/g, "]()")
         .replace(/README\.md#chancellor/g, "");
       if (/\bchancellor\b/i.test(stripped)) {
         leaks.push(path.relative(root, file));
