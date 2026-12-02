@@ -364,7 +364,7 @@ flowchart TB
 
 同一主机保存多条中转线路时，TaroBird 首批可并行探测两条中转及本地线路。当前线路掉线后，App 会换到可用线路，重新验证原主机并恢复连接。当前连接正常时，App 会等到备选线路持续更快且连接空闲再切换。[多线路选择与恢复](docs/client/multipath-selection-2026-10-21.md)
 
-**TaroBird Cloud 预览**支持用 Apple 或 Google 登录，在手机和电脑上共享会员。桌面端查看会员状态。订阅与恢复购买分别在 iOS 的 App Store 和支持 Google Play 的 Android 版本中办理。iPhone 和 Android 登录同一个 TaroBird 账号即可共用一份订阅，续费在原购买商店管理。预览需要配置云服务并通过商店沙盒验证。[账号与商店架构](docs/client/cloud-membership.md)
+**TaroBird Cloud 预览**支持用 Apple 或 Google 登录，在手机和电脑上共享会员。桌面端查看会员状态。订阅与恢复购买分别在 iOS 的 App Store 和支持 Google Play 的 Android 版本中办理。iPhone 和 Android 登录同一个 TaroBird 账号即可共用一份订阅，续费在原购买商店管理。Cloud 在手机付款页面打开前记录购买保护期。预览需要配置云服务并通过商店沙盒验证。[账号与商店架构](docs/client/cloud-membership.md)
 
 > [!TIP]
 > **可以让你自己的 Agent 帮忙配置 VPS 中转。** 将[可直接复制的部署说明](docs/client/remote-access.md#方式一让有终端和-ssh-能力的-agent-配置)交给 Codex、Claude Code 等 Agent，让它按项目文档完成部署与连通验证。Agent 需要运行主机上的终端权限，以及你授权的 VPS SSH 访问权限。

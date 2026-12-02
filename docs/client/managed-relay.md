@@ -41,6 +41,8 @@ Issue one node credential per node and provision the manifest public keys throug
 
 The relay persists each verified snapshot before activating its routes. On restart it uses a still-valid cached snapshot and retains the generation floor after expiry. Tenant expiry closes tunnels and device connections. Policy updates remove tenant sessions whose grant or certificate changed. A node authorization refusal also clears its active routes. Repeated heartbeats preserve sequence ordering.
 
+The v1 compact signature and claims are capped at 768,000 bytes for up to 1,000 Hosts, including maximum-length DNS names. The HTTP reader and on-disk cache enforce this budget. Upgrade a node and verify it accepts and persists its snapshot before raising its assigned Host limit. Keep nodes running the previous 512,000-byte reader at a conservative maximum of 650 Hosts each until upgraded.
+
 The usage journal checkpoints the current minute every five seconds during regular operation and seals completed minutes before delivery. A process loss can discard bytes since its previous checkpoint. Keep the state directory across restarts. Track filesystem failures, rejected snapshots, and missed usage checkpoints. When changing manifest signers, provision the next public key first, allow the new signature to reach the persisted cache, then remove the previous public key.
 
 ## Compatibility

@@ -98,8 +98,20 @@ it("resumes a checkpoint, seals a minute once, and retries byte-identical usage"
   }
 });
 
-it("loads a node-scoped signed snapshot, reports live identity and stops on shutdown", async () => {
+it("downloads and caches a full 1,000-Host snapshot with maximum-length addresses", async () => {
   const f = fixture();
+  const suffix = ["r".repeat(63), "s".repeat(63), "t".repeat(63), "d".repeat(26)].join(".");
+  const tenants = Array.from({ length: 1000 }, (_, index) => ({
+    hostId: randomUUID(),
+    grantEpoch: randomUUID(),
+    serverName: "h-" + index.toString(16).padStart(32, "0") + "." + suffix,
+    tunnelFingerprint256: randomBytes(32).toString("hex").toUpperCase().match(/../g)!.join(":"),
+    validUntil: f.body.exp,
+    rateLimitBytesPerSecond: 2_147_483_647,
+  }));
+  expect(tenants[0]!.serverName).toHaveLength(253);
+  const snapshot = signed({ ...f.body, tenants }, f.keys.privateKey);
+  expect(snapshot.length).toBeGreaterThan(512_000);
   const directory = await mkdtemp(path.join(tmpdir(), "managed-node-"));
   const controller = new AbortController();
   const fallback = setTimeout(() => controller.abort(), 2500);
@@ -118,14 +130,14 @@ it("loads a node-scoped signed snapshot, reports live identity and stops on shut
           installed.push([...tenants]);
           if (tenants.length && heartbeat) controller.abort();
         },
-        get presence() { return [{ hostId: f.tenant.hostId, grantEpoch: f.tenant.grantEpoch }]; },
+        get presence() { return [{ hostId: tenants[0]!.hostId, grantEpoch: tenants[0]!.grantEpoch }]; },
         get status() { return { connections: 1 }; },
       },
       fetch: async (url, init) => {
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer " + token);
         expect(init?.redirect).toBe("error");
         switch (new URL(String(url)).pathname) {
-          case "/v1/node/snapshot": return Response.json({ snapshot: f.snapshot });
+          case "/v1/node/snapshot": return Response.json({ snapshot });
           case "/v1/node/state": return Response.json({ nodeId: f.trust.nodeId, lastHeartbeatSequence: "5" });
           case "/v1/node/heartbeat":
             heartbeat = JSON.parse(String(init?.body));
@@ -138,9 +150,11 @@ it("loads a node-scoped signed snapshot, reports live identity and stops on shut
     expect(warnings).toEqual([]);
     expect(heartbeat).toEqual({
       sequence: "6", version: "managed-v1", connections: 1,
-      hosts: [{ hostId: f.tenant.hostId, grantEpoch: f.tenant.grantEpoch }],
+      hosts: [{ hostId: tenants[0]!.hostId, grantEpoch: tenants[0]!.grantEpoch }],
     });
-    expect(installed).toEqual([[], [f.tenant], []]);
+    expect(installed).toEqual([[], tenants, []]);
+    const cache = new ManagedManifestCache(path.join(directory, "snapshot.json"), f.trust);
+    expect(await cache.restore(f.body.iat * 1000)).toEqual(tenants);
   } finally {
     clearTimeout(fallback);
     await rm(directory, { recursive: true, force: true });

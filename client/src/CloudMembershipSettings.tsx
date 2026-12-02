@@ -27,6 +27,7 @@ export function CloudAccountEntry() {
 type Login = { flow: CloudLoginFlow; until: number };
 type Notice = { error?: boolean; key: string };
 const active = (member: CloudMembership) => Boolean(member.storeSubscriptions?.length) || ["active", "grace"].includes(member.subscription?.status ?? "");
+const checkoutProtectionMs = 72 * 3_600_000;
 
 function periodText(value: string | undefined, locale: string) {
   const match = /^P([1-9][0-9]{0,2})([DWMY])$/.exec(value ?? "");
@@ -172,7 +173,7 @@ export function CloudMembershipSettings({ surface }: { surface: CloudAccountSurf
   async function updateAfterStore(current: CloudSession, restoration: boolean) {
     setOffers(undefined);
     setAwaitingStore(true);
-    if (!restoration) retryCheckoutAt.current = Date.now() + 15 * 60_000;
+    if (!restoration) retryCheckoutAt.current = Date.now() + checkoutProtectionMs;
     const next = await read(current, true).catch(() => read(current));
     if (active(next)) { setAwaitingStore(false); return; }
     if (restoration) setAwaitingStore(false);
@@ -200,27 +201,32 @@ export function CloudMembershipSettings({ surface }: { surface: CloudAccountSurf
           ? "此账号已有购买请求正在处理，请稍后再试。" : "此账号暂时无法订阅，请核对云账号和原购买商店。"});
         return;
       }
-      const result = await bridge.purchase({ packageId: offer.id });
+      const result = await bridge.purchase({ packageId: offer.id, checkoutId: checkout.checkoutId });
       if (result.status === "pending" && result.paymentPending === true) {
         if (mounted.current) {
           setOffers(undefined);
           setAwaitingStore(true);
           setPendingReport(checkout.checkoutId);
-          retryCheckoutAt.current = Date.now() + 15 * 60_000;
+          retryCheckoutAt.current = Date.now() + checkoutProtectionMs;
         }
         try {
           await reportPendingCheckout(account, session, checkout.checkoutId);
           if (mounted.current) {
             setPendingReport(undefined);
-            retryCheckoutAt.current = Date.now() + 72 * 3_600_000;
+            retryCheckoutAt.current = Date.now() + checkoutProtectionMs;
           }
-        } catch {
-          // Refresh retries the report using the same checkout and account.
-        } finally {
-          if (mounted.current) setNotice({key: store.name === "app_store"
-            ? "App Store 正在等待付款或审批，请在 App Store 检查进度。"
-            : "Google Play 正在等待付款，请在 Google Play 检查进度。"});
+        } catch (error) {
+          // A receipt can clear this reservation before the SDK report arrives.
+          // Retrying a stale reservation cannot revive it.
+          if (error instanceof CloudAccountError && error.status === 409) {
+            if (mounted.current) setPendingReport(undefined);
+            const next = await read(session);
+            if (active(next)) { if (mounted.current) setAwaitingStore(false); return; }
+          }
         }
+        if (mounted.current) setNotice({key: store.name === "app_store"
+          ? "App Store 正在等待付款或审批，请在 App Store 检查进度。"
+          : "Google Play 正在等待付款，请在 Google Play 检查进度。"});
         return;
       }
       if (result.status === "cancelled") {
@@ -282,7 +288,7 @@ export function CloudMembershipSettings({ surface }: { surface: CloudAccountSurf
           if (pendingReport) {
             try {
               await reportPendingCheckout(account, session, pendingReport);
-              retryCheckoutAt.current = Date.now() + 72 * 3_600_000;
+              retryCheckoutAt.current = Date.now() + checkoutProtectionMs;
             } catch (error) {
               if (!(error instanceof CloudAccountError && [404, 409, 410].includes(error.status))) throw error;
               retryCheckoutAt.current = 0;

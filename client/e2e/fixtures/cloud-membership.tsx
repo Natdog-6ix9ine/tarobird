@@ -34,7 +34,13 @@ const account: CloudAccountSurface["account"] = {
       if (scenario === "reserved") return {status: 200, body: {allowed: false, reason: "checkout_in_progress", retryAt: session.expiresAt, account: state()}};
       return {status: 200, body: {allowed: true, checkoutId: id, account: state()}};
     }
-    if (operation === "pendingCheckout") return {status: 204, body: null};
+    if (operation === "pendingCheckout") {
+      if (scenario === "pending-reconciled") {
+        credits = "active";
+        return {status: 409, body: {error: "subscription_checkout_unavailable"}};
+      }
+      return {status: 204, body: null};
+    }
     if (operation === "cancelCheckout") return {status: 204, body: null};
     if (operation === "logout") return { status: 204, body: null };
     if (operation === "refresh" && purchases > 1) credits = "active";
@@ -49,11 +55,12 @@ const store: NonNullable<CloudAccountSurface["store"]> = { name: source, bridge:
     catalog = true;
     return { packages: [{ id: "monthly", productId: "cloud.monthly", title: "TaroBird Cloud Monthly", price: "$8.00", period: "P1M" }] };
   },
-  purchase: async ({ packageId }) => {
-    if (!bound || !catalog || packageId !== "monthly") throw new Error("missing package");
+  purchase: async ({ packageId, checkoutId }) => {
+    if (!bound || !catalog || packageId !== "monthly" || checkoutId !== id) throw new Error("missing purchase permission");
+    document.body.dataset.checkoutId = checkoutId;
     document.body.dataset.storeOperation = "purchase";
     purchases++;
-    if (scenario === "pending") return {status: "pending", paymentPending: true};
+    if (scenario === "pending" || scenario === "pending-reconciled") return {status: "pending", paymentPending: true};
     return { status: scenario === "cancel" ? "cancelled" : "submitted" };
   },
   restore: async () => {

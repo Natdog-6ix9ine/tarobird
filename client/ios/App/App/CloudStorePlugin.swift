@@ -86,12 +86,26 @@ private final class CloudStoreState {
 
     func purchase(_ call: CAPPluginCall) {
         guard let revision = begin(call, requiresAccount: true) else { return }
-        guard let packageId = call.getString("packageId"), let item = catalog[packageId] else {
+        guard let packageId = call.getString("packageId"), let item = catalog[packageId],
+              let rawCheckoutId = call.getString("checkoutId"), let checkoutId = UUID(uuidString: rawCheckoutId),
+              let token = boundAccessToken else {
             if finish(call, revision) { call.reject("cloud_store_package_not_found") }
             return
         }
         Task {
             guard await verifyBinding(call, revision) else { return }
+            do {
+                let path = "/v1/me/subscription/checkout/" + checkoutId.uuidString.lowercased() + "/start"
+                let permit = try await CloudNative.request(path, method: "POST", body: ["store": Self.store], token: token)
+                guard generation == revision else { _ = finish(call, revision); return }
+                guard permit.status == 204 else {
+                    if finish(call, revision) { call.reject("cloud_store_checkout_unavailable") }
+                    return
+                }
+            } catch {
+                if finish(call, revision) { CloudNative.reject(call, error: error) }
+                return
+            }
             do {
                 let result = try await Purchases.shared.purchase(package: item)
                 if finish(call, revision) {

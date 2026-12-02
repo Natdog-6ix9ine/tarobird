@@ -2,7 +2,8 @@ import { verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 
 const maxLifetime = 120;
-export const maxSnapshotBytes = 512_000;
+// Compact Ed25519 JWT with 1,000 maximum-length v1 tenants is under 746 kB.
+export const maxSnapshotBytes = 768_000;
 export const generation = z.string().regex(/^(?:0|[1-9][0-9]{0,18})$/).refine(value => BigInt(value) < 2n ** 63n);
 const dns = z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
 export const managedTenantSchema = z.strictObject({

@@ -152,14 +152,33 @@ public final class CloudStorePlugin extends Plugin {
         withBound(call, true, revision -> {
             Package item = CATALOG.get(call.getString("packageId"));
             if (item == null) { if (finish(call, revision)) call.reject("cloud_store_package_not_found"); return; }
-            Purchases.getSharedInstance().purchase(new PurchaseParams.Builder(getActivity(), item).build(), new PurchaseCallback() {
-                @Override public void onCompleted(StoreTransaction transaction, CustomerInfo info) { result(call, revision, "submitted"); }
-                @Override public void onError(PurchasesError error, boolean userCancelled) {
-                    if (userCancelled || error.getCode() == PurchasesErrorCode.PurchaseCancelledError) result(call, revision, "cancelled");
-                    else if (error.getCode() == PurchasesErrorCode.PaymentPendingError) result(call, revision, "pending");
-                    else finishError(call, revision, "cloud_store_failed");
+            String checkoutId = call.getString("checkoutId");
+            if (!CloudPlatform.uuid(checkoutId)) { if (finish(call, revision)) call.reject("cloud_invalid_input"); return; }
+            String path = "/v1/me/subscription/checkout/" + checkoutId + "/start";
+            CloudPlatform.request(path, "POST", new JSObject().put("store", STORE), boundAccessToken, new CloudPlatform.Receipt() {
+                @Override public void received(int status, Object body, Integer retryAfter) {
+                    UI.post(() -> {
+                        if (generation != revision) { finish(call, revision); return; }
+                        if (status != 204) {
+                            if (finish(call, revision)) call.reject("cloud_store_checkout_unavailable");
+                            return;
+                        }
+                        run(call, revision, ignored -> openPurchase(call, revision, item));
+                    });
                 }
+                @Override public void failed(String code) { finishError(call, revision, code); }
             });
+        });
+    }
+
+    private void openPurchase(PluginCall call, long revision, Package item) {
+        Purchases.getSharedInstance().purchase(new PurchaseParams.Builder(getActivity(), item).build(), new PurchaseCallback() {
+            @Override public void onCompleted(StoreTransaction transaction, CustomerInfo info) { result(call, revision, "submitted"); }
+            @Override public void onError(PurchasesError error, boolean userCancelled) {
+                if (userCancelled || error.getCode() == PurchasesErrorCode.PurchaseCancelledError) result(call, revision, "cancelled");
+                else if (error.getCode() == PurchasesErrorCode.PaymentPendingError) result(call, revision, "pending");
+                else finishError(call, revision, "cloud_store_failed");
+            }
         });
     }
 

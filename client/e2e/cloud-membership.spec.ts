@@ -26,6 +26,7 @@ test("mobile purchase and restore wait for the Cloud membership", async ({ page 
   await page.getByRole("button", { name: "View subscription plans" }).click();
   await expect(page.getByText("$8.00 / 1 month")).toBeVisible();
   await page.getByRole("button", { name: "Subscribe with App Store" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-checkout-id", "62b62ca8-96c7-4ecc-910c-66a4a366f840");
   await expect(page.locator("body")).toHaveAttribute("data-store-operation", "purchase");
   await expect(page.getByText("Inactive", { exact: true })).toBeVisible();
   await expect(page.getByText("The store received your request.", { exact: false })).toBeVisible();
@@ -35,6 +36,15 @@ test("mobile purchase and restore wait for the Cloud membership", async ({ page 
   await expect(page.getByText("Active", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Manage subscription" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test("a late pending report reads a receipt already confirmed by Cloud", async ({ page }) => {
+  await page.goto(fixture("?platform=ios&scenario=pending-reconciled"));
+  await page.getByRole("button", { name: "View subscription plans" }).click();
+  await page.getByRole("button", { name: "Subscribe with App Store" }).click();
+  await expect(page.getByText("Active", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Manage subscription" })).toBeVisible();
+  await expect(page.getByText(/pending in the App Store/)).toHaveCount(0);
 });
 
 for (const scenario of ["overlap", "reserved", "offline", "cancel"]) {

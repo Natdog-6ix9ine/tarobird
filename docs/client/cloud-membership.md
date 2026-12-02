@@ -25,7 +25,15 @@ sequenceDiagram
     App->>Cloud: Read membership
     opt Supported mobile store build
         App->>Cloud: Bind the store SDK to the signed-in account
-        App->>Store: Purchase or restore
+        opt Purchase
+            App->>Cloud: Reserve checkout for this account and store
+            App->>Cloud: Native bridge claims the reservation and starts the protection window
+            Cloud-->>App: Single-use purchase permission
+            App->>Store: Purchase
+        end
+        opt Restore
+            App->>Store: Restore purchases
+        end
         Store-->>RC: Store subscription status
         RC-->>Cloud: Notification and verified subscription data
         App->>Cloud: Refresh membership
@@ -46,4 +54,6 @@ For builds that need the preview, set `TAROBIRD_CLOUD_ORIGIN` to the configured 
 
 Sign in using the Apple or Google identity used for the original purchase. To add a different sign-in method, open **Manage sign-in methods** while signed in to that same account. An Apple private relay address can differ from a Google address. Each device should show the same cloud account ID suffix and store source.
 
-A store build checks the current offer, binds the authenticated cloud UUID, then asks the server to reserve checkout before opening the store purchase sheet. An existing active or grace-period subscription, a competing checkout, or a failed server check stops a new purchase. An explicit cancellation releases the reservation. An interrupted or ambiguous store response leaves the initial 15-minute reservation in place. When the store SDK explicitly reports payment pending, the app reports that checkout to Cloud; an accepted report extends protection to 72 hours, subject to earlier reconciliation of the verified receipt. The original store handles payment or family approval, and membership still requires a verified entitlement. Restore remains available separately on the purchasing platform. If both stores already have an active subscription, review auto-renewal in each store. Changing the sign-in method or uninstalling an app does not cancel either store agreement.
+A store build checks the current offer, binds the authenticated cloud UUID and reserves checkout for up to 15 minutes. Immediately before opening the payment sheet, the native bridge claims that reservation for the current store. Cloud records a 72-hour protection window first, so closing the app or losing the store callback will not reopen checkout after 15 minutes. An existing active or grace-period subscription, a competing checkout, or a failed server check stops a new purchase. An explicit cancellation or verified payment releases the hold early. A confirmed pending payment can extend the hold once. The original store handles payment and approval, including transactions that complete after the protection window. Restore remains available on the purchasing platform. If both stores already have an active subscription, review auto-renewal in each store.
+
+Deploy the Cloud checkout confirmation endpoint before enabling purchases in these app builds.

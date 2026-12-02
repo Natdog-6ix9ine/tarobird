@@ -54,7 +54,7 @@ interface CloudStoreBridge {
   capabilities(): Promise<{ available: boolean; store?: CloudStoreName }>;
   bind(input: Pick<CloudSession, "accessToken">): Promise<{ store: CloudStoreName; appUserId: string }>;
   offerings(): Promise<{ packages: unknown }>;
-  purchase(input: { packageId: string }): Promise<{ paymentPending?: boolean; status: "submitted" | "cancelled" | "pending" }>;
+  purchase(input: { packageId: string; checkoutId: string }): Promise<{ paymentPending?: boolean; status: "submitted" | "cancelled" | "pending" }>;
   restore(): Promise<{ status: "submitted" | "cancelled" | "pending" }>;
   manage(): Promise<void>;
   clear(): Promise<void>;
