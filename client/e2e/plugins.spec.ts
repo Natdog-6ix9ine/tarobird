@@ -24,6 +24,82 @@ async function switchPluginTestLocale(page: Page, locale: "zh" | "ja") {
 }
 
 test.describe("Plugin System E2E Regressions (#101)", () => {
+  test("Currency Converter installs, refreshes, and supports offline manual rates", async ({ page }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "plugins-currency-"));
+    const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+    try {
+      const snapshot = JSON.parse(await readFile("../integrations/currency-converter/reference-snapshot.json", "utf8"));
+      let requests = 0;
+      let offline = false;
+      await page.route("https://api.frankfurter.dev/v2/rates?base=EUR&providers=ECB", async route => {
+        requests++;
+        expect(route.request().method()).toBe("GET");
+        expect(route.request().postData()).toBeNull();
+        if (offline) return route.abort();
+        await route.fulfill({
+          headers: { "access-control-allow-origin": "*" },
+          json: [
+            { date: snapshot.date, base: "EUR", quote: "USD", rate: 1.25 },
+            { date: snapshot.date, base: "EUR", quote: "CNY", rate: 7.5 },
+          ],
+        });
+      });
+      await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('fixture','助手','fixture',1)");
+      await hub.store.createConversation("owner", ["fixture"], "汇率测试对话", "fx-chat");
+      await page.goto(hub.url);
+      await preparePairing(page, hub);
+      await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+      await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+      await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+      await expect(page.getByRole("heading", { name: "汇率测试对话", level: 1 })).toBeVisible();
+      await openWorkspacePage(page, "插件市场");
+      const modal = page.locator("dialog.plugins-modal-dialog[open]");
+      const card = modal.locator('[data-plugin-id="tarobird.currency-converter"]').first();
+      await card.getByRole("button", { name: "安装", exact: true }).click();
+      await expect(modal.locator(".plugin-consent-box")).toContainText("api.frankfurter.dev");
+      await modal.getByRole("button", { name: "确认并安装" }).click();
+      await card.getByRole("button", { name: "打开", exact: true }).click();
+
+      const panel = page.getByRole("complementary", { name: "汇率换算" });
+      const source = panel.locator('[data-fx-part="as-of"]');
+      const status = panel.locator('[data-fx-part="status"]');
+      const result = panel.locator("output");
+      await expect(panel.locator("iframe")).toHaveCount(0);
+      await expect(source).toContainText("内置快照");
+      await expect(source).toContainText(snapshot.date);
+      expect(requests).toBe(0);
+      await panel.getByRole("textbox", { name: "金额", exact: true }).fill("2");
+      await panel.getByRole("button", { name: "刷新", exact: true }).click();
+      await expect(result).toHaveText(/CNY\s+12\.00/);
+      await expect(source).toContainText("Frankfurter");
+      expect(requests).toBe(1);
+      offline = true;
+      await panel.getByRole("button", { name: "刷新", exact: true }).click();
+      await expect(status).toContainText("刷新失败");
+      await expect(result).toHaveText(/CNY\s+12\.00/);
+
+      await panel.getByRole("button", { name: "手动汇率", exact: true }).click();
+      await panel.getByRole("textbox", { name: "手动汇率", exact: true }).fill("3");
+      await expect(result).toHaveText(/CNY\s+6\.00/);
+      await panel.getByRole("button", { name: "交换币种" }).click();
+      await expect(result).toHaveText(/USD\s+0\.67/);
+      await panel.getByRole("button", { name: "复制", exact: true }).click();
+      const consent = page.getByRole("dialog", { name: "允许「汇率换算」写入剪贴板？" });
+      await expect(consent).toContainText("0.67 USD");
+      await consent.getByRole("button", { name: "取消", exact: true }).click();
+      expect(requests).toBe(2);
+
+      await panel.getByRole("button", { name: "关闭侧边面板" }).click();
+      await page.getByRole("button", { name: "汇率换算", exact: true }).click();
+      await expect(source).toContainText("缓存汇率");
+      await expect(result).toHaveText(/CNY\s+6\.00/);
+    } finally {
+      await page.close();
+      await hub.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("Calculator installs from the marketplace and opens the built-in panel", async ({ page }) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "plugins-calculator-"));
     const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });

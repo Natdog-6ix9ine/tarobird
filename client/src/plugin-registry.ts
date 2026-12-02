@@ -4,6 +4,8 @@ import canvasArtifact from "./infinite-canvas-artifact.json";
 import canvasCatalog from "./infinite-canvas-catalog.json";
 import calculatorManifest from "../../integrations/calculator/manifest.json";
 import calculatorHtml from "../../integrations/calculator/index.html?raw";
+import currencyManifest from "../../integrations/currency-converter/manifest.json";
+import currencyHtml from "../../integrations/currency-converter/index.html?raw";
 import { canvasDataStore, OFFICIAL_CANVAS_PLUGIN_ID, type CanvasDataStore } from "./canvas-data-store.js";
 import { canvasNodeRegistry } from "./canvas-node-registry.js";
 import { createSystemCanvasCredentialVault } from "./canvas-credential-vault.js";
@@ -38,10 +40,10 @@ export type PluginCatalogEntry = {
   bundleHtml?: string;
 };
 
-const calculatorCatalogEntry = {
-  manifest: pluginManifestSchema.parse(calculatorManifest),
-  bundleHtml: calculatorHtml,
-};
+const nativeSidePanelEntries = [
+  { panel: "calculator", manifest: pluginManifestSchema.parse(calculatorManifest), bundleHtml: calculatorHtml },
+  { panel: "currency-converter", manifest: pluginManifestSchema.parse(currencyManifest), bundleHtml: currencyHtml },
+] as const;
 
 export const OFFICIAL_PLUGIN_CATALOG: readonly PluginCatalogEntry[] = [
   {
@@ -77,7 +79,7 @@ export const OFFICIAL_PLUGIN_CATALOG: readonly PluginCatalogEntry[] = [
     }),
     bundleHtml: QUICK_SCRATCHPAD_BUNDLE_HTML,
   },
-  calculatorCatalogEntry,
+  ...nativeSidePanelEntries,
 ];
 
 /** Clean empty third-party catalog — no fabricated public community listings.
@@ -106,11 +108,12 @@ export function isPinnedCanvas(record: InstalledPluginRecord): boolean {
   return record.enabled && record.bundleHtml !== "" && matchesPinnedCanvas(record, pinnedCanvasManifest(OFFICIAL_PLUGIN_CATALOG));
 }
 
-export function isPinnedCalculator(record: InstalledPluginRecord): boolean {
-  return record.enabled && record.sourceKind === "official"
-    && record.manifest.id === calculatorCatalogEntry.manifest.id
-    && record.bundleHtml === calculatorCatalogEntry.bundleHtml
-    && JSON.stringify(record.manifest) === JSON.stringify(calculatorCatalogEntry.manifest);
+export function pinnedNativeSidePanel(record: InstalledPluginRecord) {
+  if (!record.enabled || record.sourceKind !== "official") return undefined;
+  return nativeSidePanelEntries.find(entry =>
+    record.manifest.id === entry.manifest.id
+    && record.bundleHtml === entry.bundleHtml
+    && JSON.stringify(record.manifest) === JSON.stringify(entry.manifest))?.panel;
 }
 
 export type PreparedLocalDevPlugin = {

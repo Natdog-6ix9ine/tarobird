@@ -136,10 +136,11 @@ import { createReadingScroll } from "./reading-scroll.js";
 import { useConnectionSelection } from "./connection-selection.js";
 import { CalendarClock, Activity, Archive, ArrowLeft, AtSign, Folder, FolderInput, FolderOpen, ArrowUp, CornerDownLeft, Compass, Bot as BotIcon, Check, ChevronDown, ChevronLeft, ChevronRight, CircleStop, Copy, Forward, Hash, LoaderCircle, MoreHorizontal, MessageSquare, MessageSquarePlus, Monitor, MonitorPlay, PanelRight, Pencil, Pin, Plug, Plus, Puzzle, Store, RotateCcw, Search, Settings, ShieldCheck, Trash2, Users, Wifi, WifiOff, X, MonitorCog } from "lucide-react";
 import { workspaceDisplayName } from "../../src/client-protocol/saved-workspaces.js";
-import { getPluginRegistry, isPinnedCalculator, resolvePluginScopeId, type PluginStoreState } from "./plugin-registry.js";
+import { getPluginRegistry, pinnedNativeSidePanel, resolvePluginScopeId, type PluginStoreState } from "./plugin-registry.js";
 import { PluginsModal, PluginGlyph } from "./PluginsPanel.js";
 import { PluginSandboxFrame, isPluginSandboxSupported } from "./PluginSandboxFrame.js";
 import { CalculatorPanel } from "./CalculatorPanel.js";
+import { CurrencyConverterPanel } from "./CurrencyConverterPanel.js";
 import { MobilePluginSheet } from "./MobilePluginSheet.js";
 import { MAX_PINNED_PLUGINS, pinnedPluginKeys, pluginEntryKey, savedPluginPins, storePluginPins, togglePinnedPlugin } from "./plugin-pins.js";
 import { SidePanelResize } from "./SidePanelResize.js";
@@ -517,7 +518,7 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
   const pluginRuntimeAvailable = isPluginSandboxSupported();
   const sidePanelPlugins = pluginRuntimeAvailable && activePluginRegistry ? activePluginRegistry.enabledContributions(phone ? "phone" : "desktop", "side-panel") : [];
   const activePluginRecord = activePluginPanel ? pluginStore.installed[activePluginPanel.pluginId] : undefined;
-  const activeCalculator = activePluginRecord && isPinnedCalculator(activePluginRecord);
+  const activeNativePlugin = activePluginRecord && pinnedNativeSidePanel(activePluginRecord);
   const mobilePluginRecord = mobilePluginPanel ? pluginStore.installed[mobilePluginPanel.pluginId] : undefined;
   const pluginSideVisible = pluginRuntimeAvailable && !pane && !phone && rightMode === "plugin" && !!activePluginRecord?.enabled && visible && !details && searchResults === undefined;
   const desktopDevice = !["ios", "android"].includes(nativePlatform())
@@ -2547,13 +2548,15 @@ export function Workspace({ connection, forget, shell, pane }: WorkspaceProps) {
     <aside id={pluginSidePanelId} ref={pluginSidePanelRef} className="conversation-side-panel plugin-side-panel" hidden={sideWindowLayout === "pending"} aria-label={activePluginPanel.title}>
       <SidePanelResize panel={pluginSidePanelRef} visible={pluginSideVisible && sideWindowLayout !== "pending"} controls={pluginSidePanelId} label={t("调整插件面板宽度")}/>
       <header className="plugin-side-panel-header">
-        <span className="plugin-side-panel-title">{activeCalculator ? <PluginGlyph icon="calculator" size={16}/> : <Puzzle size={16}/>}<strong>{activePluginPanel.title}</strong></span>
+        <span className="plugin-side-panel-title">{activeNativePlugin ? <PluginGlyph icon={activePluginRecord.manifest.icon} size={16}/> : <Puzzle size={16}/>}<strong>{activePluginPanel.title}</strong></span>
         <button type="button" className="icon-button" aria-label={t("关闭侧边面板")} onClick={() => { setRightMode("side"); setActivePluginPanel(undefined); }}><X size={16}/></button>
       </header>
       <div className="plugin-side-panel-body">
-        {activeCalculator
+        {activeNativePlugin === "calculator"
           ? <CalculatorPanel key={`${pluginScope}:${activePluginRecord.installedAt}`} title={activePluginPanel.title} canCopy={activePluginRecord.grantedCapabilities.includes("clipboard.write")}/>
-          : <PluginSandboxFrame plugin={activePluginRecord} title={activePluginPanel.title} registry={activePluginRegistry} connection={connection} conversationId={selected}/>}
+          : activeNativePlugin === "currency-converter"
+            ? <CurrencyConverterPanel key={`${pluginScope}:${activePluginRecord.installedAt}`} title={activePluginPanel.title} plugin={activePluginRecord} registry={activePluginRegistry}/>
+            : <PluginSandboxFrame plugin={activePluginRecord} title={activePluginPanel.title} registry={activePluginRegistry} connection={connection} conversationId={selected}/>}
       </div>
     </aside>
   )}
