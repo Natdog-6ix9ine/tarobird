@@ -76,7 +76,7 @@ import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema } 
 import { HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema } from "../client-protocol/cloudflare.js";
 import { HubCloudflareTunnel } from "./cloudflare-tunnel.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
-import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, workspaceRouteProofInputSchema } from "../client-protocol/private-network.js";
+import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, signedWorkspaceRouteChallengeSchema, workspaceRouteProofInputSchema } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
 import { permissionPatchSchema, permissionResultSchema } from "../client-protocol/permissions.js";
 import { personaPatchSchema, personaResultSchema } from "../client-protocol/persona.js";
@@ -121,7 +121,7 @@ import { HubHostResources, type OsProcessSample } from "./host-resources.js";
 import { BotManager, createBotSchema, type BotManagerOptions } from "./bot-manager.js";
 import { deleteBotSchema, renameBotSchema } from "../client-protocol/bots.js";
 import { type RouteAlert } from "./route-monitor.js";
-import { createHash, randomBytes, timingSafeEqual, randomUUID } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { attachmentResponse } from "./attachment-response.js";
 import { AUTH_STATUS_CAPABILITY } from "../client-protocol/auth-status.js";
@@ -129,7 +129,7 @@ import { desktopControllerEnrollmentSchema, desktopControllerMarkerKey } from ".
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { createServer as createTlsServer, type ServerOptions as TlsOptions } from "node:https";
-import type { Socket } from "node:net";
+import { isIP, type Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -179,7 +179,8 @@ type Client = { foreground: boolean; lastSeenAt: number; ws: WebSocket; session?
 
 const workspaceControlEndpoints = new Set([
   "GET /api/network", `GET ${WORKSPACE_ACCESS_PATH}`, `GET ${WORKSPACE_ROUTES_PATH}`,
-  `POST ${WORKSPACE_SHARING_REQUEST_PATH}`,
+  `POST ${WORKSPACE_SHARING_REQUEST_PATH}`, `POST ${WORKSPACE_ROUTE_PROOF_PATH}`, `POST ${WORKSPACE_ROUTE_CHALLENGE_PATH}`,
+  "GET /api/devices", "PATCH /api/devices/rename", "POST /api/devices/revoke",
   "POST /api/network/manage", "POST /api/devices/challenge",
   "GET /api/devices/pending", `POST ${WORKSPACE_PAIRING_REVIEW_PATH}`, "POST /api/devices/approve",
   `GET ${PAIRING_INVITES_PATH}`, `POST ${PAIRING_INVITES_PATH}`, `POST ${PAIRING_INVITE_REVOKE_PATH}`,
@@ -2184,6 +2185,23 @@ export class HubServer {
       });
       this.json(res, 200, { result, signature: this.auth.signBotReply(nonce, result), ...(admissionSignature ? { admissionSignature } : {}) }); return;
     }
+    if (route === WORKSPACE_ROUTE_ATTEST_PATH && req.method === "POST") {
+      this.networkRate(source, "workspace-pairing");
+      if (!(req.socket instanceof TLSSocket) || !req.headers.host) throw new HubError("tls_required", 426);
+      const signed = signedWorkspaceRouteChallengeSchema.parse(await this.jsonBody(req, 4096));
+      const address = new URL(signed.challenge.url);
+      const hostname = address.hostname.replace(/^\[|\]$/g, "");
+      const leaf = req.socket.getCertificate();
+      const certificate = leaf && "raw" in leaf && Buffer.isBuffer(leaf.raw) ? new X509Certificate(leaf.raw) : undefined;
+      const port = req.socket.localPort;
+      if (!certificate || address.origin !== new URL(`https://${req.headers.host}`).origin
+        || port !== Number(address.port || 443)
+        || !(isIP(hostname) ? certificate.checkIP(hostname) : certificate.checkHost(hostname)))
+        throw new HubError("workspace_route_proof_invalid", 403);
+      const authority = this.listeners.find(listener => listener.tls && listener.authority
+        && listener.server.listening && (listener.server.address() as { port?: number } | null)?.port === port)?.authority;
+      this.json(res, 200, await this.network.attestWorkspaceRoute(signed, authority)); return;
+    }
     if (route === "/api/network/peer" && req.method === "POST") {
       this.networkRate(source, "peer");
       this.json(res, 200, await this.network.peer(await this.jsonBody(req, MAX_NETWORK_BYTES), source)); return;
@@ -2658,15 +2676,21 @@ export class HubServer {
         await requireOwner();
         await reply(201, await this.auth.requestWorkspaceSharing(session, await this.jsonBody(req, MAX_NETWORK_BYTES))); return;
       }
+      if (route === WORKSPACE_ROUTE_CHALLENGE_PATH && req.method === "POST") {
+        await requireOwner();
+        await reply(200, await this.network.workspaceRouteChallenge(session, await this.jsonBody(req, 4096), validateInQueue)); return;
+      }
       if (route === WORKSPACE_ROUTE_PROOF_PATH && req.method === "POST") {
         await requireOwner();
         const input = workspaceRouteProofInputSchema.parse(await this.jsonBody(req, 4096));
-        const view = await this.network.view(validateResourceInQueue);
+        const view = await this.network.view(validateInQueue);
         if (view.sync === "removed" || view.host.state !== "active" || view.host.revoked || view.membership?.manifest.v !== 3
           || view.membership.manifest.id !== input.networkId) throw new HubError("network_identity_mismatch", 403);
         const candidate = [...this.workspaceEdgeRoutes(), ...this.hostRoutes.workspaceInvitationRoutes(view.host.routes)].find(item => item.url === input.url);
         if (!candidate) throw new HubError("workspace_route_unavailable", 409);
-        const attestation = { networkId: input.networkId, host: this.auth.publicKey, route: candidate, expiresAt: Date.now() + 2 * 60_000 };
+        const admissionNonce = view.host.workspaceAdmission?.nonce;
+        const attestation = { networkId: input.networkId, host: this.auth.publicKey, route: candidate, expiresAt: Date.now() + 2 * 60_000,
+          ...(admissionNonce ? { admissionNonce } : {}) };
         await reply(200, { attestation, signature: this.auth.signWorkspaceRoute(attestation) }); return;
       }
       if (route === HOST_LAN_SELECTION_PATH && req.method === "POST") {

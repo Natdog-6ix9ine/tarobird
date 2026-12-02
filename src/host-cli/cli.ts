@@ -43,11 +43,11 @@ import { runAgentBusCommand } from "./agent-bus.js";
 import { runGroupsCommand } from "./groups.js";
 import { executeNetworkTransfer, exportNetworkTransfer } from "./network-transfer.js";
 import { HostNetwork, verifyCliNetworkMembership, verifyCliNetworkProposal } from "./network-cli.js";
-import { readWorkspaceInvitation, withWorkspaceManagement, workspaceEnrollment } from "./workspace-enrollment.js";
+import { readWorkspaceInvitation, requestWorkspaceRouteAttestation, withWorkspaceManagement, workspaceEnrollment } from "./workspace-enrollment.js";
 import { formatLocalRoutes } from "./network-local.js";
 import { tailscaleDiagnostic } from "./tailscale-status.js";
 import { isTailscaleAddress } from "../hub/network.js";
-import { PRIVATE_NETWORK_RECOVERY_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, networkCanonical, sharedRoutesSchema, unreadyRecoveryHosts, type NetworkCommand } from "../client-protocol/private-network.js";
+import { PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, sharedRoutesSchema, unreadyRecoveryHosts, type NetworkCommand } from "../client-protocol/private-network.js";
 import { automaticWorkspaceRoutes, collectWorkspaceRoutes, workspaceRoutesSchema, localRoutesSchema, routesSchema, type Route } from "../client-protocol/routes.js";
 import { selectPairingInviteRoutes, type NetworkCandidateMeta, type WindowsFirewallStatus } from "../client-protocol/network-candidates.js";
 import { createBotSchema } from "../client-protocol/bots.js";
@@ -280,6 +280,9 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   pair --workspace-invite --workspace-from INVITATION [--out FILE]  由已授权的 CLI 设备邀请
   devices review CODE --workspace-from INVITATION
   devices approve CODE --review-digest DIGEST --workspace-from INVITATION
+  devices list --workspace-from INVITATION
+  devices rename DEVICE_ID --name N --workspace-from INVITATION
+  devices revoke DEVICE_ID --yes --workspace-from INVITATION
   network status | create --name N | routes --from FILE --yes
   network create-workspace --name N [--no-share-host]  建立工作室，可只运行协调主机
   network connect-workspace --from INVITATION --yes [--share-host] 申请设备访问，可同时申请共享本机
@@ -296,7 +299,10 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   network recover --from RECEIPT --out NEW_FILE
   network reinstate PUBLIC_KEY --yes [--out OFFER]
   network leave --yes | remove PUBLIC_KEY --yes
-  network dissolve --yes  解散仅剩协调主机的工作室网络
+  network remove PUBLIC_KEY --yes [--workspace-from INVITATION]
+  network dissolve --yes [--workspace-from INVITATION]  解散仅剩协调主机的工作室网络
+  network prove-workspace-route HTTPS [--out FILE]  在提供地址的主机签发地址证明
+  network edit-workspace-route PUBLIC_KEY (--address HTTPS | --from PROOF | --remove-address HTTPS) --yes [--workspace-from INVITATION]
   update stage --from PACKAGE_DIRECTORY | status
   update apply REVISION --yes [--wait SECONDS] | rollback --yes
   update apply REVISION --dry-run | rollback --dry-run
@@ -351,7 +357,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
     action: { type: "string" }, anchor: { type: "string" }, cursor: { type: "string" }, "request-id": { type: "string" }, "expected-name": { type: "string" }, yes: { type: "boolean" }, force: { type: "boolean" }, abandon: { type: "boolean" },
     wait: { type: "string" }, from: { type: "string" }, out: { type: "string" }, routes: { type: "string" },
-    "workspace-invite": { type: "boolean" }, "workspace-from": { type: "string" }, "detect-routes": { type: "boolean" }, "review-digest": { type: "string" },
+    "workspace-invite": { type: "boolean" }, "workspace-from": { type: "string" }, "remove-address": { type: "string" }, "detect-routes": { type: "boolean" }, "review-digest": { type: "string" },
     "share-host": { type: "boolean" }, "no-share-host": { type: "boolean" },
     lan: { type: "boolean" }, tailscale: { type: "boolean" }, cloudflare: { type: "boolean" }, address: { type: "string" }, v2: { type: "boolean" }, reset: { type: "boolean" },
     protocol: { type: "string" }, origins: { type: "string" }, "clear-origins": { type: "boolean" },
@@ -374,7 +380,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     if (seenOptions.has(token.name) && !repeatable) throw new Error(`${command} 命令不能重复 --${token.name}。`);
     seenOptions.add(token.name);
   }
-  if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "create-workspace", "connect-workspace", "share-workspace", "activate-workspace", "pause-sharing", "resume-sharing", "offer", "routes", "propose", "admit", "join", "reinstate", "leave", "remove", "dissolve"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
+  if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "create-workspace", "connect-workspace", "share-workspace", "activate-workspace", "pause-sharing", "resume-sharing", "offer", "routes", "prove-workspace-route", "edit-workspace-route", "propose", "admit", "join", "reinstate", "leave", "remove", "dissolve"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
   if (v.help || !command || command === "help") { console.log(HOST_CLI_HELP); return; }
   if (extra.length) throw new Error("多余的位置参数。请执行 tarobot --help。");
   const commands = ["history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
@@ -389,7 +395,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     integrations: ["yes", "request-id", "mode", "enabled", "adapter", "threshold-seconds", "revision"], directory: ["from"], init: ["name"], stop: ["wait", "force"], restart: ["wait", "force"], enroll: ["reset", "yes"], name: ["name"], drain: ["wait"],
     service: ["yes"], bots: ["name", "engine", "model", "effort", "workspace", "workspace-from", "permission", "request-id", "expected-name", "yes", "revision", "enabled", "role", "dispatch-mode", "max-concurrent", "allow", "from"],
     tickets: ["bot", "conversation", "match", "offset", "assist", "engine", "title", "text", "text-file", "model", "effort", "force", "status", "note", "open", "request-id", "context-message", "dispatch-mode", "max-concurrent", "allow", "revision", "host", "total", "per-node", "create", "dispatch", "action", "batch", "from", "allowed"],
-    devices: ["yes", "name", "review-digest", "workspace-from"], pair: ["lan", "tailscale", "cloudflare", "address", "v2", "routes", "out", "wait", "workspace-invite", "workspace-from", "detect-routes"], network: ["name", "from", "out", "yes", "tailscale", "recover", "share-host", "no-share-host"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
+    devices: ["yes", "name", "review-digest", "workspace-from"], pair: ["lan", "tailscale", "cloudflare", "address", "v2", "routes", "out", "wait", "workspace-invite", "workspace-from", "detect-routes"], network: ["name", "from", "out", "yes", "tailscale", "recover", "share-host", "no-share-host", "workspace-from", "address", "remove-address"], update: ["from", "yes", "wait", "dry-run", "revision", "receipt"],
     folders: ["enabled", "revision", "unfiled"],
     conversations: ["host", "bot", "source-bot", "ids", "yes", "folder", "new-folder", "unfiled", "revision", "request-id", "model", "thinking", "session", "enabled", "global", "engine", "title", "workspace"],
     widgets: ["html-file", "report-file", "title", "summary", "request-id", "enabled", "revision"],
@@ -406,7 +412,11 @@ export async function runHostCli(argv: string[]): Promise<void> {
   for (const key of Object.keys(v)) if (!["state-dir", "json", "help", ...(allowed[command] ?? [])].includes(key)) throw new Error(`此命令不支持 --${key}。请执行 tarobot --help。`);
   const workspaceFrom = v["workspace-from"];
   if (workspaceFrom !== undefined && (!workspaceFrom || !(command === "pair" && v["workspace-invite"] && !v.lan && !v.tailscale && !v.routes && !v.address && !v["detect-routes"] && v.wait === undefined
-    || command === "devices" && (sub === "review" || sub === "approve") || command === "bots" && sub === "list"))) throw new Error("--workspace-from 仅支持工作室邀请、设备审批和查看 Bot。");
+    || command === "devices" && ["list", "rename", "revoke", "review", "approve"].includes(sub ?? "")
+    || command === "network" && ["status", "remove", "dissolve", "edit-workspace-route"].includes(sub ?? "")
+    || command === "bots" && sub === "list"))) throw new Error("--workspace-from 仅支持已授权的工作室管理命令。");
+  if (command === "network" && sub !== "edit-workspace-route" && (v.address !== undefined || v["remove-address"] !== undefined))
+    throw new Error("network 的 --address 和 --remove-address 仅支持 edit-workspace-route。");
   let piSessionUpdate: Omit<PiSessionChange, "botId"> | undefined;
   if (command === "conversations") {
     if (sub === "pi-session") {
@@ -432,7 +442,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   const positionalLimit: Record<string, number> = { history: 3, screens: 3, cloudflare: 3, workbench: 3, engines: 2, backups: 2, integrations: 3, directory: 2, name: 2, bots: 3, queue: 3, tasks: 3, steer: 3, side: 3, changes: 3, bus: 3, groups: 3, messages: 3, tickets: 3, widgets: 3, folders: 3, conversations: 2, devices: 3, service: 2, network: 3, update: 3, backup: 2, restore: 2 };
   if (command === "conversations" && (sub === "pi-session" || sub === "pin")) positionalLimit.conversations = 3;
   if (command === "bus" && ["list", "create", "prepare"].includes(sub ?? "")) positionalLimit.bus = 2;
-  if (command === "bots" && ["list", "catalog", "create"].includes(sub ?? "") || command === "devices" && ["list", "pending", "invites"].includes(sub ?? "") || command === "network" && !["remove", "reinstate"].includes(sub ?? "") || command === "update" && sub !== "apply") positionalLimit[command] = 2;
+  if (command === "bots" && ["list", "catalog", "create"].includes(sub ?? "") || command === "devices" && ["list", "pending", "invites"].includes(sub ?? "") || command === "network" && !["remove", "reinstate", "prove-workspace-route", "edit-workspace-route"].includes(sub ?? "") || command === "update" && sub !== "apply") positionalLimit[command] = 2;
   if (p.length > (positionalLimit[command] ?? 1)) throw new Error("此命令不接受额外的位置参数。请执行 tarobot --help。");
   if (v.force && !["stop", "restart", "tickets"].includes(command)) throw new Error("--force 仅支持 stop、restart 或 tickets dispatch。");
   if (v.reset && command !== "enroll") throw new Error("--reset 仅支持本机 CLI 控制器重新登记。");
@@ -901,9 +911,36 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
     }
   }
 
+  const editWorkspaceRoute = async (network: HostNetwork) => {
+    yes();
+    if (v.address !== undefined && v.from !== undefined) throw new Error("--address 与 --from 只能选其一。");
+    const host = required(argument, "缺少目标主机公钥。");
+    const action = await network.workspaceRouteCommand(host, {
+      address: v.address, remove: v["remove-address"], proof: v.from ? await readJson(v.from) : undefined,
+    }, requestWorkspaceRouteAttestation);
+    await output(await network.command(action), v.out);
+  };
+
   if (workspaceFrom) {
-    await withWorkspaceManagement(directory, workspaceFrom, async management => {
+    await withWorkspaceManagement(directory, workspaceFrom, async (management, access) => {
       if (command === "bots") { await output(management.bots()); return; }
+      if (command === "network") {
+        const network = new HostNetwork(management.client, { id: access.workspace.networkId, authorityKey: access.workspace.authorityKey });
+        if (sub === "edit-workspace-route") { await editWorkspaceRoute(network); return; }
+        const view = await network.view();
+        if (sub === "status") { await output(view); return; }
+        yes();
+        const action = network.membershipCommand(view, sub === "remove" ? "remove" : "dissolve-workspace", argument);
+        await output(await network.command(action), v.out);
+        return;
+      }
+      if (sub === "list") { await output(await management.devices()); return; }
+      if (sub === "rename" || sub === "revoke") {
+        const id = required(argument, "缺少设备 ID。");
+        if (sub === "rename") await output(await management.renameDevice(id, required(v.name, "缺少 --name。")));
+        else { yes(); await output(await management.revokeDevice(id)); }
+        return;
+      }
       const code = required(argument, "缺少新设备显示的 8 位配对码。");
       if (sub === "review") await output(await management.reviewWorkspaceDevice(code));
       else await output(await management.approveDevice(code, required(v["review-digest"], "请先核对申请并提供 --review-digest。")));
@@ -1098,7 +1135,10 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
       yes(); await output(await new HostNetwork(management.client).selectLan(await readJson(required(v.from, "缺少线路文件 --from。")))); return;
     }
     if (command === "network") {
-      const network = new HostNetwork(management.client), view = await network.view();
+      const network = new HostNetwork(management.client);
+      if (sub === "prove-workspace-route") { await output(await network.proveWorkspaceRoute(required(argument, "缺少 HTTPS 地址。")), v.out); return; }
+      if (sub === "edit-workspace-route") { await editWorkspaceRoute(network); return; }
+      const view = await network.view();
       if (sub === "status") { await output(view); return; }
       if (sub === "connect-workspace" || sub === "share-workspace" || sub === "activate-workspace") {
         yes();
@@ -1158,14 +1198,8 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
         }
         action = { operation: "reinstate", networkId: manifest.id, publicKey: target.publicKey, expectedGeneration: target.generation ?? 1 };
       } else if (sub === "leave") action = { operation: "leave", networkId: view.membership?.manifest.id ?? "", expectedState: view.membership ? view.host.state : "standalone" };
-      else if (sub === "dissolve") {
-        if (view.membership?.manifest.v !== 3) throw new Error("本机没有可解散的工作室网络。");
-        action = { operation: "dissolve-workspace", networkId: view.membership.manifest.id };
-      } else if (sub === "remove") {
-        const target = view.membership?.manifest.hosts.find(host => host.publicKey === argument && !host.revoked);
-        if (!target) throw new Error("没有找到此网络中的目标主机公钥。");
-        action = { operation: "remove", networkId: view.membership!.manifest.id, publicKey: target.publicKey, expectedState: target.state,
-          ...(target.workspaceAdmission && management.client.supports(WORKSPACE_REJOIN_CAPABILITY) ? { expectedAdmissionNonce: target.workspaceAdmission.nonce } : {}) };
+      else if (sub === "dissolve" || sub === "remove") {
+        action = network.membershipCommand(view, sub === "remove" ? "remove" : "dissolve-workspace", argument);
       } else throw new Error("未知 network 命令。");
       const transfer = await executeNetworkTransfer(directory, action, v.out, async () => {
         try { return await network.command(action); }

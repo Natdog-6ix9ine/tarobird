@@ -27,8 +27,14 @@ const workspaceAdmissionSchema = z.object({ deviceId: id, deviceKey: key, nonce,
 const workspaceSharingIntentSchema = z.object({ workspaceName: hostNameSchema, deviceId: id, deviceKey: key, requestId: nonce }).strict();
 export const WORKSPACE_SHARING_REQUEST_PATH = "/api/network/workspace/sharing-request";
 export const WORKSPACE_ROUTE_PROOF_PATH = "/api/network/workspace-route-proof";
+export const WORKSPACE_ROUTE_CHALLENGE_PATH = "/api/network/workspace-route-challenge";
+export const WORKSPACE_ROUTE_ATTEST_PATH = "/api/network/workspace-route-attest";
 export const workspaceRouteProofInputSchema = z.object({ networkId: id, url: routeUrlSchema }).strict();
-const workspaceRouteAttestationSchema = z.object({ networkId: id, host: key, route: routeSchema, expiresAt: deadline }).strict();
+export const workspaceRouteChallengeInputSchema = workspaceRouteProofInputSchema.extend({ host: key });
+const workspaceRouteChallengeSchema = workspaceRouteChallengeInputSchema.extend({ expiresAt: deadline, admissionNonce: nonce.optional() });
+export const signedWorkspaceRouteChallengeSchema = z.object({ challenge: workspaceRouteChallengeSchema, signature }).strict();
+export type WorkspaceRouteChallenge = z.infer<typeof workspaceRouteChallengeSchema>;
+const workspaceRouteAttestationSchema = z.object({ networkId: id, host: key, route: routeSchema, expiresAt: deadline, admissionNonce: nonce.optional() }).strict();
 export const signedWorkspaceRouteSchema = z.object({ attestation: workspaceRouteAttestationSchema, signature }).strict();
 export type WorkspaceRouteAttestation = z.infer<typeof workspaceRouteAttestationSchema>;
 const workspaceRouteEditsSchema = z.object({ revision: deadline, routes: workspaceRoutesSchema }).strict();
@@ -208,6 +214,8 @@ export function networkCanonical(value: unknown): string {
 export const networkGenesisText = (authorityKey: string, genesisNonce: string) => networkCanonical(["tarocub/network/v1", authorityKey, genesisNonce]);
 export const workspaceDissolutionProof = (value: z.infer<typeof workspaceDissolutionSchema>) =>
   `tarobird/workspace-dissolution/v1\0${networkCanonical(workspaceDissolutionSchema.parse(value))}`;
+export const workspaceRouteChallengeProof = (value: WorkspaceRouteChallenge) =>
+  `tarobird/workspace-route-challenge/v1\0${networkCanonical(workspaceRouteChallengeSchema.parse(value))}`;
 export const workspaceRouteProof = (value: WorkspaceRouteAttestation) =>
   `tarobird/workspace-route/v1\0${networkCanonical(workspaceRouteAttestationSchema.parse(value))}`;
 export const networkMemberText = (hostKey: string, deviceId: string, generation = 1) => generation > 1

@@ -95,7 +95,7 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
       const route = { name: "VPS", url: hub.url, certificateAuthority: tls.certificateAuthority };
       await writeFile(routes, JSON.stringify([route]));
       await run("network", "routes", "--from", routes, "--yes");
-      return { run, hub };
+      return { run, hub, route };
     }
     const authority = await host("Coordinator"), member = await host("Workstation");
     await authority.run("network", "create-workspace", "--name", "Team workshop", "--no-share-host");
@@ -160,6 +160,24 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
     await member.run("devices", "approve", delegatedCode, "--review-digest", delegatedReview.targetDigest, "--workspace-from", fresh);
     expect(result().deviceId).toBe(delegatedReview.deviceId);
     await expect(member.run("pair", "--workspace-invite", "--workspace-from", invite)).rejects.toThrow();
+
+    await authority.run("network", "pause-sharing", "--yes");
+    await third.run("devices", "list", "--workspace-from", delegated);
+    expect(result()).toContainEqual(expect.objectContaining({ id: freshReview.deviceId }));
+    const proofFile = path.join(root, "verified-route.json");
+    await member.run("network", "prove-workspace-route", member.route.url, "--out", proofFile);
+    await third.run("network", "edit-workspace-route", member.hub.auth.publicKey, "--from", proofFile, "--yes", "--workspace-from", delegated);
+    expect(result().view.membership.manifest.hosts.find((host: { publicKey: string }) => host.publicKey === member.hub.auth.publicKey)
+      ?.workspaceRouteEdits.routes).toEqual([member.route]);
+    await third.run("network", "edit-workspace-route", member.hub.auth.publicKey, "--remove-address", member.route.url, "--yes", "--workspace-from", delegated);
+    expect(result().view.membership.manifest.hosts.find((host: { publicKey: string }) => host.publicKey === member.hub.auth.publicKey)
+      ?.workspaceRouteEdits.routes).toEqual([]);
+    await third.run("devices", "revoke", freshReview.deviceId, "--yes", "--workspace-from", delegated);
+    expect(result()).toEqual({ ok: true });
+    await third.run("network", "remove", member.hub.auth.publicKey, "--yes", "--workspace-from", delegated);
+    expect(result().membership.manifest.hosts).toContainEqual(expect.objectContaining({ publicKey: member.hub.auth.publicKey, revoked: true }));
+    await third.run("network", "dissolve", "--yes", "--workspace-from", delegated);
+    expect(result().view.sync).toBe("standalone");
   } finally {
     for (const dispose of close) await dispose();
     printed.mockRestore();

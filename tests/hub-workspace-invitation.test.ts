@@ -2,12 +2,13 @@ import { createHash, createPublicKey, sign, verify, X509Certificate } from "node
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { request } from "node:https";
+import { checkServerIdentity } from "node:tls";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { deviceActionProofText, deviceActionStatementSchema, type DeviceAction } from "../src/client-protocol/device-actions.js";
-import { networkCanonical, networkManifestProof, workspaceDissolutionProof, WORKSPACE_SHARING_CAPABILITY, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../src/client-protocol/private-network.js";
+import { networkCanonical, networkManifestProof, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, workspaceDissolutionProof, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_SHARING_CAPABILITY, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../src/client-protocol/private-network.js";
 import type { PushPayload } from "../src/client-protocol/push.js";
 import { deviceProof, hashSecret } from "../src/hub/auth.js";
 import { desktopTls } from "../src/hub/desktop-tls.js";
@@ -37,10 +38,12 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); await hub?.close(); await rm(directory, { recursive: true, force: true }); });
 
-async function http<T = Record<string, unknown>>(route: string, body?: unknown, token?: string, target = hub, method = body === undefined ? "GET" : "POST", headers?: Record<string, string>) {
+async function http<T = Record<string, unknown>>(route: string, body?: unknown, token?: string, target: Pick<HubServer, "url"> = hub, method = body === undefined ? "GET" : "POST", headers?: Record<string, string>) {
   return new Promise<{ status: number; body: T }>((resolve, reject) => {
     const data = Buffer.isBuffer(body) ? body : body === undefined ? undefined : Buffer.from(JSON.stringify(body));
-    const req = request(new URL(route, target.url), { ca, rejectUnauthorized: true, method,
+    const endpoint = new URL(route, target.url);
+    const req = request(endpoint, { ca, rejectUnauthorized: true, method,
+      checkServerIdentity: (_hostname, certificate) => checkServerIdentity(endpoint.hostname, certificate),
       headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}) } }, response => {
       const chunks: Buffer[] = [];
       response.on("data", chunk => chunks.push(chunk));
@@ -143,6 +146,13 @@ it("lets the coordinator and enrolled devices invite and approve members", async
   const claimant = testDevice("claimant"), claim = { ...deviceFields(claimant), requestId: pairingRequestId(), workspace };
   const unused = await issue(second);
   expect(unused.status).toBe(201);
+  const pause = { operation: "set-workspace-sharing", networkId: workspace.networkId, enabled: false };
+  expect((await http("/api/network/manage", { command: pause, proof: await proof(controller, local,
+    { operation: "network", target: hashSecret(networkCanonical(pause)) }) }, local)).status).toBe(200);
+  expect((await http<Array<{ id: string }>>("/api/devices", undefined, phone)).body)
+    .toContainEqual(expect.objectContaining({ id: secondPhone.deviceId }));
+  expect((await http("/api/devices/rename", { deviceId: secondPhone.deviceId, name: "Updated phone" }, phone, hub, "PATCH")).status).toBe(200);
+  expect((await http("/api/conversations", undefined, phone)).status).toBe(403);
   const actionToRevoke = { operation: "revoke" as const, target: secondPhone.deviceId };
   expect((await http("/api/devices/revoke", { deviceId: secondPhone.deviceId, proof: await proof(firstPhone, phone, actionToRevoke) }, phone)).status).toBe(200);
   expect((await issue(second)).status).toBe(401);
@@ -291,7 +301,8 @@ it("pauses and resumes a coordinator without tearing down local work or invitati
     localSocket.send({ type: "ping" });
     await vi.waitFor(() => expect(localSocket.frames.some(frame => frame.type === "pong")).toBe(true));
   } finally { release(); }
-  for (const result of await Promise.all([inFlight, avatarWrite, chunkWrite, completeWrite, preview])) {
+  expect((await inFlight).status).toBe(200);
+  for (const result of await Promise.all([avatarWrite, chunkWrite, completeWrite, preview])) {
     expect(result).toEqual({ status: 403, body: { error: "workspace_host_not_sharing" } });
   }
   expect((await http("/api/avatars", undefined, local)).body).toEqual([]);
@@ -470,10 +481,13 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
   }
   await approve(await http("/api/pair", { ...deviceFields(phone), requestId: pairingRequestId(), workspace, invite: await issue(local) }), controller, local);
   const { token: phoneToken } = await loginFor(hub.auth, phone);
-  const tls = await desktopTls(directory, ["127.0.0.1"]);
+  const alternateAddress = Object.values(os.networkInterfaces()).flat().find(item => item?.family === "IPv4" && !item.internal)?.address;
+  const tls = await desktopTls(directory, ["127.0.0.1", ...(alternateAddress ? [alternateAddress] : [])]);
+  const memberTls = { key: await readFile(tls.key), cert: await readFile(tls.cert) };
   let online = true, loseReceipt = false;
   let originalPeer: SignedNetworkPeerRequest | undefined;
-  const member = await HubServer.start({ stateDir: path.join(directory, "recovering"), host: "127.0.0.1", tls: { key: await readFile(tls.key), cert: await readFile(tls.cert) },
+  const member = await HubServer.start({ stateDir: path.join(directory, "recovering"), host: "127.0.0.1", tls: memberTls,
+    tlsListeners: alternateAddress ? [{ host: alternateAddress, port: 0, tls: memberTls, exposure: "public" }] : undefined,
     networkExchange: async (_target, request) => {
       if (!online) throw new Error("test_coordinator_offline");
       const response = await http<SignedNetworkManifest>("/api/network/peer", request);
@@ -503,7 +517,11 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
       manage(actor, token, { operation: "remove", networkId, publicKey: memberKey, expectedState: "active", expectedAdmissionNonce });
     const accept = (membership: SignedNetworkManifest, nonce: string) => manage(memberController, memberLocal, { operation: "join-workspace", membership, nonce }, member);
     const firstClaim = await propose(oldDevice, await issue(phoneToken));
-    await approve(await http("/api/pair", firstClaim), phone, phoneToken);
+    const waitingApproval = await http<{ code: string }>("/api/pair", firstClaim);
+    expect(waitingApproval.status).toBe(201);
+    const blockedDissolution = await manage<Record<string, unknown>>(phone, phoneToken, { operation: "dissolve-workspace", networkId });
+    expect(blockedDissolution).toEqual({ status: 409, body: { error: "workspace_pending_host_approval" } });
+    await approve(waitingApproval, phone, phoneToken);
     const { token: oldDeviceToken } = await loginFor(hub.auth, oldDevice);
     const first = (await getDirectory(oldDeviceToken)).body.membership;
     const firstNonce = firstClaim.sharing.proposal.nonce;
@@ -519,6 +537,28 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
     expect(published.status, JSON.stringify(published.body)).toBe(200);
     expect(published.body.view.membership!.manifest.hosts.find(host => host.publicKey === memberKey)?.workspaceRouteEdits?.routes).toEqual([{ name: "VPS", url }]);
     expect((await manage(phone, phoneToken, edit)).status).toBe(409);
+    const wrongAddress = `https://unpublished-workstation.example.invalid:${new URL(member.url).port}`;
+    const rejected = await http(WORKSPACE_ROUTE_CHALLENGE_PATH, { networkId, host: memberKey, url: wrongAddress }, phoneToken);
+    expect(rejected.status).toBe(200);
+    expect((await http(WORKSPACE_ROUTE_ATTEST_PATH, rejected.body, undefined, member, "POST", { Host: new URL(wrongAddress).host })).status).toBe(403);
+    const candidate = member.urls.find(url => new URL(url).hostname === alternateAddress);
+    if (alternateAddress) {
+      expect(candidate).toBeDefined();
+      const offered = await http(WORKSPACE_ROUTE_CHALLENGE_PATH, { networkId, host: memberKey, url: candidate }, phoneToken);
+      expect(offered.status).toBe(200);
+      const challenge = signedWorkspaceRouteChallengeSchema.parse(offered.body);
+      expect((await http(WORKSPACE_ROUTE_ATTEST_PATH, challenge, undefined, member)).status).toBe(403);
+      const target = { url: candidate! };
+      const tampered = { ...challenge, signature: Buffer.alloc(64).toString("base64") };
+      expect((await http(WORKSPACE_ROUTE_ATTEST_PATH, tampered, undefined, target)).status).toBe(403);
+      const verified = await http(WORKSPACE_ROUTE_ATTEST_PATH, challenge, undefined, target);
+      expect(verified.status).toBe(200);
+      const alternate = signedWorkspaceRouteSchema.parse(verified.body);
+      const extended = await manage(phone, phoneToken, { ...edit, revision: published.body.view.membership!.manifest.revision, add: alternate });
+      expect(extended.status, JSON.stringify(extended.body)).toBe(200);
+      expect(extended.body.view.membership!.manifest.hosts.find(host => host.publicKey === memberKey)?.workspaceRouteEdits?.routes)
+        .toContainEqual({ name: "Direct", url: candidate });
+    }
     expect((await manage(phone, phoneToken, { operation: "dissolve-workspace", networkId })).status).toBe(409);
     const visitor = testDevice("offline_revocation_visitor");
     await approve(await http("/api/pair", { ...deviceFields(visitor), requestId: pairingRequestId(), workspace, invite: await issue(phoneToken) }), phone, phoneToken);

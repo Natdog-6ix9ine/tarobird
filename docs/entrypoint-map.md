@@ -4553,10 +4553,13 @@ Chromium `multipath-routes`, `host-route-sync`, `network-manager`, `routes`,
 The App's Network & devices settings combine registrations and access devices.
 `network-device-directory.ts` groups signed member bindings and links host and
 device entries using controller scope or workspace admission. Address selection
-opens inside the device's details. Sharing, device actions, route publication
-and network dissolution use the existing Host APIs and CLI commands. Saved
-connection history and removal use the App registry. CLI changes are not
-applicable to this presentation change. Regression: `pairing-wizard-invite`.
+opens inside the device's details. App and CLI reuse the Hub's signed network
+commands for device management, membership, dissolution and route publication.
+A new candidate uses a coordinator-signed challenge and a credential-free
+request to the candidate HTTPS origin. Proofs bind to the current admission.
+Saved connection recovery for legacy browser invites stays in the App registry.
+Regressions: `pairing-wizard-invite`, `web-browser-pairing`, `host-cli-workspace`
+and `hub-workspace-invitation`.
 
 Workspace invitations read the coordinator's eligible routes from authenticated
 `GET /api/network/workspace-routes`. This includes bound desktop LAN and
@@ -4686,12 +4689,16 @@ local pause before exchanging with the coordinator. Its signed peer request
 binds the sharing revision to the current admission nonce. The local Host
 reopens workspace resource access after verifying the coordinator's receipt.
 Client discovery reads the coordinator's signed sharing state. The paused
-coordinator still serves invitation and network controls.
+coordinator still serves invitation, device name and revocation, and network controls.
+Dissolution checks unexpired and approvable Host pairing requests in the same
+transaction as retirement, including scans awaiting their eight-digit approval.
 Hub request and socket guards fence resources admitted before a pause, even
 across resume. The pause also closes remote downloads, Workbench and Design
 sessions, side sessions and screen viewers. Notifications and cross-host Bot
-messages recheck access before delivery. Local controllers and Bots keep their
-access. `hub-workspace-invitation` covers the coordinator and peer transitions
+messages recheck access before delivery. Local Bot work and a user's separately
+authorized access to another Host remain available. Automated cross-host Bot
+messaging in either direction waits until sharing resumes and still requires
+the receiving Bot's explicit directional grant. `hub-workspace-invitation` covers the coordinator and peer transitions
 over TLS, including restart, a delayed resume receipt, sockets and push.
 
 Workspace removal requires the reviewed Host's current admission nonce. It

@@ -6,7 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import { MAX_WORKSPACE_PAIRING_LINK_LENGTH, pairResponseSchema, parsePairingLinkEnvelope, parseWorkspacePairingEnvelope, sameWorkspacePairingScope, type WorkspaceAccess, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import type { DeviceAction } from "../client-protocol/device-actions.js";
-import { MAX_NETWORK_BYTES, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, networkViewSchema, signedNetworkProposalSchema, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { WORKSPACE_ROUTE_ATTEST_PATH, MAX_NETWORK_BYTES, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, networkViewSchema, signedNetworkProposalSchema, type SignedNetworkProposal } from "../client-protocol/private-network.js";
 import { orderedRoutes, type Route } from "../client-protocol/routes.js";
 import { hashSecret } from "../hub/auth.js";
 import { certificateAuthority, lookupRemoteRoute } from "../hub/network-peer.js";
@@ -89,6 +89,11 @@ function enrollmentStore(directory: string, networkId: string, invitation: strin
   return { file, store: new JsonStore<z.infer<typeof enrollmentSchema> | null>(file, value => enrollmentSchema.parse(value)) };
 }
 
+export async function requestWorkspaceRouteAttestation(route: Route, publicKey: string, challenge: unknown) {
+  const { pin } = await peerPin(publicKey, route, (endpoint, tls) => workspaceHttp(route, endpoint, tls));
+  return workspaceHttp(route, WORKSPACE_ROUTE_ATTEST_PATH, { pin }, challenge);
+}
+
 async function pinnedWorkspaceRoutes(publicKey: string, input: Route[]) {
   const results = await Promise.allSettled(orderedRoutes(input).map(async route => ({
     route, pin: (await peerPin(publicKey, route, (endpoint, tls) => workspaceHttp(route, endpoint, tls))).pin,
@@ -169,13 +174,20 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
         unavailable = true;
       }
     }
-    if (operation === "connect-workspace" && enrolled.sharing?.proposal.v === 2 && enrolled.sharing.proposal.admissionKey) {
+    if (operation === "connect-workspace") {
+      const needsRejoin = enrolled.sharing?.proposal.v === 2 && !!enrolled.sharing.proposal.admissionKey;
+      const healthy = z.object({
+        ok: z.literal(true), publicKey: z.literal(workspace.authorityKey),
+        pairingInvites: z.literal(1), workspaceInvitations: z.literal(1), workspaceRoutes: z.literal(1),
+        workspaceRejoin: z.number().optional(),
+      });
       const compatible = await Promise.allSettled(available.map(async candidate => {
-        z.object({ workspaceRejoin: z.literal(1) }).parse(await workspaceHttp(candidate.route, "/health", { pin: candidate.pin }));
+        const health = healthy.parse(await workspaceHttp(candidate.route, "/health", { pin: candidate.pin }));
+        if (needsRejoin && health.workspaceRejoin !== 1) throw new HostCliError("workspace_sharing_upgrade_required");
         return candidate;
       }));
       available = compatible.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-      if (!available.length) throw new HostCliError("workspace_sharing_upgrade_required");
+      if (!available.length) throw new HostCliError(needsRejoin ? "workspace_sharing_upgrade_required" : "workspace_routes_upgrade_required");
     }
     let failed: unknown;
     for (const { route, pin } of available) {

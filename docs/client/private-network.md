@@ -2,6 +2,23 @@
 
 A desktop has two roles at once: it runs a named local host and controls the other hosts it has joined. The computer joins with its own Bots, or with no Bots yet. A phone is an independent network controller, not a possession of the host it first scanned. Bots, workspaces, conversations, attachments and execution remain on their owning host; the network shares membership and connection information, not their databases.
 
+### Workspace membership and sharing
+
+An enrolled workspace device can manage device names and revoke device access
+while the coordinator's Bot sharing is paused. The coordinator still requires
+an authorized owner session and a signed revocation. Pause keeps independent
+device access to other hosts and local Bot work available. Cross-host Bot
+messages wait for sharing to resume and still require explicit directional
+grants. The last host can dissolve the workspace only when no valid Host
+sharing request is awaiting approval or completion.
+
+A discovered direct HTTPS address can be tested by an authorized device.
+The coordinator issues a short-lived challenge for one Host, URL and
+admission. The device contacts the candidate endpoint without forwarding
+its session. The Host signs the address after checking its HTTPS listener
+and certificate. The coordinator verifies the proof before publishing it.
+A configured route can also be confirmed over an established Host connection.
+
 ## Installers
 
 [Android, macOS and Windows 1.0.65](release-1.0.65-2026-10-13.md) package this network model, independent phone membership and optional sidebar host grouping. Update all participating desktops and the phone; independently managed Hubs need host 0.1.416 or later. Package validation is recorded separately from the implementation and physical-device acceptance below.

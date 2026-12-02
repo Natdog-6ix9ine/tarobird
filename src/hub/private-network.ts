@@ -4,7 +4,7 @@ import { isLocalDesktopControllerInTransaction } from "./local-controller.js";
 import {
   PRIVATE_NETWORK_RECOVERY_CAPABILITY, manifestUsesGenerations, unreadyRecoveryHosts,
   networkCanonical, networkCommandSchema, networkPublishedEnrollmentSchema, networkManifestProof, networkManifestSchema, networkGenesisText, networkMemberText, networkBindingKey, networkDeviceRetiredByHosts,
-  networkPeerProof, networkProposalProof, workspaceAdmissionProof, workspaceRouteProof, sharedRoutesSchema, signedNetworkManifestSchema, signedNetworkPeerRequestSchema,
+  networkPeerProof, networkProposalProof, workspaceAdmissionProof, workspaceRouteChallengeProof, workspaceRouteProof, workspaceRouteChallengeInputSchema, signedWorkspaceRouteChallengeSchema, sharedRoutesSchema, signedNetworkManifestSchema, signedNetworkPeerRequestSchema,
   signedNetworkProposalSchema, type NetworkCommand, type NetworkCommandResult, type NetworkDevice, type NetworkEnrollment, type NetworkPublishedEnrollment, type NetworkHost, type NetworkHostCapabilities, type NetworkPeerCapability,
   type NetworkManifest, type NetworkPeerRequest, type NetworkView, type NetworkHostDescriptor, type SignedNetworkManifest, type SignedNetworkPeerRequest,
   type SignedNetworkProposal,
@@ -13,6 +13,7 @@ import type { BotPassport, SignedBotPassport } from "../client-protocol/bot-mess
 import { deviceActionProofText, type DeviceActionProof } from "../client-protocol/device-actions.js";
 import { sameWorkspacePairingScope, type WorkspaceAccess, type WorkspacePairingReview, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { workspaceRoutesSchema, type Route } from "../client-protocol/routes.js";
+import { isLoopbackOrUnspecified } from "../client-protocol/loopback-address.js";
 import { hashSecret, HubAuth, parsePublicKey, type AuthSession } from "./auth.js";
 import { HubError, type Device, type HubStore } from "./store.js";
 import type { HostProfile } from "./host-profile.js";
@@ -350,6 +351,41 @@ export class PrivateNetwork {
       id: actor.deviceId, public_key: actor.publicKey,
     });
     return { workspace, canCreate: false, canInvite };
+  }
+  /** Authorize one address for probing from another device. The coordinator
+   * never dials the supplied URL or forwards any device credentials. */
+  async workspaceRouteChallenge(session: AuthSession, raw: unknown, validate: () => Promise<void>) {
+    const input = workspaceRouteChallengeInputSchema.parse(raw);
+    return this.store.db.serial(async () => {
+      await validate();
+      const manifest = this.authority(await this.load());
+      const actor = await this.auth.validateSessionInTransaction(session);
+      if (manifest.id !== input.networkId || !(await this.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key })).canInvite)
+        throw new HubError("workspace_invitation_authority_required", 403);
+      const host = manifest.hosts.find(item => item.publicKey === input.host && item.state === "active" && !item.revoked);
+      const url = new URL(input.url);
+      if (!host || url.protocol !== "https:" || isLoopbackOrUnspecified(url.hostname)) throw new HubError("workspace_route_unavailable", 409);
+      const challenge = { ...input, expiresAt: this.now() + 2 * 60_000,
+        ...(host.workspaceAdmission ? { admissionNonce: host.workspaceAdmission.nonce } : {}) };
+      return { challenge, signature: this.auth.signWorkspaceRouteChallenge(challenge) };
+    });
+  }
+  /** Return a proof only at the challenged HTTPS origin, for this admission. */
+  async attestWorkspaceRoute(raw: unknown, certificateAuthority?: string) {
+    const { challenge, signature } = signedWorkspaceRouteChallengeSchema.parse(raw);
+    return this.store.db.serial(async () => {
+      const manifest = this.active(await this.load());
+      const own = manifest.hosts.find(host => host.publicKey === this.auth.publicKey)!;
+      if (manifest.v !== 3 || challenge.networkId !== manifest.id || challenge.host !== own.publicKey
+        || challenge.admissionNonce !== own.workspaceAdmission?.nonce
+        || challenge.expiresAt <= this.now() || challenge.expiresAt > this.now() + REQUEST_MS
+        || !verifyAdmission(manifest.authorityKey, workspaceRouteChallengeProof(challenge), signature))
+        throw new HubError("workspace_route_proof_invalid", 403);
+      const attestation = { networkId: manifest.id, host: own.publicKey,
+        route: { name: "Direct" as const, url: challenge.url, ...(certificateAuthority ? { certificateAuthority } : {}) }, expiresAt: challenge.expiresAt,
+        ...(challenge.admissionNonce ? { admissionNonce: challenge.admissionNonce } : {}) };
+      return { attestation, signature: this.auth.signWorkspaceRoute(attestation) };
+    });
   }
   async workspaceRevisionInTransaction(): Promise<number> { return this.authority(await this.load()).revision; }
   async localInviteEpochInTransaction(): Promise<string | undefined> {
@@ -1161,6 +1197,7 @@ export class PrivateNetwork {
         if (command.remove && !old.some(route => route.url === command.remove)) throw new HubError("workspace_route_not_editable", 409);
         const addition = command.add?.attestation;
         if (command.add && addition && (addition.host !== host.publicKey || addition.networkId !== manifest.id
+          || addition.admissionNonce !== host.workspaceAdmission?.nonce
           || addition.expiresAt <= this.now() || addition.expiresAt > this.now() + REQUEST_MS
           || !verifyAdmission(host.publicKey, workspaceRouteProof(addition), command.add.signature)))
           throw new HubError("workspace_route_proof_invalid", 403);
@@ -1180,6 +1217,8 @@ export class PrivateNetwork {
           throw new HubError("workspace_invitation_authority_required", 403);
         if (manifest.hosts.some(host => host.publicKey !== this.auth.publicKey && !host.revoked && (host.state === "active" || (host.expiresAt ?? 0) > this.now())))
           throw new HubError("network_authority_has_peers", 409);
+        if (await this.auth.hasPendingWorkspaceHostInTransaction({ networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey }))
+          throw new HubError("workspace_pending_host_approval", 409);
         const receipt = { networkId: manifest.id, authorityKey: manifest.authorityKey, nonce: statement.nonce };
         dissolution = { dissolution: receipt, signature: this.auth.signWorkspaceDissolution(receipt) };
         await this.leave(state, revoked);

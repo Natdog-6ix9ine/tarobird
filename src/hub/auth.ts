@@ -13,7 +13,7 @@ import { isLoopback } from "./network.js";
 import { sourceAddress } from "../relay/sources.js";
 import { HubError, HubStore, type Device } from "./store.js";
 import { deviceActionSchema, deviceActionStatementSchema, deviceActionProofText, type DeviceAction, type DeviceActionStatement, type DeviceActionProof } from "../client-protocol/device-actions.js";
-import { networkManifestProof, networkProposalProof, networkPeerProof, signedNetworkProposalSchema, workspaceDissolutionProof, workspaceRouteProof, type NetworkManifest, type NetworkProposal, type NetworkPeerRequest, type SignedNetworkProposal, type WorkspaceRouteAttestation } from "../client-protocol/private-network.js";
+import { networkManifestProof, networkProposalProof, networkPeerProof, signedNetworkProposalSchema, workspaceDissolutionProof, workspaceRouteChallengeProof, workspaceRouteProof, type WorkspaceRouteChallenge, type NetworkManifest, type NetworkProposal, type NetworkPeerRequest, type SignedNetworkProposal, type WorkspaceRouteAttestation } from "../client-protocol/private-network.js";
 import { desktopControllerChallengeSchema, desktopControllerProofSchema, desktopControllerProofText, localDesktopControllersInTransaction, type DesktopControllerChallenge } from "./local-controller.js";
 import { pairRequestSchema, pairingInviteCreateSchema, pairingInviteRevokeSchema, pairingRequestIdSchema, sameWorkspacePairingScope, workspacePairingReviewSchema, workspacePairingScopeSchema, workspaceSharingRequestSchema, type PairResponse, type PairingInviteIssued, type PairingInviteList, type PairingInviteStatus, type WorkspaceAccess, type WorkspacePairingReview, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { PairingInviteRegistry, pairingFingerprint, type InviteCreator, type InviteRecord } from "./pairing-invites.js";
@@ -329,6 +329,30 @@ export class HubAuth {
       throw new HubError("workspace_pairing_inviter_required", 403);
     if (!await this.inviteCreatorValid(context.creator, context.workspace)) throw new HubError("pairing_invite_invalid", 403);
   }
+  /** Called with the database writer held so a scan and a dissolution are serialized. */
+  async hasPendingWorkspaceHostInTransaction(workspace: WorkspacePairingScope): Promise<boolean> {
+    const rows = await this.store.db.all<PendingPairingRow>(
+      `SELECT r.*,w.context_json FROM pairing_requests r JOIN workspace_pairing_requests w USING(code_hash)
+       WHERE r.status='workspace-pending' AND r.expires_at>?
+         AND json_extract(w.context_json, '$.workspace.networkId')=?
+         AND json_type(w.context_json, '$.sharing')='object'`, [this.now(), workspace.networkId]);
+    for (const row of rows) {
+      const context = this.pairingContext(row);
+      if (!context?.sharing || !sameWorkspacePairingScope(context.workspace, workspace)
+        || !await this.inviteCreatorValid(context.creator, workspace)) continue;
+      const device = this.pairingDevice(row);
+      const record = this.invites.admitted(pairingFingerprint({ ...device, requestId: context.requestId, workspace, sharing: context.sharing }));
+      if (record && this.invites.bindingExpired(record)) continue;
+      try {
+        await this.workspacePairing!.verifySharing(workspace, device, context.requestId, context.sharing, context.inviteRevision);
+        return true;
+      } catch (error) {
+        if (!(error instanceof HubError)) throw error;
+      }
+    }
+    return false;
+  }
+
   async reviewWorkspacePairing(code: string, session: AuthSession): Promise<WorkspacePairingReview> {
     return this.store.db.serial(async () => {
       const actor = await this.validateSessionInTransaction(session);
@@ -694,6 +718,9 @@ export class HubAuth {
   signWorkspaceDissolution(value: Parameters<typeof workspaceDissolutionProof>[0]): string {
     if (value.authorityKey !== this.publicKey) throw new HubError("network_identity_mismatch", 403);
     return sign(null, Buffer.from(workspaceDissolutionProof(value)), this.privateKey).toString("base64");
+  }
+  signWorkspaceRouteChallenge(value: WorkspaceRouteChallenge): string {
+    return sign(null, Buffer.from(workspaceRouteChallengeProof(value)), this.privateKey).toString("base64");
   }
   signWorkspaceRoute(value: WorkspaceRouteAttestation): string {
     if (value.host !== this.publicKey) throw new HubError("network_identity_mismatch", 403);

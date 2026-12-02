@@ -440,7 +440,21 @@ tarobird network share-workspace --from invitation.txt --yes
 tarobird network activate-workspace --from invitation.txt --yes
 ```
 
-首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。已获得设备访问的 CLI 可以另行用 `share-workspace` 提交新的共享申请，再在已授权设备上确认新的八位码。核对通过后用 `activate-workspace` 完成本机加入，直到收到 `active` 回执。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后可使用 `network routes --from routes.json --yes` 管理共享线路。失败时保留设备访问和本机数据。
+首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。已获得设备访问的 CLI 可以另行用 `share-workspace` 提交新的共享申请，再在已授权设备上确认新的八位码。核对通过后用 `activate-workspace` 完成本机加入，直到收到 `active` 回执。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后，`network routes --from routes.json --yes` 可更新本机对外发布的基础线路。失败时保留设备访问和本机数据。
+
+管理工作室的设备与共享候选地址时，可以使用协调主机上的本机控制器，也可以用 `--workspace-from INVITATION` 选择已经获批的远程 CLI 设备。该参数使用保存的设备身份和邀请中的协调主机身份，不发起新的配对。
+
+```sh
+tarobird devices list --workspace-from invitation.txt
+tarobird devices rename DEVICE_ID --name "备用设备" --workspace-from invitation.txt
+tarobird devices revoke DEVICE_ID --yes --workspace-from invitation.txt
+tarobird network remove HOST_PUBLIC_KEY --yes --workspace-from invitation.txt
+tarobird network dissolve --yes --workspace-from invitation.txt
+tarobird network edit-workspace-route HOST_PUBLIC_KEY --address https://host.example.invalid --yes --workspace-from invitation.txt
+tarobird network edit-workspace-route HOST_PUBLIC_KEY --remove-address https://host.example.invalid --yes --workspace-from invitation.txt
+```
+
+验证新直连地址时，由 CLI 连接目标主机的候选 HTTPS 地址。目标主机需要在相同端口提供匹配该地址的 TLS 证书。协调主机签发限定目标的挑战，收到目标主机的证明后才发布。若目标线路已经由目标主机配置，可在该主机用 `network prove-workspace-route HTTPS --out proof.json` 导出短时签名证明，再用 `network edit-workspace-route HOST_PUBLIC_KEY --from proof.json --yes` 发布。修改候选地址可以用同一条命令的 `--remove-address` 替换先前手动添加的地址。仅剩协调主机且没有有效的待加入主机申请时才可解散。
 
 在本机暂停或恢复共享：
 
