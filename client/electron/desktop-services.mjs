@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { canvasNetworkRequest } from './canvas-network.mjs';
+import { fetchReferenceTable } from './currency-rates.mjs';
 import { z } from 'zod';
 import { DESKTOP_EVENT } from './contract.mjs';
 import { DesktopFiles, FILE_COMMANDS } from './files.mjs';
@@ -81,6 +82,13 @@ export class DesktopServices {
   async request(command, input, active) {
     if (!active()) throw new Error('native_document_retired');
     if (command === 'desktop_canvas_network') return canvasNetworkRequest(input, active);
+    if (command === 'desktop_fx_reference_rates') {
+      empty.parse(input);
+      this.fxReferenceRequest ??= fetchReferenceTable().finally(() => { this.fxReferenceRequest = undefined; });
+      const table = await this.fxReferenceRequest;
+      if (!active()) throw new Error('native_document_retired');
+      return table;
+    }
     if (command === 'desktop_clipboard_image') return readClipboardImage(this.window, this.electron.clipboard, input, active);
     if (UPDATE_COMMANDS.includes(command)) {
       if (this.migration && !this.migration.ready && ['github_update_install', 'restart_client'].includes(command)) throw new Error('migration_not_complete');
