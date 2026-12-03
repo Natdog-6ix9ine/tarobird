@@ -9,6 +9,7 @@ export const PRIVATE_NETWORK_RECOVERY_CAPABILITY = "private-network.recovery.v1"
 export const WORKSPACE_SHARING_CAPABILITY = "workspace-sharing.v1";
 export const WORKSPACE_REJOIN_CAPABILITY = "workspace-rejoin.v1";
 export const WORKSPACE_SHARING_CONTROL_CAPABILITY = "workspace-sharing-control.v1";
+export const WORKSPACE_SELF_SHARE_CAPABILITY = "workspace-self-share.v1";
 export const MAX_NETWORK_BYTES = 2 * 1024 * 1024;
 const key = z.string().length(60).regex(/^[A-Za-z0-9+/]{59}=$/);
 const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).refine(value => !/[\r\n]/.test(value));
@@ -26,6 +27,7 @@ const digest = z.string().length(64).regex(/^[a-f0-9]{64}$/);
 const workspaceAdmissionSchema = z.object({ deviceId: id, deviceKey: key, nonce, admissionKey: key.optional() }).strict();
 const workspaceSharingIntentSchema = z.object({ workspaceName: hostNameSchema, deviceId: id, deviceKey: key, requestId: nonce }).strict();
 export const WORKSPACE_SHARING_REQUEST_PATH = "/api/network/workspace/sharing-request";
+export const WORKSPACE_SELF_SHARE_PATH = "/api/network/workspace/sharing-admit";
 export const WORKSPACE_ROUTE_PROOF_PATH = "/api/network/workspace-route-proof";
 export const WORKSPACE_ROUTE_CHALLENGE_PATH = "/api/network/workspace-route-challenge";
 export const WORKSPACE_ROUTE_ATTEST_PATH = "/api/network/workspace-route-attest";

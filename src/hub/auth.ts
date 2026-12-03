@@ -46,7 +46,7 @@ type WorkspacePairing = {
   access: (actor: InviteCreator) => Promise<WorkspaceAccess>;
   revision: () => Promise<number>;
   localInviteEpoch: () => Promise<string | undefined>;
-  approve: (review: WorkspacePairingReview, inviteRevision?: number) => Promise<string[]>;
+  approve: (review: Omit<WorkspacePairingReview, "targetDigest" | "expiresAt">, inviteRevision?: number) => Promise<string[]>;
   verifySharing: (workspace: WorkspacePairingScope, device: InviteCreator, requestId: string, sharing: SignedNetworkProposal, inviteRevision?: number, existingDevice?: boolean) => Promise<void>;
 };
 /** Rate-limit key for a caller; never an authorization input. Addresses are
@@ -226,6 +226,21 @@ export class HubAuth {
       await this.store.audit("pairing.requested", device.deviceId, { invite: record.id });
       return { code, expiresAt, hubPublicKey: this.publicKey, ...(record.workspace ? { workspace: record.workspace } : {}) };
     });
+  }
+  async admitWorkspaceSharing(session: AuthSession, raw: unknown): Promise<void> {
+    const { workspace, sharing } = workspaceSharingRequestSchema.parse(raw);
+    if (sharing.proposal.v !== 2) throw new HubError("workspace_sharing_mismatch", 403);
+    const { deviceId, revoked } = await this.store.db.transaction(async () => {
+      const row = await this.validateSessionInTransaction(session);
+      await this.store.requireOwner(session.userId);
+      const device = { deviceId: row.id, publicKey: row.public_key, name: row.name, platform: pairRequestSchema.shape.platform.parse(row.platform) };
+      await this.requireWorkspaceApprover(device, workspace);
+      this.rate(`workspace-self-share:${row.id}`, 5, "trusted");
+      const revoked = await this.workspacePairing!.approve({ ...device, workspace, sharing, existingDevice: true });
+      return { deviceId: row.id, revoked };
+    });
+    this.notifyRevokedDevices(revoked);
+    await this.store.audit("workspace.sharing.admitted", deviceId);
   }
   async requestWorkspaceSharing(session: AuthSession, raw: unknown): Promise<PairResponse> {
     const { workspace, sharing } = workspaceSharingRequestSchema.parse(raw);

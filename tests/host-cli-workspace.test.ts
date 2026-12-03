@@ -77,7 +77,7 @@ it("creates a workspace and keeps inviting through the CLI after its first devic
 });
 
 const routeAddress = Object.values(os.networkInterfaces()).flat().find(value => value?.family === "IPv4" && !value.internal)?.address;
-it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headless computer with a fresh admission", async () => {
+it.skipIf(!routeAddress)("self-shares an enrolled headless computer and uses a fresh invitation to rejoin after removal", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "workspace-cli-sharing-")), printed = vi.spyOn(console, "log").mockImplementation(() => {});
   const close: (() => Promise<unknown>)[] = [];
   const result = () => JSON.parse(String(printed.mock.lastCall?.[0]));
@@ -105,16 +105,17 @@ it.skipIf(!routeAddress)("uses a single reviewed code to rejoin a removed headle
     await authority.run("network", "create-workspace", "--name", "Team workshop", "--no-share-host");
     const invite = path.join(root, "invitation.txt");
     await authority.run("pair", "--workspace-invite", "--out", invite);
-    await member.run("network", "connect-workspace", "--from", invite, "--yes", "--share-host");
+    await member.run("network", "connect-workspace", "--from", invite, "--yes");
     const { code, sharing } = result();
     expect(code).toMatch(/^\d{8}$/);
-    expect(sharing).toBe("awaiting-approval");
+    expect(sharing).toBe("off");
     await authority.run("devices", "review", code);
     const review = workspacePairingReviewSchema.parse(result());
-    expect(review.sharing?.proposal.host.publicKey).toBe(member.hub.auth.publicKey);
+    expect(review.sharing).toBeUndefined();
     await authority.run("devices", "approve", code, "--review-digest", review.targetDigest);
-    await member.run("network", "activate-workspace", "--from", invite, "--yes");
+    await member.run("network", "share-workspace", "--from", invite, "--yes");
     expect(result().sharing).toBe("active");
+    expect(result().code).toBeUndefined();
     await member.run("network", "status");
     expect(result().host).toMatchObject({ publicKey: member.hub.auth.publicKey, state: "active", workspaceSharing: true });
     const firstAdmission = result().host.workspaceAdmission.nonce;

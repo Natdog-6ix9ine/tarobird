@@ -76,7 +76,7 @@ import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema } 
 import { HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema } from "../client-protocol/cloudflare.js";
 import { HubCloudflareTunnel } from "./cloudflare-tunnel.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
-import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, signedWorkspaceRouteChallengeSchema, workspaceRouteProofInputSchema } from "../client-protocol/private-network.js";
+import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SELF_SHARE_PATH, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, signedWorkspaceRouteChallengeSchema, workspaceRouteProofInputSchema } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
 import { permissionPatchSchema, permissionResultSchema } from "../client-protocol/permissions.js";
 import { personaPatchSchema, personaResultSchema } from "../client-protocol/persona.js";
@@ -183,7 +183,7 @@ type Client = { foreground: boolean; lastSeenAt: number; ws: WebSocket; session?
 
 const workspaceControlEndpoints = new Set([
   "GET /api/network", `GET ${WORKSPACE_ACCESS_PATH}`, `GET ${WORKSPACE_ROUTES_PATH}`,
-  `POST ${WORKSPACE_SHARING_REQUEST_PATH}`, `POST ${WORKSPACE_ROUTE_PROOF_PATH}`, `POST ${WORKSPACE_ROUTE_CHALLENGE_PATH}`,
+  `POST ${WORKSPACE_SHARING_REQUEST_PATH}`, `POST ${WORKSPACE_SELF_SHARE_PATH}`, `POST ${WORKSPACE_ROUTE_PROOF_PATH}`, `POST ${WORKSPACE_ROUTE_CHALLENGE_PATH}`,
   "GET /api/devices", "PATCH /api/devices/rename", "POST /api/devices/revoke",
   "POST /api/network/manage", "POST /api/devices/challenge",
   "GET /api/devices/pending", `POST ${WORKSPACE_PAIRING_REVIEW_PATH}`, "POST /api/devices/approve",
@@ -1358,7 +1358,7 @@ export class HubServer {
             if (!client.capabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HubError("workspace_sharing_upgrade_required", 409);
             client.workspaceControl = true; client.session = session; client.readySent = true; client.syncing = false;
             await this.send(ws, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(),
-              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
+              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
               workspaceControl: true, user: await this.store.user(session.userId), bots: [], conversations: [], avatars: [] });
             await this.send(ws, { v: 1, type: "sync.complete" });
             return;
@@ -2720,6 +2720,11 @@ export class HubServer {
       }
       if (route === HOST_LAN_SELECTION_PATH && req.method === "POST") {
         await requireOwner();
+      if (route === WORKSPACE_SELF_SHARE_PATH && req.method === "POST") {
+        await requireOwner();
+        await this.auth.admitWorkspaceSharing(session, await this.jsonBody(req, MAX_NETWORK_BYTES));
+        await reply(200, { ok: true }); return;
+      }
         const input = managedLanSelectionSchema.parse(await this.jsonBody(req));
         await this.hostRoutes.selectLan(input.route, validateInQueue);
         await reply(200, await this.hostRoutes.view(validateInQueue)); return;

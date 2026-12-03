@@ -289,8 +289,8 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   network status | create --name N | routes --from FILE --yes
   network create-workspace --name N [--no-share-host]  建立工作室，可只运行协调主机
   network connect-workspace --from INVITATION --yes [--share-host] 申请设备访问，可同时申请共享本机
-  network share-workspace --from INVITATION --yes     已授权设备另行申请共享，仍需确认新配对码
-  network activate-workspace --from INVITATION --yes  读取并提交已确认的共享授权
+  network share-workspace --from INVITATION --yes     已入网设备自行共享本机，无需新配对码
+  network activate-workspace --from INVITATION --yes  完成首次配对时一并申请的主机共享
   network pause-sharing --yes | resume-sharing --yes  暂停或恢复本机的工作室共享
   network local [--tailscale] [--json] 只读查看本机局域网/Tailscale 线路与共享线路
   network select-lan --from FILE --yes 选择已监听的局域网线路，保留已共享的 Tailscale

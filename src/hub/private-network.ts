@@ -439,7 +439,7 @@ export class PrivateNetwork {
     return binding;
   }
   /** Called after inserting the enrolled device, inside the same approval transaction. */
-  async approveWorkspaceDeviceInTransaction(review: WorkspacePairingReview, inviteRevision?: number): Promise<string[]> {
+  async approveWorkspaceDeviceInTransaction(review: Omit<WorkspacePairingReview, "targetDigest" | "expiresAt">, inviteRevision?: number): Promise<string[]> {
     const state = await this.load(), manifest = structuredClone(this.authority(state));
     const workspace = { networkId: manifest.id, networkName: manifest.name, authorityKey: manifest.authorityKey };
     if (manifest.v < 3 || !sameWorkspacePairingScope(workspace, review.workspace)) throw new HubError("workspace_invitation_mismatch", 403);

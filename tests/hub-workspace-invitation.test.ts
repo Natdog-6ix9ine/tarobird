@@ -71,7 +71,7 @@ function connectWorkspace(device: TestDevice, target = hub) {
     });
   });
   const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
-  return { ready, closed, send, frames };
+  return { ready, closed, send, frames, close: () => socket.close() };
 }
 
 async function proof(device: TestDevice, token: string, action: DeviceAction, target = hub) {
@@ -316,7 +316,7 @@ it("pauses and resumes a coordinator without tearing down local work or invitati
   expect(pushed).toHaveLength(5);
 });
 
-it.each(["with enrollment", "after enrollment"])("approves the exact desktop Host %s and requires a signed commit before sharing is active", async mode => {
+it.each(["with enrollment", "after enrollment", "self-service"])("admits the exact desktop Host %s and requires a signed commit before sharing is active", async mode => {
   const controller = testDevice("workspace_controller"), desktop = testDevice("joining_desktop"),
     localDesktop = testDevice("joining_local_controller"), impersonator = testDevice("platform_impersonator");
   desktop.platform = "windows"; impersonator.platform = "windows";
@@ -351,7 +351,7 @@ it.each(["with enrollment", "after enrollment"])("approves the exact desktop Hos
       code, targetDigest, proof: await proof(controller, local, { operation: "approve", target: code }),
     }, local);
     let enrolledDevice: string | undefined;
-    if (mode === "after enrollment") {
+    if (mode !== "with enrollment") {
       const deviceOnly = await http<{ code: string }>("/api/pair", { ...deviceFields(desktop), requestId: pairingRequestId(), workspace, invite });
       const reviewed = await http<{ targetDigest: string }>("/api/devices/pairing-review", { code: deviceOnly.body.code }, local);
       expect((await approveCode(deviceOnly.body.code, reviewed.body.targetDigest)).status).toBe(200);
@@ -368,7 +368,7 @@ it.each(["with enrollment", "after enrollment"])("approves the exact desktop Hos
     const claim = { ...deviceFields(desktop), requestId, workspace, invite, sharing: proposal };
     if (!enrolledDevice) expect((await http("/api/pair", { ...claim, deviceId: "changed_review_device" })).status).toBe(403);
     const requestLater = () => http<{ code: string }>("/api/network/workspace/sharing-request", { workspace, sharing: proposal }, enrolledDevice);
-    if (enrolledDevice) {
+    if (mode === "after enrollment") {
       const run = hub.store.db.run.bind(hub.store.db), exec = hub.store.db.exec.bind(hub.store.db);
       let failCommit = false;
       const runSpy = vi.spyOn(hub.store.db, "run").mockImplementation(async (sql, params) => {
@@ -383,20 +383,27 @@ it.each(["with enrollment", "after enrollment"])("approves the exact desktop Hos
       try { expect((await requestLater()).status).toBe(500); }
       finally { runSpy.mockRestore(); execSpy.mockRestore(); }
     }
-    const requested = enrolledDevice ? await requestLater() : await http<{ code: string }>("/api/pair", claim);
-    expect(requested.status).toBe(201);
-    const { code } = requested.body;
-    if (enrolledDevice) {
-      const retries = await Promise.all([requestLater(), requestLater()]);
-      expect(retries.map(result => result.body.code)).toEqual([code, code]);
+    if (mode === "self-service") {
+      const admit = (token?: string, sharing = proposal) => http("/api/network/workspace/sharing-admit", { workspace, sharing }, token);
+      expect((await admit()).status).toBe(401);
+      expect((await admit(local)).status).toBe(403);
+      expect((await admit(enrolledDevice, { ...proposal, proposal: { ...proposal.proposal, nonce: pairingRequestId() } })).status).toBe(403);
+      expect((await admit(enrolledDevice)).status).toBe(200);
+    } else {
+      const requested = enrolledDevice ? await requestLater() : await http<{ code: string }>("/api/pair", claim);
+      expect(requested.status).toBe(201);
+      const { code } = requested.body;
+      if (enrolledDevice) {
+        const retries = await Promise.all([requestLater(), requestLater()]);
+        expect(retries.map(result => result.body.code)).toEqual([code, code]);
+      } else expect((await http("/api/pair", { ...claim, sharing: undefined })).status).toBe(409);
+      const reviewer = enrolledDevice ?? local;
+      const review = await http<{ targetDigest: string }>("/api/devices/pairing-review", { code }, reviewer);
+      expect(review.body).toMatchObject({ deviceId: desktop.deviceId, workspace, sharing: { proposal: { host: { publicKey: member.auth.publicKey } } } });
+      const approve = { operation: "approve" as const, target: code };
+      expect((await http("/api/devices/approve", { code, targetDigest: "0".repeat(64), proof: await proof(enrolledDevice ? desktop : controller, reviewer, approve) }, reviewer)).status).toBe(403);
+      expect((await http("/api/devices/approve", { code, targetDigest: review.body.targetDigest, proof: await proof(enrolledDevice ? desktop : controller, reviewer, approve) }, reviewer)).status).toBe(200);
     }
-    else expect((await http("/api/pair", { ...claim, sharing: undefined })).status).toBe(409);
-    const reviewer = enrolledDevice ?? local;
-    const review = await http<{ targetDigest: string }>("/api/devices/pairing-review", { code }, reviewer);
-    expect(review.body).toMatchObject({ deviceId: desktop.deviceId, workspace, sharing: { proposal: { host: { publicKey: member.auth.publicKey } } } });
-    const approve = { operation: "approve" as const, target: code };
-    expect((await http("/api/devices/approve", { code, targetDigest: "0".repeat(64), proof: await proof(enrolledDevice ? desktop : controller, reviewer, approve) }, reviewer)).status).toBe(403);
-    expect((await http("/api/devices/approve", { code, targetDigest: review.body.targetDigest, proof: await proof(enrolledDevice ? desktop : controller, reviewer, approve) }, reviewer)).status).toBe(200);
     const { token: workspaceDevice } = await loginFor(hub.auth, desktop);
     const fetched = await http<{ membership: SignedNetworkManifest }>("/api/network", undefined, workspaceDevice);
     const pending = expect.objectContaining({ publicKey: member.auth.publicKey, state: "pending", workspaceSharing: false });
@@ -412,6 +419,21 @@ it.each(["with enrollment", "after enrollment"])("approves the exact desktop Hos
     expect(joined.body.membership.manifest.hosts).toContainEqual(expect.objectContaining({ publicKey: member.auth.publicKey, state: "active", workspaceSharing: true }));
     const retried = await manage<{ membership: SignedNetworkManifest }>(localDesktop, memberLocal, join, member);
     expect(retried.body.membership).toEqual(joined.body.membership);
+    if (mode === "self-service") {
+      const coordinatorView = await http<NetworkView>("/api/network", undefined, local);
+      expect(coordinatorView.body.membership).toEqual(joined.body.membership);
+      await member.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('shared_fixture','Shared Bot',?)", [hashSecret("shared_fixture")]);
+      const derived = testDevice("self_share_derived");
+      const attested = await manage<{ membership: SignedNetworkManifest }>(desktop, workspaceDevice, {
+        operation: "attest", networkId, expectedAdmissionNonce: proposal.proposal.nonce,
+        device: { id: derived.deviceId, name: derived.name, platform: derived.platform, publicKey: derived.publicKey, host: member.auth.publicKey },
+      });
+      expect(attested.status).toBe(200);
+      await member.network.enroll(attested.body.membership);
+      const remote = connectWorkspace(derived, member);
+      try { expect((await remote.ready).bots).toContainEqual(expect.objectContaining({ id: "shared_fixture", name: "Shared Bot" })); }
+      finally { remote.close(); await remote.closed; }
+    }
     if (mode === "after enrollment") {
       const memberKey = member.auth.publicKey;
       const share = (enabled: boolean, token: string) => manage<NetworkCommandResult>(localDesktop, token, { operation: "set-workspace-sharing", networkId, enabled }, member);

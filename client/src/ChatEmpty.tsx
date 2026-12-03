@@ -5,7 +5,7 @@ import { t, useLocale } from "./i18n.js";
 
 type Action = { key: string; icon: typeof BotIcon; title: string; detail: string; run: () => void };
 /** Connected, nothing selected: the three ways to begin (existing handlers), then how work is organized. */
-export function WelcomeHome({ hasBots, newChat, newBot, newGroup, pairDevice }: { pairDevice?: () => void; hasBots: boolean; newChat: () => void; newBot: () => void; newGroup: () => void }) {
+export function WelcomeHome({ hasBots, newChat, newBot, newGroup }: { hasBots: boolean; newChat: () => void; newBot: () => void; newGroup: () => void }) {
   useLocale(); const id = useId();
   const chat: Action = { key: "chat", icon: MessageSquare, title: t("新建对话"), detail: t("为已有 Bot 开一个独立对话"), run: newChat };
   const bot: Action = { key: "bot", icon: BotIcon, title: t("创建一个 Bot"), detail: t("独立的工作区、人设与记忆"), run: newBot };
@@ -18,7 +18,6 @@ export function WelcomeHome({ hasBots, newChat, newBot, newGroup, pairDevice }: 
       <ul className="welcome-actions">{actions.map(({ key, icon: Icon, title, detail, run }, index) => <li key={key}><button type="button" className={`welcome-action welcome-${key}${index === 0 ? " is-primary" : ""}`} aria-labelledby={`${id}-${key}`} aria-describedby={`${id}-${key}-detail`} onClick={run}>
         <span className="welcome-action-icon" aria-hidden="true"><Icon size={17}/></span><span className="welcome-action-copy"><strong id={`${id}-${key}`}>{title}</strong><small id={`${id}-${key}-detail`}>{detail}</small></span><ChevronRight className="welcome-action-chevron" size={16} aria-hidden="true"/>
       </button></li>)}</ul>
-      {pairDevice && <button type="button" className="secondary" onClick={pairDevice}>{t("添加设备 · 显示二维码")}</button>}
       <h3 className="welcome-model-title">{t("工作结构")}</h3>
       <dl className="welcome-model">
         <div><dt><BotIcon size={15} aria-hidden="true"/>{t("Bot 与独立对话")}</dt><dd>{t("每个 Bot 有自己的工作区、人设和记忆；每个对话的上下文相互独立。")}</dd></div>

@@ -6,7 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import { MAX_WORKSPACE_PAIRING_LINK_LENGTH, pairResponseSchema, parsePairingLinkEnvelope, parseWorkspacePairingEnvelope, sameWorkspacePairingScope, type WorkspaceAccess, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import type { DeviceAction } from "../client-protocol/device-actions.js";
-import { WORKSPACE_ROUTE_ATTEST_PATH, MAX_NETWORK_BYTES, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, networkViewSchema, signedNetworkProposalSchema, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { WORKSPACE_ROUTE_ATTEST_PATH, MAX_NETWORK_BYTES, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SELF_SHARE_PATH, WORKSPACE_SHARING_CAPABILITY, networkViewSchema, signedNetworkProposalSchema, type SignedNetworkProposal, type SignedNetworkManifest } from "../client-protocol/private-network.js";
 import { orderedRoutes, type Route } from "../client-protocol/routes.js";
 import { hashSecret } from "../hub/auth.js";
 import { certificateAuthority, lookupRemoteRoute } from "../hub/network-peer.js";
@@ -200,11 +200,9 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
         }
         const { ready, client } = await connectWorkspaceDevice(route, pin, workspace.authorityKey, enrolled);
         if (!ready.serverCapabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HostCliError("workspace_sharing_upgrade_required");
-        if (operation === "share-workspace" && network.client.supports(WORKSPACE_REJOIN_CAPABILITY)
-          && !ready.serverCapabilities.includes(WORKSPACE_REJOIN_CAPABILITY)) throw new HostCliError("workspace_sharing_upgrade_required");
-        const currentView = networkViewSchema.parse(await client.request("/api/network"));
-        const membership = verifyCliNetworkMembership(currentView.membership, workspace.authorityKey,
-          { id: workspace.networkId, authorityKey: workspace.authorityKey });
+        const readMembership = async () => verifyCliNetworkMembership(networkViewSchema.parse(await client.request("/api/network")).membership,
+          workspace.authorityKey, { id: workspace.networkId, authorityKey: workspace.authorityKey });
+        const membership = await readMembership();
         if (!membership.manifest.devices.some(item => item.workspaceInvite && !item.revoked && item.id === enrolled.deviceId && item.publicKey === enrolled.publicKey))
           throw new HostCliError("workspace_device_unverified");
         const local = membership.manifest.hosts.find(item => item.publicKey === network.client.publicKey && !item.revoked);
@@ -213,13 +211,15 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
           return { workspace, sharing: view.membership?.manifest.id === workspace.networkId && view.membership.manifest.authorityKey === workspace.authorityKey
             && view.host.workspaceAdmission?.nonce === local.workspaceAdmission?.nonce && view.host.workspaceSharing === true && view.host.state === "active" ? "active" : "pending" };
         }
-        if (operation === "activate-workspace") {
-          const grant = local?.workspaceAdmission;
-          if (!grant || grant.deviceId !== enrolled.deviceId || grant.deviceKey !== enrolled.publicKey) return { workspace, sharing: "not-approved" };
-          const result = await network.command({ operation: "join-workspace", membership, nonce: grant.nonce });
+        const activate = async (receipt: SignedNetworkManifest, expectedNonce?: string) => {
+          const grant = receipt.manifest.hosts.find(item => item.publicKey === network.client.publicKey && !item.revoked)?.workspaceAdmission;
+          if (!grant || grant.deviceId !== enrolled.deviceId || grant.deviceKey !== enrolled.publicKey || expectedNonce && grant.nonce !== expectedNonce)
+            return { workspace, sharing: "not-approved" };
+          const result = await network.command({ operation: "join-workspace", membership: receipt, nonce: grant.nonce });
           return { workspace, sharing: result.view.host.workspaceSharing === true && result.view.host.state === "active" ? "active" : "pending" };
-        }
-        if (local?.state === "pending" && (local.expiresAt ?? 0) > Date.now()) return { workspace, sharing: "pending" };
+        };
+        if (operation === "activate-workspace" || local?.state === "pending" && (local.expiresAt ?? 0) > Date.now()) return await activate(membership);
+        if (!ready.serverCapabilities.includes(WORKSPACE_SELF_SHARE_CAPABILITY)) throw new HostCliError("workspace_sharing_upgrade_required");
         const current = await network.view();
         if (local?.state === "pending" && current.host.state === "pending" && current.membership?.manifest.id === workspace.networkId
           && current.host.proposalNonce === local.proposalNonce) {
@@ -229,8 +229,8 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
           enrolled.followup = await proposal(randomBytes(32).toString("base64url"));
           await store.write(enrolled);
         }
-        const raw = await client.request(WORKSPACE_SHARING_REQUEST_PATH, "POST", { workspace, sharing: enrolled.followup });
-        return checkedReceipt(raw, enrolled.followup, false);
+        await client.request(WORKSPACE_SELF_SHARE_PATH, "POST", { workspace, sharing: enrolled.followup });
+        return await activate(await readMembership(), enrolled.followup.proposal.nonce);
       } catch (error) {
         if (error instanceof HostCliError && error.status && error.status < 500) throw error;
         failed = error;

@@ -440,7 +440,7 @@ tarobird network share-workspace --from invitation.txt --yes
 tarobird network activate-workspace --from invitation.txt --yes
 ```
 
-首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。已获得设备访问的 CLI 可以另行用 `share-workspace` 提交新的共享申请，再在已授权设备上确认新的八位码。核对通过后用 `activate-workspace` 完成本机加入，直到收到 `active` 回执。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后，`network routes --from routes.json --yes` 可更新本机对外发布的基础线路。失败时保留设备访问和本机数据。
+首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。核对通过后用 `activate-workspace` 完成本机加入。已获得工作室设备访问的 CLI 可以直接运行 `share-workspace`，无需第二次配对或其他设备确认；协调主机在线且支持自助共享时，该命令会提交并激活本机共享，完成后返回 `active`。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后，`network routes --from routes.json --yes` 可更新本机对外发布的基础线路。失败时保留设备访问和本机数据。
 
 管理工作室的设备与共享候选地址时，可以使用协调主机上的本机控制器，也可以用 `--workspace-from INVITATION` 选择已经获批的远程 CLI 设备。该参数使用保存的设备身份和邀请中的协调主机身份，不发起新的配对。
 

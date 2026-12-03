@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
-import { pairResponseSchema, type WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
-import { WORKSPACE_SHARING_REQUEST_PATH, type NetworkHost } from "../../src/client-protocol/private-network.js";
+import { useState } from "react";
+import type { WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
+import { WORKSPACE_SELF_SHARE_PATH, type NetworkHost } from "../../src/client-protocol/private-network.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
 import type { HubConnection } from "./connection.js";
 import { randomNonce } from "./identity.js";
@@ -10,9 +10,8 @@ import { finishWorkspaceSharing, proposeWorkspaceSharing, workspaceDeviceReceipt
 export function WorkspaceSharingSettings({ local, coordinator, workspace, host, deviceDetail = false }: {
   local: HubConnection; coordinator?: HubConnection; workspace: WorkspacePairingScope; host?: NetworkHost; deviceDetail?: boolean;
 }) {
-  const [requested, setRequested] = useState(false), [code, setCode] = useState<string>(), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [requested, setRequested] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [changing, setChanging] = useState<boolean>();
-  const attempt = useRef<{ id: string; expiresAt: number }>({ id: randomNonce(), expiresAt: 0 });
   const view = local.state.network;
   const admitted = view?.membership?.manifest.id === workspace.networkId && view.membership.manifest.authorityKey === workspace.authorityKey
     && view.host.state === "active" && !view.host.revoked;
@@ -47,22 +46,19 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host, 
       const now = Date.now() + (coordinator.state.serverTimeOffset ?? 0);
       if (current?.state === "pending" && (current.expiresAt ?? 0) > now || current?.state === "active") {
         if (!await finishWorkspaceSharing(local, coordinator, signed)) throw new Error("workspace_sharing_pending");
-        setCode(undefined); setRequested(false); return;
+        setRequested(false); return;
       }
-      if (code && attempt.current.expiresAt > now) throw new Error("workspace_confirmation_pending");
-      if (local.workspaceRejoinAvailable && !coordinator.workspaceRejoinAvailable) throw new Error("workspace_sharing_upgrade_required");
-      if (attempt.current.expiresAt && attempt.current.expiresAt <= now) attempt.current = { id: randomNonce(), expiresAt: 0 };
+      if (!coordinator.workspaceSelfShareAvailable) throw new Error("workspace_sharing_upgrade_required");
       if (expiredOwnPending && current?.state === "pending" && current.proposalNonce === host?.proposalNonce) {
         await local.networkCommand({ operation: "leave", networkId: workspace.networkId, expectedState: "pending" });
       }
-      const sharing = await proposeWorkspaceSharing(local, workspace, coordinator.identity, attempt.current.id);
-      const receipt = pairResponseSchema.parse(await coordinator.http(WORKSPACE_SHARING_REQUEST_PATH, { method: "POST", body: JSON.stringify({ workspace, sharing }) }));
-      if (receipt.hubPublicKey !== workspace.authorityKey || receipt.workspace?.networkId !== workspace.networkId) throw new Error("workspace_sharing_mismatch");
-      attempt.current.expiresAt = receipt.expiresAt; setCode(receipt.code);
+      const sharing = await proposeWorkspaceSharing(local, workspace, coordinator.identity, randomNonce());
+      await coordinator.http(WORKSPACE_SELF_SHARE_PATH, { method: "POST", body: JSON.stringify({ workspace, sharing }) });
+      if (!await finishWorkspaceSharing(local, coordinator, await workspaceDeviceReceipt(coordinator, workspace), sharing.proposal.nonce)) throw new Error("workspace_sharing_pending");
+      setRequested(false);
     } catch (cause) {
-      setError(cause instanceof Error && cause.message === "workspace_confirmation_pending"
-        ? t("请先在已授权设备上确认此配对码。") : cause instanceof Error && cause.message === "workspace_sharing_upgrade_required"
-          ? t("请更新协调主机后再申请共享本机。") : t("本机共享尚未完成，请检查连接后重试。设备访问仍然有效。"));
+      setError(cause instanceof Error && cause.message === "workspace_sharing_upgrade_required"
+        ? t("请更新协调主机后再申请共享本机。") : t("本机共享尚未完成，请检查连接后重试。设备访问仍然有效。"));
     } finally { setBusy(false); }
   };
 
@@ -76,15 +72,14 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host, 
       }}/>{label}</label>
     <p className="muted" role="status">{changing !== undefined ? t("正在更改本机共享…")
       : change === "pause" ? t("本机已暂停共享，正在等待同步。")
-      : change === "resume" ? t("正在等待协调主机确认恢复共享。")
+      : change === "resume" ? t("正在同步恢复共享的状态。")
       : active ? t("授权设备可以使用本机的 Bot。") : admitted ? t("本机已暂停共享，仍可在本机使用 Bot。")
-      : pending || shared ? t("本机共享等待确认完成。") : t("共享后，授权设备可以使用本机的 Bot。")}</p>
+      : pending || shared ? t("本机共享尚未同步完成。") : t("共享后，授权设备可以使用本机的 Bot。")}</p>
     {change && <button type="button" className="network-secondary" disabled={changing !== undefined || !canToggle} onClick={() => void setSharing(change === "resume")}>{t("重试同步")}</button>}
     {!admitted && requested && !routes.length && local.identity.hubPublicKey && <DesktopHostInvite
       hubKey={local.identity.hubPublicKey} connection={local} purpose="network" compact confirmRestart automatic/>}
-    {code && !admitted && <p role="status">{t("请在已授权设备上确认共享配对码 {0}。", code)}</p>}
     {!admitted && (requested || pending || shared) && <button type="button" className="network-secondary" disabled={busy || !available || !pending && !shared && !routes.length} onClick={() => void confirm()}>
-      {busy ? t("处理中…") : code || pending || shared ? t("重新检查连接") : t("申请共享本机")}
+      {busy ? t("处理中…") : pending || shared ? t("重新检查连接") : t("共享本机")}
     </button>}
     {error && <p className="error-text" role="alert">{error}</p>}
   </section>;
