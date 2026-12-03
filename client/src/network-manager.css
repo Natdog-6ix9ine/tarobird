@@ -1,6 +1,18 @@
 /* Devices & network: one primary action, a quiet overview surface and grouped
    device rows. All surfaces follow the selected palette in light and dark. */
-.creation-dialog:is(.network-manager,.network-subpage) { width: min(500px, calc(100vw - 32px)); }
+.creation-dialog:is(.network-manager,.network-subpage,.network-invite) { width: min(500px, calc(100vw - 32px)); }
+.network-page { display: flex; flex-direction: column; height: var(--shell-height, 100dvh); box-sizing: border-box; margin-top: var(--shell-top, 0px); padding: var(--app-safe-top, 0px) var(--app-safe-right, 0px) var(--app-safe-bottom, 0px) var(--app-safe-left, 0px); background: var(--bg); }
+.network-page-header { display: flex; flex: none; align-items: center; gap: 8px; min-height: 60px; padding: 6px clamp(8px, 3vw, 28px); border-bottom: 1px solid var(--border); }
+.network-page-header .icon-button { width: 44px; height: 44px; }
+.network-page-header h2 { margin: 0; font-size: 17px; }
+.network-page-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.network-page-content { max-width: 700px; margin-inline: auto; padding: clamp(16px, 4vw, 32px); }
+.network-invite .pairing-step { margin-block: 0 20px; }
+.network-invite .pairing-step h3 { margin: 0 0 10px; font-size: 15px; }
+.network-invite .settings-invite { padding: 16px; }
+.network-invite .pair-approve { display: flex; flex-wrap: wrap; align-items: stretch; }
+.network-invite .pair-approve input { flex: 1 1 220px; min-width: 0; min-height: 44px; font-variant-numeric: tabular-nums; }
+.network-invite .pair-approve button { flex: 1 0 auto; min-height: 44px; }
 .network-note { color: var(--muted); font-size: 12.5px; line-height: 1.6; margin: 8px 0 12px; overflow-wrap: anywhere; }
 .network-caution { color: var(--orange); }
 .network-overview-error,.network-manager > .settings-feedback,.network-manager > .settings-dialog-body > .settings-feedback { margin: 0 0 12px; }
@@ -17,8 +29,8 @@
 .network-state[data-tone=warn] { background: var(--orange-soft); color: var(--orange); }
 .network-state[data-tone=bad] { background: var(--red-soft); color: var(--red); }
 :is(.network-state,.network-member-status) > i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.creation-dialog .network-refresh { flex: none; width: 36px; height: 36px; min-width: 36px; min-height: 36px; border-radius: var(--radius); color: var(--muted); }
-.creation-dialog .network-refresh[aria-disabled=true] { opacity: .5; cursor: default; }
+.network-manager .network-refresh { flex: none; width: 36px; height: 36px; min-width: 36px; min-height: 36px; border-radius: var(--radius); color: var(--muted); }
+.network-manager .network-refresh[aria-disabled=true] { opacity: .5; cursor: default; }
 .network-summary-meta { display: flex; flex-wrap: wrap; margin: 6px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; font-variant-numeric: tabular-nums; }
 .network-summary-meta > span + span::before { content: "·"; margin: 0 7px; color: var(--border-strong); }
 .network-sync-shortcut { display: flex; align-items: center; gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
@@ -145,6 +157,11 @@
 /* Destructive actions: separated, one per situation. */
 .network-danger { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border); }
 .network-danger > h4 { color: var(--red); }
+.network-dissolve { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.network-dissolve > p { margin: 0; font-size: 12px; }
+.network-dissolve > button { min-height: 44px; }
+.network-device-addresses .network-form { margin-top: 8px; }
+.network-device-addresses .quick-actions { margin-bottom: 6px; }
 .network-danger-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 6px 0; }
 .network-danger-row + .network-danger-row { border-top: 1px solid var(--border); }
 .network-danger-row > div { flex: 1 1 220px; min-width: 0; }

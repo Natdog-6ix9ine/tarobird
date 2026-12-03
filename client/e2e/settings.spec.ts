@@ -92,6 +92,7 @@ for (const phone of [false, true]) test(`connection shortcuts and settings categ
     const child = page.getByRole("dialog", { name: "连接状态与线路", exact: true });
     await expect(child).toBeVisible();
     await dragSettings(page, child, phone);
+    await child.getByText("高级连接与修复", { exact: true }).click();
     await child.getByRole("button", { name: "编辑线路", exact: true }).click();
     await child.getByLabel("主机的直连地址（可选）", { exact: true }).fill("https://unsaved.example.test");
     await dragSettings(page, child, phone, -80, -24);
@@ -157,6 +158,8 @@ for (const phone of [false, true]) test(`connection shortcuts and settings categ
     await connectionEntry.click();
     const panel = page.getByRole("dialog", { name: "连接状态与线路", exact: true });
     await expect(panel).toBeVisible(); await expect(panel.getByRole("navigation")).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "编辑线路", exact: true })).toHaveCount(0);
+    await panel.getByText("高级连接与修复", { exact: true }).click();
     await page.getByRole("button", { name: "编辑线路", exact: true }).click();
     await expect(panel.getByRole("combobox")).toHaveCount(0);
     const address = page.getByLabel("主机的直连地址（可选）", { exact: true }); await address.fill("invalid-address");
@@ -203,6 +206,7 @@ test("phone settings titles and Escape follow page depth without discarding a ro
     await mobileChatAction(page, "打开连接设置");
     const settings = page.getByRole("dialog", { name: "连接状态与线路", exact: true });
     await expect(settings.getByRole("heading", { name: "连接状态与线路", level: 2, exact: true })).toBeVisible();
+    await settings.getByText("高级连接与修复", { exact: true }).click();
     await page.getByRole("button", { name: "编辑线路", exact: true }).click();
     const address = page.getByLabel("主机的直连地址（可选）", { exact: true });
     await address.fill("draft-address");

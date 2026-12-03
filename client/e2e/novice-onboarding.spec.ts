@@ -19,15 +19,16 @@ for (const approvalView of ["foreground", "background", "controller-only", "netw
     await fixture.hubs[0]!.auth.approve(await phone.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
     await expect(phone.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeAttached({ timeout: 20000 });
     await waitForClientOnline(phone);
-    await openWorkspacePage(phone, "设备与安全 设备名称与访问授权");
+    await openWorkspacePage(phone, "设置");
+    await phone.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: /^网络与设备/ }).click();
     await phone.getByRole("button", { name: "添加设备", exact: true }).click();
     await phone.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { Object.assign(window, { invitation: text }); } } }));
     await phone.getByRole("button", { name: "复制连接信息", exact: true }).click();
     const invitation = await phone.evaluate(() => (window as any).invitation as string);
 
     await page.goto(fixture.origin + "__novice");
-    await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
-    await expect(page.getByLabel("加入步骤")).toBeVisible();
+    await page.getByRole("button", { name: "开始连接", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "加入网络", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
     await page.getByLabel("配对信息", { exact: true }).fill(invitation);
     await page.getByRole("button", { name: "使用配对信息", exact: true }).click();

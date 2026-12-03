@@ -66,11 +66,12 @@ export class HubAvatars {
       const result: ProfileAvatar[] = []; for (const row of rows) if (await this.allowed(userId, { kind: row.kind, id: row.target_id })) result.push(metadata(row)); return result;
     });
   }
-  async set(userId: string, rawTarget: AvatarTarget, rawPatch: unknown, session?: AuthSession): Promise<ProfileAvatar> {
+  async set(userId: string, rawTarget: AvatarTarget, rawPatch: unknown, session?: AuthSession, validateInTransaction?: () => Promise<void>): Promise<ProfileAvatar> {
     const target = avatarTargetSchema.parse(rawTarget), patch = avatarPatchSchema.parse(rawPatch);
     const png = patch.dataUrl === null ? null : avatarPng(patch.dataUrl);
     return this.store.db.transaction(async () => {
-      await this.validateSession(userId, session);
+      if (validateInTransaction) await validateInTransaction();
+      else await this.validateSession(userId, session);
       if (!await this.allowed(userId, target, true)) throw new HubError("avatar_forbidden", 403);
       const old = await this.store.db.get<Row>("SELECT * FROM profile_avatars WHERE kind=? AND target_id=?", [target.kind, target.id]);
       if ((old?.revision ?? 0) !== patch.expectedRevision) throw new HubError("avatar_conflict", 409);

@@ -9,6 +9,9 @@ import { withFileMutex } from "../state/file-mutex.js";
 /** Attachment ID of a blob, upload chunk or temporary file in the store. */
 export function attachmentFileId(file: string): string | undefined { return /^(att_[A-Za-z0-9_-]+)\.(?:blob|[0-9]+\.chunk)(?:\.tmp)?$/.exec(file)?.[1]; }
 
+type UploadReuse = { canReuse: (attachmentId: string) => Promise<boolean>; register: (attachmentId: string) => Promise<void> };
+export type UploadGuard = { validate: () => Promise<void>; validateInTransaction: () => Promise<void> };
+
 export class HubAttachments {
   private tails = new Map<string, Promise<unknown>>();
   readonly directory: string;
@@ -24,19 +27,28 @@ export class HubAttachments {
     void result.finally(() => { if (this.tails.get(id) === result) this.tails.delete(id); }).catch(() => undefined);
     return result;
   }
-  async create(userId: string, raw: unknown, validateInTransaction?: () => Promise<void>): Promise<{ id: string; chunkBytes: number }> {
+  async create(userId: string, raw: unknown, validateInTransaction?: () => Promise<void>, reuse?: UploadReuse): Promise<{ id: string; chunkBytes: number }> {
     const input = uploadSchema.parse(raw);
     return this.store.db.transaction(async () => {
       await validateInTransaction?.();
       await this.store.requireMember(userId, input.conversationId);
       this.checkSize(input.size);
-      // Repeating upload-init is resumable by (owner, conversation, hash, size, recording).
+      // Resume only the same upload intent, including its recording flag.
       const expectedRecording = input.recording === undefined ? null : input.recording ? 1 : 0;
-      const old = await this.store.db.get<AttachmentRow & { recording: number | null }>("SELECT a.*, ar.recording AS recording FROM attachments a LEFT JOIN attachment_recording ar ON ar.attachment_id=a.id WHERE a.owner_id=? AND a.conversation_id=? AND a.sha256=? AND a.size=? AND a.name=? AND ar.recording IS ? AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)", [userId, input.conversationId, input.sha256, input.size, input.name, expectedRecording]);
-      if (old) return { id: old.id, chunkBytes: CHUNK_BYTES };
+      const matches = "SELECT a.id FROM attachments a LEFT JOIN attachment_recording ar ON ar.attachment_id=a.id WHERE a.owner_id=? AND a.conversation_id=? AND a.sha256=? AND a.size=? AND a.name=? AND ar.recording IS ? AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)";
+      const params = [userId, input.conversationId, input.sha256, input.size, input.name, expectedRecording];
+      if (reuse) {
+        for (const candidate of await this.store.db.all<{ id: string }>(matches, params)) {
+          if (await reuse.canReuse(candidate.id)) return { id: candidate.id, chunkBytes: CHUNK_BYTES };
+        }
+      } else {
+        const old = await this.store.db.get<{ id: string }>(matches, params);
+        if (old) return { id: old.id, chunkBytes: CHUNK_BYTES };
+      }
       const id = newId("att");
       await this.store.db.run("INSERT INTO attachments VALUES(?,?,?,?,?,?,?,?,0,?)", [id, input.conversationId, userId, input.sha256, input.size, input.mime, input.name, `${id}.blob`, Date.now()]);
       if (expectedRecording !== null) await this.store.db.run("INSERT INTO attachment_recording(attachment_id, recording) VALUES(?, ?)", [id, expectedRecording]);
+      await reuse?.register(id);
       return { id, chunkBytes: CHUNK_BYTES };
     });
   }
@@ -53,9 +65,9 @@ export class HubAttachments {
     const chunks = await this.store.db.serial(() => this.store.db.all<{ chunk_index: number }>("SELECT chunk_index FROM upload_chunks WHERE attachment_id=? ORDER BY chunk_index", [id]));
     return { complete: !!row.complete, chunks: chunks.map((c) => c.chunk_index), size: row.size, sha256: row.sha256 };
   }
-  async putChunk(userId: string, id: string, index: number, data: Buffer, validate?: () => Promise<void>): Promise<void> {
+  async putChunk(userId: string, id: string, index: number, data: Buffer, guard?: UploadGuard): Promise<void> {
     await this.serial(id, async () => {
-      await validate?.();
+      await guard?.validate();
       const row = await this.owned(userId, id);
       if (!row.complete) this.checkSize(row.size);
       if (!Number.isSafeInteger(index) || index < 0 || index >= Math.ceil(row.size / CHUNK_BYTES)) throw new HubError("invalid_chunk");
@@ -71,6 +83,7 @@ export class HubAttachments {
       try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
       try {
         await this.store.db.transaction(async () => {
+          await guard?.validateInTransaction();
           if (!await this.store.db.get("SELECT 1 FROM attachments a WHERE id=? AND complete=0 AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)", [id])) throw new HubError("upload_not_found", 404);
           await rename(temporary, file);
           await this.store.db.run("INSERT INTO upload_chunks VALUES(?,?,?,?)", [id, index, hash, data.length]);
@@ -78,9 +91,9 @@ export class HubAttachments {
       } finally { await rm(temporary, { force: true }); }
     });
   }
-  async complete(userId: string, id: string, validate?: () => Promise<void>): Promise<AttachmentRow> {
+  async complete(userId: string, id: string, guard?: UploadGuard): Promise<AttachmentRow> {
     return this.serial(id, async () => {
-      await validate?.();
+      await guard?.validate();
       const row = await this.owned(userId, id);
       if (row.complete) return row;
       this.checkSize(row.size);
@@ -100,6 +113,7 @@ export class HubAttachments {
       if (hash.digest("hex") !== row.sha256) { await rm(`${target}.tmp`, { force: true }); throw new HubError("sha256_mismatch", 422); }
       try {
         await this.store.db.transaction(async () => {
+          await guard?.validateInTransaction();
           if (!await this.store.db.get("SELECT 1 FROM attachments a WHERE id=? AND complete=0 AND NOT EXISTS(SELECT 1 FROM retired_attachments r WHERE r.attachment_id=a.id)", [id])) throw new HubError("upload_not_found", 404);
           await rename(`${target}.tmp`, target);
           await this.store.db.run("UPDATE attachments SET complete=1 WHERE id=?", [id]);

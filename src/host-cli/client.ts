@@ -2,7 +2,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, ra
 import { lstat, readFile, rename } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
-import { WebSocket } from "ws";
+import { WebSocket, type ClientOptions } from "ws";
 import { z } from "zod";
 import { botRoleSchema } from "../client-protocol/dispatch.js";
 import { CHUNK_BYTES, idSchema, MAX_FRAME_BYTES, pairingSchema } from "../client-protocol/index.js";
@@ -17,6 +17,7 @@ import { inspectHubService } from "../hub/service.js";
 import type { Bot } from "../hub/store.js";
 import { JsonStore } from "../state/json-store.js";
 import { withFileMutex } from "../state/file-mutex.js";
+import { WORKSPACE_SHARING_CAPABILITY } from "../client-protocol/private-network.js";
 
 const MAX_REPLY_BYTES = 8 * 1024 * 1024;
 // History pages normally stay below 6 MiB, but one complete logical message
@@ -170,7 +171,7 @@ export class LocalHostClient {
     parsePublicKey(saved.publicKey);
     const identity = await controllerIdentity(directory, status.publicKey, options.enroll === true, status.controlCapabilities?.includes("enroll-controller") === true);
     const key = validateIdentity(identity, status.publicKey);
-    const ready = await authenticate(url.origin, identity.deviceId, status.publicKey, key);
+    const ready = await authenticateHost(url.origin, identity.deviceId, status.publicKey, key);
     return new LocalHostClient(directory, url.origin, status.publicKey, identity.deviceId, ready, key);
   }
 
@@ -212,18 +213,23 @@ export class LocalHostClient {
     });
   }
 
-  async deviceAction(action: DeviceAction): Promise<DeviceActionProof> {
+  async deviceAction(action: DeviceAction, expectedTargetDigest?: string): Promise<DeviceActionProof> {
     const raw = await this.request("/api/devices/challenge", "POST", action);
-    const statement = boundDeviceActionStatement(raw, { hubPublicKey: this.publicKey, deviceId: this.deviceId, sessionHash: hashSecret(this.#token), action });
-    if (statement.expiresAt <= Date.now() || statement.expiresAt > Math.min(this.ready.expiresAt, Date.now() + 31_000)
-      || (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant" || action.operation === "cloudflare-tunnel" || action.operation === "terminal-grant") && statement.targetDigest !== action.target) throw new HostCliError("device_action_invalid");
-    return { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), this.#key).toString("base64") };
+    return signHostDeviceAction(raw, action, { publicKey: this.publicKey, deviceId: this.deviceId, token: this.#token, expiresAt: this.ready.expiresAt }, this.#key, expectedTargetDigest);
   }
 }
 
-function authenticate(url: string, deviceId: string, publicKey: string, key: KeyObject): Promise<AuthenticatedReady> {
+export function signHostDeviceAction(raw: unknown, action: DeviceAction, session: { publicKey: string; deviceId: string; token: string; expiresAt: number }, key: KeyObject, expectedTargetDigest?: string): DeviceActionProof {
+  const statement = boundDeviceActionStatement(raw, { hubPublicKey: session.publicKey, deviceId: session.deviceId, sessionHash: hashSecret(session.token), action });
+  if (statement.expiresAt <= Date.now() || statement.expiresAt > Math.min(session.expiresAt, Date.now() + 31_000)
+    || (action.operation === "network" || action.operation === "bot-message-grant" || action.operation === "screen-grant" || action.operation === "cloudflare-tunnel" || action.operation === "terminal-grant") && statement.targetDigest !== action.target) throw new HostCliError("device_action_invalid");
+  if (expectedTargetDigest !== undefined && statement.targetDigest !== expectedTargetDigest) throw new HostCliError("device_action_target_changed");
+  return { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), key).toString("base64") };
+}
+
+export function authenticateHost(url: string, deviceId: string, publicKey: string, key: KeyObject, options?: ClientOptions): Promise<AuthenticatedReady> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url.replace(/^http/, "ws") + "/ws", { maxPayload: MAX_FRAME_BYTES, handshakeTimeout: TIMEOUT_MS });
+    const socket = new WebSocket(url.replace(/^http/, "ws") + "/ws", { ...options, maxPayload: MAX_FRAME_BYTES, handshakeTimeout: TIMEOUT_MS });
     const reader = nodeFrameReader(), nonce = randomBytes(32).toString("base64url");
     let verified = false, settled = false, received = 0;
     const finish = (error?: Error, ready?: AuthenticatedReady) => {
@@ -233,7 +239,7 @@ function authenticate(url: string, deviceId: string, publicKey: string, key: Key
     const timer = setTimeout(() => finish(new HostCliError("cli_auth_timeout")), TIMEOUT_MS);
     socket.on("error", error => finish(error));
     socket.on("close", () => { if (!settled) finish(new HostCliError("cli_auth_disconnected")); });
-    socket.on("open", () => socket.send(JSON.stringify({ v: 1, type: "hello", deviceId, nonce, protocolVersions: [1], capabilities: ["fragments.v1", "management.v1", CROSS_HOST_GROUPS_CAPABILITY], cursors: {} })));
+    socket.on("open", () => socket.send(JSON.stringify({ v: 1, type: "hello", deviceId, nonce, protocolVersions: [1], capabilities: ["fragments.v1", "management.v1", CROSS_HOST_GROUPS_CAPABILITY, WORKSPACE_SHARING_CAPABILITY], cursors: {} })));
     socket.on("message", (raw, binary) => {
       if (settled) return;
       try {

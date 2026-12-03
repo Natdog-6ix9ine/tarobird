@@ -139,9 +139,9 @@
     },
     {
       "path": "client/e2e/local-relay.spec.ts",
-      "sha256": "1c0c7642a4be5842ec635deef0adbd94f11646ed9485a17f3d90e7cd80a7aee2",
+      "sha256": "d850d8e6916b4b186c2f53f3825f6c92432b2516e946128c89502f75f38dd67e",
       "reviewer": "codex",
-      "note": "Reviewed synthetic test identities, addresses and negative-case data; no owner deployment or contact information.",
+      "note": "Reviewed the merged test source. The bound addresses are synthetic route fixtures and contain no deployment endpoints.",
       "findings": [
         {
           "kind": "non-example-public-ip",
@@ -151,9 +151,9 @@
     },
     {
       "path": "client/e2e/multipath-routes.spec.ts",
-      "sha256": "8fad21c6fcbd81eea5797ddb2ac585c9c71a5048c03cc111edc298204eb360c0",
+      "sha256": "218cd3a4654c0e139af4afee8b125137a0f8af737f1140684141464f3884092b",
       "reviewer": "codex",
-      "note": "Reviewed synthetic test identities, addresses and negative-case data; no owner deployment or contact information.",
+      "note": "Reviewed the merged test source. The bound addresses are synthetic route fixtures and contain no deployment endpoints.",
       "findings": [
         {
           "kind": "non-example-public-ip",
@@ -1083,9 +1083,9 @@
     },
     {
       "path": "tests/hub-host-routes.test.ts",
-      "sha256": "cb157750a1483b0320c667a5b4f9af0ec7315ad61b8ccbc07dbfe2da49c6fe76",
+      "sha256": "f4d2553ff50808b251bf62c71dcd924b3a11621ffeff4afa929eb9ee7776836e",
       "reviewer": "codex",
-      "note": "Reviewed synthetic CGNAT addresses in isolated Tailscale route fixtures and negative cases; no owner deployment addresses or credentials.",
+      "note": "Reviewed the merged test source. The bound addresses are synthetic route fixtures and contain no deployment endpoints.",
       "findings": [
         {
           "kind": "non-example-public-ip",
@@ -1914,6 +1914,26 @@
         {
           "kind": "personal-email",
           "fingerprint": "6e13be8b3eb67489f0f0a6585a310a4e3d2f56db869e9f7ea5cb4ed9452c9ec8"
+        }
+      ]
+    },
+    {
+      "path": "tests/hub-host-routes.test.ts",
+      "sha256": "fbae512a3b79d9a9d82abb91b344cc1daab3b11a5c72ca7d204ee0ea16b67140",
+      "reviewer": "codex",
+      "note": "Reviewed the TLS fixture additions and confirmed the existing three synthetic CGNAT route matches are byte-identical; no deployment addresses were added.",
+      "findings": [
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "dacf3f4d33be55bca20361714d8f6e4a056ad3d217dc7ed70fb3d373c3dfc32f"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "2241f04e44531710591553b9c15519acc0d50866bf75daed3d2c041375e33a5d"
+        },
+        {
+          "kind": "non-example-public-ip",
+          "fingerprint": "99e68e6fb6f98ae9bbcea0fb5d7c831c326653011c5092cfe5daf4357f555984"
         }
       ]
     }

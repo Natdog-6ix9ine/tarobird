@@ -27,7 +27,8 @@ for (const platform of ["macos", "windows"]) test(`${platform}: named desktop se
   }, platform);
   await expect(page.getByLabel("主机名称", { exact: true })).toHaveValue("工作电脑");
   await page.getByLabel("主机名称", { exact: true }).fill("  新名称  ");
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+  await page.getByRole("button", { name: "开始连接", exact: true }).click();
+  await page.getByRole("button", { name: "暂不加入，使用本机", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).hostNameFixture)).toEqual({ started: { hostName: "新名称" }, savedName: "保留的主机名称", deviceName: "保留的主机名称", nativeKey: "device_local", connected: 1 });
 });
 
@@ -46,8 +47,8 @@ test("joining an existing network first registers the named local host without o
     fixture.renderPairing({ save: async (_identity: unknown, name: string) => { result.savedName = name; }, connected: () => { result.connected++; } });
   });
   await expect(page.getByLabel("主机名称", { exact: true })).toHaveValue("我的 Windows");
-  await page.getByRole("button", { name: "连接已有主机", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "连接你的 TaroBird" })).toBeVisible();
+  await page.getByRole("button", { name: "开始连接", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "加入网络" })).toBeVisible();
   expect(await page.evaluate(() => (window as any).hostNameFixture)).toEqual({ starts: 1, paired: 1, savedName: "我的 Windows", connected: 0 });
 });
 
@@ -68,11 +69,11 @@ test("a late status read cannot overwrite edited names and invalid names never s
   await page.evaluate(() => (window as any).hostNameFixture.resolveStatus({ available: true, running: false, hostName: "迟到的名称" }));
   await expect(input).toHaveValue("我的主机");
   await input.fill("   ");
-  await expect(page.getByRole("button", { name: "将这台电脑设为主机", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "连接已有主机", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "开始连接", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "连接已有主机", exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).hostNameFixture.starts)).toBe(0);
   await input.fill("失败后保留");
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+  await page.getByRole("button", { name: "开始连接", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(input).toHaveValue("失败后保留");
   await expect(input).toBeEnabled();
@@ -92,7 +93,7 @@ for (const [reason, text] of [
     });
     fixture.renderPairing();
   }, reason);
-  await page.getByRole('button', { name:'将这台电脑设为主机', exact:true }).click();
+  await page.getByRole('button', { name:'开始连接', exact:true }).click();
   await expect(page.getByRole('alert')).toContainText(text!);
   await expect(page.getByRole('alert')).not.toContainText('desktop_host_');
   await expect(page.getByLabel('主机名称', { exact:true })).toHaveValue('原主机');
@@ -108,7 +109,7 @@ test("a database from a newer version says to update the App instead of retrying
     });
     fixture.renderPairing();
   });
-  await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+  await page.getByRole("button", { name: "开始连接", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("主机数据来自更新版本的 TaroBird");
   await expect(page.getByRole("alert")).not.toContainText("请重试");
 });

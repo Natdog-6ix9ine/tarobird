@@ -76,7 +76,10 @@ it("rechecks an upload that waited in the file operation queue after body valida
   const waiting = new Promise<void>((r) => { entered = r; }), gate = new Promise<void>((r) => { resume = r; });
   // Occupy the real per-upload queue without writing a chunk. The HTTP upload
   // below must pass its body check, then wait behind this cancelled operation.
-  const occupying = hub.attachments.putChunk("owner", upload.id, 0, bytes, async () => { await gate; throw new Error("fixture_cancelled"); }).catch((error: unknown) => {
+  const occupying = hub.attachments.putChunk("owner", upload.id, 0, bytes, {
+    validate: async () => { await gate; throw new Error("fixture_cancelled"); },
+    validateInTransaction: async () => undefined,
+  }).catch((error: unknown) => {
     expect(error).toMatchObject({ message: "fixture_cancelled" });
   });
   const put = hub.attachments.putChunk.bind(hub.attachments);

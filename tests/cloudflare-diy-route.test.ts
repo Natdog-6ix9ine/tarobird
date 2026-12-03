@@ -17,7 +17,8 @@ import { resolveEdgePort } from "../src/hub/cli.js";
 import { startHubControl } from "../src/hub/service.js";
 import { runHostCli } from "../src/host-cli/cli.js";
 import { signedDeviceAction } from "./helpers/device-actions.js";
-import { deviceFields, enrollTrusted, loginFor, testDevice } from "./helpers/pairing-invite.js";
+import { deviceFields, enrollTrusted, loginFor, pairingRequestId, testDevice } from "./helpers/pairing-invite.js";
+import { deviceActionProofText } from "../src/client-protocol/device-actions.js";
 import { forgetPeerPin, peerPin } from "../src/hub/peer-tls.js";
 import { exchangeNetworkPeer } from "../src/hub/network-peer.js";
 import { exchangeBotMessage } from "../src/hub/bot-message-transport.js";
@@ -35,6 +36,7 @@ import {
 } from "../src/client-protocol/routes.js";
 import {
   networkGenesisText,
+  networkCanonical,
   networkHostDescriptorSchema,
   networkHostRoutes,
   networkManifestSchema,
@@ -45,6 +47,7 @@ import {
   type SignedNetworkPeerRequest,
 } from "../src/client-protocol/private-network.js";
 import { edgeOriginSchema, verifyEdgeIdentity } from "../src/client-protocol/tls-identity.js";
+import { parsePairingLinkEnvelope, parseWorkspacePairingEnvelope, WORKSPACE_ROUTES_PATH, workspacePairingLink, workspaceRoutesViewSchema } from "../src/client-protocol/pairing-invites.js";
 import {
   cloudflareCommands,
   cloudflareQuickActionProofText,
@@ -235,6 +238,38 @@ describe("DIY Cloudflare route schema & backward compatibility (#103)", () => {
 });
 
 describe("Edge-terminated Hub Ed25519 identity proof, dedicated edge-proxy listener & DoS isolation (#103 / #98)", () => {
+  it("puts allowlisted Cloudflare origins and existing host routes in the same workspace invitation", async () => {
+    const hub = await startHub();
+    const controller = testDevice("workspace_cloudflare_controller");
+    await hub.enrollLocalController(deviceFields(controller));
+    const { session, token } = await loginFor(hub.auth, controller);
+    const command = { operation: "create-workspace", name: "Family workspace" };
+    const action = { operation: "network" as const, target: hashSecret(networkCanonical(command)) };
+    const challenge = await hub.auth.prepareDeviceAction(action, token, session);
+    const { membership } = await hub.network.command(command, session, {
+      nonce: challenge.nonce,
+      signature: sign(null, Buffer.from(deviceActionProofText(challenge)), controller.privateKey).toString("base64"),
+    });
+    const { id: networkId, name: networkName, authorityKey } = membership!.manifest;
+    const workspace = { networkId, networkName, authorityKey };
+    const edge = "https://edge.example.com", missing = "https://unlisted.example.com";
+    const lan = { name: "Direct" as const, url: "https://lan.example.com" };
+    const relay = { name: "VPS" as const, url: "https://relay.example.com" };
+    await hub.network.replaceManagedRoutes([], [lan, relay]);
+    await hub.cloudflare.update({ origins: [edge] });
+    const response = await fetch(hub.url + WORKSPACE_ROUTES_PATH, { headers: { Authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(200);
+    const { routes } = workspaceRoutesViewSchema.parse(await response.json());
+    expect(routes).toEqual(expect.arrayContaining([lan, relay, { name: "Cloudflare", url: edge }]));
+    expect(routes.some(route => route.url === missing)).toBe(false);
+    const { invite } = await hub.auth.issuePairingInvite(session, { requestId: pairingRequestId(), workspace });
+    const link = workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: authorityKey, routes, workspace }, invite);
+    expect(parseWorkspacePairingEnvelope(parsePairingLinkEnvelope(link)).payload.routes).toEqual(routes);
+    await hub.cloudflare.update({ origins: [] });
+    const updated = await fetch(hub.url + WORKSPACE_ROUTES_PATH, { headers: { Authorization: `Bearer ${token}` } });
+    expect(workspaceRoutesViewSchema.parse(await updated.json()).routes).toEqual([lan, relay]);
+  });
+
   it("serves /api/edge-identity only on the dedicated non-privileged edge-proxy listener for authorized origins", async () => {
     const hub = await startHub();
     const otherHub = await startHub();

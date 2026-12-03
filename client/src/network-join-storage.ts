@@ -32,7 +32,7 @@ export function loadNetworkJoinAttempt(networkId: string, authorityKey: string, 
     if (attempt.reviewedManifest && (attempt.reviewedManifest.id !== networkId || attempt.reviewedManifest.authorityKey !== authorityKey || reviewedNetworkHash(attempt.reviewedManifest) !== attempt.seenManifestHash)) return;
     if (attempt.membership && (attempt.membership.manifest.id !== networkId || attempt.membership.manifest.authorityKey !== authorityKey)) return;
     const proposal = attempt.proposal?.proposal;
-    if (proposal && (proposal.networkId !== networkId || proposal.authorityKey !== authorityKey || proposal.host.publicKey !== sourceKey || proposal.seenManifestHash !== attempt.seenManifestHash || (proposal.host.generation ?? 1) !== (attempt.generation ?? 1))) return;
+    if (proposal && (proposal.v !== 1 || proposal.networkId !== networkId || proposal.authorityKey !== authorityKey || proposal.host.publicKey !== sourceKey || proposal.seenManifestHash !== attempt.seenManifestHash || (proposal.host.generation ?? 1) !== (attempt.generation ?? 1))) return;
     return attempt;
   } catch { return; }
 }

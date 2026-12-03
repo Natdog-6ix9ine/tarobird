@@ -4,10 +4,14 @@ import { createServer } from "./fixtures/vite.js";
 let server: ViteDevServer;
 test.beforeAll(async () => { server = await createServer({ server: { host: "127.0.0.1", port: 0 } }); await server.listen(); });
 test.afterAll(async () => { await server?.close(); });
-test.beforeEach(async ({ page }) => { await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/local-relay.html"); });
-test("local Connection page exposes VPS setup without another device", async ({ page }) => {
+const advanced = (page: Page) => page.getByText("高级连接与修复", { exact: true }).click();
+test.beforeEach(async ({ page }) => { await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/local-relay.html"); await advanced(page); });
+test("local Connection page keeps relay addresses in advanced settings", async ({ page }) => {
   await expect(page.getByRole("button", { name: "添加 VPS 中转", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "编辑线路", exact: true })).toHaveCount(0);
+  await advanced(page);
+  await expect(page.getByRole("button", { name: "添加 VPS 中转", exact: true })).toHaveCount(0);
+  await expect(page.getByText("已连接", { exact: true })).toBeVisible();
 });
 async function enter(page: Page) {
   await page.getByRole("button", { name: "添加 VPS 中转", exact: true }).click();
@@ -23,10 +27,9 @@ for (const platform of ["windows", "macos"]) test(`${platform} saves on the host
   });
   await page.getByRole("button", { name: "关闭连接状态与线路", exact: true }).click();
   await page.evaluate(() => (window as any).localRelayFixture.render());
+  await advanced(page);
   await expect(page.getByText("https://relay.example.com:8445", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "连接码", exact: true }).click();
-  await expect(page.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "收起连接码", exact: true }).click();
+  await expect(page.getByRole("button", { name: "连接码", exact: true })).toHaveCount(0);
   expect(await page.locator(".local-relay-settings .saved-routes li>div").evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(250);
   await page.locator(".settings-content").evaluate(element => { element.scrollTop = 0; });
   await page.screenshot({ path: info.outputPath(`${platform}-local-relay.png`), animations: "disabled" });
@@ -83,6 +86,7 @@ test("deleting the last relay does not probe it or remove the direct route", asy
 test("read failures retry and unsupported or offline hosts do not expose a live editor", async ({ page }) => {
   await page.getByRole("button", { name: "关闭连接状态与线路", exact: true }).click();
   await page.evaluate(() => { const f = (window as any).localRelayFixture; f.state.failRead = true; f.render(); });
+  await advanced(page);
   await expect(page.getByRole("alert")).toContainText("未能读取本机中转配置");
   await page.evaluate(() => { (window as any).localRelayFixture.state.failRead = false; });
   await page.getByRole("button", { name: "重试", exact: true }).click();

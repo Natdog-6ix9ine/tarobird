@@ -43,7 +43,8 @@ import {
 } from "../../src/client-protocol/host-terminal.js";
 import type { ScreenQuality } from "../../src/client-protocol/screen-quality.js";
 import { routeTrust } from "./route-trust.js";
-import { PAIRING_INVITES_CAPABILITY } from "../../src/client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, pairingTargetDigestSchema } from "../../src/client-protocol/pairing-invites.js";
+import { verifyWorkspaceRouteIdentity } from "./workspace-pairing.js";
 import { SAVED_WORKSPACES_CAPABILITY } from "../../src/client-protocol/saved-workspaces.js";
 import { WORKBENCH_MARKDOWN_CAPABILITY, WORKBENCH_CAPABILITY, workbenchCommandFrameSchema, workbenchCancelFrameSchema, type WorkbenchCommandFrame, type WorkbenchCancelFrame } from "../../src/client-protocol/workbench.js";
 import { CANVAS_AGENT_HOST_CAPABILITY, canvasAgentEventFrameSchema, type CanvasAgentEventFrame } from "../../src/client-protocol/infinite-canvas.js";
@@ -84,7 +85,7 @@ import { RUN_SCOPES_CAPABILITY, RUN_TAIL_CAPABILITY } from "../../src/client-pro
 import { desktopNotice, desktopNotificationLocale } from "./message-notification.js";
 import { desktopNotification, type NotificationState } from "./notifications.js";
 import { isNativeAppActive, NATIVE_ACTIVE_EVENT, nativePlatform, verifyEd25519 } from "./native.js";
-import { PRIVATE_NETWORK_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
+import { PRIVATE_NETWORK_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, workspaceDissolutionProof, type NetworkCommandResult, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
 import { hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
 import { verifyNetworkMembership } from "./network-identity.js";
 import { z } from "zod";
@@ -114,10 +115,10 @@ import { DISK_CACHE_MIN_BYTES, diskCacheKey, forgetCachedAttachments, readCached
 export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: string; workspacePath?: string };
 // `role` is open-ended so a newer Host role cannot reject the whole directory; only "dispatcher" has meaning here.
 const botSchema = z.object({ id: z.string(), name: z.string(), engine: z.string(), model: z.string(), effort: z.string(), online: z.number(), managed: z.number().optional(), deletedAt: z.number().optional(), defaultAvatar: z.string().max(64).optional(), role: z.string().max(32).optional(), workspacePath: z.string().max(4096).optional() });
-const readySchema = z.object({ serverCapabilities: z.array(z.string()).default([]), conversationFolders: conversationFoldersSchema.optional(), conversationPins: conversationPinsSchema.optional(), crossHostFolderOrder: crossHostFolderOrderSchema.optional(), uploadLimits: uploadLimitsSchema.optional(), user: profileUserSchema, avatars: z.array(avatarSchema).default([]), sessionToken: z.string(), expiresAt: z.number(), serverTime: z.number().optional(), bots: z.array(botSchema), conversations: z.array(conversationSchema) });
+const readySchema = z.object({ workspaceControl: z.literal(true).optional(), serverCapabilities: z.array(z.string()).default([]), conversationFolders: conversationFoldersSchema.optional(), conversationPins: conversationPinsSchema.optional(), crossHostFolderOrder: crossHostFolderOrderSchema.optional(), uploadLimits: uploadLimitsSchema.optional(), user: profileUserSchema, avatars: z.array(avatarSchema).default([]), sessionToken: z.string(), expiresAt: z.number(), serverTime: z.number().optional(), bots: z.array(botSchema), conversations: z.array(conversationSchema) });
 export type RouteSyncSource = "host" | "network";
 export type RouteSyncResult = { limited: boolean };
-export type ConnectionState = ProfileCache & { canvasAgentAvailable?: boolean; /** Host accepts UI locales other than "zh"/"en" in requests. */ requestLocalesAvailable?: boolean; hostResourcesAvailable?: boolean;hostTerminalAvailable?: boolean; savedWorkspacesAvailable?: boolean; audioRecordingMarkerAvailable?: boolean; dispatchAvailable?: boolean; crossHostDispatchAvailable?: boolean; screenAvailable?: boolean; /** Host accepts `screenOpen({ flight })` and an `ack` with `heldMs`. */ screenFlightAvailable?: boolean; /** Host accepts `screenOpen({ quality })`; the target may still refuse (`screen_quality_unsupported`). */ screenQualityAvailable?: boolean; screenQhdAvailable?: boolean; /** Host accepts `screenConfigure({ udpBoost })` and `includeUdpStatus=1`. */ screenUdpBoostAvailable?: boolean; workbenchAvailable?: boolean; workbenchMarkdownAvailable?: boolean; workbenchDesignAvailable?: boolean; workbenchDesignOpenAvailable?: boolean; workbenchSlidesAvailable?: boolean; workbenchDesignCommentsAvailable?: boolean; workbenchDesignHistoryAvailable?: boolean; workbenchDesignShareAvailable?:boolean; pairingInvitesAvailable?: boolean; conversationBatchAvailable?: boolean; routeSync?: Partial<Record<RouteSyncSource, RouteSyncResult>>; engineTasksAvailable?: boolean; botCommsAvailable?: boolean; historyAvailable?: boolean; piSessionAvailable?: boolean; sideAvailable?: boolean; syncProgress?: { completed: number; total: number; indeterminate?: boolean }; groupDiscussionAvailable?: boolean; groupDiscussionComposerAvailable?: boolean; groupDiscussionRecoveryAvailable?: boolean; groupReplyGuardAvailable?: boolean; groupParallelAvailable?: boolean; crossHostGroupsAvailable?: boolean; groupRecipientKeysAvailable?: boolean; groupRecipientRetryAvailable?: boolean; voiceSettingsAvailable?: boolean; widgetSettingsAvailable?: boolean; engineSettingsAvailable?: boolean; engineQuotaAvailable?: boolean; engineQuotaCurrencyAvailable?: boolean; /** Host serves a conversation's context usage. */ contextUsageAvailable?: boolean; backupSettingsAvailable?: boolean; routeSelection?: { reason: "initial" | "reconnected" | "failover" | "quality"; changedAt: number }; hostRoutesAvailable?: boolean; hostBalanceResourcesAvailable?: boolean; hostLanSelectionAvailable?: boolean; cloudflareRoutesAvailable?: boolean; /** Host serves owner File Center › 附件管理 (`attachments.admin.v1`). */ attachmentAdminAvailable?: boolean; /** Bumped when this device deleted host attachments. */ attachmentDeletions?: number; workspaceDiffAvailable?: boolean; workspaceFilesAvailable?: boolean; workspaceFilesDisplayPathAvailable?: boolean; runChangesAvailable?: boolean; asrSetupAvailable?: boolean; navigationGraceUntil?: number; serverTimeOffset?: number; network?: NetworkView; networkChange?: NetworkView; networkAvailable?: boolean; networkRecoveryAvailable?: boolean; hostProfile?: HostProfileState; conversationFolders?: ConversationFoldersState; foldersAvailable?: boolean; conversationPins?: ConversationPinsState; pinsAvailable?: boolean; crossHostFolderOrder?: CrossHostFolderOrderState; crossHostFolderOrderAvailable?: boolean; runScopesAvailable?: boolean; runGroupsAvailable?: boolean; runTailAvailable?: boolean; folderReorderAvailable?: boolean; folderPinAvailable?: boolean; conversationAvatarsAvailable?: boolean; cacheRevision: number; notifications?: NotificationState; routeHealth?: RouteHealth[]; routeDiagnosis?: RouteDiagnosis; maxFileBytes?: number; status: "offline" | "connecting" | "online"; route?: Route; latency?: number; error?: string; awaitingApproval?: boolean; bots: Bot[]; deletedBots?: Bot[]; /** A dispatcher's hidden engine workers: named in their ticket chats, never listed. */ dispatchWorkers?: Bot[]; botDeletionAvailable?: boolean; promptQueueAvailable?: boolean; messageDeletionAvailable?: boolean; messageClearAvailable?: boolean; outbox: number };
+export type ConnectionState = ProfileCache & { canvasAgentAvailable?: boolean; /** Host accepts UI locales other than "zh"/"en" in requests. */ requestLocalesAvailable?: boolean; hostResourcesAvailable?: boolean;hostTerminalAvailable?: boolean; savedWorkspacesAvailable?: boolean; audioRecordingMarkerAvailable?: boolean; dispatchAvailable?: boolean; crossHostDispatchAvailable?: boolean; screenAvailable?: boolean; /** Host accepts `screenOpen({ flight })` and an `ack` with `heldMs`. */ screenFlightAvailable?: boolean; /** Host accepts `screenOpen({ quality })`; the target may still refuse (`screen_quality_unsupported`). */ screenQualityAvailable?: boolean; screenQhdAvailable?: boolean; /** Host accepts `screenConfigure({ udpBoost })` and `includeUdpStatus=1`. */ screenUdpBoostAvailable?: boolean; workbenchAvailable?: boolean; workbenchMarkdownAvailable?: boolean; workbenchDesignAvailable?: boolean; workbenchDesignOpenAvailable?: boolean; workbenchSlidesAvailable?: boolean; workbenchDesignCommentsAvailable?: boolean; workbenchDesignHistoryAvailable?: boolean; workbenchDesignShareAvailable?:boolean; pairingInvitesAvailable?: boolean; workspaceInvitationsAvailable?: boolean; workspaceSharingAvailable?: boolean; workspaceControl?: boolean; workspaceRoutesAvailable?: boolean; conversationBatchAvailable?: boolean; routeSync?: Partial<Record<RouteSyncSource, RouteSyncResult>>; engineTasksAvailable?: boolean; botCommsAvailable?: boolean; historyAvailable?: boolean; piSessionAvailable?: boolean; sideAvailable?: boolean; syncProgress?: { completed: number; total: number; indeterminate?: boolean }; groupDiscussionAvailable?: boolean; groupDiscussionComposerAvailable?: boolean; groupDiscussionRecoveryAvailable?: boolean; groupReplyGuardAvailable?: boolean; groupParallelAvailable?: boolean; crossHostGroupsAvailable?: boolean; groupRecipientKeysAvailable?: boolean; groupRecipientRetryAvailable?: boolean; voiceSettingsAvailable?: boolean; widgetSettingsAvailable?: boolean; engineSettingsAvailable?: boolean; engineQuotaAvailable?: boolean; engineQuotaCurrencyAvailable?: boolean; /** Host serves a conversation's context usage. */ contextUsageAvailable?: boolean; backupSettingsAvailable?: boolean; routeSelection?: { reason: "initial" | "reconnected" | "failover" | "quality"; changedAt: number }; hostRoutesAvailable?: boolean; hostBalanceResourcesAvailable?: boolean; hostLanSelectionAvailable?: boolean; cloudflareRoutesAvailable?: boolean; /** Host serves owner File Center › 附件管理 (`attachments.admin.v1`). */ attachmentAdminAvailable?: boolean; /** Bumped when this device deleted host attachments. */ attachmentDeletions?: number; workspaceDiffAvailable?: boolean; workspaceFilesAvailable?: boolean; workspaceFilesDisplayPathAvailable?: boolean; runChangesAvailable?: boolean; asrSetupAvailable?: boolean; navigationGraceUntil?: number; serverTimeOffset?: number; network?: NetworkView; networkChange?: NetworkView; networkAvailable?: boolean; networkRecoveryAvailable?: boolean; hostProfile?: HostProfileState; conversationFolders?: ConversationFoldersState; foldersAvailable?: boolean; conversationPins?: ConversationPinsState; pinsAvailable?: boolean; crossHostFolderOrder?: CrossHostFolderOrderState; crossHostFolderOrderAvailable?: boolean; runScopesAvailable?: boolean; runGroupsAvailable?: boolean; runTailAvailable?: boolean; folderReorderAvailable?: boolean; folderPinAvailable?: boolean; conversationAvatarsAvailable?: boolean; cacheRevision: number; notifications?: NotificationState; routeHealth?: RouteHealth[]; routeDiagnosis?: RouteDiagnosis; maxFileBytes?: number; status: "offline" | "connecting" | "online"; route?: Route; latency?: number; error?: string; awaitingApproval?: boolean; bots: Bot[]; deletedBots?: Bot[]; /** A dispatcher's hidden engine workers: named in their ticket chats, never listed. */ dispatchWorkers?: Bot[]; botDeletionAvailable?: boolean; promptQueueAvailable?: boolean; messageDeletionAvailable?: boolean; messageClearAvailable?: boolean; outbox: number };
 class RouteDiagnosisError extends Error {
   constructor(readonly diagnosis: RouteDiagnosis) {
     super(diagnosis.message);
@@ -253,12 +254,14 @@ export class HubConnection {
   suspendNetwork(): void { this.networkBlocked = true; this.close(true); this.update({error:t("网络授权已失效"), routeDiagnosis: undefined}); }
   get isNetworkBlocked(): boolean { return this.networkBlocked; }
   get isRevoked(): boolean { return this.deviceRevoked; }
-  get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired; }
+  get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired || !!this.workspaceDepartureComplete; }
   get isClosed(): boolean { return this.closed; }
+  workspaceSharingControlAvailable = false;
+  workspaceRejoinAvailable = false;
   beginFileTransfer(): () => void { this.fileTransfers++; let released = false; return () => { if (!released) { released = true; this.fileTransfers--; this.lastTraffic = Date.now(); } }; }
   private readonly presence = (event?: Event) => {
     const active = isNativeAppActive();
-    void this.send({ v: 1, type: "presence", foreground: document.visibilityState === "visible" && document.hasFocus() && active }).catch(() => undefined);
+    if (!this.state.workspaceControl) void this.send({ v: 1, type: "presence", foreground: document.visibilityState === "visible" && document.hasFocus() && active }).catch(() => undefined);
     if (document.hidden || !active) {
       this.preferred = undefined;
       // A new foreground after a real background transition gets a fresh probe;
@@ -324,7 +327,8 @@ export class HubConnection {
   }>();
   private readonly canvasAgentStarts = new Map<string, { cancelled: boolean }>();
   private readonly canvasAgentHelloWaiters = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  constructor(readonly identity: Identity, readonly cache: ClientCache = legacyCache, private readonly hostName?: () => string | undefined) { rememberRouteTrust(identity.routes, identity.hubPublicKey); }
+  constructor(readonly identity: Identity, readonly cache: ClientCache = legacyCache, private readonly hostName?: () => string | undefined,
+    private readonly workspaceDepartureComplete?: () => Promise<void>) { rememberRouteTrust(identity.routes, identity.hubPublicKey); }
   private authenticatedSessionEpoch = 0;
   /** Monotonic local identity for each successfully authenticated WS session.
    * Session-scoped registrations must renew even when their content is unchanged. */
@@ -419,7 +423,12 @@ export class HubConnection {
       }
       this.activeMessages = new Set(active); this.update({ ...profiles, conversationFolders, conversationPins, crossHostFolderOrder, outbox: outbox.length, ...(cachedNetwork ? { network: cachedNetwork } : {}) }, true);
       if (this.networkBlocked) { this.suspendNetwork(); return; }
-      if (revoked) { this.deviceRevoked = true; if (this.networkPin) this.networkBlocked = true; this.close(); this.update({ error: t("此设备已被吊销，请重新配对"), routeDiagnosis: undefined }); return; }
+      if (revoked) {
+        this.deviceRevoked = true; if (this.networkPin) this.networkBlocked = true; this.close();
+        this.update({ error: t("此设备已被吊销，请重新配对"), routeDiagnosis: undefined });
+        await this.workspaceDepartureComplete?.();
+        return;
+      }
       void this.downloadCheckpoints.sweep().catch(() => undefined);
       void sweepTemporaryDownloads().catch(() => undefined);
       await this.connect();
@@ -528,12 +537,16 @@ export class HubConnection {
     const probe = async (route: Route): Promise<RouteHealth> => {
       const started = performance.now();
       try {
-        const response = await hubFetch(route.url, "/health", this.identity.hubPublicKey, { signal: anySignal([controller.signal, timeoutSignal(connectionTiming(route, usesPinnedTransport()).probeMs)]), cache: "no-store" });
+        const signal = anySignal([controller.signal, timeoutSignal(connectionTiming(route, usesPinnedTransport()).probeMs)]);
+        const response = await hubFetch(route.url, "/health", this.identity.hubPublicKey, { signal, cache: "no-store" });
         const result = z.object({ publicKey: z.string(), ok: z.literal(true) }).parse(await response.json());
         if (!response.ok) throw new Error("route_unavailable");
         if (result.publicKey !== this.identity.hubPublicKey) {
           attemptErrors.set(route.url, "tls_identity_mismatch");
           return { url: route.url, status: "wrong-hub", failure: "identity-mismatch" };
+        }
+        if (!usesPinnedTransport() && this.identity.hubPublicKey && (this.identity.pendingPairing?.request?.workspace || this.networkKnown?.manifest.v === 3)) {
+          await verifyWorkspaceRouteIdentity(route, this.identity.hubPublicKey, signal);
         }
         return { url: route.url, status: (this.failedRoutes.get(route.url)?.until ?? 0) > Date.now() ? "cooldown" : "reachable", latency: Math.round(performance.now() - started) };
       } catch (error) {
@@ -642,7 +655,7 @@ export class HubConnection {
       ws.onopen = () => { preparation = "cache"; void this.cache.discardSnapshot().then(() => Promise.all([this.cache.syncResume(), this.cache.selectedConversation()])).then(([{ cursors, syncLineages }, preferredConversationId]) => {
         Object.assign(receivedLineages, syncLineages);
         preparation = "host";
-        if (generation === this.generation && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ v: 1, type: "hello", deviceId: this.identity.deviceId, nonce, protocolVersions: [1], capabilities: [...CAPABILITIES, SNAPSHOT_ACTIVITY_CAPABILITY], cursors, syncLineages, ...(preferredConversationId ? { preferredConversationId } : {}) }));
+        if (generation === this.generation && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ v: 1, type: "hello", deviceId: this.identity.deviceId, nonce, protocolVersions: [1], capabilities: [...CAPABILITIES, SNAPSHOT_ACTIVITY_CAPABILITY, WORKSPACE_SHARING_CAPABILITY], cursors, syncLineages, ...(preferredConversationId ? { preferredConversationId } : {}) }));
       }).catch((error: unknown) => {
         if (generation !== this.generation || this.closed) return;
         if (this.cache.isClosed) { this.cacheUnavailable(); return; }
@@ -670,7 +683,7 @@ export class HubConnection {
         if (frame.type === "auth.denied") {
           if (handshakeState === "ready") throw new Error(t("Hub 身份验证顺序异常，已断开连接。"));
           verifyRevocation(this.identity, nonce, frame);
-          await this.acceptRevocation(); return;
+          await this.acceptRevocation(); await this.workspaceDepartureComplete?.(); return;
         }
         if (frame.type === "challenge") {
           if (handshakeState !== "hello") throw new Error(t("Hub 身份验证顺序异常，已断开连接。"));
@@ -691,6 +704,13 @@ export class HubConnection {
           if (ws.readyState !== WebSocket.OPEN) return;
           if (this.handshake) clearTimeout(this.handshake);
           const ready = readySchema.parse(frame);
+          if (this.workspaceDepartureComplete) {
+            handshakeState = "ready";
+            this.token = ready.sessionToken;
+            await this.leaveWorkspaceDevice();
+            await this.workspaceDepartureComplete();
+            return;
+          }
           const canvasAgentAvailable = ready.serverCapabilities.includes(CANVAS_AGENT_HOST_CAPABILITY);
           this.update({ canvasAgentAvailable });
           if (!canvasAgentAvailable) this.closeCanvasAgentSessions("canvas_agent_unavailable");
@@ -720,8 +740,10 @@ export class HubConnection {
           const reason = !this.lastConnectedUrl ? "initial" : this.lastConnectedUrl === chosen.route.url ? "reconnected" : handoff?.route.url === chosen.route.url ? "quality" : "failover";
           if (this.lastConnectedUrl !== chosen.route.url) this.lastRouteChange = Date.now();
           this.lastConnectedUrl = chosen.route.url;
+          this.workspaceSharingControlAvailable = ready.serverCapabilities.includes(WORKSPACE_SHARING_CONTROL_CAPABILITY);
+          this.workspaceRejoinAvailable = ready.serverCapabilities.includes(WORKSPACE_REJOIN_CAPABILITY);
           this.update({ routeSelection: { reason, changedAt: Date.now() } });
-          this.update({ requestLocalesAvailable: ready.serverCapabilities.includes(REQUEST_LOCALES_CAPABILITY), hostResourcesAvailable: ready.serverCapabilities.includes(HOST_RESOURCES_CAPABILITY),hostTerminalAvailable: ready.serverCapabilities.includes(HOST_TERMINAL_CAPABILITY), audioRecordingMarkerAvailable: ready.serverCapabilities.includes(AUDIO_RECORDING_CAPABILITY), dispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CAPABILITY), crossHostDispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CROSS_HOST_CAPABILITY), screenAvailable: ready.serverCapabilities.includes("desktop.screen.v1"), pairingInvitesAvailable: ready.serverCapabilities.includes(PAIRING_INVITES_CAPABILITY), conversationBatchAvailable: ready.serverCapabilities.includes(CONVERSATION_BATCH_CAPABILITY), groupReplyGuardAvailable: ready.serverCapabilities.includes("groups.reply-guard.v1"), groupDiscussionAvailable: ready.serverCapabilities.includes("groups.discussion.v1"), groupDiscussionComposerAvailable: ready.serverCapabilities.includes("groups.discussion.composer.v1"), groupDiscussionRecoveryAvailable: ready.serverCapabilities.includes("groups.discussion.recovery.v1"), groupParallelAvailable: ready.serverCapabilities.includes("groups.parallel.v1"), crossHostGroupsAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY), groupRecipientKeysAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_KEYS_CAPABILITY), groupRecipientRetryAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_RETRY_CAPABILITY), voiceSettingsAvailable: ready.serverCapabilities.includes("integrations.voice.v2"), widgetSettingsAvailable: ready.serverCapabilities.includes("widgets.settings.v1"), engineSettingsAvailable: ready.serverCapabilities.includes("engines.settings.v1"), engineQuotaAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CAPABILITY), engineQuotaCurrencyAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CURRENCY_CAPABILITY), contextUsageAvailable: ready.serverCapabilities.includes(CONTEXT_USAGE_CAPABILITY), backupSettingsAvailable: ready.serverCapabilities.includes("backups.settings.v1"), hostRoutesAvailable: ready.serverCapabilities.includes("host-routes.v1"), hostBalanceResourcesAvailable: ready.serverCapabilities.includes(HOST_BALANCE_RESOURCES_CAPABILITY), hostLanSelectionAvailable: ready.serverCapabilities.includes("host-routes.select-lan.v1"), cloudflareRoutesAvailable: ready.serverCapabilities.includes(HOST_CLOUDFLARE_CAPABILITY), attachmentAdminAvailable: ready.serverCapabilities.includes("attachments.admin.v1"), asrSetupAvailable: ready.serverCapabilities.includes("integrations.asr.v1"), workspaceDiffAvailable: ready.serverCapabilities.includes("workspace.diff.v1"), workspaceFilesAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_CAPABILITY), workspaceFilesDisplayPathAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY), runChangesAvailable: ready.serverCapabilities.includes("runs.changes.v1"), runScopesAvailable: ready.serverCapabilities.includes(RUN_SCOPES_CAPABILITY), runGroupsAvailable: ready.serverCapabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY), runTailAvailable: ready.serverCapabilities.includes(RUN_TAIL_CAPABILITY), serverTimeOffset, networkAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_CAPABILITY), networkRecoveryAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_RECOVERY_CAPABILITY), folderReorderAvailable: ready.serverCapabilities.includes("conversation-folders.reorder.v1"), folderPinAvailable: ready.serverCapabilities.includes("conversation-folders.pin.v1"), conversationAvatarsAvailable: ready.serverCapabilities.includes("conversation-avatars.v1"), foldersAvailable: !!ready.conversationFolders, pinsAvailable: ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY) && !!ready.conversationPins, crossHostFolderOrderAvailable: ready.serverCapabilities.includes(CROSS_HOST_FOLDER_ORDER_CAPABILITY) && !!ready.crossHostFolderOrder, user: ready.user, avatars: ready.avatars, status: "online", bots: ready.bots.filter(bot => !bot.deletedAt && bot.role !== "worker"), deletedBots: ready.bots.filter(bot => !!bot.deletedAt && bot.role !== "worker"), dispatchWorkers: ready.bots.filter(bot => !bot.deletedAt && bot.role === "worker"), botDeletionAvailable: ready.serverCapabilities.includes("bots.delete.v1"), promptQueueAvailable: ready.serverCapabilities.includes("prompt-queue.v1"), messageDeletionAvailable: ready.serverCapabilities.includes(MESSAGE_DELETE_CAPABILITY), messageClearAvailable: ready.serverCapabilities.includes(MESSAGE_CLEAR_CAPABILITY), maxFileBytes: ready.uploadLimits?.maxFileBytes ?? MAX_FILE_BYTES, error: undefined, routeDiagnosis: undefined }, true); void rememberGroupReplyCapabilities(this).catch(() => undefined); void syncShareUploadLimit(this.state.maxFileBytes ?? MAX_FILE_BYTES).catch(() => console.warn("share_limit_cache_failed")); this.lastPong = performance.now(); this.presence(); void this.refreshNotificationPreferences().catch(() => undefined); if (canvasAgentAvailable && this.canvasAgentSessions.size > 0) void this.reattachCanvasAgentSessions();
+          this.update({ requestLocalesAvailable: ready.serverCapabilities.includes(REQUEST_LOCALES_CAPABILITY), hostResourcesAvailable: ready.serverCapabilities.includes(HOST_RESOURCES_CAPABILITY),hostTerminalAvailable: ready.serverCapabilities.includes(HOST_TERMINAL_CAPABILITY), audioRecordingMarkerAvailable: ready.serverCapabilities.includes(AUDIO_RECORDING_CAPABILITY), dispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CAPABILITY), crossHostDispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CROSS_HOST_CAPABILITY), screenAvailable: ready.serverCapabilities.includes("desktop.screen.v1"), pairingInvitesAvailable: ready.serverCapabilities.includes(PAIRING_INVITES_CAPABILITY), workspaceInvitationsAvailable: ready.serverCapabilities.includes(WORKSPACE_INVITATIONS_CAPABILITY), workspaceSharingAvailable: ready.serverCapabilities.includes(WORKSPACE_SHARING_CAPABILITY), workspaceControl: ready.workspaceControl, workspaceRoutesAvailable: ready.serverCapabilities.includes(WORKSPACE_ROUTES_CAPABILITY), conversationBatchAvailable: ready.serverCapabilities.includes(CONVERSATION_BATCH_CAPABILITY), groupReplyGuardAvailable: ready.serverCapabilities.includes("groups.reply-guard.v1"), groupDiscussionAvailable: ready.serverCapabilities.includes("groups.discussion.v1"), groupDiscussionComposerAvailable: ready.serverCapabilities.includes("groups.discussion.composer.v1"), groupDiscussionRecoveryAvailable: ready.serverCapabilities.includes("groups.discussion.recovery.v1"), groupParallelAvailable: ready.serverCapabilities.includes("groups.parallel.v1"), crossHostGroupsAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY), groupRecipientKeysAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_KEYS_CAPABILITY), groupRecipientRetryAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_RETRY_CAPABILITY), voiceSettingsAvailable: ready.serverCapabilities.includes("integrations.voice.v2"), widgetSettingsAvailable: ready.serverCapabilities.includes("widgets.settings.v1"), engineSettingsAvailable: ready.serverCapabilities.includes("engines.settings.v1"), engineQuotaAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CAPABILITY), engineQuotaCurrencyAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CURRENCY_CAPABILITY), contextUsageAvailable: ready.serverCapabilities.includes(CONTEXT_USAGE_CAPABILITY), backupSettingsAvailable: ready.serverCapabilities.includes("backups.settings.v1"), hostRoutesAvailable: ready.serverCapabilities.includes("host-routes.v1"), hostBalanceResourcesAvailable: ready.serverCapabilities.includes(HOST_BALANCE_RESOURCES_CAPABILITY), hostLanSelectionAvailable: ready.serverCapabilities.includes("host-routes.select-lan.v1"), cloudflareRoutesAvailable: ready.serverCapabilities.includes(HOST_CLOUDFLARE_CAPABILITY), attachmentAdminAvailable: ready.serverCapabilities.includes("attachments.admin.v1"), asrSetupAvailable: ready.serverCapabilities.includes("integrations.asr.v1"), workspaceDiffAvailable: ready.serverCapabilities.includes("workspace.diff.v1"), workspaceFilesAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_CAPABILITY), workspaceFilesDisplayPathAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY), runChangesAvailable: ready.serverCapabilities.includes("runs.changes.v1"), runScopesAvailable: ready.serverCapabilities.includes(RUN_SCOPES_CAPABILITY), runGroupsAvailable: ready.serverCapabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY), runTailAvailable: ready.serverCapabilities.includes(RUN_TAIL_CAPABILITY), serverTimeOffset, networkAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_CAPABILITY), networkRecoveryAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_RECOVERY_CAPABILITY), folderReorderAvailable: ready.serverCapabilities.includes("conversation-folders.reorder.v1"), folderPinAvailable: ready.serverCapabilities.includes("conversation-folders.pin.v1"), conversationAvatarsAvailable: ready.serverCapabilities.includes("conversation-avatars.v1"), foldersAvailable: !!ready.conversationFolders, pinsAvailable: ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY) && !!ready.conversationPins, crossHostFolderOrderAvailable: ready.serverCapabilities.includes(CROSS_HOST_FOLDER_ORDER_CAPABILITY) && !!ready.crossHostFolderOrder, user: ready.user, avatars: ready.avatars, status: "online", bots: ready.bots.filter(bot => !bot.deletedAt && bot.role !== "worker"), deletedBots: ready.bots.filter(bot => !!bot.deletedAt && bot.role !== "worker"), dispatchWorkers: ready.bots.filter(bot => !bot.deletedAt && bot.role === "worker"), botDeletionAvailable: ready.serverCapabilities.includes("bots.delete.v1"), promptQueueAvailable: ready.serverCapabilities.includes("prompt-queue.v1"), messageDeletionAvailable: ready.serverCapabilities.includes(MESSAGE_DELETE_CAPABILITY), messageClearAvailable: ready.serverCapabilities.includes(MESSAGE_CLEAR_CAPABILITY), maxFileBytes: ready.uploadLimits?.maxFileBytes ?? MAX_FILE_BYTES, error: undefined, routeDiagnosis: undefined }, true); void rememberGroupReplyCapabilities(this).catch(() => undefined); void syncShareUploadLimit(this.state.maxFileBytes ?? MAX_FILE_BYTES).catch(() => console.warn("share_limit_cache_failed")); this.lastPong = performance.now(); this.presence(); void this.refreshNotificationPreferences().catch(() => undefined); if (canvasAgentAvailable && this.canvasAgentSessions.size > 0) void this.reattachCanvasAgentSessions();
           if (ready.conversationPins && ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY)) void this.syncPinsWithHost(generation);
           const timing = connectionTiming(chosen.route, usesPinnedTransport());
           let heartbeatAt = performance.now();
@@ -1414,11 +1436,12 @@ export class HubConnection {
     if (this.pairingRequired) throw new Error(connectionErrorMessage("device_pairing_required"));
     if (this.deviceRevoked) throw new Error(t("此设备已被吊销，请重新配对"));
     if (this.networkBlocked) throw new Error(t("网络授权已失效"));
+    if (this.state.workspaceControl) throw new Error(t("这台主机已暂停共享"));
     if ("conversationId" in frame && ["message.send", "message.forward", "interaction.submit", "conversation.bind"].includes(frame.type)) {
       const owner = this.state.user?.id;
       await this.assertHistorySettled(frame.conversationId);
       markSendTimingByClientMsgId(frame, "historySettledDoneAt");
-      if (this.isReadOnly || this.state.user?.id !== owner) throw new Error(t("连接状态已变化，请核对后重试。"));
+      if (this.isReadOnly || this.state.workspaceControl || this.state.user?.id !== owner) throw new Error(t("连接状态已变化，请核对后重试。"));
     }
     if (frame.type === "message.send") assertMessageTextSize(frame.text);
     frame = clientFrameSchema.parse(frame);
@@ -1520,12 +1543,12 @@ export class HubConnection {
     if (this.state.outbox !== entries.length || this.state.error === UNAVAILABLE_CARD_ACTION)
       this.update({ outbox: entries.length, ...(this.state.error === UNAVAILABLE_CARD_ACTION ? { error: undefined } : {}) });
     if (this.outboxRetry) clearTimeout(this.outboxRetry);
-    if (this.syncing && !this.independentSync || this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.state.workspaceControl || this.syncing && !this.independentSync || this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
     const blocked = new Set<string>(); let wakeAt = Infinity;
     for (const entry of entries) {
       // Local guard failures await durable storage below. Another flush or a
       // route change may have taken ownership while that write was pending.
-      if (this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
+      if (this.state.workspaceControl || this.inflight || this.state.status !== "online" || this.ws?.readyState !== WebSocket.OPEN) return;
       const conversation = "conversationId" in entry.frame ? entry.frame.conversationId : "groupId" in entry.frame ? entry.frame.groupId : entry.id;
       if (this.syncing && this.pendingSync.has(conversation)) continue;
       if (blocked.has(conversation)) continue;
@@ -1609,6 +1632,7 @@ export class HubConnection {
     try { return await work(); } finally { this.httpMutations--; this.lastTraffic = Date.now(); }
   }
   async http<T = unknown>(route: string, init: RequestInit = {}): Promise<T> {
+    if (this.workspaceDepartureComplete) throw new HubHttpError(409, "device_action_cancelled");
     if (init.method?.toUpperCase() === "POST" && ["/api/devices/approve", "/api/devices/revoke"].includes(route)) return this.duringMutation(() => this.deviceAction<T>(route, init));
     const epoch = this.httpEpoch, generation = this.generation;
     const wireRoute = dispatchWireRoute(route, this.state.crossHostDispatchAvailable);
@@ -1627,10 +1651,13 @@ export class HubConnection {
   async refreshNetwork(): Promise<NetworkView | undefined> {
     if (!this.state.networkAvailable || this.state.status !== "online" || this.state.user?.role !== "owner") return;
     const epoch = this.httpEpoch, generation = this.generation, networkRevision = this.networkRevision;
-    const networkRoute = this.state.networkRecoveryAvailable ? "/api/network?capabilities=1" : "/api/network";
+    const networkOptions = new URLSearchParams();
+    if (this.state.networkRecoveryAvailable) networkOptions.set("capabilities", "1");
+    if (this.state.workspaceInvitationsAvailable) networkOptions.set("pendingHostApproval", "1");
+    const networkRoute = networkOptions.size ? "/api/network?" + networkOptions : "/api/network";
     const [view] = await Promise.all([
       this.httpRequest<NetworkView>(networkRoute).then(value => { if (value.membership) verifyNetworkMembership(value.membership, this.identity.hubPublicKey); return networkViewSchema.parse(value); }),
-      this.http("/api/host-profile"),
+      this.state.workspaceControl ? undefined : this.http("/api/host-profile"),
     ]);
     if (this.closed || epoch !== this.httpEpoch || generation !== this.generation || networkRevision !== this.networkRevision) return;
     if (view.host.publicKey !== this.identity.hubPublicKey) throw new Error("network_host_mismatch");
@@ -1669,24 +1696,27 @@ export class HubConnection {
       }
     }
   }
-  async networkCommand(raw: NetworkCommandInput): Promise<{ view: NetworkView; membership?: SignedNetworkManifest; proposal?: SignedNetworkProposal }> {
+  async networkCommand(raw: NetworkCommandInput): Promise<NetworkCommandResult> {
     return this.duringMutation(() => this.performNetworkCommand(raw));
   }
-  private async performNetworkCommand(raw: NetworkCommandInput): Promise<{ view: NetworkView; membership?: SignedNetworkManifest; proposal?: SignedNetworkProposal }> {
+  private async performNetworkCommand(raw: NetworkCommandInput): Promise<NetworkCommandResult> {
     const command = networkCommandSchema.parse(["routes", "attest", "reinstate", "remove", "leave"].includes(raw.operation) ? {networkId: this.networkPin?.id ?? "", ...(["remove", "leave"].includes(raw.operation) ? {expectedState: this.state.network?.membership?.manifest.hosts.find(h => h.publicKey === (raw.operation === "remove" ? raw.publicKey : this.identity.hubPublicKey))?.state ?? "standalone"} : {}), ...raw} : raw), token = this.token, epoch = this.httpEpoch;
     let revision = this.networkRevision;
-    const explicit = ["create", "join", "leave"].includes(command.operation)
+    const explicit = ["create", "create-workspace", "join", "join-workspace", "dissolve-workspace", "leave"].includes(command.operation)
       || (command.operation === "propose" && command.recover === true);
     const current = () => { if (!token || this.closed || this.token !== token || epoch !== this.httpEpoch || epoch.signal.aborted || revision !== this.networkRevision) throw new HubHttpError(409, "device_action_cancelled"); };
     current();
+    const creating = command.operation === "create" || command.operation === "create-workspace";
+    const joining = command.operation === "join" || command.operation === "join-workspace";
+    const dissolving = command.operation === "dissolve-workspace";
     if (explicit) revision = ++this.networkRevision;
     const action = deviceActionSchema.parse({ operation: "network", target: bytesToHex(sha256(new TextEncoder().encode(networkCanonical(command)))) });
     const statement = boundDeviceActionStatement(await this.httpRequest("/api/devices/challenge", { method: "POST", body: JSON.stringify(action) }), {
       action, hubPublicKey: this.identity.hubPublicKey ?? "", deviceId: this.identity.deviceId, sessionHash: bytesToHex(sha256(new TextEncoder().encode(token!))),
     });
     current(); const signature = await signDeviceAction(this.identity, statement); current();
-    const expected = command.operation === "join" ? command.membership.manifest : this.networkPin;
-    const departure = command.operation === "leave" && command.expectedState === "active" && expected?.authorityKey !== this.identity.hubPublicKey ? new AbortController() : undefined;
+    const expected = joining ? command.membership.manifest : this.networkPin;
+    const departure = dissolving || command.operation === "leave" && command.expectedState === "active" && expected?.authorityKey !== this.identity.hubPublicKey ? new AbortController() : undefined;
     if (departure) { this.departureRequest?.abort(); this.departureRequest = departure; }
     const timer = departure ? setTimeout(() => departure.abort(), 30_000) : undefined;
     const stillCurrent = () => {
@@ -1702,18 +1732,22 @@ export class HubConnection {
       const result = departure ? await (async () => {
         const response = await hubFetch(this.state.route!.url, manageRoute, this.identity.hubPublicKey, {method:"POST",body,headers:{Authorization:`Bearer ${token}`},signal:departure.signal});
         if (!response.ok) { const failure = await response.json().catch(() => ({})) as {error?:string}; throw new HubHttpError(response.status, failure.error ?? t("请求失败")); }
-        return await response.json() as {view:NetworkView;membership?:SignedNetworkManifest;proposal?:SignedNetworkProposal};
-      })() : await this.httpRequest<{view:NetworkView;membership?:SignedNetworkManifest;proposal?:SignedNetworkProposal}>(manageRoute, {method:"POST",body});
+        return networkCommandResultSchema.parse(await response.json());
+      })() : networkCommandResultSchema.parse(await this.httpRequest(manageRoute, {method:"POST",body}));
       stillCurrent();
       if (result.view.membership) {
-        verifyNetworkMembership(result.view.membership, this.identity.hubPublicKey, command.operation === "create" ? undefined : expected);
-        if (command.operation === "create" && result.view.membership.manifest.authorityKey !== this.identity.hubPublicKey) throw new Error("network_authority_mismatch");
+        verifyNetworkMembership(result.view.membership, this.identity.hubPublicKey, creating ? undefined : expected);
+        if (creating && result.view.membership.manifest.authorityKey !== this.identity.hubPublicKey) throw new Error("network_authority_mismatch");
       }
-      if (result.membership) verifyNetworkMembership(result.membership, undefined, command.operation === "create" ? result.view.membership?.manifest : expected);
-      networkCommandResultSchema.parse(result);
+      if (result.membership) verifyNetworkMembership(result.membership, undefined, creating ? result.view.membership?.manifest : expected);
       const view = networkViewSchema.parse(result.view);
       if (view.host.publicKey !== this.identity.hubPublicKey) throw new Error("network_host_mismatch");
-      if (departure) {
+      if (dissolving) {
+        const receipt = result.dissolution, value = receipt?.dissolution;
+        if (!receipt || !value || value.authorityKey !== this.identity.hubPublicKey || value.networkId !== command.networkId
+          || value.nonce !== statement.nonce || view.membership || view.sync !== "standalone"
+          || !verifyEd25519(value.authorityKey, receipt.signature, new TextEncoder().encode(workspaceDissolutionProof(value)))) throw new Error("network_departure_unconfirmed");
+      } else if (departure) {
         if (!expected || !result.membership?.manifest.hosts.some(host => host.publicKey === this.identity.hubPublicKey && host.revoked)
           || view.membership || view.sync !== "standalone") throw new Error("network_departure_unconfirmed");
       }
@@ -1892,6 +1926,18 @@ export class HubConnection {
     current(); return result;
   }
 
+  async leaveWorkspaceDevice(): Promise<void> {
+    try {
+      await this.duringMutation(() => this.deviceAction("/api/devices/revoke", {
+        method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId: this.identity.deviceId }),
+      }));
+    } catch (error) {
+      // The committed revocation may reach the authenticated socket first.
+      if (!this.isRevoked && !this.isNetworkBlocked) throw error;
+    }
+    if (!this.isRevoked) await this.acceptRevocation();
+  }
+
   private async deviceAction<T>(route: string, init: RequestInit): Promise<T> {
     const token = this.token, epoch = this.httpEpoch;
     const current = () => {
@@ -1899,7 +1945,7 @@ export class HubConnection {
     };
     current();
     const approving = route === "/api/devices/approve";
-    const input = (approving ? z.object({ code: z.string() }).strict() : z.object({ deviceId: z.string() }).strict()).parse(JSON.parse(String(init.body)));
+    const input = (approving ? z.object({ code: z.string(), targetDigest: pairingTargetDigestSchema.optional() }).strict() : z.object({ deviceId: z.string() }).strict()).parse(JSON.parse(String(init.body)));
     const action = deviceActionSchema.parse({ operation: approving ? "approve" : "revoke", target: "code" in input ? input.code : input.deviceId });
     let raw: unknown;
     try { raw = await this.httpRequest("/api/devices/challenge", { method: "POST", body: JSON.stringify(action), signal: init.signal }); }
@@ -1908,12 +1954,36 @@ export class HubConnection {
     let statement;
     try { statement = boundDeviceActionStatement(raw, { action, hubPublicKey: this.identity.hubPublicKey ?? "", deviceId: this.identity.deviceId, sessionHash: bytesToHex(sha256(new TextEncoder().encode(token!))) }); }
     catch { throw new HubHttpError(403, "device_action_invalid"); }
+    if ("targetDigest" in input && input.targetDigest !== undefined && statement.targetDigest !== input.targetDigest) throw new HubHttpError(409, "device_action_target_changed");
     let signature: string;
     try { signature = await signDeviceAction(this.identity, statement); }
     catch { throw new HubHttpError(403, "device_action_signing_failed"); }
     current();
+    const body = JSON.stringify({ ...input, proof: { nonce: statement.nonce, signature } });
+    if ("deviceId" in input && input.deviceId === this.identity.deviceId && this.state.route) {
+      // Revoking this device can close its authenticated socket before the
+      // Host returns its committed acknowledgement. Keep that one request
+      // independent of the socket epoch, bounded and cancelled on reset.
+      const departure = new AbortController();
+      this.departureRequest?.abort();
+      this.departureRequest = departure;
+      const signal = anySignal([departure.signal, init.signal ?? timeoutSignal(20_000)]);
+      try {
+        const response = await hubFetch(this.state.route.url, route, this.identity.hubPublicKey, {
+          method: "POST", body, headers: { Authorization: "Bearer " + token }, signal,
+        });
+        if (signal.aborted || this.departureRequest !== departure) throw new HubHttpError(409, "device_action_cancelled");
+        if (!response.ok) {
+          const failure = await response.json().catch(() => ({})) as { error?: string };
+          throw new HubHttpError(response.status, failure.error ?? t("请求失败"));
+        }
+        return z.object({ ok: z.literal(true) }).parse(await response.json()) as T;
+      } finally {
+        if (this.departureRequest === departure) this.departureRequest = undefined;
+      }
+    }
     // Never replay after token renewal, route replacement, cancellation or reset.
-    return this.httpRequest<T>(route, { ...init, body: JSON.stringify({ ...input, proof: { nonce: statement.nonce, signature } }) });
+    return this.httpRequest<T>(route, { ...init, body });
   }
   /** `bound` (screen calls only): a shorter timeout whose expiry, like any
    * abort, also ends the transport and body awaits here, so this request's own

@@ -6,7 +6,7 @@ import { ClientCache, cache as legacyCache, defaultPreferences, type Identity, t
 import { storedLocale } from "./system-locale.js";
 import { type ResetStep } from "./local-reset.js";
 import type { BrowserScope } from "./workbench-browser.js";
-import type { NetworkHost } from "../../src/client-protocol/private-network.js";
+import { networkHostRoutes, type NetworkHost } from "../../src/client-protocol/private-network.js";
 import type { Route } from "./storage.js";
 import { DEFAULT_MONO_ACCENT, DEFAULT_PALETTE, isColorPalette, isMonoAccent } from "./palettes.js";
 import { normalizeLayoutDensity } from "./layout-density.js";
@@ -28,21 +28,30 @@ export type RuntimeHost = {
   state: "preparing" | "ready" | "removing";
   networkId?: string;
   networkAuthority?: string;
+  networkAdmissionNonce?: string;
   /** Signed-descriptor routes last applied by network discovery (merge base). */
   networkRoutes?: Route[];
   networkManualRoutes?: string[];
   /** Host-published routes last applied by self-route sync (merge base). */
   hostRoutes?: { base: Route[]; manual?: string[]; at: number };
   networkBlocked?: boolean;
+  networkLeft?: boolean;
+  networkLeavePending?: boolean;
   origin?: "paired" | "network";
 };
-export type NetworkCandidate = { id: string; networkId: string; authorityKey: string; host: NetworkHost; identity: Identity; replacing?: { networkId: string; authorityKey: string } };
-function retiredCandidateKey(id: string, networkId: string, authorityKey: string): string { return `candidate-retired:${id}:${networkId}:${encodeURIComponent(authorityKey)}`; }
-function sameCandidateIdentity(candidate: NetworkCandidate, identity: Identity, networkId: string, authorityKey: string): boolean {
+export type NetworkCandidate = { id: string; networkId: string; authorityKey: string; host: NetworkHost; identity: Identity; replacing?: { networkId: string; authorityKey: string; admissionNonce?: string } };
+function retiredCandidateKey(id: string, networkId: string, authorityKey: string, admissionNonce?: string): string {
+  const scope = `candidate-retired:${id}:${networkId}:${encodeURIComponent(authorityKey)}`;
+  return admissionNonce ? `${scope}:${admissionNonce}` : scope;
+}
+function sameCandidateIdentity(candidate: NetworkCandidate, identity: Identity, networkId: string, authorityKey: string, admissionNonce?: string): boolean {
   return !candidate.replacing && candidate.networkId === networkId && candidate.authorityKey === authorityKey
+    && candidate.host.workspaceAdmission?.nonce === admissionNonce
     && candidate.identity.deviceId === identity.deviceId && candidate.identity.publicKey === identity.publicKey
     && candidate.identity.keyRef === identity.keyRef && candidate.identity.hubPublicKey === identity.hubPublicKey;
 }
+const retiredRegistrationKey = (id: string) => "retired-registration:" + id;
+
 type StoredHost = RuntimeHost & { pendingIdentity?: Identity; cleaned?: Partial<Record<ResetStep, true>>; cacheOwned?: boolean };
 interface Registry extends DBSchema {
   hosts: { key: string; value: StoredHost };
@@ -168,29 +177,34 @@ export class HostRegistry {
   /** A rejected duplicate remains caller-owned; the pairing UI must dispose its
    * unused native key. Once stored, an interrupted setup belongs to the registry.
    * No Hub access is granted here: signed authentication and approval still apply. */
-  async add(identity: Identity, name: string, network?: { networkId: string; networkAuthority: string; networkRoutes: Route[] }): Promise<RuntimeHost> {
+  async add(identity: Identity, name: string, network?: { networkId: string; networkAuthority: string; networkRoutes: Route[]; networkAdmissionNonce?: string }, replaceRegistration?: string): Promise<RuntimeHost> {
     if (!identity.hubPublicKey) throw new Error("missing_hub_public_key");
     const id = runtimeHostId(identity.hubPublicKey), label = hostName(name);
     return this.locked(id, async () => {
       const db = await this.db, existing = await db.get("hosts", id);
       if (existing) {
         if (existing.state === "preparing" && existing.deviceId === identity.deviceId && existing.pendingIdentity?.publicKey === identity.publicKey) return this.finishSetup(existing);
-        throw new Error("host_already_registered");
+        if (existing.state !== "ready" || existing.registrationId !== replaceRegistration || existing.deviceId === identity.deviceId
+          || network && (!existing.networkBlocked || !network.networkAdmissionNonce || existing.networkAdmissionNonce === network.networkAdmissionNonce)) throw new Error("host_already_registered");
       }
       if (network && await db.get("meta", `dismissed:${id}`) === network.networkId) throw new Error("network_host_dismissed");
       if (network) {
         const candidate = await db.get("networkCandidates", id);
-        if (!candidate || !sameCandidateIdentity(candidate, identity, network.networkId, network.networkAuthority)
+        if (!candidate || !sameCandidateIdentity(candidate, identity, network.networkId, network.networkAuthority, network.networkAdmissionNonce)
           || JSON.stringify(candidate.identity.routes) !== JSON.stringify(identity.routes)
-          || JSON.stringify(candidate.host.routes) !== JSON.stringify(network.networkRoutes)) throw new Error("network_enrollment_superseded");
+          || JSON.stringify(networkHostRoutes(candidate.host)) !== JSON.stringify(network.networkRoutes)) throw new Error("network_enrollment_superseded");
       }
       const legacy = await legacyCache.identity();
       if (legacy && legacy.hubPublicKey === identity.hubPublicKey && await db.get("meta", "legacyImported") !== JSON.stringify([legacy.hubPublicKey, legacy.deviceId])) throw new Error("legacy_host_requires_import");
       const registrationId = crypto.randomUUID();
       const record: StoredHost = { ...network, origin: network ? "network" : "paired", id, name: label, publicKey: identity.hubPublicKey!, deviceId: identity.deviceId, keyRef: identity.keyRef,
         databaseName: `tarocub-host-${id}-${registrationId}`, registrationId, createdAt: Date.now(), state: "preparing", pendingIdentity: identity };
-      await db.put("hosts", record);
-      if (!network) await db.delete("meta", `dismissed:${id}`);
+      const tx = db.transaction(["hosts", "meta"], "readwrite");
+      void tx.done.catch(() => undefined);
+      if (existing) await tx.objectStore("meta").put(JSON.stringify(publicRecord(existing)), retiredRegistrationKey(existing.registrationId));
+      await tx.objectStore("hosts").put(record);
+      if (!network) await tx.objectStore("meta").delete(`dismissed:${id}`);
+      await tx.done;
       this.changed();
       return this.finishSetup(record);
     });
@@ -225,21 +239,38 @@ export class HostRegistry {
     }));
     return failures;
   }
+  async retiredRegistrations(): Promise<RuntimeHost[]> {
+    const db = await this.db;
+    const prefix = retiredRegistrationKey("");
+    const values = await db.getAll("meta", IDBKeyRange.bound(prefix, prefix + "\uffff"));
+    return values.map(value => JSON.parse(value) as RuntimeHost).sort((a, b) => b.createdAt - a.createdAt);
+  }
+  async openRetired(registrationId: string, options?: { readOnly?: boolean }): Promise<RuntimeHostHandle> {
+    const value = await (await this.db).get("meta", retiredRegistrationKey(registrationId));
+    if (!value) throw new Error("host_not_ready");
+    return this.openRecord(JSON.parse(value) as RuntimeHost, options?.readOnly);
+  }
+  private async openRecord(record: RuntimeHost, readOnly = false): Promise<RuntimeHostHandle> {
+    const cache = new ClientCache(record.databaseName, readOnly);
+    try {
+      const identity = await cache.identity();
+      if (await cache.pendingReset()) throw new Error("host_removal_in_progress");
+      if (!identity || identity.deviceId !== record.deviceId || identity.hubPublicKey !== record.publicKey || runtimeHostId(identity.hubPublicKey) !== record.id) throw new Error("host_cache_identity_mismatch");
+      return { host: record, cache, identity };
+    } catch (error) { cache.close(); throw error; }
+  }
   async open(id: string): Promise<RuntimeHostHandle> {
     const read = async () => {
       const db = await this.db, record = await db.get("hosts", id);
       if (!record || record.state !== "ready") throw new Error("host_not_ready");
       if ((await this.migrationRepairHosts()).includes(id)) throw new Error("host_cache_identity_mismatch");
-      const cache = new ClientCache(record.databaseName);
+      const handle = await this.openRecord(publicRecord(record));
       try {
-        const identity = await cache.identity();
-        if (await cache.pendingReset()) throw new Error("host_removal_in_progress");
-        if (!identity || identity.deviceId !== record.deviceId || identity.hubPublicKey !== record.publicKey || runtimeHostId(identity.hubPublicKey) !== record.id) throw new Error("host_cache_identity_mismatch");
         // Also protect read-only fallback on platforms without Web Locks.
         const current = await db.get("hosts", id);
         if (current?.state !== "ready" || current.registrationId !== record.registrationId) throw new Error("host_not_ready");
-        return { host: publicRecord(record), cache, identity };
-      } catch (error) { cache.close(); throw error; }
+        return handle;
+      } catch (error) { handle.cache.close(); throw error; }
     };
     return navigator.locks ? this.locked(id, read, "shared") : read();
   }
@@ -260,18 +291,59 @@ export class HostRegistry {
     });
   }
   async clearNetworkMetadata(id:string):Promise<void> {
-    await this.locked(id, async () => { const db = await this.db, record = await db.get("hosts", id); if (!record || !record.networkId) return; const {networkId:_id, networkAuthority:_key, networkRoutes:_routes, networkManualRoutes:_manual, networkBlocked:_blocked, ...next} = record; await db.put("hosts",next); this.changed(); });
+    await this.locked(id, async () => { const db = await this.db, record = await db.get("hosts", id); if (!record || !record.networkId || record.networkLeft) return; const {networkId:_id, networkAuthority:_key, networkAdmissionNonce:_admission, networkRoutes:_routes, networkManualRoutes:_manual, networkBlocked:_blocked, ...next} = record; await db.put("hosts",next); this.changed(); });
+  }
+  async leaveNetwork(scope: { id: string; authorityKey: string }, registrations: readonly RuntimeHost[], authorityRegistration?: string): Promise<void> {
+    const ids = [...new Set(registrations.map(host => host.id))].sort();
+    const byId = new Map(registrations.map(host => [host.id, host.registrationId]));
+    const commit = async () => {
+      const db = await this.db, tx = db.transaction("hosts", "readwrite");
+      const current = await Promise.all(ids.map(id => tx.store.get(id)));
+      const targets = current.filter(host => host?.state === "ready" && byId.get(host.id) === host.registrationId
+        && (!host.networkId || host.networkId === scope.id && host.networkAuthority === scope.authorityKey));
+      if (!targets.length || authorityRegistration && !targets.some(host => host!.registrationId === authorityRegistration && host!.publicKey === scope.authorityKey)) {
+        throw new Error("network_host_state_changed");
+      }
+      for (const host of targets) await tx.store.put({ ...host!, networkId: scope.id, networkAuthority: scope.authorityKey,
+        networkBlocked: true, networkLeft: true,
+        networkLeavePending: host!.registrationId === authorityRegistration || undefined });
+      await tx.done;
+    };
+    const lock = (index: number): Promise<void> => index === ids.length ? commit() : this.locked(ids[index]!, () => lock(index + 1));
+    await lock(0);
+    this.changed();
+  }
+  async finishNetworkLeave(id: string, registrationId: string): Promise<void> {
+    await this.locked(id, async () => {
+      const db = await this.db, tx = db.transaction(["hosts", "meta"], "readwrite");
+      const hosts = tx.objectStore("hosts"), meta = tx.objectStore("meta");
+      const host = await hosts.get(id);
+      if (host?.registrationId === registrationId && host.networkLeavePending) {
+        await hosts.put({ ...host, networkLeavePending: undefined });
+      } else {
+        const key = retiredRegistrationKey(registrationId), encoded = await meta.get(key);
+        const old = encoded && JSON.parse(encoded) as RuntimeHost;
+        if (!old || old.id !== id || !old.networkLeavePending) return;
+        await meta.put(JSON.stringify({ ...old, networkLeavePending: undefined }), key);
+      }
+      await tx.done;
+      this.changed();
+    });
   }
   async blockNetworkHost(id:string, networkId:string, registrationId?:string): Promise<void> {
     await this.locked(id, async () => { const db = await this.db, record = await db.get("hosts", id); if (!record || record.networkId !== networkId || registrationId && record.registrationId !== registrationId || record.networkBlocked) return; await db.put("hosts", {...record, networkBlocked:true}); this.changed(); });
   }
-  async networkMetadata(id: string, networkId: string, authorityKey: string, routes?: Route[], manual?: string[], registrationId?: string): Promise<void> {
+  async networkMetadata(id: string, networkId: string, authorityKey: string, routes?: Route[], manual?: string[], registrationId?: string, admissionNonce?: string): Promise<void> {
     await this.locked(id, async () => {
       const db = await this.db, current = await db.get("hosts", id);
       if (!current || current.state !== "ready" || registrationId && current.registrationId !== registrationId) return;
-      if (current.networkId === networkId && current.networkAuthority === authorityKey && (!routes || JSON.stringify(current.networkRoutes) === JSON.stringify(routes) && JSON.stringify(current.networkManualRoutes ?? []) === JSON.stringify(manual ?? []))) return;
       if (current.networkBlocked) return;
-      await db.put("hosts", { ...current, networkId, networkAuthority: authorityKey, ...(routes ? { networkRoutes: routes, networkManualRoutes: manual ?? [] } : {}) }); this.changed();
+      const sameNetwork = current.networkId === networkId && current.networkAuthority === authorityKey;
+      if (sameNetwork && current.networkAdmissionNonce && admissionNonce && current.networkAdmissionNonce !== admissionNonce) return;
+      const nextAdmission = sameNetwork ? admissionNonce ?? current.networkAdmissionNonce : admissionNonce;
+      if (sameNetwork && current.networkAdmissionNonce === nextAdmission && (!routes || JSON.stringify(current.networkRoutes) === JSON.stringify(routes) && JSON.stringify(current.networkManualRoutes ?? []) === JSON.stringify(manual ?? []))) return;
+      await db.put("hosts", { ...current, networkId, networkAuthority: authorityKey, networkAdmissionNonce: nextAdmission,
+        ...(routes ? { networkRoutes: routes, networkManualRoutes: manual ?? [] } : {}) }); this.changed();
     });
   }
   /** Provenance for self-route sync. Callers write identity routes first, so an
@@ -290,19 +362,21 @@ export class HostRegistry {
    * The caller must already trust the supplied network membership. An unfinished
    * candidate can migrate networks only after the target confirms the new
    * membership; signed directories alone cannot order different networks.
-   * Registered identities are never replaced. */
-  async networkCandidate(networkId: string, authorityKey: string, host: NetworkHost, create: () => Promise<Identity>, confirmReplacement?: () => Promise<void>): Promise<NetworkCandidate | undefined> {
+   * A retired registration can be replaced under its exact registration ID. */
+  async networkCandidate(networkId: string, authorityKey: string, host: NetworkHost, create: () => Promise<Identity>, confirmReplacement?: () => Promise<void>, replaceRegistration?: string): Promise<NetworkCandidate | undefined> {
     const id = runtimeHostId(host.publicKey);
+    const admissionNonce = host.workspaceAdmission?.nonce;
     return this.locked(id, async () => {
       const db = await this.db;
       // A registered host owns its identity even during setup/removal. Never
       // retire a native key simply because another network advertises that host.
-      if (await db.get("hosts", id)) return;
-      if (await db.get("meta", `dismissed:${id}`) === networkId || await db.get("meta", retiredCandidateKey(id, networkId, authorityKey))) return;
+      const registered = await db.get("hosts", id);
+      if (registered && (!registered.networkBlocked || registered.registrationId !== replaceRegistration)) return;
+      if (await db.get("meta", `dismissed:${id}`) === networkId || await db.get("meta", retiredCandidateKey(id, networkId, authorityKey, admissionNonce))) return;
       const saved = await db.get("networkCandidates", id);
       if (saved) {
-        if (!saved.replacing && saved.networkId === networkId && saved.authorityKey === authorityKey) {
-          const value = { ...saved, host, identity: { ...saved.identity, routes: host.routes } };
+        if (!saved.replacing && saved.networkId === networkId && saved.authorityKey === authorityKey && saved.host.workspaceAdmission?.nonce === admissionNonce) {
+          const value = { ...saved, host, identity: { ...saved.identity, routes: networkHostRoutes(host) } };
           await db.put("networkCandidates", value); return value;
         }
         if (!confirmReplacement) throw new Error("network_replacement_confirmation_required");
@@ -310,14 +384,15 @@ export class HostRegistry {
         // must not delete its old key, fence a usable candidate, or write a
         // tombstone that would suppress a later legitimate retry.
         await confirmReplacement();
-        if (!saved.replacing || saved.replacing.networkId !== networkId || saved.replacing.authorityKey !== authorityKey) {
+        if (!saved.replacing || saved.replacing.networkId !== networkId || saved.replacing.authorityKey !== authorityKey || saved.replacing.admissionNonce !== admissionNonce) {
           // Fence late enroll responses before invoking the OS keystore. A
           // failed delete retains this reference and can be retried safely.
           const tx = db.transaction(["networkCandidates", "meta"], "readwrite");
           void tx.done.catch(() => undefined);
-          await tx.objectStore("networkCandidates").put({ ...saved, replacing: { networkId, authorityKey } });
+          await tx.objectStore("networkCandidates").put({ ...saved, replacing: { networkId, authorityKey, admissionNonce } });
           const retired = saved.replacing ?? saved;
-          await tx.objectStore("meta").put("1", retiredCandidateKey(id, retired.networkId, retired.authorityKey));
+          const retiredAdmission = saved.replacing ? saved.replacing.admissionNonce : saved.host.workspaceAdmission?.nonce;
+          await tx.objectStore("meta").put("1", retiredCandidateKey(id, retired.networkId, retired.authorityKey, retiredAdmission));
           await tx.done;
         }
         if (saved.identity.keyRef) { const { deleteNativeIdentity } = await import("./native.js"); await deleteNativeIdentity(saved.identity.keyRef); }
@@ -332,7 +407,8 @@ export class HostRegistry {
   async finishNetworkCandidate(candidate: NetworkCandidate): Promise<void> {
     await this.locked(candidate.id, async () => {
       const db = await this.db, saved = await db.get("networkCandidates", candidate.id), host = await db.get("hosts", candidate.id);
-      if (saved && sameCandidateIdentity(saved, candidate.identity, candidate.networkId, candidate.authorityKey) && host?.state === "ready" && host.deviceId === candidate.identity.deviceId && host.publicKey === candidate.identity.hubPublicKey) await db.delete("networkCandidates", candidate.id);
+      if (saved && sameCandidateIdentity(saved, candidate.identity, candidate.networkId, candidate.authorityKey, candidate.host.workspaceAdmission?.nonce)
+        && host?.state === "ready" && host.deviceId === candidate.identity.deviceId && host.publicKey === candidate.identity.hubPublicKey) await db.delete("networkCandidates", candidate.id);
     });
   }
   async allowNetworkHost(id: string): Promise<void> { await (await this.db).delete("meta", `dismissed:${id}`); this.changed(); }

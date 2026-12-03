@@ -31,6 +31,9 @@ export function useDesktopHostAccess({
   disabled = false,
   busyChange,
   onReady,
+  onPrepared,
+  confirmRestart = false,
+  automatic = false,
 }: {
   hubKey: string;
   connection?: HubConnection;
@@ -38,6 +41,9 @@ export function useDesktopHostAccess({
   disabled?: boolean;
   busyChange?: (busy: boolean) => void;
   onReady?: DesktopHostAccessReady;
+  onPrepared?: (routes: Route[]) => void;
+  confirmRestart?: boolean;
+  automatic?: boolean;
 }) {
   const [method, setMethod] = useState<"network" | "tailscale">("network");
   const [routes, setRoutes] = useState<Route[]>([]), [selected, setSelected] = useState(-1);
@@ -95,11 +101,11 @@ export function useDesktopHostAccess({
   const announced = useRef("");
   useEffect(() => {
     const route = routes[selected];
-    if (purpose === "pairing" && route && publishedRoute === route.url && announced.current !== route.url) {
+    if (route && publishedRoute === route.url && announced.current !== route.url) {
       announced.current = route.url;
       onReady?.(route, unavailableRouteCount, routes, candidates, windowsFirewall);
     }
-  }, [purpose, routes, candidates, windowsFirewall, selected, publishedRoute, unavailableRouteCount, onReady]);
+  }, [routes, candidates, windowsFirewall, selected, publishedRoute, unavailableRouteCount, onReady]);
 
   const operationBusy = busy || publishingRoute || !!routes[selected] && publishedRoute !== routes[selected]!.url && !error && !!connection;
   useEffect(() => { busyChange?.(operationBusy); return () => busyChange?.(false); }, [operationBusy, busyChange]);
@@ -121,17 +127,24 @@ export function useDesktopHostAccess({
       const local = await invoke<{ running: boolean; publicKey?: string }>("desktop_host", { action: "status" });
       if (current !== operation.current) return;
       if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
-      const result = await invoke<{
-        running: boolean;
-        publicKey: string;
-        routes: Route[];
-        candidates?: unknown[];
-        windowsFirewall?: unknown;
-        unavailableRouteCount?: number;
-      }>("desktop_host", { action: method });
+      type Result = { running: boolean; publicKey: string; routes: Route[]; unavailableRouteCount?: number; restartRequired?: boolean; candidates?: unknown[]; windowsFirewall?: unknown };
+      const detect = (confirmListenerRestart?: boolean) => invoke<Result>("desktop_host", { action: method,
+        ...(confirmListenerRestart === undefined && !automatic ? {} : { device: { confirmListenerRestart, ...(automatic ? { includeAvailableNetworks: true } : {}) } }) });
+      let result = await detect(confirmRestart ? false : undefined);
+      if (current !== operation.current) return;
+      if (confirmRestart && result.restartRequired) {
+        if (!window.confirm(t("共享此线路需要重启本机的 TaroBird 主机服务。请先等正在运行的任务结束。现在重启？"))) return;
+        result = await detect(true);
+      }
       if (current !== operation.current) return;
       if (!result.running || result.publicKey !== hubKey || !result.routes.length) throw new Error("invalid_host");
       const readyRoutes = result.routes.map((route) => routesSchema.parse([route])[0]!);
+      if (onPrepared) {
+        // Workspace invitations read the bound listeners from the coordinator.
+        // Preparing them does not select or replace a shared LAN address.
+        onPrepared(readyRoutes);
+        return;
+      }
       const parsedCandidates = Array.isArray(result.candidates)
         ? result.candidates
           .map(item => networkCandidateMetaSchema.safeParse(item))
@@ -163,7 +176,7 @@ export function useDesktopHostAccess({
       if (current !== operation.current) return;
       setError(cause instanceof Error && ["not_local_host", "invalid_host"].includes(cause.message)
         ? t("请先启动当前电脑上的主机，并确认正在为这台主机添加设备。")
-        : method === "tailscale" ? t("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。") : t("未能建立局域网连接。请确认电脑已连接 Wi-Fi 或有线网络，然后重试。"));
+        : automatic ? t("未找到可用的本机入口。请确认电脑已联网后重试。") : method === "tailscale" ? t("未能建立 Tailscale 连接。请确认电脑已安装并连接 Tailscale，然后重试。") : t("未能建立局域网连接。请确认电脑已连接 Wi-Fi 或有线网络，然后重试。"));
     } finally { if (current === operation.current) { preparing.current = false; setBusy(false); } }
   }
 

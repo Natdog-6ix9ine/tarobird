@@ -2,13 +2,14 @@ import { notificationAllowed, notificationShowsPreview, pushPayloadSchema, pushS
 import type { HubStore } from "../store.js";
 import { decodeNotificationClass, genericNotificationBody } from "../../client-protocol/notification-content.js";
 import { effectivePreferences, quietNow } from "./model.js";
-import type { PushSender } from "./providers.js";
+import type { PushAdmission, PushSender } from "./providers.js";
 
 type Row = { id: string; device_id: string; conversation_id: string; event_seq: number; payload_json: string; attempts: number; push_json: string | null; binding_revision: string | null; revoked: number; muted: number; read_seq: number; preferences_json: string | null; options_json: string | null; notice_class: string | null };
 const readJson = (value: string | null): unknown => { try { return JSON.parse(value ?? "null"); } catch { return null; } };
 export class PushWorker {
   private timer?: ReturnType<typeof setInterval>; private running?: Promise<void>; private stopped = false;
-  constructor(private store: HubStore, private send: PushSender, private foreground: (deviceId: string) => boolean = () => false, private now: () => number = Date.now) {}
+  constructor(private store: HubStore, private send: PushSender, private foreground: (deviceId: string) => boolean = () => false, private now: () => number = Date.now,
+    private workspaceAllows?: (device: { id: string; public_key: string }) => Promise<boolean>) {}
   start(): void { if (this.timer) return; this.stopped = false; this.timer = setInterval(() => { void this.tick().catch(() => undefined); }, 500); this.timer.unref(); }
   tick(): Promise<void> { if (this.running) return this.running; this.running = this.drain().finally(() => { this.running = undefined; }); return this.running; }
   private async drain(): Promise<void> {
@@ -23,7 +24,25 @@ export class PushWorker {
       if (!parsed.success || !notice || !sub.success || row.revoked || row.muted || !prefs.enabled || !notificationAllowed(prefs, notice.topics) || row.read_seq >= row.event_seq || this.now() - parsed.data.at > 86400_000) { await update("cancelled"); return; }
       if (this.foreground(row.device_id) || quietNow(prefs, this.now())) { await update("suppressed"); return; }
       const payload = notificationShowsPreview(prefs) ? parsed.data : { ...parsed.data, body: genericNotificationBody(notice.generic) };
-      const result = await this.send(sub.data, payload).catch(() => "retry" as const);
+      const start = <T>(dispatch: () => Promise<T>) => this.store.db.serial(async () => {
+        const current = await this.store.db.get<{ id: string; public_key: string }>("SELECT d.id,d.public_key FROM push_outbox o JOIN devices d ON d.id=o.device_id WHERE o.id=? AND o.status='pending' AND d.revoked=0", [row.id]);
+        if (this.stopped || !current) return;
+        if (this.workspaceAllows && !await this.workspaceAllows(current)) {
+          await this.store.db.run("UPDATE push_outbox SET status='cancelled' WHERE id=?", [row.id]);
+          return;
+        }
+        return { result: dispatch() };
+      });
+      // Providers can await credentials before sending the payload. Recheck at
+      // delivery as well as selection, without holding the queue for network I/O.
+      const admit: PushAdmission = async dispatch => {
+        const admitted = await start(dispatch);
+        if (!admitted) throw new Error("push_delivery_cancelled");
+        return admitted.result;
+      };
+      const delivery = await start(() => this.send(sub.data, payload, admit).catch(() => "retry" as const));
+      if (!delivery) return;
+      const result = await delivery.result;
       if (result === "sent") await update("sent");
       else if (result === "gone") { await this.store.db.transaction(async () => { await this.store.db.run("UPDATE devices SET push_json=NULL WHERE id=? AND push_json=? AND (SELECT revision FROM push_bindings WHERE device_id=devices.id) IS ?", [row.device_id, row.push_json, row.binding_revision]); await this.store.db.run("UPDATE push_outbox SET status='cancelled' WHERE id=?", [row.id]); }); }
       // Topic mismatch: this alert cannot be delivered, the subscription stays.

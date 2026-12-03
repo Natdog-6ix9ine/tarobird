@@ -418,6 +418,65 @@ CLI 省略 `--model` 仍表示跟随 AGY 默认；上面的显式参数固定为
 
 ## 手机配对与远程连接
 
+在协调主机上登记 CLI 后，可以建立工作室并批准第一台授权设备。
+
+```sh
+tarobird network create-workspace --name "家庭工作室"
+tarobird pair --workspace-invite --json
+tarobird devices review 12345678 --json
+tarobird devices approve 12345678 --review-digest REVIEW_DIGEST
+```
+
+复制 `pair` 输出的 `link`，或去掉 `--json` 显示二维码。新设备输入名称后会显示自己的八位码。用生成邀请的同一个设备身份运行 `devices review`，核对设备名称、设备公钥和工作室，再将 `targetDigest` 用于 `--review-digest`。
+
+工作室邀请使用协调主机已就绪的局域网、Tailscale 和 HTTPS 中转线路。接收设备会自动验证并选择可用线路。没有直连入口时，可在协调主机运行 `pair --workspace-invite --detect-routes`，一次准备本机可用的直连入口。如果需要更新监听，命令会等运行中的任务结束再重启主机服务。有多个无法自动确认的局域网地址时，可用 `--lan --address IP` 明确选择。已部署的中转通过 `--routes FILE` 提供 HTTPS 地址。二维码装不下时，复制完整链接并在新设备粘贴。
+
+创建工作室时默认共享协调主机的 Bot。加 `--no-share-host` 只启用工作室协调。另一台电脑可从协调主机交付的邀请文件（`pair --workspace-invite --out invitation.txt`）申请加入工作室：
+
+```sh
+tarobird network connect-workspace --from invitation.txt --yes
+tarobird network connect-workspace --from invitation.txt --yes --share-host
+tarobird network share-workspace --from invitation.txt --yes
+tarobird network activate-workspace --from invitation.txt --yes
+```
+
+首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。已获得设备访问的 CLI 可以另行用 `share-workspace` 提交新的共享申请，再在已授权设备上确认新的八位码。核对通过后用 `activate-workspace` 完成本机加入，直到收到 `active` 回执。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后，`network routes --from routes.json --yes` 可更新本机对外发布的基础线路。失败时保留设备访问和本机数据。
+
+管理工作室的设备与共享候选地址时，可以使用协调主机上的本机控制器，也可以用 `--workspace-from INVITATION` 选择已经获批的远程 CLI 设备。该参数使用保存的设备身份和邀请中的协调主机身份，不发起新的配对。
+
+```sh
+tarobird devices list --workspace-from invitation.txt
+tarobird devices rename DEVICE_ID --name "备用设备" --workspace-from invitation.txt
+tarobird devices revoke DEVICE_ID --yes --workspace-from invitation.txt
+tarobird network remove HOST_PUBLIC_KEY --yes --workspace-from invitation.txt
+tarobird network dissolve --yes --workspace-from invitation.txt
+tarobird network edit-workspace-route HOST_PUBLIC_KEY --address https://host.example.invalid --yes --workspace-from invitation.txt
+tarobird network edit-workspace-route HOST_PUBLIC_KEY --remove-address https://host.example.invalid --yes --workspace-from invitation.txt
+```
+
+验证新直连地址时，由 CLI 连接目标主机的候选 HTTPS 地址。目标主机需要在相同端口提供匹配该地址的 TLS 证书。协调主机签发限定目标的挑战，收到目标主机的证明后才发布。若目标线路已经由目标主机配置，可在该主机用 `network prove-workspace-route HTTPS --out proof.json` 导出短时签名证明，再用 `network edit-workspace-route HOST_PUBLIC_KEY --from proof.json --yes` 发布。修改候选地址可以用同一条命令的 `--remove-address` 替换先前手动添加的地址。仅剩协调主机且没有有效的待加入主机申请时才可解散。
+
+在本机暂停或恢复共享：
+
+```bash
+tarobird network pause-sharing --yes
+tarobird network resume-sharing --yes
+tarobird network status --json
+```
+
+暂停立即关闭工作室对本机 Bot 的使用，主机保留成员身份和本机数据。协调主机仍能处理邀请。协调主机离线时，`workspaceSharingPending` 显示等待同步的设置，恢复共享须等当前成员身份和签名回执确认。
+
+协调主机可用 `tarobird network remove HOST_PUBLIC_KEY --yes` 移除丢失的主机及其工作室设备授权。找回这台电脑后，获取一个新邀请，使用同一份新邀请文件执行 `connect-workspace --share-host` 和 `activate-workspace`。在协调主机或已获授权的设备上核对并确认新的八位码。恢复后的主机仍使用原来的主机身份与本机数据，之前的工作室授权保持失效。
+
+无界面的已授权 CLI 设备可用当初用于 `connect-workspace` 的邀请文件选择自己的工作室身份。审批走协调主机的同一套规则，本机 Host 服务可以处于关闭状态。
+
+```bash
+tarobird pair --workspace-invite --workspace-from invitation.txt --out next-invitation.txt
+tarobird devices review CODE --workspace-from invitation.txt --json
+tarobird devices approve CODE --review-digest DIGEST --workspace-from invitation.txt
+tarobird bots list --workspace-from invitation.txt
+```
+
 ```sh
 tarobot pair --lan
 # 多个网卡地址时按命令列出的候选指定手机可达的地址：

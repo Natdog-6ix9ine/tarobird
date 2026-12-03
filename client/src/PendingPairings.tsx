@@ -4,8 +4,9 @@ import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { platformName } from "./SettingsParts.js";
 import { t } from "./i18n.js";
+import type { WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
 
-type Request = { deviceId: string; name: string; platform: string; expiresAt: number };
+type Request = { deviceId: string; name: string; platform: string; expiresAt: number; workspace?: WorkspacePairingScope };
 /** Read-only hints. A name or a pending request can never authorize a device:
  * approval still requires its eight-digit code and the existing signed action. */
 export function PendingPairings({ connection, confirm }: { connection: HubConnection; confirm?: () => void }) {
@@ -42,7 +43,7 @@ export function PendingPairings({ connection, confirm }: { connection: HubConnec
   if (!live.length || connection.state.status !== "online") return null;
   return <section className="pairing-pending" aria-label={t("等待确认的设备")}>
     <strong>{t("等待确认的设备")}</strong>
-    <ul>{live.map(request => <li key={request.deviceId}><span>{request.name}</span><small>{platformName(request.platform)} · ID …{request.deviceId.slice(-6)}</small></li>)}</ul>
+    <ul>{live.map(request => <li key={request.deviceId}><span>{request.name}</span><small>{platformName(request.platform)} · ID …{request.deviceId.slice(-6)}{request.workspace ? ` · ${request.workspace.networkName}` : ""}</small></li>)}</ul>
     <p className="muted">{t("核对新设备上的 8 位配对码后再授权，设备名称不能代替配对码。")}</p>
     {confirm && <button type="button" className="primary" onClick={confirm}>{t("输入配对码确认")}</button>}
   </section>;

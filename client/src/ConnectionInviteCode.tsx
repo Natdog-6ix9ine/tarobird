@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
-import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, pairingInviteIssuedSchema, pairingInviteListSchema, type PairingInviteIssued } from "../../src/client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, pairingInviteIssuedSchema, pairingInviteListSchema, sameWorkspacePairingScope, type PairingInviteIssued } from "../../src/client-protocol/pairing-invites.js";
 import type { HubConnection } from "./connection.js";
 import { randomNonce } from "./identity.js";
 import { timeoutSignal } from "./abort-signals.js";
@@ -8,17 +8,20 @@ import { PairingCode, type PairingPayload } from "./PairingCode.js";
 import { browserPairingLink } from "./web-browser.js";
 import { pairingInviteError } from "./pairing-invite-errors.js";
 import { t, useLocale } from "./i18n.js";
+import { browserWorkspaceInviteLink } from "./workspace-browser-invite.js";
 
 type ConnectPayload = Extract<PairingPayload, { kind: "connect" }>;
 /** Route preparation and invitation issuance are independent: this component
  * never prepares listeners or changes network settings. No static-QR fallback. */
 export function ConnectionInviteCode({ connection, payload, browserUrl, hideQr = false }: { connection?: HubConnection; payload: ConnectPayload; browserUrl?: string; hideQr?: boolean }) {
   useLocale();
-  return connection ? <ConnectedInvite key={connection.identity.deviceId + payload.hubPublicKey} connection={connection} payload={payload} browserUrl={browserUrl} hideQr={hideQr}/> : <p role="status" className="settings-note">{t("连接主机并取得管理权限后，才能生成限时连接码。")}</p>;
+  return connection ? <ConnectedInvite key={connection.identity.deviceId + payload.hubPublicKey + ("workspace" in payload ? payload.workspace.networkId : "")} connection={connection} payload={payload} browserUrl={browserUrl} hideQr={hideQr}/> : <p role="status" className="settings-note">{t("连接主机并取得管理权限后，才能生成限时连接码。")}</p>;
 }
 function ConnectedInvite({ connection, payload, browserUrl, hideQr = false }: { connection: HubConnection; payload: ConnectPayload; browserUrl?: string; hideQr?: boolean }) {
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
-  const available = state.status === "online" && state.user?.role === "owner" && !!state.pairingInvitesAvailable && connection.identity.hubPublicKey === payload.hubPublicKey;
+  const workspace = "workspace" in payload ? payload.workspace : undefined;
+  const available = state.status === "online" && state.user?.role === "owner" && !!state.pairingInvitesAvailable
+    && (!workspace || !!state.workspaceInvitationsAvailable) && connection.identity.hubPublicKey === payload.hubPublicKey;
   const [issued, setIssued] = useState<PairingInviteIssued & { received: number; mono: number }>();
   const [phase, setPhase] = useState<"available" | "claimed" | "expired">("available");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -30,7 +33,7 @@ function ConnectedInvite({ connection, payload, browserUrl, hideQr = false }: { 
     scope.issuing = true; setBusy(true); setError("");
     const started = { received: Date.now(), mono: performance.now() };
     try {
-      const mint = (replaces?: string) => connection.http(PAIRING_INVITES_PATH, { method: "POST", body: JSON.stringify({ requestId: scope.requestId, ...(replaces ? { replaces } : {}) }), signal: timeoutSignal(10_000) });
+      const mint = (replaces?: string) => connection.http(PAIRING_INVITES_PATH, { method: "POST", body: JSON.stringify({ requestId: scope.requestId, ...(replaces ? { replaces } : {}), ...(workspace ? { workspace } : {}) }), signal: timeoutSignal(10_000) });
       let raw;
       try { raw = await mint(scope.id); }
       catch (e) {
@@ -40,6 +43,7 @@ function ConnectedInvite({ connection, payload, browserUrl, hideQr = false }: { 
         raw = await mint();
       }
       const next = pairingInviteIssuedSchema.parse(raw);
+      if (!sameWorkspacePairingScope(workspace, next.workspace)) throw new Error("workspace_invitation_mismatch");
       if (!scope.active) { void close(next.id); return; }
       scope.id = next.id; scope.requestId = randomNonce();
       setIssued({ ...next, ...started }); setPhase("available");
@@ -92,8 +96,10 @@ function ConnectedInvite({ connection, payload, browserUrl, hideQr = false }: { 
     try { browserLinkText = browserPairingLink(browserUrl, { ...payload, invite: issued.invite }); }
     catch { browserLinkError = t("配对信息过长，请减少备用线路后再试。"); }
   }
+  const browserLink = "workspace" in payload && issued && live.current() ? browserWorkspaceInviteLink(payload, issued.invite) : undefined;
   return <div className="connection-invite-code">
     {browserLinkError ? <p role="alert" className="error-text">{browserLinkError}</p> : !busy && !error && issued && phase === "available" && remaining > 0 && <PairingCode payload={{ ...payload, invite: issued.invite }} browserMode={!!browserUrl} hideQr={hideQr} textOverride={browserLinkText} save={{ key: issued.id, valid: () => live.current() }}/>}
+    {browserLink && <label>{t("浏览器邀请链接")}<input readOnly value={browserLink} onFocus={event => event.currentTarget.select()}/></label>}
     <div className="invite-validity">
       <p role="status" className="settings-note">{busy ? <><LoaderCircle size={15} className="spin" aria-hidden="true"/> {hideQr ? t("正在生成链接…") : t("正在生成二维码…")}</> : phase === "claimed" ? t("已有新设备提交申请，请核对它的 8 位配对码后确认。") : issued && (phase === "expired" || remaining === 0) ? (hideQr ? t("链接已过期或失效，请重新生成。") : t("二维码已过期或失效，请重新生成。")) : issued ? (hideQr ? t("链接有效时间 {0}:{1} · 仅限一台新设备", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0")) : t("二维码有效时间 {0}:{1} · 仅限一台新设备", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0"))) : (hideQr ? t("链接有效期 5 分钟，打开后仍需确认新设备。") : t("二维码有效期 5 分钟，扫码后仍需确认新设备。"))}</p>
       <button type="button" className="secondary" disabled={busy} onClick={() => { if (lifetime.current) void issue(lifetime.current); }}><RefreshCw size={15} aria-hidden="true"/>{issued ? (hideQr ? t("重新生成链接") : t("重新生成二维码")) : (hideQr ? t("生成链接") : t("生成二维码"))}</button>
