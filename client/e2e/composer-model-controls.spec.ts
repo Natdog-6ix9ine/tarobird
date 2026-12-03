@@ -67,6 +67,32 @@ test("phone composer uses a separate owner action to create once and retries wit
   } finally { await setup.dispose(); }
 });
 
+test("Bot creation settles the originating draft after switching conversations", async ({ page }) => {
+  const setup = await fixture(page, undefined, undefined, true);
+  const received = Promise.withResolvers<void>(), respond = Promise.withResolvers<void>();
+  try {
+    await page.route("**/api/conversations/*/create-bot", async route => {
+      received.resolve();
+      await respond.promise;
+      await route.fulfill({ status: 201, json: { id: "new-bot", engine: "codex", name: "Draft Test", model: "gpt-6.2-sol", effort: "", online: 0, managed: 1 } });
+    });
+    await selectConversation(page, setup.direct.title);
+    const input = page.getByLabel("消息", { exact: true });
+    await input.fill('/create-bot codex "Draft Test" gpt-6.2-sol');
+    await page.getByRole("button", { name: /创建 Bot：Draft Test/ }).click();
+    await received.promise;
+    await selectConversation(page, setup.other.title);
+    await input.fill("keep the other draft");
+    const response = page.waitForResponse(result => result.url().endsWith("/create-bot"));
+    respond.resolve();
+    await response;
+    await expect(input).not.toHaveAttribute("aria-busy", "true");
+    await expect(input).toHaveValue("keep the other draft");
+    await selectConversation(page, setup.direct.title);
+    await expect(input).toHaveValue("");
+  } finally { respond.resolve(); await setup.dispose(); }
+});
+
 test("a chat Bot draft prefills the creation form without submitting until confirmed", async ({ page }) => {
   const turns: { text: string; turnInstructions?: string }[] = [];
   const proposal = { name: "Editorial reviewer", engine: "codex", model: "", effort: "" };
