@@ -352,13 +352,14 @@ test('mobile host switching keeps same-ID chats and drafts separate; search and 
     await openMobileSearch(page); await home(page).getByLabel('查找会话或 Bot',{exact:true}).fill('');
     await home(page).getByRole('button',{name:'全部',exact:true}).click();
     await home(page).getByRole('button',{name:'我的',exact:true}).click();
-    await expect(home(page).getByRole('heading', {name:'运行 Bot 的电脑', exact:true})).toBeVisible();
+    await expect(home(page).getByRole('heading', {name:'运行 Bot 的电脑', exact:true})).toHaveCount(0);
     await expect(home(page).locator('.mh-me-sub')).toHaveText('语言、外观与个人头像');
     await expect(home(page).getByText('我的主机', {exact:true})).toHaveCount(0);
     for (const [computer, ownBot, otherBot] of [['Mac mini', 'A 的专属助手', 'B 的专属助手'], ['笔记本', 'B 的专属助手', 'A 的专属助手']]) {
-      const selector = home(page).locator('.mh-cell[aria-pressed]').filter({has:page.getByText(computer, {exact:true})});
-      await selector.click();
-      await expect(selector).toHaveAttribute('aria-pressed', 'true');
+      await home(page).getByRole('button', { name: /^消息/ }).click();
+      await home(page).locator('.mh-row[data-conversation-id="same"]').filter({ hasText: computer }).click();
+      await page.getByRole('button', { name: '打开会话列表', exact: true }).click();
+      await home(page).getByRole('button', { name: '我的', exact: true }).click();
       await home(page).getByRole('button', {name:'运行状态', exact:true}).click();
       const operations = page.getByRole('dialog', {name:'运行状态', exact:true});
       await expect(operations).toContainText(ownBot);
@@ -370,7 +371,7 @@ test('mobile host switching keeps same-ID chats and drafts separate; search and 
     await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:/^通用/}).click();
     await page.locator('#language').selectOption('en');
     await closeSettings(page, true);
-    await expect(home(page).getByRole('heading', {name:'Computers running Bots', exact:true})).toBeVisible();
+    await expect(home(page).getByRole('heading', {name:'Computers running Bots', exact:true})).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.screenshot({path:info.outputPath('phone-320-english.png')});
     // Native Back returns from Me to Messages before allowing backgrounding.

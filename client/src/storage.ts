@@ -40,11 +40,13 @@ import { diffReviewDraftKey, diffReviewReceiptKey, diffReviewReceiptSchema, diff
 
 import type { Route, Deployment } from "../../src/client-protocol/routes.js";
 import type { LinkPreviewStyle } from "../../src/client-protocol/links.js";
+import type { WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
 export type { Route } from "../../src/client-protocol/routes.js";
 // An empty code is a durably saved request awaiting its HTTP receipt. Retain the
 // same device key and request ID across retries/reload; never generate a new key
 // after a possibly accepted request. The short-lived invite is cleared on auth.
-export type PendingPairing = { code: string; expiresAt: number; serverTimeOffset?: number; request?: { invite?: string; requestId: string } };
+export type PendingPairing = { code: string; expiresAt: number; serverTimeOffset?: number; request?: { invite?: string; requestId: string; workspace?: WorkspacePairingScope;
+  sharing?: import("../../src/client-protocol/private-network.js").SignedNetworkProposal } };
 export type Identity = { deviceId: string; name: string; privateKey?: CryptoKey; keyRef?: string; platform?: "web" | "macos" | "windows" | "ios" | "android"; publicKey: string; hubPublicKey?: string; deployment?: Deployment; routes: Route[]; pendingPairing?: PendingPairing };
 export type LocalReset = { keyRef?: string };
 export type ConversationActivity = { preview: string; previewStatus?: ConversationPreviewStatus | null; at: number; unread: Record<string, number>; lastContentSeq: number; attention?: Record<string, MessageAttention>; replies?: Record<string, BotReply>; workingReplies?: Record<string, number> };
@@ -320,7 +322,7 @@ export class ClientCache {
   }
   // A cache's namespace never changes when the user selects another host.
   // Delayed requests retain the cache belonging to their original connection.
-  constructor(readonly databaseName = "tarocub-v1") {
+  constructor(readonly databaseName = "tarocub-v1", private readonly readOnly = false) {
     let siblings = siblingCaches.get(databaseName);
     if (!siblings) siblingCaches.set(databaseName, siblings = new Set());
     siblings.add(this);
@@ -387,6 +389,7 @@ export class ClientCache {
     return this.snapshotLease;
   }
   private async write(names: StoreNames<Cache>[]) {
+    if (this.readOnly) throw new Error("local_history_read_only");
     const [db, generation] = await Promise.all([this.db, this.generation]);
     if (this.closed) throw new Error("local_cache_closed");
     const tx = db.transaction([...new Set<StoreNames<Cache>>([...names, "settings"])], "readwrite");
@@ -751,6 +754,7 @@ export class ClientCache {
     if (identity) this.clearSelectionHint(this.selectionHintKey(identity, await this.generation));
   }
   async finishReset(): Promise<void> {
+    if (this.readOnly) throw new Error("local_history_read_only");
     const [db, generation] = await Promise.all([this.db, this.generation]);
     const tx = db.transaction([...db.objectStoreNames], "readwrite");
     void tx.done.catch(() => undefined);
@@ -786,7 +790,8 @@ export class ClientCache {
         // A restored coordinator may have a larger counter but an older
         // protocol or ownership scope. Explicit review cannot change an
         // existing member's identity; conflicting branches must revoke it.
-        if (a.v === 2 && b.v !== 2 || a.devices.some(old => old.scope
+        if (a.v > b.v || a.retiredAdmissions?.some(old => !b.retiredAdmissions?.some(next => next.host === old.host && next.nonce === old.nonce))
+          || a.devices.some(old => old.scope
           && !b.revokedMembers.includes(old.memberId)
           && b.devices.find(next => next.host === old.host && next.id === old.id)?.scope !== old.scope)) throw new Error("network_directory_stale");
       }

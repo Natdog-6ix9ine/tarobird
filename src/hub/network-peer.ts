@@ -1,7 +1,7 @@
 import { X509Certificate, verify } from "node:crypto";
 import { lookup } from "node:dns";
 import { request } from "node:https";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import { MAX_NETWORK_BYTES, networkCanonical, networkHostRoutes, networkHostSchema, networkManifestProof, signedNetworkManifestSchema, signedNetworkPeerRequestSchema, type NetworkHost, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../client-protocol/private-network.js";
 import { isEdgeTlsRoute, orderedRoutes, type Route } from "../client-protocol/routes.js";
 import { parsePublicKey } from "./auth.js";
@@ -14,6 +14,13 @@ const REQUEST_TIMEOUT_MS = 8_000;
 const ROUTE_TIMEOUT_MS = 3_000;
 
 export { loopback };
+
+/** Resolve shared HTTPS routes without treating DNS aliases as local services. */
+export const lookupRemoteRoute: LookupFunction = (hostname, options, callback) => lookup(hostname, options, (error, address, family) => {
+  const addresses = Array.isArray(address) ? address.map(item => item.address) : [address];
+  if (!error && addresses.some(item => !isIP(item) || loopback(item))) error = Object.assign(new Error("network_route_must_be_remote"), { code: "EINVAL" });
+  callback(error, address, family);
+});
 
 export function certificateAuthority(route: Route): string | undefined {
   if (!route.certificateAuthority) return undefined;
@@ -46,12 +53,7 @@ function send(route: Route, path: string, body: Buffer | undefined, signal: Abor
       ...(ca ? { ca } : {}), ...peerTlsOptions(tls),
       // DNS aliases must not turn a shared route into a loopback service. Node
       // still verifies the certificate against the requested hostname.
-      lookup: (hostname, options, callback) => lookup(hostname, options, (error, address, family) => {
-        if (error) { callback(error, address, family); return; }
-        const addresses = Array.isArray(address) ? address.map(item => item.address) : [address];
-        if (addresses.some(item => !isIP(item) || loopback(item))) { callback(new Error("network_route_must_be_remote"), address, family); return; }
-        callback(null, address, family);
-      }),
+      lookup: lookupRemoteRoute,
       headers: { ...(body ? { "Content-Type": "application/json", "Content-Length": body.length } : {}), Accept: "application/json" },
     }, res => {
       if (res.statusCode !== 200) { res.destroy(); finish(new HubError("network_peer_rejected", body && res.statusCode === 400 ? 400 : 502)); return; }
@@ -80,16 +82,16 @@ function send(route: Route, path: string, body: Buffer | undefined, signal: Abor
 
 export async function exchangeNetworkPeer(rawHost: NetworkHost, rawRequest: SignedNetworkPeerRequest, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<SignedNetworkManifest> {
   const host = networkHostSchema.parse(rawHost), signed = signedNetworkPeerRequestSchema.parse(rawRequest);
+  const routes = networkHostRoutes(host);
   if (networkCanonical(host) !== networkCanonical(rawHost) || networkCanonical(signed) !== networkCanonical(rawRequest)) throw new HubError("network_peer_request_invalid", 400);
-  const candidateRoutes = networkHostRoutes(host);
-  if (host.revoked || host.state !== "active" || !candidateRoutes.length) throw new HubError("network_peer_unavailable", 503);
+  if (host.revoked || host.state !== "active" || !routes.length) throw new HubError("network_peer_unavailable", 503);
   if (signed.request.known && (signed.request.known.manifest.authorityKey !== host.publicKey || signed.request.known.manifest.id !== signed.request.networkId)) throw new HubError("network_peer_identity_mismatch", 403);
   const body = Buffer.from(JSON.stringify(signed));
   if (body.length > MAX_NETWORK_BYTES) throw new HubError("network_peer_request_too_large", 413);
   const signal = options.signal ?? new AbortController().signal;
   const deadline = Date.now() + Math.min(REQUEST_TIMEOUT_MS, Math.max(1, options.timeoutMs ?? REQUEST_TIMEOUT_MS));
   let lastError: unknown = new HubError("network_peer_unavailable", 503);
-  for (const route of orderedRoutes(candidateRoutes)) {
+  for (const route of orderedRoutes(routes)) {
     if (signal.aborted) throw new HubError("network_peer_cancelled", 503);
     const remaining = Math.min(deadline - Date.now(), signed.request.expiresAt - Date.now());
     if (remaining <= 0) throw new HubError("network_peer_timeout", 504);

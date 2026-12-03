@@ -5,7 +5,12 @@ import { createNativeIdentity, nativePlatform, signNative, signNativeDeviceActio
 import { deviceActionProofText, type DeviceActionStatement } from "../../src/client-protocol/device-actions.js";
 import { authDeniedProof, authDeniedSchema } from "../../src/client-protocol/auth-status.js";
 
-export function base64(bytes: ArrayBuffer): string { return btoa(String.fromCharCode(...new Uint8Array(bytes))); }
+export function base64(bytes: ArrayBuffer): string {
+  const data = new Uint8Array(bytes);
+  let binary = "";
+  for (let offset = 0; offset < data.length; offset += 16384) binary += String.fromCharCode(...data.subarray(offset, offset + 16384));
+  return btoa(binary);
+}
 export function unbase64(text: string): ArrayBuffer { return Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer; }
 // The mobile native signers require URL-safe challenges. Keep the 256 bits of
 // entropy intact; ordinary padded base64 always fails their input validation.

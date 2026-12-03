@@ -301,11 +301,10 @@ test("only the local desktop offers singleton dissolution and confirms lost devi
     await expect(confirm).toContainText("本机桌面端可继续使用");
     await expect(confirm).toContainText("访问授权将撤销，再次连接需要重新扫码配对");
     expect(await inspectCalls(page)).toHaveLength(0);
-    await confirm.getByRole("button", { name: "返回", exact: true }).last().click();
+    await confirm.getByRole("button", { name: "关闭解散确认", exact: true }).click();
     expect(await inspectCalls(page)).toHaveLength(0);
     await detail.getByRole("button", { name: "解散网络", exact: true }).click();
-    await expect(confirm.getByRole("button", { name: "解散网络", exact: true })).toBeDisabled();
-    await confirm.getByRole("checkbox").check();
+    await expect(confirm.getByRole("button", { name: "解散网络", exact: true })).toBeEnabled();
     await confirm.getByRole("button", { name: "解散网络", exact: true }).click();
     await expect(confirm).toHaveCount(0);
     expect(await inspectCalls(page)).toEqual([{ host: 0, command: { operation: "leave", networkId: "network-fixture", expectedState: "active" } }]);
@@ -326,7 +325,6 @@ test("pending members block dissolution; expired invitations do not; a late memb
     await detail.getByRole("button", { name: "解散网络", exact: true }).click();
     await page.evaluate(() => (window as any).networkFixture.changeDirectory());
     const confirm = page.getByRole("dialog", { name: "解散「工作网络」？", exact: true });
-    await confirm.getByRole("checkbox").check();
     await confirm.getByRole("button", { name: "解散网络", exact: true }).click();
     await expect(confirm.getByRole("alert")).toContainText("网络成员已变化");
     expect(await inspectCalls(page)).toHaveLength(0);
@@ -931,11 +929,11 @@ test("multiple local paths remain shareable through the legacy single-direct dir
     const join = page.getByRole("dialog", { name: "加入网络", exact: true });
     await join.getByRole("button", { name: "准备「同名主机」的连接线路", exact: true }).click();
     const routes = page.getByRole("dialog", { name: "同步主机地址", exact: true });
-    await expect(routes).toContainText("https://100.80.1.20:8788");
+    await expect(routes).toContainText("https://100.64.0.1:8788");
     await expect(routes).toContainText("https://relay.example");
     await routes.getByRole("button", { name: "确认同步", exact: true }).click();
     const command = (await inspectCalls(page)).find(call => call.command.operation === "routes")!.command;
-    expect(command).toMatchObject({ operation: "routes", routes: [{ name: "Tailscale", url: "https://100.80.1.20:8788" }, { name: "VPS", url: "https://relay.example" }] });
+    expect(command).toMatchObject({ operation: "routes", routes: [{ name: "Tailscale", url: "https://100.64.0.1:8788" }, { name: "VPS", url: "https://relay.example" }] });
     await expect(join.getByRole("checkbox")).toBeEnabled();
   } finally { await page.close(); await vite.close(); }
 });

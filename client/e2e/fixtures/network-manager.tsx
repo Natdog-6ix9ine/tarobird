@@ -237,7 +237,7 @@ const entries = connections.map((connection, index) => ({ host: { id: runtimeHos
   authorityStatus(status: string) { connections[0]!.state.status = status; connections[0]!.emit(); },
   multipleRoutes(index = 1) {
     const connection = connections[index]!;
-    connection.identity.routes = [...connection.identity.routes, { name: "Tailscale", url: "https://100.80.1.20:8788" }, { name: "VPS", url: "https://relay.example" }] as typeof connection.identity.routes;
+    connection.identity.routes = [...connection.identity.routes, { name: "Tailscale", url: "https://100.64.0.1:8788" }, { name: "VPS", url: "https://relay.example" }] as typeof connection.identity.routes;
     connection.emit();
   },
   requireRouteReview(index = 1) { const connection = connections[index]!; connection.state.network = { ...connection.state.network, host: { ...connection.state.network.host, routes: [] } }; connection.emit(); },

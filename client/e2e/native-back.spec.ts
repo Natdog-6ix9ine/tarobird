@@ -38,6 +38,7 @@ test("phone Back respects nested dialogs, unsaved settings, busy effort saves an
     const composer = page.getByRole("textbox", { name: "消息", exact: true });
     await composer.fill("尚未发送的消息");
     await mobileChatAction(page, "打开连接设置");
+    await page.getByText("高级连接与修复", { exact: true }).click();
     await page.getByRole("button", { name: "编辑线路", exact: true }).click();
     const address = page.getByLabel("主机的直连地址（可选）", { exact: true }); await address.fill("unsaved-address");
     expect(await back(page)).toBe(true); // Direct Connection -> chat is an exit; guard the draft.

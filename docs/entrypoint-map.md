@@ -4561,6 +4561,34 @@ Chromium `multipath-routes`, `host-route-sync`, `network-manager`, `routes`,
 `multi-vps`, `downloads`, `uploads`. Device/tailnet acceptance remains separate; see
 [evidence and limits](client/tailscale-route-sync-2026-10-21.md).
 
+The App's Network & devices settings combine registrations and access devices.
+`network-device-directory.ts` groups signed member bindings and links host and
+device entries using controller scope or workspace admission. Address selection
+opens inside the device's details. App and CLI reuse the Hub's signed network
+commands for device management, membership, dissolution and route publication.
+A new candidate uses a coordinator-signed challenge and a credential-free
+request to the candidate HTTPS origin. Proofs bind to the current admission.
+Saved connection recovery for legacy browser invites stays in the App registry.
+Regressions: `pairing-wizard-invite`, `web-browser-pairing`, `host-cli-workspace`
+and `hub-workspace-invitation`.
+
+Workspace invitations read the coordinator's eligible routes from authenticated
+`GET /api/network/workspace-routes`. This includes bound desktop LAN and
+Tailscale listeners independently of the selected route in the signed directory.
+The App's local preparation action can enable missing listeners after approval.
+The coordinator’s verified local controllers and devices with active workspace
+grants can both read routes, issue invitations and confirm pairing. The first
+device’s enrollment preserves the coordinator’s access. The App and
+`pair --workspace-invite` export the same workspace v2 format, with per-origin CA references and a full
+pasteable link. `workspace-pairing.ts` races credential-free probes and cancels
+the remaining work after a verified result. Native transport verifies the TLS
+leaf. Browsers verify a nonce signature from the coordinator and seal the
+request to its signed process key. Established connections keep their saved
+alternatives and use the existing reconnect policy. Signed peer requests and
+manifest v3 carry bounded member routes for discovery. Regressions include
+`host-cli-workspace`, `hub-host-routes`, `hub-workspace-invitation`, and browser
+`workspace-routes` and `pairing-wizard-invite`.
+
 ## Local connection settings (2026-10-23)
 
 `LocalConnectionSettings.tsx` separates host listener setup/status from new-device
@@ -4655,6 +4683,48 @@ Hub's pinned latest directory without changing drafts or identity. Run focused
 action tests plus private-network/native onboarding/host workspace browser tests,
 then both root and client production builds. Keep physical-device and VPS gates
 separate from simulated/browser evidence.
+
+Workspace sharing starts with a proposal from a trusted local controller. The
+signed proposal binds the workspace, pending device and admission nonce.
+`src/hub/auth.ts` keeps that proposal in the eight-digit review, and the
+coordinator makes it a pending admission during approval. The joining Host
+publishes sharing after its signed peer commit returns. An unshared coordinator
+serves authenticated workspace controls without a Bot or conversation snapshot.
+The App uses `workspace-sharing.ts` and the CLI uses `workspace-enrollment.ts`.
+Regressions cover the real TLS Hub, CLI and browser entry points in
+`hub-workspace-invitation`, `host-cli-workspace` and `pairing-wizard-invite`.
+
+The sharing checkbox and `tarobird network pause-sharing|resume-sharing --yes`
+use the same signed local-controller command. `PrivateNetwork` commits the
+local pause before exchanging with the coordinator. Its signed peer request
+binds the sharing revision to the current admission nonce. The local Host
+reopens workspace resource access after verifying the coordinator's receipt.
+Client discovery reads the coordinator's signed sharing state. The paused
+coordinator still serves invitation, device name and revocation, and network controls.
+Dissolution checks unexpired and approvable Host pairing requests in the same
+transaction as retirement, including scans awaiting their eight-digit approval.
+Hub request and socket guards fence resources admitted before a pause, even
+across resume. The pause also closes remote downloads, Workbench and Design
+sessions, side sessions and screen viewers. Notifications and cross-host Bot
+messages recheck access before delivery. Local Bot work and a user's separately
+authorized access to another Host remain available. Automated cross-host Bot
+messaging in either direction waits until sharing resumes and still requires
+the receiving Bot's explicit directional grant. `hub-workspace-invitation` covers the coordinator and peer transitions
+over TLS, including restart, a delayed resume receipt, sockets and push.
+
+Workspace removal requires the reviewed Host's current admission nonce. It
+retires the Host-bound coordinator device grant and derived bindings and
+publishes the retirement in the signed directory. A fresh workspace invite
+and one reviewed code admit the same Host identity with a new signing key for
+that admission. The receiving Host activates from the coordinator's signed
+commit receipt. The public directory endpoint can propagate revocation while
+local approval and proof of the admission key still govern Host access. Bot
+message passports, grants, receipts and upload permits enforce the same
+admission boundary. The App rediscovery path asks for fresh device bindings,
+and the CLI uses the same enrollment and removal commands. Run
+`hub-workspace-invitation`, `hub-private-network`, `hub-network-http`,
+`hub-network-peer`, the Hub Bot-message suites, `host-cli-workspace` and the
+browser `pairing-wizard-invite` journey.
 
 Shared host names: `connection.ts` publishes acknowledged host-profile revisions
 independently of directory refreshes; `host-registry.ts` caches them against the

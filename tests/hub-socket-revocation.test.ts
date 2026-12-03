@@ -156,9 +156,9 @@ it("does not return a private Bot RPC result after external revocation", async (
 it("rejects expiration that occurs after initial frame authentication and before its write", async () => {
   const conversation = await hub.store.createConversation("owner", ["fixture"], "Fixture", "fixture");
   const peer = await connect();
-  let session: Parameters<typeof hub.auth.validateSession>[0] | undefined;
-  const validate = hub.auth.validateSession.bind(hub.auth);
-  vi.spyOn(hub.auth, "validateSession").mockImplementation(async (value) => { const device = await validate(value); session = value; return device; });
+  let session: Parameters<typeof hub.auth.validateSessionInTransaction>[0] | undefined;
+  const validate = hub.auth.validateSessionInTransaction.bind(hub.auth);
+  vi.spyOn(hub.auth, "validateSessionInTransaction").mockImplementation(async (value) => { const device = await validate(value); session = value; return device; });
   const race = queuedRevocation(() => hub.store.db.serial(async () => { session!.expiresAt = 0; })), original = hub.store.sendMessage.bind(hub.store);
   vi.spyOn(hub.store, "sendMessage").mockImplementationOnce((...args) => race.run(() => original(...args)));
   peer.send({ type: "message.send", conversationId: conversation.id, clientMsgId: "expired_message", text: "expired", attachments: [] }); await race.finish();

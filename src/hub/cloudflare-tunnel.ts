@@ -190,6 +190,18 @@ export class HubCloudflareTunnel {
     return envAllowedOrigins().includes(canonical);
   }
 
+  invitationOrigins(): readonly string[] {
+    if (this.options.listenerUnavailable?.()) return [];
+    return [...new Set([
+      ...this.config.origins,
+      ...envAllowedOrigins().flatMap(origin => {
+        const parsed = cloudflareOriginSchema.safeParse(origin);
+        return parsed.success ? [parsed.data] : [];
+      }),
+      ...(this.activeUrl && this.childAlive(this.child) ? [this.activeUrl] : []),
+    ])].filter(origin => this.isOriginAllowed(origin));
+  }
+
   private async binary(): Promise<CloudflaredBinary> {
     const now = Date.now();
     if (this.cachedBinary && this.cachedBinary.until > now) return this.cachedBinary.value;

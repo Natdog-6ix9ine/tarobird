@@ -44,6 +44,6 @@ const pendingConnection = params.has("pending") ? new HubConnection({ deviceId: 
 function Fixture() {
   const [remote, setRemote] = useState(params.get("view") === "phone");
   if (desktopPlatform) return <Pairing connected={() => undefined} pendingConnection={pendingConnection}/>;
-  return remote ? <Pairing connected={() => undefined} pendingConnection={pendingConnection} cancel={params.get("view") === "phone" ? undefined : () => setRemote(false)}/> : <DesktopWelcome connected={() => undefined} remote={() => setRemote(true)}/>;
+  return remote ? <Pairing connected={() => undefined} pendingConnection={pendingConnection} cancel={params.get("view") === "phone" ? undefined : () => setRemote(false)}/> : <DesktopWelcome remote={() => setRemote(true)}/>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture/>);

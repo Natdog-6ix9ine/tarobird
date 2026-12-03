@@ -12,8 +12,8 @@ import {
 } from "../../src/client-protocol/routes.js";
 import { z } from "zod";
 import { t } from "./i18n.js";
-import { validateRoute } from "./identity.js";
 import type { Route } from "./storage.js";
+import { MAX_WORKSPACE_PAIRING_LINK_LENGTH, pairingInviteTokenSchema, parsePairingLinkEnvelope, parseWorkspacePairingEnvelope, workspacePairingLink, type WorkspacePairingPayload } from "../../src/client-protocol/pairing-invites.js";
 
 const certificateAuthoritySchema = z.string().min(100).max(4096).regex(/^[A-Za-z0-9+/]+={0,2}$/);
 const hubPublicKeySchema = z.string().min(40).max(100);
@@ -55,10 +55,12 @@ export type ConnectV2Payload = {
 };
 export type PairingPayload = Extract<LegacyPairingPayload, { kind: "approve" }>
   | (Extract<LegacyPairingPayload, { kind: "connect" }> & { invite?: string })
-  | ConnectV2Payload;
+  | ConnectV2Payload
+  | (WorkspacePairingPayload & { invite?: string });
 
-const inviteSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-export const MAX_PAIRING_LINK_LENGTH = 8192;
+const MAX_LEGACY_PAIRING_LINK_LENGTH = 8192;
+export const MAX_PAIRING_LINK_LENGTH = MAX_WORKSPACE_PAIRING_LINK_LENGTH;
+export const pairingLinkLimit = (payload: PairingPayload) => "workspace" in payload ? MAX_WORKSPACE_PAIRING_LINK_LENGTH : MAX_LEGACY_PAIRING_LINK_LENGTH;
 
 /** Deduplicate identical route CAs in v2 QR payloads so up to 4 LAN routes fit
  * comfortably within a phone-scannable QR code. */
@@ -141,27 +143,28 @@ export function pairingLink(payload: PairingPayload): string {
   // Keep v1 data intact: previously paired older clients can still read routes.
   // Their first-time registration cannot bypass the Host's invitation gate.
   const { invite, ...raw } = payload as PairingPayload & { invite?: string };
+  if (raw.v === 2 && "workspace" in raw) return workspacePairingLink(raw, pairingInviteTokenSchema.parse(invite));
   if (invite !== undefined && payload.kind !== "connect") throw new Error(t("配对二维码无效"));
   const data = raw.kind === "connect" && raw.v === 2 ? compactV2ConnectPayload(raw) : raw;
-  return `tarocub://pair?data=${encodeURIComponent(JSON.stringify(data))}${invite === undefined ? "" : `&invite=${inviteSchema.parse(invite)}`}`;
+  return `tarocub://pair?data=${encodeURIComponent(JSON.stringify(data))}${invite === undefined ? "" : `&invite=${pairingInviteTokenSchema.parse(invite)}`}`;
 }
 
 export function parsePairingLink(value: string): PairingPayload {
   if (value.length > MAX_PAIRING_LINK_LENGTH) throw new Error(t("配对二维码无效"));
-  let url: URL;
-  try { url = new URL(value.trim()); }
-  catch { throw new Error(t("这不是 TaroBird 配对码")); }
-  if (url.protocol !== "tarocub:" || url.hostname !== "pair" || url.pathname || url.hash || url.username || url.password || url.port) throw new Error(t("这不是 TaroBird 配对码"));
   try {
-    if ([...url.searchParams.keys()].some(key => key !== "data" && key !== "invite") || url.searchParams.getAll("data").length !== 1 || url.searchParams.getAll("invite").length > 1) throw new Error("invalid_pairing_query");
-    const parsedJson: unknown = JSON.parse(url.searchParams.get("data") ?? "{}");
+    const envelope = parsePairingLinkEnvelope(value);
+    const { data: parsedJson, invite } = envelope;
     const isV2 = typeof parsedJson === "object" && parsedJson !== null && (parsedJson as { v?: unknown }).v === 2;
-    const invite = url.searchParams.get("invite");
+    if (isV2 && "workspace" in (parsedJson as object)) {
+      const { payload, invitation } = parseWorkspacePairingEnvelope(envelope);
+      return { ...payload, invite: invitation };
+    }
+    if (value.length > MAX_LEGACY_PAIRING_LINK_LENGTH) throw new Error("invalid_pairing_link_length");
     if (isV2) {
       const v2 = connectV2Schema.parse(parsedJson);
       const routes = v2.routes.map((r): Route => ({
         ...r,
-        url: validateRoute(r.url),
+        url: r.url,
         ...(r.certificateAuthority ? { certificateAuthority: r.certificateAuthority } : r.name !== "VPS" && v2.certificateAuthority ? { certificateAuthority: v2.certificateAuthority } : {}),
       }));
       return {
@@ -170,12 +173,14 @@ export function parsePairingLink(value: string): PairingPayload {
         hubPublicKey: v2.hubPublicKey,
         routes,
         ...(v2.deployment ? { deployment: v2.deployment } : {}),
-        ...(invite !== null ? { invite: inviteSchema.parse(invite) } : {}),
+        ...(invite !== null ? { invite: pairingInviteTokenSchema.parse(invite) } : {}),
       };
     }
     const payload = payloadSchema.parse(parsedJson);
-    if (payload.kind === "connect") payload.routes = payload.routes.map((r): Route => ({ ...r, url: validateRoute(r.url) }));
     if (invite !== null && payload.kind !== "connect") throw new Error("invalid_pairing_invite");
-    return invite === null || payload.kind !== "connect" ? payload : { ...payload, invite: inviteSchema.parse(invite) };
-  } catch { throw new Error(t("配对信息不完整或已损坏，请重新复制或扫描二维码。")); }
+    return invite === null || payload.kind !== "connect" ? payload : { ...payload, invite: pairingInviteTokenSchema.parse(invite) };
+  } catch (error) {
+    if (error instanceof Error && error.message === "invalid_pairing_address") throw new Error(t("这不是 TaroBird 配对码"));
+    throw new Error(t("配对信息不完整或已损坏，请重新复制或扫描二维码。"));
+  }
 }

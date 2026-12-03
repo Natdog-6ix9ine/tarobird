@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { createServer, request, type Server } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PeerCertificate, TLSSocket } from "node:tls";
@@ -12,7 +12,7 @@ import { loadHubTls } from "../src/hub/tls.js";
 import { messageHostId } from "../src/hub/bot-messages.js";
 import { exchangeBotMessage } from "../src/hub/bot-message-transport.js";
 import { networkId } from "../src/hub/private-network.js";
-import type { NetworkHost, NetworkManifest } from "../src/client-protocol/private-network.js";
+import { workspaceAdmissionProof, type NetworkHost, type NetworkManifest } from "../src/client-protocol/private-network.js";
 import type { BotPassport } from "../src/client-protocol/bot-messages.js";
 
 let root: string, a: HubServer, b: HubServer, address: string, ca: string, tls: Awaited<ReturnType<typeof loadHubTls>>;
@@ -59,6 +59,41 @@ it("rejects untrusted TLS before sending private content", async () => {
   const body = Buffer.from("{}"), p = passport(body), h = host(); delete h.routes[0]!.certificateAuthority;
   await expect(exchangeBotMessage(h, { passport: p, signature: a.auth.signBotPassport(p) }, body)).rejects.toThrow("unavailable_or_upgrade_required");
   expect(await b.store.db.all("SELECT * FROM audit_log WHERE kind='bot-message.send'")).toHaveLength(0);
+});
+
+it("proves the recipient's current admission before sending the passport or accepting its reply", async () => {
+  const body = Buffer.from("{}"), p = passport(body);
+  const current = generateKeyPairSync("ed25519"), old = generateKeyPairSync("ed25519");
+  const admission = randomBytes(32).toString("base64url");
+  const admissionKey = current.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  p.targetAdmission = admission;
+  const signed = { passport: p, signature: a.auth.signBotPassport(p) };
+  const result = { valid: true };
+  let routeSigner = old.privateKey, replySigner = old.privateKey, posts = 0;
+  const server = createServer(tls, (req, res) => {
+    const url = new URL(req.url!, "https://fixture");
+    if (url.pathname === "/api/tls-identity") { identity(req, res); return; }
+    if (url.pathname === "/api/bot-messages/challenge") {
+      const proof = workspaceAdmissionProof("bot-challenge", { nonce: url.searchParams.get("nonce"), admission: url.searchParams.get("admission") });
+      res.end(JSON.stringify({ admissionSignature: sign(null, Buffer.from(proof), routeSigner).toString("base64") })); return;
+    }
+    posts++;
+    req.resume();
+    req.on("end", () => {
+      const proof = workspaceAdmissionProof("bot-reply", { nonce: p.nonce, result });
+      res.end(JSON.stringify({ result, signature: b.auth.signBotReply(p.nonce, result), admissionSignature: sign(null, Buffer.from(proof), replySigner).toString("base64") }));
+    });
+  });
+  servers.push(server); await new Promise<void>(resolve => server.listen(0, address, resolve));
+  const route = host(`https://${address}:${(server.address() as { port: number }).port}`);
+  route.workspaceAdmission = { deviceId: "desktop", deviceKey: a.auth.publicKey, nonce: admission, admissionKey };
+  await expect(exchangeBotMessage(route, signed, body)).rejects.toThrow("unavailable_or_upgrade_required");
+  expect(posts).toBe(0);
+  routeSigner = current.privateKey;
+  await expect(exchangeBotMessage(route, signed, body)).rejects.toThrow("bot_message_reply_signature_invalid");
+  replySigner = current.privateKey;
+  await expect(exchangeBotMessage(route, signed, body)).resolves.toEqual(result);
+  expect(posts).toBe(2);
 });
 
 it("allows a signed chunk exchange taking over five seconds without retransmitting", async () => {

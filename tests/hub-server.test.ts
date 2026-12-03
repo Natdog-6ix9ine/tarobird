@@ -693,7 +693,7 @@ describe("Hub real transport", () => {
     peer.send({ type: "turn.stop", conversationId: conversation.id, botId: "foreign" });
     expect((await peer.next("error")).code).toBe("bot_forbidden");
     // Even this priority lane must revalidate an expired device session.
-    const session = vi.spyOn(hub.auth, "validateSession").mockRejectedValueOnce(new HubError("session_expired", 401));
+    const session = vi.spyOn(hub.auth, "validateSessionInTransaction").mockRejectedValueOnce(new HubError("session_expired", 401));
     peer.send({ type: "turn.stop", conversationId: conversation.id }); expect((await peer.next("error")).code).toBe("session_expired"); session.mockRestore();
     expect(bot.frames.some((frame) => frame.type === "instance.call")).toBe(false);
     bot.send({ type: "instance.result", id: command.id, result: [] });
@@ -854,7 +854,7 @@ describe("Hub real transport", () => {
     expect((await peer.next("error")).code).toBe("untrusted_device");
     expect((await fetch(`${hub.url}/api/devices`)).status).toBe(401);
     expect((await fetch(`${hub.url}/health`, { headers: { origin: "https://attacker.invalid" } })).status).toBe(403);
-    for (const host of ["0.0.0.0", "::", "192.168.1.1", "1.2.3.4", "localhost"]) expect(() => assertSafeBind(host, true)).toThrow();
+    for (const host of ["0.0.0.0", "::", "192.168.1.1", "203.0.113.10", "localhost"]) expect(() => assertSafeBind(host, true)).toThrow();
     expect(() => assertSafeBind("100.64.0.1", false)).toThrow(); expect(() => assertSafeBind("100.64.0.1", true)).not.toThrow();
   });
   it("pairs another device over HTTP only with an owner-issued invite and still requires the owner's signed approval", async () => {

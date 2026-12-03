@@ -90,3 +90,8 @@ header>.runtime-host-label { flex-basis: 100%; margin: 0; }
 .saved-host-manager .network-actions>.text-danger:hover:not(:disabled){background:var(--red-soft)}
 @media(max-width:760px){.saved-host-manager .network-actions>button{min-height:44px}}
 .network-page-error>footer{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:12px}
+
+.retired-host-history { width: min(96vw, 1120px); height: min(94dvh, 860px); }
+.retired-host-history > .app-shell,
+:root .retired-host-history > .settings-dialog-body > .app-shell { height: 100%; min-height: 0; flex: 1; }
+@media (max-width: 760px) { :root .retired-host-history > .settings-dialog-body { padding: 0; } }

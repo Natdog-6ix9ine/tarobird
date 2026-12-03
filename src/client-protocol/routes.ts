@@ -41,6 +41,36 @@ export const localRoutesSchema = z.array(routeSchema).min(1).max(MAX_LOCAL_ROUTE
   if (new Set(routes.map(route => route.url)).size !== routes.length) ctx.addIssue({ code: "custom", message: "Duplicate route URL" });
 });
 export type Route = z.infer<typeof routeSchema>;
+const workspaceRouteSchema = routeSchema.refine(route => {
+  const url = new URL(route.url);
+  return route.url.length <= 2048 && url.protocol === "https:" && !isLoopbackOrUnspecified(url.hostname);
+}, "workspace_route_must_be_remote");
+export const workspaceRoutesSchema = z.array(workspaceRouteSchema).max(MAX_LOCAL_ROUTES)
+  .refine(routes => !routes.length || localRoutesSchema.safeParse(routes).success, "invalid_workspace_routes");
+
+/** The first configuration of an origin owns its CA, label and route type. */
+export function collectWorkspaceRoutes(routes: readonly Route[]): Route[] {
+  const origins = new Set<string>(), eligible: Route[] = [];
+  let direct = 0, relays = 0;
+  for (const candidate of routes) {
+    const parsed = workspaceRouteSchema.safeParse(candidate);
+    if (!parsed.success) continue;
+    const route = parsed.data;
+    if (origins.has(route.url) || (isRelayRoute(route) ? relays >= MAX_VPS_ROUTES : direct >= MAX_DIRECT_ROUTES)) continue;
+    origins.add(route.url);
+    eligible.push(route);
+    if (isRelayRoute(route)) relays++; else direct++;
+  }
+  return eligible;
+}
+
+/** Offer distinct verified paths without assuming a bridge is the user's LAN. */
+export function automaticWorkspaceRoutes(routes: readonly Route[], unavailableRouteCount = 0): Route[] {
+  const lan = routes.filter(route => route.name === "Direct");
+  const tailscale = routes.find(route => route.name === "Tailscale");
+  return [...(lan.length === 1 && !unavailableRouteCount ? lan : []), ...(tailscale ? [tailscale] : [])];
+}
+
 /** Display order and tie-break only; prefer direct routes, then VPS, then Cloudflare. */
 export function orderedRoutes(routes: readonly Route[]): Route[] {
   return [...routes.filter((r) => !isRelayRoute(r)), ...routes.filter((r) => r.name === "VPS"), ...routes.filter((r) => r.name === "Cloudflare")];

@@ -5,19 +5,57 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubServer } from "../src/hub/server.js";
-import { deviceProof } from "../src/hub/auth.js";
+import { deviceProof, hashSecret } from "../src/hub/auth.js";
 import * as desktopTls from "../src/hub/desktop-tls.js";
 import { loadHubTls } from "../src/hub/tls.js";
-import { CAPABILITIES } from "../src/client-protocol/index.js";
+import { CAPABILITIES, SERVER_CAPABILITIES } from "../src/client-protocol/index.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, hostRoutesViewSchema } from "../src/client-protocol/host-routes.js";
-import { routesSchema, type Route } from "../src/client-protocol/routes.js";
-import { networkViewSchema, sharedRoutesSchema } from "../src/client-protocol/private-network.js";
+import { automaticWorkspaceRoutes, routesSchema, type Route } from "../src/client-protocol/routes.js";
+import { networkCanonical, networkViewSchema, sharedRoutesSchema } from "../src/client-protocol/private-network.js";
+import { bootstrapTrusted, deviceFields, loginFor, testDevice } from "./helpers/pairing-invite.js";
+import { deviceActionProofText, deviceActionStatementSchema } from "../src/client-protocol/device-actions.js";
 import {
   certificateAuthorityFromChain, lanInterfaceKey, emptyHostRoutesRecord, HOST_ROUTE_COOLDOWN_MS, HOST_ROUTES_KEY, HostRoutes, observeHostRoutes, sharedRouteReplacement,
   type HostRoutesRecord, type ManagedListener,
 } from "../src/hub/host-routes.js";
 
+it("keeps system trust for a chain whose last certificate is an intermediate", async () => {
+  const { BasicConstraintsExtension, X509CertificateGenerator } = await import("@peculiar/x509");
+  const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+  const createKeys = () => crypto.subtle.generateKey(algorithm, false, ["sign", "verify"]) as Promise<CryptoKeyPair>;
+  const [root, issuing, leaf] = await Promise.all([createKeys(), createKeys(), createKeys()]);
+  const intermediate = await X509CertificateGenerator.create({
+    subject: "CN=Issuing CA", issuer: "CN=System CA", publicKey: issuing.publicKey, signingKey: root.privateKey,
+    signingAlgorithm: algorithm, extensions: [new BasicConstraintsExtension(true)],
+  });
+  const host = await X509CertificateGenerator.create({
+    subject: "CN=Host", issuer: "CN=Issuing CA", publicKey: leaf.publicKey, signingKey: issuing.privateKey, signingAlgorithm: algorithm,
+  });
+  expect(certificateAuthorityFromChain(host.toString("pem") + "\n" + intermediate.toString("pem"))).toBeUndefined();
+});
+
+it("records the private root selected by an SNI name", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "host-route-sni-"));
+  try {
+    const fallback = await desktopTls.desktopTls(path.join(root, "default"), ["default.example.invalid"]);
+    const selected = await desktopTls.desktopTls(path.join(root, "selected"), ["member.example.invalid"]);
+    const tls = await loadHubTls({ cert: fallback.cert, key: fallback.key, sni: { "member.example.invalid": { cert: selected.cert, key: selected.key } } });
+    expect(certificateAuthorityFromChain(tls.cert)).toBe(fallback.certificateAuthority);
+    expect(tls.sniAuthorities?.get("member.example.invalid")).toBe(selected.certificateAuthority);
+    expect(selected.certificateAuthority).not.toBe(fallback.certificateAuthority);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 const CA = "A".repeat(120), OTHER_CA = "B".repeat(120);
+it("prefers one verified LAN plus Tailscale without guessing between LAN interfaces", () => {
+  const lan = { name: "Direct", url: "https://lan.example" } satisfies Route;
+  const bridge = { name: "Direct", url: "https://bridge.example" } satisfies Route;
+  const tail = { name: "Tailscale", url: "https://tailscale.example" } satisfies Route;
+  expect(automaticWorkspaceRoutes([tail, lan])).toEqual([lan, tail]);
+  expect(automaticWorkspaceRoutes([lan, bridge, tail])).toEqual([tail]);
+  expect(automaticWorkspaceRoutes([lan, bridge])).toEqual([]);
+  expect(automaticWorkspaceRoutes([lan], 1)).toEqual([]);
+});
 const both = { lan: true, tailscale: true };
 const listener = (host: string, listening = true, authority = CA, port = 8443): ManagedListener => ({ host, port, listening, authority, interfaceKey: host.startsWith("192.168.10.") ? "wifi" : "other-interface" });
 const direct = (url: string, extra: Partial<Route> = {}): Route => ({ name: "Direct", url, certificateAuthority: CA, ...extra });
@@ -217,10 +255,58 @@ describe("explicit managed LAN selection", () => {
 });
 
 describe("owner-only host routes endpoint", () => {
+  it("offers one approved workspace route set and signs discovery routes only in workspace manifests", async () => {
+    const route = direct("https://192.168.10.10:8443"), tail = tailscale("https://100.64.0.7:8443");
+    const target = await start();
+    vi.spyOn(target, "managedListeners").mockReturnValue([listener(new URL(route.url).hostname), listener(new URL(tail.url).hostname)]);
+    await target.network.replaceManagedRoutes([], [vps]);
+    await target.refreshHostRoutes();
+    const local = testDevice("workspace_routes_local"), legacy = testDevice("workspace_routes_legacy");
+    await target.enrollLocalController(deviceFields(local));
+    const send = async (device: typeof local, route: string, body?: unknown) => fetch(target.url + route, {
+      method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${(await loginFor(target.auth, device)).token}` },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const manage = async (command: object) => {
+      // A device-action challenge is scoped to the same session as the command.
+      const { token } = await loginFor(target.auth, local);
+      const headers = { Authorization: `Bearer ${token}` };
+      const proof = deviceActionStatementSchema.parse(await (await fetch(target.url + "/api/devices/challenge", { method: "POST", headers,
+        body: JSON.stringify({ operation: "network", target: hashSecret(networkCanonical(command)) }) })).json());
+      return fetch(target.url + "/api/network/manage", { method: "POST", headers, body: JSON.stringify({
+        command, proof: { nonce: proof.nonce, signature: sign(null, Buffer.from(deviceActionProofText(proof)), local.privateKey).toString("base64") },
+      }) });
+    };
+    const old = networkViewSchema.parse((await (await manage({ operation: "create", name: "Old network" })).json()).view);
+    expect(old.membership?.manifest.hosts[0]).not.toHaveProperty("workspaceRoutes");
+    expect((await manage({ operation: "leave", networkId: old.membership?.manifest.id, expectedState: "active" })).status).toBe(200);
+    await bootstrapTrusted(target.auth, deviceFields(legacy));
+    const created = networkViewSchema.parse((await (await manage({ operation: "create-workspace", name: "Family workshop" })).json()).view);
+    const workspace = created.membership?.manifest;
+    expect(workspace?.hosts[0]?.workspaceRoutes).toEqual([vps, route, tail]);
+    expect((await send(legacy, "/api/network/workspace-routes")).status).toBe(403);
+    expect(await (await send(local, "/api/network/workspace-routes")).json()).toEqual({ routes: [vps, route, tail] });
+    const secondLan = direct("https://192.168.20.10:8443");
+    vi.mocked(target.managedListeners).mockReturnValue([
+      listener(new URL(route.url).hostname), listener(new URL(secondLan.url).hostname), listener(new URL(tail.url).hostname),
+    ]);
+    expect((await (await send(local, "/api/network/workspace-routes")).json()).routes).toEqual([vps, route, tail, secondLan]);
+    expect((await target.network.view()).membership?.manifest.hosts[0]?.workspaceRoutes).not.toContainEqual(secondLan);
+    vi.mocked(target.managedListeners).mockReturnValue([listener(new URL(route.url).hostname, false), listener(new URL(tail.url).hostname)]);
+    expect(await (await send(local, "/api/network/workspace-routes")).json()).toEqual({ routes: [vps, tail] });
+  });
+  it("includes bound LAN candidates when only Tailscale was selected", async () => {
+    const target = await start();
+    const lan = listener("192.168.10.10"), bridge = listener("192.168.64.1"), tail = listener("100.64.0.7");
+    vi.spyOn(target, "managedListeners").mockReturnValue([tail, lan, bridge]);
+    await target.refreshHostRoutes();
+    expect(target.hostRoutes.workspaceRoutesFor([]).map(route => route.name)).toEqual(["Tailscale"]);
+    expect(target.hostRoutes.workspaceInvitationRoutes([]).map(route => route.name)).toEqual(["Tailscale", "Direct", "Direct"]);
+  });
   it("only lets active owners select a live managed LAN, without changing shared routes", async () => {
     const target = await start(), route = direct("https://192.168.10.10:8443");
     vi.spyOn(target, "managedListeners").mockReturnValue([listener("192.168.10.10"), listener("192.168.64.1")]);
-    expect(CAPABILITIES).toContain(HOST_LAN_SELECTION_CAPABILITY);
+    expect(SERVER_CAPABILITIES).toContain(HOST_LAN_SELECTION_CAPABILITY);
     const send = (headers?: Record<string, string>, value: unknown = { route }) => fetch(target.url + HOST_LAN_SELECTION_PATH, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(value) });
     expect((await send()).status).toBe(401);
     const owner = await enroll(target);

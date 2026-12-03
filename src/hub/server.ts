@@ -18,7 +18,9 @@ import { readWorkbenchTurnMetadata, type WorkbenchContextReceipt } from "./workb
 import type { WorkbenchContext } from "../client-protocol/workbench.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchRequestSchema, workbenchContextSchema, workbenchPublishedSource, workbenchOpenerOnly } from "../client-protocol/workbench.js";
 import { WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY } from "../client-protocol/workbench-design.js";
-import { PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH } from "../client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_CAPABILITY, WORKSPACE_ROUTES_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
+import { WORKSPACE_PAIRING_ENVELOPE_LIMIT, WORKSPACE_PAIRING_PROOF_PATH, WORKSPACE_PAIRING_SUBMIT_PATH } from "../client-protocol/workspace-pairing-transport.js";
+import { WorkspacePairingTransport } from "./workspace-pairing-transport.js";
 import { ConversationBatchOperations } from './conversation-batch.js';
 import { nativeInputControlRequestSchema } from "../client-protocol/steering.js";
 import { NATIVE_INPUT_CAPABILITY, NATIVE_REVIEW_INPUT_CAPABILITY, nativeInputControlResultSchema } from "../client-protocol/native-input.js";
@@ -40,6 +42,7 @@ import { asrInstallSchema } from "../client-protocol/asr-setup.js";
 import { acquireHostIdentityAdmission, acquireExistingHostIdentityAdmission, HostDirectoryError } from "../host-cli/windows-state-admission.js";
 import { chromePatchSchema, chromeResultSchema } from "../client-protocol/chrome.js";
 import { networkCanonical } from "../client-protocol/private-network.js";
+import { collectWorkspaceRoutes } from "../client-protocol/routes.js";
 import { BotMessages, messageHostId } from "./bot-messages.js";
 import { STEER_CALL_TIMEOUT_MS, STEER_RECONCILE_TIMEOUT_MS, STEER_STATUS_TIMEOUT_MS, botMessageSteeringProofTarget } from "./bot-message-steering.js";
 import { BOT_MESSAGE_STEER_CAPABILITY, botMessageSteeringCommandSchema } from "../client-protocol/bot-message-delivery.js";
@@ -73,7 +76,7 @@ import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema } 
 import { HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema } from "../client-protocol/cloudflare.js";
 import { HubCloudflareTunnel } from "./cloudflare-tunnel.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
-import { networkCommandSchema } from "../client-protocol/private-network.js";
+import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, signedWorkspaceRouteChallengeSchema, workspaceRouteProofInputSchema } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
 import { permissionPatchSchema, permissionResultSchema } from "../client-protocol/permissions.js";
 import { personaPatchSchema, personaResultSchema } from "../client-protocol/persona.js";
@@ -118,15 +121,16 @@ import { HubHostResources, type OsProcessSample } from "./host-resources.js";
 import { BotManager, createBotSchema, type BotManagerOptions } from "./bot-manager.js";
 import { deleteBotSchema, renameBotSchema } from "../client-protocol/bots.js";
 import { type RouteAlert } from "./route-monitor.js";
-import { createHash, randomBytes, timingSafeEqual, randomUUID } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { attachmentResponse } from "./attachment-response.js";
 import { AUTH_STATUS_CAPABILITY } from "../client-protocol/auth-status.js";
 import { desktopControllerEnrollmentSchema, desktopControllerMarkerKey } from "./local-controller.js";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { createServer as createTlsServer, type ServerOptions as TlsOptions } from "node:https";
-import type { Socket } from "node:net";
+import { createServer as createTlsServer } from "node:https";
+import type { HubTlsOptions as TlsOptions } from "./tls.js";
+import { isIP, type Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -172,7 +176,16 @@ const BOT_RPC_TIMEOUT_MS = 10_000;
  * but successful catalog read is not reported as an unconfirmed save. */
 export const BOT_MODEL_SETTINGS_RPC_TIMEOUT_MS = 18_000;
 type SnapshotTransfer = { id: string; sent: number; received: number; bytes: number; pending: { count: number; bytes: number }[]; changed?: () => void };
-type Client = { foreground: boolean; lastSeenAt: number; ws: WebSocket; session?: AuthSession; rejected?: "device_revoked" | "session_expired"; capabilities: string[]; cursors: Record<string, number>; syncLineages: Record<string, string>; conversationIds: Set<string>; readySent: boolean; pendingPublications: unknown[]; syncing: boolean; pendingSync: Set<string>; syncingConversations: Set<string>; syncFailures: Set<string>; streams: Map<string, Message>; snapshot?: SnapshotTransfer };
+type Client = { foreground: boolean; lastSeenAt: number; ws: WebSocket; session?: AuthSession; workspaceEpoch?: string; workspaceControl?: boolean; rejected?: "device_revoked" | "session_expired"; capabilities: string[]; cursors: Record<string, number>; syncLineages: Record<string, string>; conversationIds: Set<string>; readySent: boolean; pendingPublications: unknown[]; syncing: boolean; pendingSync: Set<string>; syncingConversations: Set<string>; syncFailures: Set<string>; streams: Map<string, Message>; snapshot?: SnapshotTransfer };
+
+const workspaceControlEndpoints = new Set([
+  "GET /api/network", `GET ${WORKSPACE_ACCESS_PATH}`, `GET ${WORKSPACE_ROUTES_PATH}`,
+  `POST ${WORKSPACE_SHARING_REQUEST_PATH}`, `POST ${WORKSPACE_ROUTE_PROOF_PATH}`, `POST ${WORKSPACE_ROUTE_CHALLENGE_PATH}`,
+  "GET /api/devices", "PATCH /api/devices/rename", "POST /api/devices/revoke",
+  "POST /api/network/manage", "POST /api/devices/challenge",
+  "GET /api/devices/pending", `POST ${WORKSPACE_PAIRING_REVIEW_PATH}`, "POST /api/devices/approve",
+  `GET ${PAIRING_INVITES_PATH}`, `POST ${PAIRING_INVITES_PATH}`, `POST ${PAIRING_INVITE_REVOKE_PATH}`,
+]);
 /** Older gateways parse turn metadata strictly and predate design.open: give
  * them the context exactly as an older App would have frozen it. */
 function gatewayWorkbenchMetadata<T extends { workbench?: WorkbenchContext }>(metadata: T, designOpen: boolean): T {
@@ -185,6 +198,7 @@ type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; tim
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
 export interface HubServerOptions { pluginArtifactsDir?: string; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer }
 export class HubServer {
+  private readonly workspacePairingTransport: WorkspacePairingTransport;
   private readonly relaySources: RelaySources;
   private readonly fragmentSockets = new WeakSet<WebSocket>();
   private readonly requestGuards = new WeakMap<IncomingMessage, () => Promise<void>>();
@@ -218,7 +232,7 @@ export class HubServer {
   private readonly networkAbort = new AbortController();
   private networkTick?: Promise<void>;
   private readonly networkSources = new Map<string, { remaining: number; updatedAt: number; until: number }>();
-  private readonly listeners: { server: Server; host: string; port: number; tls: boolean; instance: boolean; edgeProxy?: boolean; managed?: boolean; retired?: boolean; authority?: string }[] = [];
+  private readonly listeners: { server: Server; host: string; port: number; tls: boolean; instance: boolean; edgeProxy?: boolean; managed?: boolean; retired?: boolean; authority?: string; sniAuthorities?: TlsOptions["sniAuthorities"] }[] = [];
   private readonly listenerStarts = new Map<Server, Promise<void>>();
   readonly remoteScreen: HubRemoteScreen;
   private readonly screenSockets: RemoteScreenSockets;
@@ -297,8 +311,8 @@ export class HubServer {
           await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,'controller.migrated','{}')", [Date.now(), device.deviceId]);
           return;
         }
-        const pending = await this.store.db.get<{ public_key: string }>("SELECT public_key FROM pairing_requests WHERE device_id=? AND status='pending' AND expires_at>?", [device.deviceId, Date.now()]);
-        if (pending && pending.public_key !== device.publicKey) throw new HubError("desktop_controller_identity_invalid", 403);
+        const pending = await this.store.db.get<{ public_key: string; status: string }>("SELECT public_key,status FROM pairing_requests WHERE device_id=? AND status IN ('pending','workspace-pending') AND expires_at>?", [device.deviceId, Date.now()]);
+        if (pending && (pending.public_key !== device.publicKey || pending.status === "workspace-pending")) throw new HubError("desktop_controller_identity_invalid", 403);
         await this.store.db.run("DELETE FROM pairing_requests WHERE device_id=? AND public_key=?", [device.deviceId, device.publicKey]);
         await this.store.db.run("INSERT INTO devices(id,user_id,name,platform,public_key,created_at,last_seen) VALUES(?,'owner',?,?,?,?,?)", [device.deviceId, device.name, device.platform, device.publicKey, Date.now(), Date.now()]);
         await markController();
@@ -425,7 +439,17 @@ export class HubServer {
     this.profile = new HostProfile(store.db);
     this.network = new PrivateNetwork(store, auth, this.profile, {
       exchange: options.networkExchange ?? ((host, request) => exchangeNetworkPeer(host, request, { signal: this.networkAbort.signal })),
+      workspaceRoutes: shared => collectWorkspaceRoutes([...this.workspaceEdgeRoutes(), ...this.hostRoutes.workspaceRoutesFor(shared)]),
+      sharingChanged: devices => this.workspaceSharingChanged(devices),
     });
+    auth.configureWorkspacePairing({
+      access: actor => this.network.workspaceAccessInTransaction(actor),
+      revision: () => this.network.workspaceRevisionInTransaction(),
+      localInviteEpoch: () => this.network.localInviteEpochInTransaction(),
+      approve: (review, inviteRevision) => this.network.approveWorkspaceDeviceInTransaction(review, inviteRevision),
+      verifySharing: (workspace, device, requestId, sharing, inviteRevision, existingDevice) => this.network.verifyWorkspaceSharingInTransaction(workspace, device, requestId, sharing, inviteRevision, existingDevice),
+    });
+    this.workspacePairingTransport = new WorkspacePairingTransport(auth);
     this.hostRoutes = new HostRoutes({ store, network: this.network, publicKey: auth.publicKey, stateDir: options.stateDir, listeners: () => this.managedListeners() });
     this.hostResources = new HubHostResources({
       store,
@@ -589,7 +613,7 @@ export class HubServer {
             routes: h.routes,
           }));
       },
-      requireNetworkPeerInTransaction: (publicKey) => this.network.requireMessagePeerInTransaction(publicKey),
+      requireNetworkPeerInTransaction: async (publicKey) => { await this.network.requireMessagePeerInTransaction(publicKey); },
       onConversationsChanged: (userId, conversations) => conversationsCreated(userId, conversations, true),
       onGroupStopLocal: async (groupId, userId) => {
         await this.groupDiscussions.endActiveForGroup(groupId, userId).catch(() => options.onWarning?.("group_discussion_settle_failed"));
@@ -634,19 +658,18 @@ export class HubServer {
     });
     const pushSender = createPushSender(options.push ?? {}), pushHostId = `hub_${createHash("sha256").update(Buffer.from(this.auth.publicKey, "base64")).digest("hex")}`;
     const foregroundTimeoutMs = options.foregroundTimeoutMs ?? 20_000;
-    this.pushWorker = new PushWorker(store, (subscription, payload) => pushSender(subscription, { ...payload, hostId: pushHostId }), (deviceId) => {
-      const now = Date.now();
-      return [...this.clients].some((c) => c.session?.deviceId === deviceId && c.foreground && c.ws.readyState === WebSocket.OPEN && now - c.lastSeenAt <= foregroundTimeoutMs);
-    });
+    this.pushWorker = new PushWorker(store, (subscription, payload, admit) => pushSender(subscription, { ...payload, hostId: pushHostId }, admit),
+      deviceId => [...this.clients].some(c => c.session?.deviceId === deviceId && c.foreground && c.ws.readyState === WebSocket.OPEN && Date.now() - c.lastSeenAt <= foregroundTimeoutMs), Date.now,
+      async device => (await this.network.workspaceSessionInTransaction(device)).scope === "full");
     this.http = options.tls ? createTlsServer(options.tls) : createServer();
-    this.attachListener(this.http, options.host ?? "127.0.0.1", options.port ?? 0, !!options.tls, !options.tls, options.exposure);
+    this.attachListener(this.http, options.host ?? "127.0.0.1", options.port ?? 0, !!options.tls, !options.tls, options.exposure, false, options.tls);
     if (options.tls) this.attachListener(createServer(), "127.0.0.1", options.instancePort ?? 0, false, true);
     // Dedicated non-instance loopback listener exclusively for edge-terminated
     // tunnels (e.g. DIY Cloudflare Tunnel). Local vs remote trust and instance
     // privileges are enforced by listener boundary, never by HTTP headers.
     this.edgeHttp = createServer();
     this.attachListener(this.edgeHttp, "127.0.0.1", options.edgePort ?? 0, false, false, "private", false, undefined, true);
-    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, listener.managed ? certificateAuthorityFromChain(listener.tls.cert) : undefined);
+    for (const listener of options.tlsListeners ?? []) this.attachListener(createTlsServer(listener.tls), listener.host, listener.port, true, false, listener.exposure, listener.managed, listener.tls);
     this.disposers.push(store.subscribe((event) => {
       this.trackTask(this.broadcast(event).catch(() => options.onWarning?.("broadcast_failed")));
       // The input is already committed. App projection/read latency or failure
@@ -676,16 +699,18 @@ export class HubServer {
       void this.sweep().catch(() => options.onWarning?.("hub_sweep_failed")).finally(() => { checking = false; });
     }, 500); sweep.unref(); this.disposers.push(() => clearInterval(sweep));
   }
-  private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, authority?: string, edgeProxy = false): void {
+  private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, tlsOptions?: TlsOptions, edgeProxy = false): void {
     assertSafeBind(host, tls, exposure);
-    this.listeners.push({ server, host, port, tls, instance, ...(edgeProxy ? { edgeProxy: true } : {}), managed, ...(authority ? { authority } : {}) });
+    const listener: HubServer["listeners"][number] = { server, host, port, tls, instance, edgeProxy, managed,
+      authority: certificateAuthorityFromChain(tlsOptions?.cert), sniAuthorities: tlsOptions?.sniAuthorities };
+    this.listeners.push(listener);
     server.on("connection", (socket) => {
       this.connections.add(socket);
       socket.once("close", () => this.connections.delete(socket));
     });
     server.on("request", (req, res) => {
       if (this.stopping) { res.setHeader("Connection", "close"); this.respondError(res, new HubError("hub_stopping", 503)); return; }
-      const task = this.request(req, res, instance, edgeProxy).catch(async (e: unknown) => {
+      const task = this.request(req, res, listener).catch(async (e: unknown) => {
         if (req.url?.startsWith("/api/bot-messages/") || req.url?.startsWith("/api/instance/bot-messages") || req.headers["x-tarobot-message-passport"]) {
           await this.store.audit("bot-message.rejected", null, { stage: "http", reason: e instanceof HubError ? e.code.slice(0, 256) : "invalid_request" });
         }
@@ -762,14 +787,21 @@ export class HubServer {
       if (this.stopping) return;
       let listener = this.listeners.find(value => value.managed && !value.retired && key(value) === key(spec));
       if (!listener) {
-        const server = createTlsServer(spec.tls); this.attachListener(server, spec.host, spec.port, true, false, spec.exposure, true, certificateAuthorityFromChain(spec.tls.cert));
+        const server = createTlsServer(spec.tls); this.attachListener(server, spec.host, spec.port, true, false, spec.exposure, true, spec.tls);
         listener = this.listeners.at(-1)!;
-      } else { (listener.server as import("node:https").Server).setSecureContext(spec.tls); listener.authority = certificateAuthorityFromChain(spec.tls.cert); }
+      } else {
+        (listener.server as import("node:https").Server).setSecureContext(spec.tls);
+        listener.authority = certificateAuthorityFromChain(spec.tls.cert);
+        listener.sniAuthorities = spec.tls.sniAuthorities;
+      }
       await this.bindListener(listener);
     }
   }
   /** Configured desktop-managed endpoints and whether each is actually bound;
    * `bindListener` tolerates an unavailable address, so configured ≠ reachable. */
+  private workspaceEdgeRoutes() {
+    return this.edgeHttp.listening ? this.cloudflare.invitationOrigins().map(url => ({ name: "Cloudflare" as const, url })) : [];
+  }
   managedListeners(): ManagedListener[] {
     return this.listeners.filter(listener => listener.managed && !listener.retired)
       .map(listener => ({ host: listener.host, port: listener.port, listening: listener.server.listening, interfaceKey: lanInterfaceKey(listener.host), ...(listener.authority ? { authority: listener.authority } : {}) }));
@@ -977,10 +1009,20 @@ export class HubServer {
     void this.store.audit("socket.rejected", client.session?.deviceId ?? null, { code }).catch(() => undefined);
     void this.send(client.ws, { v: 1, type: "notice", code }).finally(() => client.ws.close(4001, code)).catch(() => undefined);
   }
+  private workspaceSharingChanged(devices: ReadonlySet<string>): void {
+    for (const client of this.clients) if (client.session && devices.has(client.session.deviceId)) {
+      this.workbench.unregister(this.workbenchPeer(client));
+      this.designSharing.disconnect(this.designSharePeer(client));
+      client.ws.terminate();
+    }
+    for (const [controller, session] of this.downloads) if (devices.has(session.deviceId)) controller.abort(new HubError("workspace_host_not_sharing", 403));
+    for (const device of devices) this.sideSessions.revoke(device);
+    this.remoteScreen.workspaceSharingChanged(devices);
+  }
   private async sendClient(client: Client, value: unknown): Promise<void> {
     if (client.rejected) throw new HubError(client.rejected, 401);
     if (!client.session || client.ws.readyState !== WebSocket.OPEN) throw new HubError("sync_disconnected", 503);
-    try { await this.auth.validateSession(client.session); }
+    try { await this.requireWorkspaceResources(client); }
     catch (error) {
       if (error instanceof HubError && error.status === 401) this.endClientSession(client, error.code === "device_revoked" ? "device_revoked" : "session_expired");
       throw error;
@@ -991,6 +1033,7 @@ export class HubServer {
     await this.send(client.ws, value);
   }
   private publishClient(client: Client, value: unknown): void {
+    if (client.workspaceControl) return;
     if (!client.readySent) {
       if (client.rejected || client.ws.readyState !== WebSocket.OPEN) return;
       // Clients ignore application frames before ready. Preserve changes made
@@ -1003,6 +1046,19 @@ export class HubServer {
     // Broadcast failure belongs to this connection, never to the committed
     // event or to another recipient. Reconnect replays the durable journal.
     void this.sendClient(client, value).catch(() => { if (!client.rejected) client.ws.terminate(); });
+  }
+  private workspaceSession(session: AuthSession) {
+    return this.store.db.serial(() => this.workspaceSessionInTransaction(session));
+  }
+  private async workspaceSessionInTransaction(session: AuthSession) {
+    return this.network.workspaceSessionInTransaction(await this.auth.validateSessionInTransaction(session));
+  }
+  private async requireWorkspaceResourcesInTransaction(client: Client): Promise<void> {
+    const { scope, epoch } = await this.workspaceSessionInTransaction(client.session!);
+    if (scope !== "full" || epoch !== client.workspaceEpoch) throw new HubError("workspace_host_not_sharing", 403);
+  }
+  private requireWorkspaceResources(client: Client): Promise<void> {
+    return this.store.db.serial(() => this.requireWorkspaceResourcesInTransaction(client));
   }
   private broadcastTail: Promise<void> = Promise.resolve();
   private broadcast(event: HubEvent): Promise<void> {
@@ -1223,7 +1279,7 @@ export class HubServer {
       this.trackTask((async () => {
         while (latestCompletion && ws.readyState === WebSocket.OPEN && !client.rejected) {
           const next = latestCompletion; latestCompletion = undefined;
-          try { await this.auth.validateSession(client.session!); await this.clientFrame(client, next); }
+          try { await this.requireWorkspaceResources(client); await this.clientFrame(client, next); }
           catch (error) { await reject(error, undefined, false); }
         }
       })().finally(() => { completing = false; if (latestCompletion && ws.readyState === WebSocket.OPEN && !client.rejected) complete(latestCompletion); }).catch(() => undefined));
@@ -1237,7 +1293,11 @@ export class HubServer {
         try {
           const probe = parseClientFrame(data.toString());
           if ("frame" in probe && probe.frame.type === "ping") {
-            this.publishClient(client, { v: 1, type: "pong" });
+            if (client.workspaceControl) this.trackTask(this.workspaceSession(client.session).then(({ scope }) => {
+              if (scope !== "none") return this.send(ws, { v: 1, type: "pong" });
+              throw new HubError("session_expired", 401);
+            }).catch(error => reject(error)));
+            else this.publishClient(client, { v: 1, type: "pong" });
             return;
           }
           if ("frame" in probe && probe.frame.type === "snapshot.ack") {
@@ -1252,7 +1312,7 @@ export class HubServer {
             // stalled completion menu). Recheck the same session/membership
             // boundary; only this ephemeral control bypasses ordered requests.
             const frame = probe.frame;
-            this.trackTask(this.auth.validateSession(client.session).then(() => this.clientFrame(client, frame)).catch((error: unknown) => reject(error, undefined, false)));
+            this.trackTask(this.requireWorkspaceResources(client).then(() => this.clientFrame(client, frame)).catch((error: unknown) => reject(error, undefined, false)));
             return;
           }
           if (client.readySent && "frame" in probe && probe.frame.type === "command.complete") { complete(probe.frame); return; }
@@ -1264,6 +1324,7 @@ export class HubServer {
           if("frame" in parsed && parsed.frame.type==="design.share.request") {
             const frame=parsed.frame;
             this.trackTask((async()=>{
+              await this.requireWorkspaceResources(client);
               if(!client.capabilities.includes(DESIGN_SHARE_CLIENT_CAPABILITY))throw new HubError("design_share_capability_required",409);
               await this.sendClient(client,await this.designSharing.handle(this.designSharePeer(client),frame));
             })().catch(error=>reject(error,frame.requestId,false)));return;
@@ -1287,7 +1348,19 @@ export class HubServer {
         }
         if (frame.type === "auth") {
           if (!hello || client.session) throw new HubError("unexpected_auth");
-          const session = await this.auth.authenticate(id, frame.signature, client.capabilities); client.session = session; clearTimeout(timeout);
+          const session = await this.auth.authenticate(id, frame.signature, client.capabilities); clearTimeout(timeout);
+          const { scope, epoch } = await this.workspaceSession(session);
+          if (scope === "none") throw new HubError("workspace_host_not_sharing", 403);
+          if (scope === "control") {
+            if (!client.capabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HubError("workspace_sharing_upgrade_required", 409);
+            client.workspaceControl = true; client.session = session; client.readySent = true; client.syncing = false;
+            await this.send(ws, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(),
+              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
+              workspaceControl: true, user: await this.store.user(session.userId), bots: [], conversations: [], avatars: [] });
+            await this.send(ws, { v: 1, type: "sync.complete" });
+            return;
+          }
+          client.session = session; client.workspaceEpoch = epoch;
           // A short-lived host management client needs the owner APIs, not a
           // copy of every conversation/avatar/history merely to list Bots.
           // Authentication and all subsequent HTTP authorization are unchanged.
@@ -1334,7 +1407,8 @@ export class HubServer {
           return;
         }
         if (!client.session) throw new HubError("authentication_required", 401);
-        await this.auth.validateSession(client.session);
+        if (client.workspaceControl) throw new HubError("workspace_host_not_sharing", 403);
+        await this.requireWorkspaceResources(client);
         await this.clientFrame(client, frame);
       }).catch((error: unknown) => reject(error, requestId,
         // Independent catch-up runs beside this queue: an ordinary rejected
@@ -1409,13 +1483,13 @@ export class HubServer {
     const session=client.session!;
     return {key:client,userId:session.userId,deviceId:session.deviceId,
       active:()=>!this.stopping && !client.rejected && client.session===session && client.readySent && client.ws.readyState===WebSocket.OPEN,
-      validate:()=>this.auth.validateSession(session),send:frame=>this.sendClient(client,frame),terminate:()=>client.ws.terminate()};
+      validate:()=>this.requireWorkspaceResources(client),send:frame=>this.sendClient(client,frame),terminate:()=>client.ws.terminate()};
   }
   private workbenchPeer(client: Client): WorkbenchPeer {
     const session = client.session!;
     return { key: client, userId: session.userId, deviceId: session.deviceId,
       active: () => !this.stopping && !client.rejected && client.session === session && client.readySent && client.ws.readyState === WebSocket.OPEN,
-      validate: () => this.auth.validateSession(session), send: frame => this.sendClient(client, frame) };
+      validate: () => this.requireWorkspaceResources(client), send: frame => this.sendClient(client, frame) };
   }
   private async workbenchBotActor(botId: string, conversationId: string, messageId: string): Promise<WorkbenchActor & { validateInQueue(): Promise<void> }> {
     const connection = this.bots.get(botId);
@@ -1469,7 +1543,7 @@ export class HubServer {
   private async clientFrame(client: Client, frame: ClientFrame): Promise<void> {
     if (this.stopping) throw new HubError("hub_stopping", 503);
     const userId = client.session!.userId;
-    const validate = () => this.auth.validateSessionInTransaction(client.session!);
+    const validate = () => this.requireWorkspaceResourcesInTransaction(client);
     if ("conversationId" in frame) await this.store.db.serial(() => this.store.requireMember(userId, frame.conversationId));
     if (["message.send", "message.forward", "read.mark"].includes(frame.type) && "conversationId" in frame && client.syncFailures.has(frame.conversationId))
       throw new HubError("history_metadata_unavailable", 409);
@@ -1536,7 +1610,7 @@ export class HubServer {
             const sessions = z.array(z.object({ id: z.string() })).parse(await this.callBot(current.botIds[0]!, "sessions", {}));
             if (!sessions.some((s) => s.id === frame.sessionId)) throw new HubError("session_not_found_on_instance", 404);
           }
-          await this.auth.validateSession(client.session!);
+          await this.requireWorkspaceResources(client);
         }
         const conversation = await this.store.updateConversation(userId, frame.conversationId, frame, validate);
         if (frame.type === "conversation.bind" && frame.sessionId === null) await this.store.audit("conversation.binding_cleared", userId, { conversationId: frame.conversationId });
@@ -1556,7 +1630,7 @@ export class HubServer {
       }
       case "command.complete": {
         if (!(await this.store.bots(userId)).some((b) => b.id === frame.botId)) throw new HubError("bot_forbidden", 403);
-        await this.auth.validateSession(client.session!);
+        await this.requireWorkspaceResources(client);
         // Completion is optional UI assistance, not a user operation. A stale
         // or unavailable menu must not stall sends or show a Bot error banner.
         const result = await this.callBot(frame.botId, "commands", { query: frame.query }, 1000).catch(() => []);
@@ -1978,7 +2052,7 @@ export class HubServer {
     return Buffer.concat(chunks);
   }
   private async jsonBody(req: IncomingMessage, limit = MAX_FRAME_BYTES): Promise<unknown> { try { return JSON.parse((await this.body(req, limit)).toString("utf8")); } catch (e) { if (e instanceof HubError) throw e; throw new HubError("invalid_json"); } }
-  private networkRate(source: string, operation: "peer" | "enroll" | "bot-message"): void {
+  private networkRate(source: string, operation: "peer" | "enroll" | "bot-message" | "workspace-pairing"): void {
     const now = Date.now(), key = `${operation}:${source}`;
     for (const [id, entry] of this.networkSources) if (entry.until <= now) this.networkSources.delete(id);
     if (!this.networkSources.has(key) && this.networkSources.size >= 4096) throw new HubError("rate_limited", 429);
@@ -1994,11 +2068,16 @@ export class HubServer {
     if (bucket.remaining < 1) throw new HubError("rate_limited", 429);
     bucket.remaining--;
   }
-  private async request(req: IncomingMessage, res: ServerResponse, instanceAllowed: boolean, edgeProxy = false): Promise<void> {
+  private async request(req: IncomingMessage, res: ServerResponse, listener: HubServer["listeners"][number]): Promise<void> {
+    const { instance: instanceAllowed, edgeProxy = false } = listener;
     const source = this.requestSource(req, edgeProxy);
     const url = new URL(req.url ?? "/", this.url); const route = url.pathname;
     const isCanvasAgentBridgeRoute = /^\/api\/canvas-agent\/(?:state|activate|result)$/.test(route);
-    if (!this.originAllowed(req) || route.startsWith("/api/canvas-agent/") && req.headers.origin === "null") throw new HubError("origin_forbidden", 403);
+    // This one endpoint accepts only coordinator-signed, credential-free
+    // challenges. A browser served by another Host needs its CORS response.
+    const crossOriginRouteProof = route === WORKSPACE_ROUTE_ATTEST_PATH
+      && (req.method === "POST" || req.method === "OPTIONS") && !req.headers.authorization && !req.headers.cookie;
+    if (!crossOriginRouteProof && !this.originAllowed(req) || route.startsWith("/api/canvas-agent/") && req.headers.origin === "null") throw new HubError("origin_forbidden", 403);
     if (req.headers.origin) { res.setHeader("Access-Control-Allow-Origin", req.headers.origin); res.setHeader("Vary", "Origin"); }
     res.setHeader("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges, Date");
     if (req.method === "OPTIONS") { res.writeHead(204, { "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, If-Range", "Access-Control-Max-Age": "600" }); res.end(); return; }
@@ -2053,7 +2132,7 @@ export class HubServer {
       const replyMcp = await this.canvasAgent.handleMcpRequest({ actor, body: await this.jsonBody(req) });
       this.json(res, replyMcp.status, replyMcp.body); return;
     }
-    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey }); return; }
+    if (route === "/health" && req.method === "GET") { this.json(res, 200, { ok: true, protocol: 1, pairingInvites: 1, publicKey: this.auth.publicKey, workspaceInvitations: 1, workspaceRoutes: 1, workspaceRejoin: 1 }); return; }
     if (route === "/api/tls-identity" && req.method === "GET") {
       // The proof is bound to this listener's actual local leaf certificate,
       // including SNI selection. No forwarded header or client-supplied hash is
@@ -2084,11 +2163,20 @@ export class HubServer {
       }
       this.json(res, 200, this.auth.edgeIdentity(url.searchParams.get("nonce") ?? "", requestedOrigin, source, knownDeviceId)); return;
     }
-    if (route === "/api/pair" && req.method === "POST") { this.json(res, 201, await this.auth.pairInvited(await this.jsonBody(req, 8192), source)); return; }
+    if (route === "/api/pair" && req.method === "POST") { this.json(res, 201, await this.auth.pairInvited(await this.jsonBody(req, 96 * 1024), source)); return; }
+    if (route === WORKSPACE_PAIRING_PROOF_PATH && req.method === "GET") {
+      this.json(res, 200, await this.workspacePairingTransport.proof(url.searchParams.get("nonce"), source, url.searchParams.get("networkId"), () => this.network.currentWorkspaceId())); return;
+    }
+    if (route === WORKSPACE_PAIRING_SUBMIT_PATH && req.method === "POST") {
+      this.networkRate(source, "workspace-pairing");
+      this.json(res, 201, await this.workspacePairingTransport.request(await this.jsonBody(req, WORKSPACE_PAIRING_ENVELOPE_LIMIT), source)); return;
+    }
     if (route === "/api/bot-messages/challenge" && req.method === "GET") {
       this.networkRate(source, "bot-message");
       const nonce = idSchema.parse(url.searchParams.get("nonce"));
-      this.json(res, 200, { publicKey: this.auth.publicKey, signature: this.auth.signBotChallenge(nonce) }); return;
+      const admission = idSchema.optional().parse(url.searchParams.get("admission") ?? undefined);
+      const admissionSignature = await this.store.db.serial(() => this.network.signMessageAdmissionInTransaction("bot-challenge", { nonce, admission }, admission));
+      this.json(res, 200, { publicKey: this.auth.publicKey, signature: this.auth.signBotChallenge(nonce), ...(admissionSignature ? { admissionSignature } : {}) }); return;
     }
     if (req.headers["x-tarobot-message-passport"]) {
       this.networkRate(source, "bot-message");
@@ -2097,12 +2185,43 @@ export class HubServer {
       let raw: unknown;
       try { raw = JSON.parse(Buffer.from(header, "base64url").toString("utf8")); }
       catch { throw new HubError("bot_message_signature_invalid", 403); }
-      const { signed } = await this.botMessages.authorizePassport(raw, req.method ?? "", route);
+      const { signed, peerEpoch } = await this.botMessages.authorizePassport(raw, req.method ?? "", route);
       // 200 KiB of valid text may expand sixfold under JSON escaping. Keep
       // control requests bounded without lowering the existing text contract.
       const limit = req.method === "PUT" && /^\/api\/uploads\/[\w-]+\/\d+$/.test(route) ? CHUNK_BYTES : 2 * MAX_FRAME_BYTES;
-      const result = await this.botMessages.receive(signed, req.method ?? "", route, await this.body(req, limit));
-      this.json(res, 200, { result, signature: this.auth.signBotReply(signed.passport.nonce, result) }); return;
+      const result = await this.botMessages.receive(signed, req.method ?? "", route, await this.body(req, limit), undefined, peerEpoch);
+      const nonce = signed.passport.nonce;
+      const admissionSignature = await this.store.db.serial(async () => {
+        await this.network.requireMessagePeerInTransaction(signed.passport.sourceKey, peerEpoch);
+        return this.network.signMessageAdmissionInTransaction("bot-reply", { nonce, result }, signed.passport.targetAdmission);
+      });
+      this.json(res, 200, { result, signature: this.auth.signBotReply(nonce, result), ...(admissionSignature ? { admissionSignature } : {}) }); return;
+    }
+    if (route === WORKSPACE_ROUTE_ATTEST_PATH && req.method === "POST") {
+      this.networkRate(source, "workspace-pairing");
+      if (!crossOriginRouteProof) throw new HubError("workspace_route_proof_invalid", 403);
+      const signed = signedWorkspaceRouteChallengeSchema.parse(await this.jsonBody(req, 4096));
+      if (edgeProxy && isLoopback(req.socket.remoteAddress ?? "")) {
+        const edge = this.workspaceEdgeRoutes().find(candidate => candidate.url === signed.challenge.url);
+        if (!edge) throw new HubError("workspace_route_unavailable", 409);
+        this.json(res, 200, await this.network.attestWorkspaceRoute(signed, edge)); return;
+      }
+      if (!(req.socket instanceof TLSSocket) || !req.headers.host) throw new HubError("tls_required", 426);
+      const address = new URL(signed.challenge.url);
+      const hostname = address.hostname.replace(/^\[|\]$/g, "");
+      const leaf = req.socket.getCertificate();
+      const certificate = leaf && "raw" in leaf && Buffer.isBuffer(leaf.raw) ? new X509Certificate(leaf.raw) : undefined;
+      const port = req.socket.localPort;
+      if (!certificate || address.origin !== new URL(`https://${req.headers.host}`).origin
+        || port !== Number(address.port || 443)
+        || !(isIP(hostname) ? req.socket.localAddress && sourceAddress(req.socket.localAddress) === sourceAddress(hostname) && certificate.checkIP(hostname)
+          : req.socket.servername === hostname && certificate.checkHost(hostname)))
+        throw new HubError("workspace_route_proof_invalid", 403);
+      const configuredAuthority = listener.sniAuthorities?.get(hostname) ?? listener.authority;
+      const authority = configuredAuthority ? new X509Certificate(Buffer.from(configuredAuthority, "base64")) : undefined;
+      const certificateAuthority = authority && certificate.checkIssued(authority) && certificate.verify(authority.publicKey) ? configuredAuthority : undefined;
+      const candidate = { name: "Direct" as const, url: address.origin, ...(certificateAuthority ? { certificateAuthority } : {}) };
+      this.json(res, 200, await this.network.attestWorkspaceRoute(signed, candidate)); return;
     }
     if (route === "/api/network/peer" && req.method === "POST") {
       this.networkRate(source, "peer");
@@ -2152,18 +2271,28 @@ export class HubServer {
     const userId = session.userId;
     let ownerRequired = false;
     let messageControllerRequired = false;
-    const validateInQueue = async () => {
-      await this.auth.validateSessionInTransaction(session);
+    let workspaceControl = false;
+    const controlEndpoint = workspaceControlEndpoints.has(`${req.method} ${route}`);
+    let resourceEpoch: string | null | undefined;
+    const validateScope = async (controlAllowed: boolean) => {
+      const { scope, epoch } = await this.workspaceSessionInTransaction(session);
+      if (scope === "none" || !controlAllowed && (scope !== "full" || resourceEpoch !== undefined && resourceEpoch !== epoch)) throw new HubError("workspace_host_not_sharing", 403);
+      if (resourceEpoch === undefined) resourceEpoch = epoch ?? null;
+      workspaceControl = scope === "control";
       if (ownerRequired) await this.store.requireOwner(userId);
       if (messageControllerRequired && !(await this.auth.localDesktopControllersInTransaction()).has(session.deviceId)) throw new HubError("local_controller_required", 403);
     };
+    const validateInQueue = () => validateScope(controlEndpoint);
+    const validateResourceInQueue = () => validateScope(false);
     const validate = () => this.store.db.serial(validateInQueue);
+    const uploadGuard = { validate, validateInTransaction: validateInQueue };
     const serial = <T>(operation: () => Promise<T>) => this.store.db.serial(async () => { await validateInQueue(); return operation(); });
     const transaction = <T>(operation: () => Promise<T>) => this.store.db.transaction(async () => { await validateInQueue(); return operation(); });
     const requireOwner = async () => { ownerRequired = true; await validate(); };
     const reply = async (status: number, value: unknown) => { await validate(); this.json(res, status, value); };
     this.requestGuards.set(req, validate);
     try {
+      await validate();
       if (route.startsWith("/api/plugins/artifacts/")) {
         if (req.method !== "GET" || url.search || route !== "/api/plugins/artifacts/tarobird.infinite-canvas/1.0.0/bundle.html") throw new HubError("not_found", 404);
         await requireOwner();
@@ -2320,9 +2449,9 @@ export class HubServer {
         const { command, proof } = signedScreenConfigureSchema.parse(await this.jsonBody(req, SCREEN_MAX_CONTROL_BYTES));
         await reply(200, await this.remoteScreen.configure(session, command, proof, screenViewer)); return;
       }
-      if (route === "/api/screens/sessions" && req.method === "POST") { await reply(201, await this.remoteScreen.open(session, await this.jsonBody(req, SCREEN_MAX_CONTROL_BYTES), screenViewer)); return; }
-      if (route === "/api/screens/rtc" && req.method === "POST") { await reply(200, await this.remoteScreen.rtcRequest(session, await this.jsonBody(req, SCREEN_MAX_CONTROL_BYTES))); return; }
-      if (route === "/api/screens/stop" && req.method === "POST") { const input = screenStopSchema.parse(await this.jsonBody(req, 4096)); await this.remoteScreen.stop(session, input.sessionId); await reply(200, { ok: true }); return; }
+      if (route === "/api/screens/sessions" && req.method === "POST") { await reply(201, await this.remoteScreen.open(session, await this.jsonBody(req, SCREEN_MAX_CONTROL_BYTES), screenViewer, validateInQueue)); return; }
+      if (route === "/api/screens/rtc" && req.method === "POST") { await reply(200, await this.remoteScreen.rtcRequest(session, await this.jsonBody(req, SCREEN_MAX_CONTROL_BYTES), validateInQueue)); return; }
+      if (route === "/api/screens/stop" && req.method === "POST") { const input = screenStopSchema.parse(await this.jsonBody(req, 4096)); await this.remoteScreen.stop(session, input.sessionId, validateInQueue); await reply(200, { ok: true }); return; }
       if (route === "/api/integrations/asr" && req.method === "GET") {
         await requireOwner(); await reply(200, await this.asrSetup.status()); return;
       }
@@ -2539,7 +2668,52 @@ export class HubServer {
       if (route === "/api/network" && req.method === "GET") {
         await requireOwner();
         const includeCapabilities = url.searchParams.get("capabilities") === "1";
-        await reply(200, await this.network.view(validateInQueue, { includeCapabilities })); return;
+        const includePendingHostApproval = url.searchParams.get("pendingHostApproval") === "1";
+        await reply(200, await this.network.view(validateInQueue, { includeCapabilities, includePendingHostApproval })); return;
+      }
+      if (route === WORKSPACE_ACCESS_PATH && req.method === "GET") {
+        await requireOwner();
+        const access = await this.store.db.serial(async () => {
+          const actor = await this.auth.validateSessionInTransaction(session);
+          await this.store.requireOwner(session.userId);
+          return this.network.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key });
+        });
+        await reply(200, access); return;
+      }
+      if (route === WORKSPACE_ROUTES_PATH && req.method === "GET") {
+        await requireOwner();
+        const routes = await this.store.db.serial(async () => {
+          const actor = await this.auth.validateSessionInTransaction(session);
+          await this.store.requireOwner(session.userId);
+          const access = await this.network.workspaceAccessInTransaction({ deviceId: actor.id, publicKey: actor.public_key });
+          if (!access.canInvite) throw new HubError("workspace_invitation_authority_required", 403);
+          const edgeRoutes = this.workspaceEdgeRoutes();
+          const candidates = [...await this.network.workspaceRouteEditsInTransaction(),
+            ...this.hostRoutes.workspaceInvitationRoutes(await this.network.sharedRoutesInTransaction())];
+          return collectWorkspaceRoutes([...edgeRoutes, ...candidates.filter(route => route.name !== "Cloudflare")]);
+        });
+        await reply(200, { routes }); return;
+      }
+      if (route === WORKSPACE_SHARING_REQUEST_PATH && req.method === "POST") {
+        await requireOwner();
+        await reply(201, await this.auth.requestWorkspaceSharing(session, await this.jsonBody(req, MAX_NETWORK_BYTES))); return;
+      }
+      if (route === WORKSPACE_ROUTE_CHALLENGE_PATH && req.method === "POST") {
+        await requireOwner();
+        await reply(200, await this.network.workspaceRouteChallenge(session, await this.jsonBody(req, 4096), validateInQueue)); return;
+      }
+      if (route === WORKSPACE_ROUTE_PROOF_PATH && req.method === "POST") {
+        await requireOwner();
+        const input = workspaceRouteProofInputSchema.parse(await this.jsonBody(req, 4096));
+        const view = await this.network.view(validateInQueue);
+        if (view.sync === "removed" || view.host.state !== "active" || view.host.revoked || view.membership?.manifest.v !== 3
+          || view.membership.manifest.id !== input.networkId) throw new HubError("network_identity_mismatch", 403);
+        const candidate = [...this.workspaceEdgeRoutes(), ...this.hostRoutes.workspaceInvitationRoutes(view.host.routes)].find(item => item.url === input.url);
+        if (!candidate) throw new HubError("workspace_route_unavailable", 409);
+        const admissionNonce = view.host.workspaceAdmission?.nonce;
+        const attestation = { networkId: input.networkId, host: this.auth.publicKey, route: candidate, expiresAt: Date.now() + 2 * 60_000,
+          ...(admissionNonce ? { admissionNonce } : {}) };
+        await reply(200, { attestation, signature: this.auth.signWorkspaceRoute(attestation) }); return;
       }
       if (route === HOST_LAN_SELECTION_PATH && req.method === "POST") {
         await requireOwner();
@@ -2588,12 +2762,17 @@ export class HubServer {
         // Keep the signed command's original representation for the network
         // layer's canonical-input check; do not normalize nested names/routes.
         const input = z.object({ command: z.unknown(), proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req, MAX_NETWORK_BYTES));
-        const result = await this.network.command(input.command, session, input.proof, { includeCapabilities });
         const completed = networkCommandSchema.parse(input.command);
+        const workspaceManagement = ["attest", "remove", "dissolve-workspace", "edit-workspace-route"].includes(completed.operation);
+        if (workspaceControl && !workspaceManagement) throw new HubError("local_controller_required", 403);
+        const result = await this.network.command(input.command, session, input.proof, {
+          includeCapabilities, validate: workspaceManagement ? validateInQueue : validateResourceInQueue,
+        });
         // An active departure intentionally revokes the requesting phone too.
         // Only return its already-authorized, root-verified departure receipt;
         // all other operations still recheck the session before their reply.
-        if (completed.operation === "leave" && completed.expectedState === "active" && result.view.sync === "standalone"
+        if (completed.operation === "dissolve-workspace" && result.dissolution && result.view.sync === "standalone") this.json(res, 200, result);
+        else if (completed.operation === "leave" && completed.expectedState === "active" && result.view.sync === "standalone"
           && result.membership?.manifest.id === completed.networkId
           && result.membership.manifest.hosts.some(host => host.publicKey === this.auth.publicKey && host.revoked)) this.json(res, 200, result);
         else await reply(200, result);
@@ -2666,16 +2845,13 @@ export class HubServer {
           // audio (Gateway ASR) is a further opt-in within it.
           else input = { ...(url.searchParams.get("attachments") === "1" ? { withAttachments: true, ...(url.searchParams.get("audio") === "1" ? { withAudio: true } : {}) } : {}), ...(url.searchParams.get("tools") === "1" ? { withTools: true } : {}), ...(url.searchParams.get("delivery") === "1" ? { withDelivery: true } : {}) };
         } else throw new HubError("not_found", 404);
-        await reply(200, await this.sideSessions.request(session, conversationId, botId, method, input)); return;
+        await reply(200, await this.sideSessions.request(session, conversationId, botId, method, input, validate)); return;
       }
       const inputRoute = route.match(/^\/api\/conversations\/([A-Za-z0-9_-]+)\/inputs\/([A-Za-z0-9_-]+)$/);
       if (inputRoute && req.method === "POST") {
         const input = nativeInputControlRequestSchema.parse(await this.jsonBody(req, 4096));
         const [ , conversationId, messageId ] = inputRoute;
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          return serial(() => this.store.nativeInputForControl(userId, conversationId!, messageId!));
-        };
+        const authorize = () => serial(() => this.store.nativeInputForControl(userId, conversationId!, messageId!));
         const { botId, inputId, targetId } = await authorize();
         // Without the worker's receipt we cannot tell whether this is the
         // first attempt or a check of an already performed control.
@@ -2723,10 +2899,7 @@ export class HubServer {
         const conversationId = piSessionRoute[1]!;
         const input = req.method === "POST" ? piSessionChangeSchema.parse(await this.jsonBody(req, 4096)) : undefined;
         const botId = input?.botId ?? idSchema.parse(url.searchParams.get("botId"));
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          return serial(() => this.authorizePiSession(botId, conversationId, userId));
-        };
+        const authorize = () => serial(() => this.authorizePiSession(botId, conversationId, userId));
         const allowed = await authorize(), worker = this.bots.get(botId);
         if (!allowed || worker && !worker.piSession) {
           await reply(200, input ? { outcome: "rejected", reason: "unsupported" } : { supported: false }); return;
@@ -2756,10 +2929,7 @@ export class HubServer {
         const input = req.method === "POST" ? (tasksRoute[2] ? engineSessionRecoverySchema : engineTaskStopSchema).parse(await this.jsonBody(req, 4096)) : undefined;
         const botId = input?.botId ?? idSchema.parse(url.searchParams.get("botId"));
         const includeSwarmTasks = !input && url.searchParams.get("swarmTasks") === "1";
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          await serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
-        };
+        const authorize = () => serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
         await authorize();
         const worker = this.bots.get(botId);
         if (!worker) throw new HubError("bot_offline", 409);
@@ -2775,10 +2945,7 @@ export class HubServer {
       const contextRoute = route.match(/^\/api\/conversations\/([A-Za-z0-9_-]+)\/context-usage$/);
       if (contextRoute && req.method === "GET") {
         const conversationId = contextRoute[1]!, botId = idSchema.parse(url.searchParams.get("botId"));
-        const authorize = async () => {
-          await this.auth.validateSession(session);
-          await serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
-        };
+        const authorize = () => serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
         await authorize();
         const worker = this.bots.get(botId);
         // An offline or older worker simply has no reading; the indicator is then absent, not an error.
@@ -2792,7 +2959,6 @@ export class HubServer {
         const input = req.method === "POST" ? steerRequestSchema.parse(await this.jsonBody(req)) : undefined;
         const botId = input?.botId ?? idSchema.parse(url.searchParams.get("botId"));
         await serial(async () => { await this.store.requireMember(userId, conversationId); await this.store.requireBot(botId, conversationId); });
-        await this.auth.validateSession(session);
         if (!input) {
           // A background-review target is opt-in per caller and per worker: an
           // older Gateway's strict status call would reject the extra field.
@@ -2843,7 +3009,7 @@ export class HubServer {
       if (avatarRoute) {
         const target = avatarTargetSchema.parse({ kind: avatarRoute[1], id: avatarRoute[2] });
         if (req.method === "PUT" && !avatarRoute[3]) {
-          const avatar = await this.avatars.set(userId, target, await this.jsonBody(req), session);
+          const avatar = await this.avatars.set(userId, target, await this.jsonBody(req), session, validateInQueue);
           for (const client of this.clients) if (client.session && await this.avatars.canRead(client.session.userId, target)) this.publishClient(client, { v: 1, type: "avatar.updated", avatar });
           await reply(200, avatar); return;
         }
@@ -3348,7 +3514,7 @@ export class HubServer {
         if (!this.botManager) throw new HubError("collaboration_managed_only", 403);
         const botId = collaboration[1]!;
         if (req.method === "PUT") {
-          await saveCollaboration(this.botManager, userId, botId, await this.jsonBody(req), () => this.auth.validateSession(session));
+          await saveCollaboration(this.botManager, userId, botId, await this.jsonBody(req), validateInQueue);
           await this.store.audit("bot.collaboration_updated", session.deviceId, { botId });
         }
         await reply(200, await readCollaboration(this.botManager, userId, botId)); return;
@@ -3497,7 +3663,7 @@ export class HubServer {
       }
       if (route === PAIRING_INVITES_PATH && (req.method === "POST" || req.method === "GET")) {
         await requireOwner();
-        const result = req.method === "POST" ? await this.auth.issuePairingInvite(session, await this.jsonBody(req, 4096)) : await this.auth.listPairingInvites(session);
+        const result = req.method === "POST" ? await this.auth.issuePairingInvite(session, await this.jsonBody(req, 4096), workspace => workspace ? validateInQueue() : validateResourceInQueue()) : await this.auth.listPairingInvites(session);
         await reply(req.method === "POST" ? 201 : 200, result); return;
       }
       if (route === PAIRING_INVITE_REVOKE_PATH && req.method === "POST") {
@@ -3508,21 +3674,25 @@ export class HubServer {
         await requireOwner();
         // Pairing codes are known only to the requesting device. Owners can
         // review the exact pending identity before entering its displayed code.
-        const pending = await serial(() => this.store.db.all<{ deviceId: string; name: string; platform: string; publicKey: string; expiresAt: number }>(
-          "SELECT device_id AS deviceId,name,platform,public_key AS publicKey,expires_at AS expiresAt FROM pairing_requests WHERE status='pending' AND expires_at>? ORDER BY expires_at LIMIT 256", [Date.now()]));
-        await reply(200, pending); return;
+        await reply(200, await this.auth.pendingPairings(session)); return;
+      }
+      if (route === WORKSPACE_PAIRING_REVIEW_PATH && req.method === "POST") {
+        await requireOwner();
+        const { code } = z.object({ code: pairingCodeSchema }).strict().parse(await this.jsonBody(req, 4096));
+        await reply(200, await this.auth.reviewWorkspacePairing(code, session)); return;
       }
       if (route === "/api/devices/challenge" && req.method === "POST") {
         await requireOwner();
         await reply(200, await this.auth.prepareDeviceAction(await this.jsonBody(req), token!, session)); return;
       }
       if (route === "/api/devices/approve" && req.method === "POST") {
-        const input = z.object({ code: z.string().regex(/^\d{8}$/), proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req));
-        await reply(200, { deviceId: await this.auth.approve(input.code, userId, undefined, session, input.proof) }); return;
+        const input = z.object({ code: pairingCodeSchema, proof: deviceActionProofSchema.optional(), targetDigest: pairingTargetDigestSchema.optional() }).strict().parse(await this.jsonBody(req));
+        if (workspaceControl && !input.targetDigest) throw new HubError("workspace_pairing_review_required", 403);
+        await reply(200, { deviceId: await this.auth.approve(input.code, userId, undefined, session, input.proof, input.targetDigest, input.targetDigest ? validateInQueue : validateResourceInQueue) }); return;
       }
       if (route === "/api/devices/revoke" && req.method === "POST") {
         const input = z.object({ deviceId: idSchema, proof: deviceActionProofSchema.optional() }).strict().parse(await this.jsonBody(req));
-        await this.auth.revoke(input.deviceId, userId, session, input.proof);
+        await this.auth.revoke(input.deviceId, userId, session, input.proof, validateInQueue);
         // Self-revocation intentionally invalidates its own session. Return only
         // the committed acknowledgment, not an authorization error after success.
         if (input.deviceId === session.deviceId) this.json(res, 200, { ok: true });
@@ -3547,15 +3717,15 @@ export class HubServer {
       }
       if (route === "/api/link-preview" && req.method === "POST") {
         const input = z.object({ conversationId: idSchema, url: linkUrlSchema }).strict().parse(await this.jsonBody(req));
-        await reply(200, await this.linkPreviews.prepare(userId, input.conversationId, input.url)); return;
+        await reply(200, await this.linkPreviews.prepare(userId, input.conversationId, input.url, uploadGuard)); return;
       }
       if (route === "/api/uploads" && req.method === "POST") { await reply(201, await this.attachments.create(userId, await this.jsonBody(req), validateInQueue)); return; }
       const upload = route.match(/^\/api\/uploads\/([A-Za-z0-9_-]+)(?:\/(complete|\d+))?$/);
       if (upload) {
         const id = upload[1]!;
         if (!upload[2] && req.method === "GET") { await reply(200, await this.attachments.status(userId, id)); return; }
-        if (upload[2] === "complete" && req.method === "POST") { const row = await this.attachments.complete(userId, id, validate); await reply(200, { id: row.id, sha256: row.sha256, size: row.size }); return; }
-        if (upload[2] && req.method === "PUT") { await this.attachments.putChunk(userId, id, Number(upload[2]), await this.body(req, CHUNK_BYTES), validate); await reply(200, { ok: true }); return; }
+        if (upload[2] === "complete" && req.method === "POST") { const row = await this.attachments.complete(userId, id, uploadGuard); await reply(200, { id: row.id, sha256: row.sha256, size: row.size }); return; }
+        if (upload[2] && req.method === "PUT") { await this.attachments.putChunk(userId, id, Number(upload[2]), await this.body(req, CHUNK_BYTES), uploadGuard); await reply(200, { ok: true }); return; }
       }
       const attachment = route.match(/^\/api\/attachments\/([A-Za-z0-9_-]+)$/);
       if (attachment && req.method === "GET") {

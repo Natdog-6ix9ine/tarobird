@@ -14,7 +14,8 @@ for (const choice of ["skip", "configure", "configure-delayed"] as const) test(`
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   try {
     await page.goto(fixture.origin + "__novice");
-    await page.getByRole("button", { name: "将这台电脑设为主机", exact: true }).click();
+    await page.getByRole("button", { name: "开始连接", exact: true }).click();
+    await page.getByRole("button", { name: "暂不加入，使用本机", exact: true }).click();
     await waitForClientOnline(page);
     await clickAppAction(page, "新建 Bot");
     await page.getByLabel("Bot 名称", { exact: true }).fill("本机助手");

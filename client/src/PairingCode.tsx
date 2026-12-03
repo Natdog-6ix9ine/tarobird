@@ -1,5 +1,5 @@
 import { writeClipboardText } from "./clipboard-write.js";
-import { MAX_PAIRING_LINK_LENGTH, pairingLink, parsePairingLink, type PairingPayload } from "./pairing-link.js";
+import { MAX_PAIRING_LINK_LENGTH, pairingLink, pairingLinkLimit, parsePairingLink, type PairingPayload } from "./pairing-link.js";
 export { pairingLink, parsePairingLink, type PairingPayload } from "./pairing-link.js";
 import { Camera, Copy, ImageDown, ImagePlus, LoaderCircle, ScanLine } from "lucide-react";
 import { CreationDialog } from "./CreationDialog.js";
@@ -65,8 +65,9 @@ export function PairingCode({ payload, save, textOverride, browserMode = false, 
       document.removeEventListener("scroll", scroll, true); document.removeEventListener("visibilitychange", hidden); window.removeEventListener("blur", cancel);
     };
   }, [saveKey, !!url]);
-  if (text.length > MAX_PAIRING_LINK_LENGTH) return <p role="alert">{t("配对信息过长，请减少备用线路后再试。")}</p>;
+  if (text.length > pairingLinkLimit(payload)) return <p role="alert">{t("配对信息过长，请减少备用线路后再试。")}</p>;
   const copy = async () => {
+    if (save && !save.valid()) return;
     try { await writeClipboardText(text); setCopyState({ text, status: "copied" }); }
     catch { setCopyState({ text, status: "manual" }); }
   };

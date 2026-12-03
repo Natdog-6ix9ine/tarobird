@@ -1,4 +1,4 @@
-import { pairingInviteTokenSchema } from "../client-protocol/pairing-invites.js";
+import { pairingInviteTokenSchema, workspacePairingLink, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import qrcode from "qrcode-terminal";
 import { isDirectRoute, localRoutesSchema, routesSchema, type Route } from "../client-protocol/routes.js";
 import { sharedRoutesSchema } from "../client-protocol/private-network.js";
@@ -51,9 +51,10 @@ export function hostPairingLink(
   publicKey: string,
   routes: Route[],
   invite: string,
-  options: { version?: 1 | 2; cloudflare?: boolean } = {},
+  options: { version?: 1 | 2; cloudflare?: boolean; workspace?: WorkspacePairingScope } = {},
 ): string {
   if (!/^[A-Za-z0-9+/]{59}=$/.test(publicKey)) throw new Error("主机身份公钥无效。");
+  if (options.workspace) return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: publicKey, routes, workspace: options.workspace }, invite);
   // A phone cannot connect to the computer's loopback, even if both use localhost.
   if (options.cloudflare) {
     // `pair --cloudflare`: authorized Cloudflare routes only, always a v1 payload

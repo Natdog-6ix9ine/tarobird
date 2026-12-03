@@ -23,7 +23,7 @@ import { PluginsModal } from "./PluginsPanel.js";
 import { getPluginRegistry, resolvePluginScopeId } from "./plugin-registry.js";
 import { useLocale } from "./i18n.js";
 
-export type AdhdToolActions = { manageHosts: OpenNetwork; manageConnections: OpenNetwork; addHost: () => void; createBot: (hostId: string) => void };
+export type AdhdToolActions = { manageHosts: OpenNetwork; manageConnections: OpenNetwork; createBot: (hostId: string) => void };
 type Props = {
   host: AdhdHost; hosts?: readonly AdhdHost[]; connection: HubConnection; preferences: Preferences; updatePreferences: (value: Preferences) => void;
   actions: AdhdToolActions; navigate: (id: string, createdTitle?: string) => void;
@@ -46,7 +46,7 @@ export function AdhdWorkspaceTools({ host, hosts, connection, preferences, updat
   const close = () => setView(undefined);
   const openConversation = (id: string, title?: string) => { close(); setHelp(undefined); navigate(id, title); };
   return <DesktopMenuPortalContext.Provider value><RuntimeHostContext.Provider value={host.host.name}><AvatarProvider connection={connection} conversations={conversations} directory={host.directory?.bots}><BotReferences bots={bots}>
-    <WorkspaceFooter hostName={host.host.name} status={state.status} userId={state.user?.id} archivedCount={archived.length} menuId={menuId} menuOpen={menu} trigger={trigger} toggleMenu={() => setMenu(value => !value)} closeMenu={() => setMenu(false)} open={setView} manageHosts={actions.manageHosts} addHost={actions.addHost} resourcesAvailable={resourcesAvailable}/>
+    <WorkspaceFooter hostName={host.host.name} status={state.status} userId={state.user?.id} archivedCount={archived.length} menuId={menuId} menuOpen={menu} trigger={trigger} toggleMenu={() => setMenu(value => !value)} closeMenu={() => setMenu(false)} open={tool => tool === "network" ? actions.manageHosts(undefined, host.host.publicKey, { entry: "shortcut" }) : setView(tool)} hasNetwork resourcesAvailable={resourcesAvailable}/>
     {createPortal(<>{(view === "settings" || view === "profile") && <PreferencesPanel connection={connection} preferences={preferences} update={updatePreferences} close={close} manageNetwork={(beforeLeave, hostKey, options) => actions.manageHosts(beforeLeave, hostKey ?? connection.identity.hubPublicKey, options)} manageConnections={actions.manageConnections} forget={async () => { close(); actions.manageHosts(); }}/>}
     {view === "connection" && <ConnectionPanel connection={connection} close={close}/>}
     {view === "files" && <FileCenter connection={connection} bots={bots} close={close}/>}

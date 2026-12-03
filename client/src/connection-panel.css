@@ -3,7 +3,8 @@
 .connection-dialog.connection-subpage .connection-back{display:block}
 .connection-dialog.connection-subpage .connection-close{display:none}
 .connection-dialog .connection-host-name{font-weight:600;margin-top:0;overflow-wrap:anywhere}
-.connection-dialog .settings-content .settings-lede{color:var(--muted);margin:8px 0 18px}
+.connection-advanced{margin-top:16px}
+.connection-advanced[open]>summary{margin-bottom:16px}
 .route-entry-help{color:var(--muted);font-size:12px;line-height:1.6}
 .routes-editor .route-entry-help{margin:-6px 0 18px}
 .direct-route-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
@@ -35,8 +36,6 @@
 .cf-active-url{font-size:12px;padding:4px 8px;border-radius:6px;background:var(--surface);word-break:break-all}
 .cf-origins-editor{margin:14px 0}
 .cf-expectation-note{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--surface);color:var(--muted);font-size:12px;line-height:1.6}
-.local-relay-share{display:grid;justify-items:center;gap:12px;margin:12px 0}
-.local-relay-share .pair-qr{width:min(240px,100%);height:auto}
 @media(max-width:760px),(hover:none) and (pointer:coarse){
   .connection-dialog{width:100%}
   .connection-dialog .connection-back{display:block}
@@ -45,8 +44,6 @@
 .host-route-status dl { display: grid; gap: 8px; margin: 12px 0; }
 .host-route-status dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
 .host-route-status dd { margin: 0; color: var(--muted); }
-/* Screen control moved to its own settings page; this row leads there. */
-.connection-dialog .connection-screen-entry{margin:0 0 18px}
 .connection-checks{margin:12px 0 16px;padding:10px 12px;border-left:2px solid var(--accent);border-radius:0 var(--radius-sm) var(--radius-sm) 0;background:var(--surface);font-size:13px;line-height:1.6}
 .connection-checks strong{display:block;margin-bottom:6px;font-weight:600}
 .connection-checks ul{margin:0;padding-left:18px;color:var(--grey);display:grid;gap:4px}

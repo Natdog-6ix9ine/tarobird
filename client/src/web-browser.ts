@@ -1,3 +1,4 @@
+import { hasBrowserWorkspaceInvite, readBrowserWorkspaceInvite } from "./workspace-browser-invite.js";
 import { Capacitor } from "@capacitor/core";
 import { isDesktop } from "./desktop-bridge.js";
 import { MAX_PAIRING_LINK_LENGTH, parsePairingLink, type PairingPayload } from "./pairing-link.js";
@@ -83,6 +84,10 @@ export function browserPairingLink(routeUrl: string, payload: ConnectPayload): s
  * Distinguishes absent fragments from malformed or cross-origin payloads so callers
  * can immediately strip any `#pair=`/`#invite=` fragment and report an error. */
 export function inspectBrowserPairingHash(hash: string, expectedOrigin: string): BrowserPairingHashResult {
+  if (hasBrowserWorkspaceInvite(hash)) {
+    try { return { kind: "valid", payload: readBrowserWorkspaceInvite(hash, expectedOrigin) }; }
+    catch { return { kind: "invalid" }; }
+  }
   if (!hash || !hash.startsWith("#")) return { kind: "none" };
   const params = new URLSearchParams(hash.slice(1));
   if (!params.has("pair") && !params.has("invite")) return { kind: "none" };
@@ -106,7 +111,7 @@ export function inspectBrowserPairingHash(hash: string, expectedOrigin: string):
   } catch {
     return { kind: "invalid" };
   }
-  if (parsed.kind !== "connect" || !parsed.invite) return { kind: "invalid" };
+  if (parsed.kind !== "connect" || !parsed.invite || "workspace" in parsed) return { kind: "invalid" };
   const matchesOrigin = parsed.routes.some((route) => {
     try { return new URL(route.url).origin === origin; }
     catch { return false; }
