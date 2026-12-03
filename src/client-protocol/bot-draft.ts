@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { createBotSchema } from "./bots.js";
 
+export const CHAT_DRAFT_CAPABILITY = "chat.draft.v1";
+
 const { name, engine, model, effort } = createBotSchema.shape;
 export const botDraftSchema = z.strictObject({ name, engine, model, effort })
   .refine(draft => createBotSchema.safeParse({ ...draft, requestId: "draft" }).success);

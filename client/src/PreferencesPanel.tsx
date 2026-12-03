@@ -59,7 +59,7 @@ type Section = "appleWatch" | "workbench" | "plugins" | "backups" | "general" | 
 /** `created_at`/`last_seen` come from the host; 0 or missing means never recorded. */
 export type Device = { id: string; name: string; nameSource?: "host"; platform: string; revoked: number; created_at?: number | string | null; last_seen?: number | string | null };
 /** Messages appear beside the control that produced them, not at the page end. */
-export type ManagedNetworkDevice = { hostKey: string; device: Device; linkedHost?: boolean };
+export type ManagedNetworkDevice = { hostKey: string; device: Device; linkedHost?: boolean; networkMember?: boolean };
 type Feedback = { area: "pair" | "devices" | "danger"; text: string | (() => string); error?: boolean; operationKind?: Operation["kind"] };
 /** The device operation in flight, kept so its progress can say what and where. */
 type Operation = { kind: "approve"; code: string } | { kind: "revoke"; id: string; label: string } | { kind: "rename" };
@@ -190,7 +190,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
     ...(nativePlatform() === "ios" ? [{ id: "appleWatch" as const, title: "Apple Watch", detail: t("选择对话、语音发言与手表同步"), icon: Watch }] : []),
     { id: "notifications" as const, title: t("通知"), detail: t("此设备的提醒与勿扰时段"), icon: Bell },
     ...(!renderNetworkSettings || singleSection ? [{ id: "devices" as const, title: accessOnly ? t("访问设备") : t("设备与安全"), detail: t("查看设备、修改名称与撤销授权"), icon: ShieldCheck }] : []),
-    { id: "botMessages" as const, title: t("Bot 消息授权"), detail: t("管理本机与跨主机 Bot 的直接消息权限"), icon: Link },
+    ...(!state.trustedBotCollaboration ? [{ id: "botMessages" as const, title: t("Bot 消息授权"), detail: t("管理本机与跨主机 Bot 的直接消息权限"), icon: Link }] : []),
     { id: "about" as const, title: t("关于"), detail: t("版本、协议与开源致谢"), icon: Info },
   ];
   useEffect(() => { if (section === "quota" && !quotaPage) { setSection("general"); setOverview(true); } }, [section, quotaPage]);
@@ -684,8 +684,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
       {devicesReadError && <p role="alert" className="settings-warning">{t("设备列表未能刷新，已完成的操作仍然有效。")}</p>}
       <div className="device-detail-heading"><PlatformIcon platform={detailDevice.platform}/><div><strong>{deviceDisplayName(detailDevice)}</strong><p className="muted">{platformName(detailDevice.platform)}{detailDevice.id === current && ` · ${t("你正在使用")}`}</p></div></div>
       {revokeFacts(detailDevice)}
-      {deviceTarget && !deviceTarget.linkedHost && <><label className="network-consent"><input type="checkbox" disabled checked={false}/>{t("作为主机加入网络")}</label><p className="muted">{["android", "ios"].includes(detailDevice.platform) ? t("手机可以访问网络中的主机。") : t("在支持主机服务的电脑上打开 TaroBird 可管理共享。")}</p><p className="muted">{t("访问设备没有主机连接地址。")}</p></>}
-      {!!detailDevice.revoked ? <p className="settings-note muted">{t("已撤销授权")}</p> : <>
+      {!!detailDevice.revoked ? <p className="settings-note muted">{deviceTarget?.networkMember ? t("已踢出") : t("已撤销授权")}</p> : <>
         {detailDevice.nameSource === "host" || deviceTarget?.linkedHost ? <><p className="settings-note muted">{t("这台电脑运行当前主机，名称与主机保持一致，无需单独改名。")}</p>{!singleSection && <button type="button" disabled={busy || settingsBusy} onClick={() => openHosts(true)}>{t("修改主机名称")}</button>}</> : <>
         <p className="settings-note muted">{t("此名称用于在当前主机的设备列表中辨认设备，不会修改主机名称。")}</p>
         {ambiguousDeviceName(detailDevice.name) && !nameHintDismissed(detailDevice) && <div className="device-name-hint"><p>{t("这个旧名称在不同设备上容易混淆，建议改成你认得出的名字，例如 MacBook Pro 或 vivo 手机。")}</p><button type="button" onClick={() => { const key = nameHintKey(detailDevice); try { localStorage.setItem(key, "dismissed"); } catch {} setDismissedNames(old => ({ ...old, [key]: true })); }}>{t("不再提示")}</button></div>}
@@ -693,12 +692,12 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           const saved = await act({ area: "devices", operation: { kind: "rename" }, action: () => connection.http("/api/devices/rename", { method: "PATCH", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId, name }) }), success: () => t("设备名称已更新"), accepted: () => { setDevices(previous => previous.map(device => device.id === deviceId ? { ...device, name } : device)); deviceChanged?.({ ...detailDevice, name }); }, inlineError: true });
           if (!saved) throw new Error(t("重命名失败"));
         }}/></>}
-        {detailDevice.id === current ? <p className="settings-note muted">{deviceTarget ? t("这是当前使用的设备。可在网络与设备中退出网络。") : hostName ? t("这是当前使用的设备。可以在对应的主机详情里移除本机连接。") : t("这是当前使用的设备。如需断开，请返回设备列表底部操作。")}</p> : <div className="device-revoke-action"><p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, detailDevice.id)}</p><p className="muted">{t("主机共享和设备访问由各自的设置管理。")}</p><button type="button" className="text-danger" disabled={busy || !online || !editableTarget || !!deviceDrafts[detailDevice.id]} onClick={() => { if (!busyRef.current) setConfirmation({ kind: "revoke", device: detailDevice }); }}>{pending?.operation.kind === "revoke" ? t("正在撤销…") : t("撤销授权")}</button></div>}
+        {detailDevice.id === current ? <p className="settings-note muted">{deviceTarget ? t("这是当前使用的设备。可在网络与设备中退出网络。") : hostName ? t("这是当前使用的设备。可以在对应的主机详情里移除本机连接。") : t("这是当前使用的设备。如需断开，请返回设备列表底部操作。")}</p> : <div className="device-revoke-action"><p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, detailDevice.id)}</p><p className="muted">{t("主机共享和设备访问由各自的设置管理。")}</p><button type="button" className="text-danger" disabled={busy || !online || !editableTarget || !!deviceDrafts[detailDevice.id]} onClick={() => { if (!busyRef.current) setConfirmation({ kind: "revoke", device: detailDevice }); }}>{pending?.operation.kind === "revoke" ? t("处理中…") : deviceTarget?.networkMember ? t("踢出网络") : t("撤销授权")}</button></div>}
       </>}
       {message("devices")}
     </CreationDialog>}
     {discardDeviceDraft && <CreationDialog title={t("放弃设备名称修改？")} close={() => setDiscardDeviceDraft(false)} showHost={false} closeLabel={t("关闭确认")}><p>{t("设备名称尚未保存，返回列表会放弃这次修改。")}</p><div className="quick-actions"><button onClick={() => setDiscardDeviceDraft(false)}>{t("继续编辑")}</button><button onClick={() => { setDiscardDeviceDraft(false); if (deviceTarget) close(); else setSelectedDevice(undefined); }}>{t("放弃修改")}</button></div></CreationDialog>}
-    {confirmation && <CreationDialog key={confirmationKey} title={confirmation.kind === "discard" ? t("放弃未保存的修改？") : confirmation.kind === "revoke" ? t("撤销设备授权？") : t("断开并重新配对？")} close={() => setConfirmation(undefined)} closeLabel={t("关闭确认")}>
+    {confirmation && <CreationDialog key={confirmationKey} title={confirmation.kind === "discard" ? t("放弃未保存的修改？") : confirmation.kind === "revoke" ? (deviceTarget?.networkMember ? t("踢出此设备？") : t("撤销设备授权？")) : t("断开并重新配对？")} close={() => setConfirmation(undefined)} closeLabel={t("关闭确认")}>
       {confirmation.kind === "revoke" && <><p><strong>{deviceLabel(confirmation.device)}</strong></p>{deviceTarget && <p>{t("撤销后，此设备将从网络的设备列表移除。")}</p>}{revokeFacts(confirmation.device)}<p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, confirmation.device.id)}</p><p className="muted">{t("主机共享和设备访问由各自的设置管理。")}</p></>}
       <p className="muted">{confirmation.kind === "discard" ? confirmation.next === "hosts" ? t("设置修改尚未保存。放弃这些修改并打开主机管理？") : confirmation.next === "navigate" ? t("设置修改尚未保存。放弃这些修改并继续？") : t("设置修改尚未保存。放弃这些修改并关闭设置？") : confirmation.kind === "revoke" ? t("该设备上已缓存的历史消息和完整文件会保留。不确定是哪台设备时，请先取消并到那台设备上核对。") : t("将清除此设备上的缓存、草稿和未发送消息，并回到配对页。主机上的历史消息会保留，此设备的授权不会自动撤销。")}</p>
       <div className="quick-actions"><button onClick={() => { setConfirmation(undefined); if (confirmation.kind === "discard") { if (notificationDirty) select("notifications"); else if (deviceDirty) select("devices"); else if (messageGrantsDirty) select("botMessages"); else if (voiceDirty) select("voice"); else if (backupDirty) select("backups"); else if (engineDirty) select("engines"); } }}>{confirmation.kind === "discard" ? t("继续编辑") : t("取消")}</button><button className="text-danger" disabled={busy || (confirmation.kind === "revoke" && !online)} onClick={() => {
@@ -709,15 +708,15 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           void act({ area: "devices", operation: { kind: "revoke", id: target.id, label }, action: () => connection.http("/api/devices/revoke", { method: "POST", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId: target.id }) }), success: () => t("已撤销「{0}」的授权", label), accepted: () => { setDevices(previous => previous.map(device => device.id === target.id ? { ...device, revoked: 1 } : device)); deviceChanged?.({ ...target, revoked: 1 }); } });
         }
         else { setBusy(true); void forget().catch((e: unknown) => { setBusy(false); setFeedback({ area: "danger", text: String(e), error: true }); }).finally(() => setBusy(false)); }
-      }}>{confirmation.kind === "discard" ? t("放弃修改") : confirmation.kind === "revoke" ? t("撤销授权") : t("确认断开")}</button></div>
+      }}>{confirmation.kind === "discard" ? t("放弃修改") : confirmation.kind === "revoke" ? (deviceTarget?.networkMember ? t("踢出网络") : t("撤销授权")) : t("确认断开")}</button></div>
     </CreationDialog>}
     {wizard && workspaceInvite && <CreationDialog mobilePage back showHost={false} title={t("邀请设备")} close={closeWizard} closeLabel={t("返回网络与连接")} busy={busy || inviteBusy} className="network-invite">
       {step !== 2 ? <>
         <div className="pairing-step">{inviteQr}</div>
-        <section className="pairing-step">
+        {!connection.workspaceDirectJoinAvailable && <section className="pairing-step">
           <h3>{t("输入新设备上的 8 位配对码")}</h3>
           {approvalForm}
-        </section>
+        </section>}
       </> : <section className="pairing-step">
         {message("pair")}
         <button type="button" className="primary" onClick={closeWizard}>{t("完成")}</button>

@@ -381,10 +381,12 @@ export class HubStore {
     });
   }
   conversationForBot(botId: string, conversationId: string): Promise<Conversation> { return this.db.serial(async () => { await this.requireBot(botId, conversationId); return this.conversationRow(conversationId); }); }
-  async createConversation(userId: string, botIds: string[], title: string, clientActionId: string, options: { type?: "direct" | "group"; parentId?: string; dispatchWorker?: true; workspacePath?: string } = {}, validate?: TransactionGuard): Promise<Conversation> {
+  async createConversation(userId: string, botIds: string[], title: string, clientActionId: string, options: { type?: "direct" | "group"; parentId?: string; dispatchWorker?: true; workspacePath?: string } = {}, validate?: TransactionGuard, recordInTransaction?: (conversation: Conversation) => Promise<void>): Promise<Conversation> {
     return this.db.transaction(async () => {
       await validate?.();
-      return this.createConversationInTransaction(userId, botIds, title, clientActionId, options);
+      const conversation = await this.createConversationInTransaction(userId, botIds, title, clientActionId, options);
+      await recordInTransaction?.(conversation);
+      return conversation;
     });
   }
   /** Caller holds db.transaction; Agent Bus creates its dedicated chats atomically with the workspace. */

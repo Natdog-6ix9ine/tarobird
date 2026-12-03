@@ -63,6 +63,7 @@ type Locale = ReturnType<typeof useLocale>;
 
 export type MobileHomeProps = {
   hasNetwork?: boolean;
+  networkCollaboration?: boolean;
   density?: LayoutDensity;
   groupByHost?: boolean;
   showDisconnectedBots?: boolean;
@@ -280,7 +281,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
           {tab === 'messages' && scopeHost && scopeBot ? (
             <button type="button" className="mh-icon-button" aria-label={t('与 {0} 新建对话', scopeBot.name)} onClick={() => props.newChat(scopeHost.id, scopeBot.id)}><PlusIcon size={22}/></button>
           ) : tab !== 'me' && (
-            <CreateMenu hostName={hosts.length === 1 ? activeHost?.name : undefined} disabled={hosts.length === 0} onCreate={create} />
+            <CreateMenu hostName={hosts.length === 1 ? activeHost?.name : undefined} networkCollaboration={props.networkCollaboration} disabled={hosts.length === 0} onCreate={create} />
           )}
         </div>
         {searching && <SearchField key={tab} inputRef={searchInput} value={query} onChange={setQuery} close={closeSearch} scoped={tab === 'messages' && !!botScope} />}
@@ -874,8 +875,9 @@ function FilterBar({ value, onChange, unread, attention }: { value: MobileFilter
 
 const CREATE_MENU_ID = 'mh-create-menu';
 
-function CreateMenu({ hostName, disabled, onCreate }: {
+function CreateMenu({ hostName, networkCollaboration, disabled, onCreate }: {
   hostName?: string;
+  networkCollaboration?: boolean;
   disabled: boolean;
   onCreate: (kind: MobileCreateKind) => void;
 }) {
@@ -923,7 +925,7 @@ function CreateMenu({ hostName, disabled, onCreate }: {
 
   const items: Array<{ kind: MobileCreateKind; label: string; icon: ReactNode }> = [
     { kind: 'direct', label: t('新建对话'), icon: <MessageIcon size={18} /> },
-    { kind: 'group', label: t('新建群组'), icon: <UsersIcon size={18} /> },
+    { kind: 'group', label: networkCollaboration ? t('新建协作') : t('新建群组'), icon: <UsersIcon size={18} /> },
     { kind: 'bot', label: t('新建 Bot'), icon: <BotIcon size={18} /> },
     { kind: 'schedule', label: t('新建定时任务'), icon: <CalendarClock size={18} /> },
   ];

@@ -1,3 +1,4 @@
+import { CHAT_DRAFT_CAPABILITY } from "../client-protocol/bot-draft.js";
 import { WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY, isSlidesRequest, designOperationCapability, workbenchDesignError } from "../client-protocol/workbench-design.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchReceiptSchema, workbenchPublishedSource, workbenchContextSchema, workbenchContextOmittedSchema, type WorkbenchSource, type WorkbenchRequest, type WorkbenchContext, type WorkbenchContextOmitted } from "../client-protocol/workbench.js";
 import { widgetsEnabled } from "../runtime/widget-policy.js";
@@ -198,6 +199,13 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   inConversation<T>(conversationId: string, operation: () => T): T { return withChannelProfile("gateway", () => context.run({ conversationId }, operation)); }
   currentConversationId(): string | undefined { return context.getStore()?.conversationId; }
   currentMessageId(): string | undefined { return context.getStore()?.messageId; }
+  async chatDraftCatalog() {
+    const turn = context.getStore();
+    if (!this.transport.capabilities.includes(CHAT_DRAFT_CAPABILITY) || !turn?.messageId || turn.botSource || turn.groupDiscussion || turn.ticket) return undefined;
+    return z.array(z.object({ botId: z.string(), name: z.string(), engine: z.string() })).parse(await this.transport.requestLive(
+      "chat.draft.catalog", { conversationId: turn.conversationId, messageId: turn.messageId }, AbortSignal.timeout(2_000),
+    ));
+  }
   currentTicket(): Conversation["ticket"] { return context.getStore()?.ticket; }
   workbenchContextOmitted(): WorkbenchContextOmitted | undefined { return context.getStore()?.workbenchContextOmitted; }
   async workbenchContext(): Promise<WorkbenchContext | undefined> {

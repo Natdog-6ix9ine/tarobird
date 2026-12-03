@@ -62,6 +62,7 @@ export type WorkspaceMessageRowProps = {
   scheduledName: string;
   original?: Message;
   referenceAuthor?: string;
+  draftActions?: ReactNode;
   referenceAvailable: boolean;
   backgroundGroup?: BackgroundTaskGroupModel;
   userReplies?: UserReply[];
@@ -117,6 +118,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
   scheduledName,
   original,
   referenceAuthor,
+  draftActions,
   referenceAvailable,
   backgroundGroup,
   userReplies,
@@ -305,6 +307,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
               />
             )}
           </WidgetComposeProvider>
+          {draftActions}
         </div>
       </div>
     </article>

@@ -1,3 +1,4 @@
+import { enableTrustedLocalBus } from "../bus/bus-config.js";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { buildEngineEnvironment, createBridgeDependencies } from "../core/engine-factory.js";
@@ -35,9 +36,10 @@ export async function createGatewayBridge(env: EnvSource) {
 /** Standalone App worker. Shared runtime comes from core; all transport and
  * lifecycle capabilities belong to the App Gateway and its Hub supervisor. */
 export async function runGatewayWorker(argv: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { "state-dir": { type: "string" }, "bot-id": { type: "string" }, "hub-url": { type: "string" } } });
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { "state-dir": { type: "string" }, "bot-id": { type: "string" }, "hub-url": { type: "string" }, "trusted-local-bus": { type: "boolean" } } });
   if (positionals[0] !== "run" || !values["state-dir"] || !values["bot-id"] || !values["hub-url"]) throw new Error("gateway run requires state-dir, bot-id and hub-url");
   const stateDir = path.resolve(values["state-dir"]), botId = values["bot-id"];
+  if (values["trusted-local-bus"]) enableTrustedLocalBus(stateDir);
   const stopCrashMonitor = monitorServiceCrashes(stateDir, botId, "gateway");
   let lock: Awaited<ReturnType<typeof acquireInstanceLock>> | undefined;
   let resolveStop: () => void = () => {}; const stopped = new Promise<void>((resolve) => { resolveStop = resolve; }); let restarting = false;

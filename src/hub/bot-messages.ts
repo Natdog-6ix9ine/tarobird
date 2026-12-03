@@ -133,7 +133,8 @@ export class BotMessages {
     // other creation path; otherwise a delegated chat stays hidden until reconnect.
     readonly conversationCreated: (userId: string, conversation: Conversation) => void = () => undefined,
     /** Hub → Gateway calls for steered delivery (issue #62); HubServer owns them. */
-    public steering: BotMessageSteeringHooks = offlineSteering) {}
+    public steering: BotMessageSteeringHooks = offlineSteering,
+    readonly trustedWorkspace = false) {}
   /** Cross-host Superagent dispatch handler (issue #86); HubServer wires it. */
   public remoteDispatch?: (passport: BotPassport, routePath: string, data: Record<string, unknown>, localAdmission?: Guard) => Promise<unknown>;
   /** Steer records whose Gateway call this process is still awaiting: they are
@@ -333,9 +334,13 @@ export class BotMessages {
   private async allowed(p: BotPassport, botId: string, peerEpoch?: string): Promise<void> {
     if (p.expiresAt <= Date.now() - BOT_PASSPORT_CLOCK_SKEW_MS || p.expiresAt > Date.now() + BOT_PASSPORT_TTL_MS + BOT_PASSPORT_CLOCK_SKEW_MS) throw new HubError("bot_message_passport_expired", 401);
     await this.network.requireMessagePeerInTransaction(p.sourceKey, peerEpoch);
-    const grant = await this.memo<Grant>(memoKey("grant", p.sourceKey, p.source.botId, botId));
-    if (!grant || grant.revoked || grant.admissionScope !== p.admissionScope) throw new HubError(grant ? "bot_message_grant_revoked" : "bot_message_not_authorized", 403);
-    if (!await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL", [botId])) throw new HubError("bot_deleted", 410);
+    if (this.trustedWorkspace) {
+      if (p.admissionScope !== await this.network.messageAdmissionScopeInTransaction(p.sourceKey)) throw new HubError("bot_message_peer_revoked", 403);
+    } else {
+      const grant = await this.memo<Grant>(memoKey("grant", p.sourceKey, p.source.botId, botId));
+      if (!grant || grant.revoked || grant.admissionScope !== p.admissionScope) throw new HubError(grant ? "bot_message_grant_revoked" : "bot_message_not_authorized", 403);
+    }
+    if (!await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL AND (?=0 OR COALESCE(role,'')!='worker')", [botId, Number(this.trustedWorkspace)])) throw new HubError("bot_deleted", 410);
   }
   /** Only local instance auth or the enrolled owner controller may invoke this. */
   async local(raw: unknown, sourceBot: string, guard: Guard, operator = false): Promise<unknown> {
@@ -356,7 +361,7 @@ export class BotMessages {
       let sourceConversationId: string | undefined;
       const { source, peerEpoch } = await this.store.db.serial(async () => {
         await guard(); const peerEpoch = await this.network.requireMessagePeerInTransaction(host.publicKey);
-        const bot = await this.store.db.get<{ name: string }>("SELECT name FROM bots WHERE id=? AND deleted_at IS NULL", [sourceBot]);
+        const bot = await this.store.db.get<{ name: string }>("SELECT name FROM bots WHERE id=? AND deleted_at IS NULL AND (?=0 OR COALESCE(role,'')!='worker')", [sourceBot, Number(this.trustedWorkspace)]);
         if (!bot || input.sourceBot && input.sourceBot !== sourceBot) throw new HubError("bot_message_source_invalid", 403);
         let hops = 1;
         if (contextBound) {
@@ -456,13 +461,14 @@ export class BotMessages {
       const { bots, peerEpoch } = await this.store.db.serial(async () => {
         const peerEpoch = await this.network.requireMessagePeerInTransaction(passport.sourceKey, expectedEpoch);
         await this.network.authorizeMessageAdmissionInTransaction(signed);
-        const rows = await this.store.db.all<{ id: string; name: string }>("SELECT id,name FROM bots WHERE deleted_at IS NULL ORDER BY name,id");
+        const rows = await this.store.db.all<{ id: string; name: string }>("SELECT id,name FROM bots WHERE deleted_at IS NULL AND (?=0 OR COALESCE(role,'')!='worker') ORDER BY name,id", [Number(this.trustedWorkspace)]);
+        if (this.trustedWorkspace) return { bots: rows, peerEpoch };
         const allowed = [];
         for (const bot of rows) { const grant = await this.memo<Grant>(memoKey("grant", passport.sourceKey, passport.source.botId, bot.id)); if (grant && !grant.revoked && grant.admissionScope === passport.admissionScope) allowed.push(bot); }
         return { bots: allowed, peerEpoch };
       });
       // Do not disclose a private Bot directory to an unauthorized source.
-      if (!bots.length) throw new HubError("bot_message_not_authorized_or_revoked", 403);
+      if (!bots.length && !this.trustedWorkspace) throw new HubError("bot_message_not_authorized_or_revoked", 403);
       const bot = resolveBotTarget(passport.targetBot, bots, "bot");
       await this.store.db.serial(() => this.allowed(passport, bot.id, peerEpoch));
       return { signed, bot, peerEpoch };
@@ -483,18 +489,24 @@ export class BotMessages {
       }
       const guard = () => this.allowed(passport, bot.id, peerEpoch), validate = () => this.store.db.serial(guard);
       await validate();
+      const defaultAction = `bm_${hashSecret(passportMemoKey(p, "collaboration", p.source.botId, bot.id, "default"))}`;
+      const chatScope = hashSecret(passportMemoKey(p, "conversation-scope", p.source.botId, bot.id));
+      const scopeCondition = this.trustedWorkspace
+        ? " AND c.type='direct' AND c.hidden=0 AND (c.client_action_id=? OR EXISTS(SELECT 1 FROM meta WHERE key='bot-messages:conversation-owner:'||c.id AND value=?))"
+        : "";
+      const scopeArguments = this.trustedWorkspace ? [defaultAction, chatScope] : [];
       const conversations = () => this.store.db.serial(async () => {
         await guard(); return this.store.db.all<{ id: string; name: string; lastActivityAt: number }>(`SELECT c.id,c.title AS name,COALESCE(MAX(m.created_at),c.created_at) AS lastActivityAt FROM conversations c
           JOIN conversation_members b ON b.conversation_id=c.id AND b.member_type='bot' AND b.member_id=?
           JOIN conversation_members u ON u.conversation_id=c.id AND u.member_type='user' AND u.member_id='owner'
-          LEFT JOIN messages m ON m.conversation_id=c.id WHERE c.archived=0 GROUP BY c.id ORDER BY lastActivityAt DESC,c.id`, [bot.id]);
+          LEFT JOIN messages m ON m.conversation_id=c.id WHERE c.archived=0${scopeCondition} GROUP BY c.id ORDER BY lastActivityAt DESC,c.id`, [bot.id, ...scopeArguments]);
       });
       // Archiving removes a chat from the list and name resolution. Its exact ID
       // still reaches results of requests accepted there; the store refuses new input.
       const exactConversation = (id: string) => this.store.db.serial(async () => {
         await guard(); return this.store.db.get<{ id: string; name: string; archived: number }>(`SELECT c.id,c.title AS name,c.archived FROM conversations c
           JOIN conversation_members b ON b.conversation_id=c.id AND b.member_type='bot' AND b.member_id=?
-          JOIN conversation_members u ON u.conversation_id=c.id AND u.member_type='user' AND u.member_id='owner' WHERE c.id=?`, [bot.id, id]);
+          JOIN conversation_members u ON u.conversation_id=c.id AND u.member_type='user' AND u.member_id='owner' WHERE c.id=?${scopeCondition}`, [bot.id, id, ...scopeArguments]);
       });
       const profile = await this.network.view(guard);
       const base = { hostId: messageHostId(this.auth.publicKey), hostName: profile.host.name, botId: bot.id, botName: bot.name };
@@ -512,14 +524,15 @@ export class BotMessages {
         const name = z.string().min(1).max(256).optional().parse(data.newConversation);
         const key = passportMemoKey(p, name ? "new-conversation" : "collaboration", p.source.botId, bot.id, name ? p.source.requestId : "default");
         const actionId = `bm_${hashSecret(key)}`;
-        const c = await this.store.createConversation("owner", [bot.id], name ?? `来自 ${p.source.botName} 的协作`.slice(0, 256), actionId, {}, async () => {
+        const c = await this.store.createConversation("owner", [bot.id], `来自 ${p.source.botName} 的协作`.slice(0, 256), actionId, {}, async () => {
           await guard(); await localAdmission?.();
-          if (await this.store.db.get("SELECT 1 FROM conversations WHERE owner_id='owner' AND client_action_id=?", [actionId])) return;
-          const rateKey = passportMemoKey(passport, "conversation-rate", passport.source.botId);
-          const times = (await this.memo<number[]>(rateKey) ?? []).filter(t => t > Date.now() - 60_000);
-          if (times.length >= 10) throw new HubError("bot_message_rate_limit", 429);
-          await this.put(rateKey, [...times, Date.now()]);
-        });
+          if (!await this.store.db.get("SELECT 1 FROM conversations WHERE owner_id='owner' AND client_action_id=?", [actionId])) {
+            const rateKey = passportMemoKey(passport, "conversation-rate", passport.source.botId);
+            const times = (await this.memo<number[]>(rateKey) ?? []).filter(t => t > Date.now() - 60_000);
+            if (times.length >= 10) throw new HubError("bot_message_rate_limit", 429);
+            await this.put(rateKey, [...times, Date.now()]);
+          }
+        }, this.trustedWorkspace ? async created => { await this.put("bot-messages:conversation-owner:" + created.id, chatScope); } : undefined);
         // Never rotate or unarchive the owner's archived default chat. A
         // per-request chat replays only so its own request can be reconciled.
         if (c.archived && !name) throw new HubError("bot_message_collaboration_archived", 409);
@@ -529,6 +542,7 @@ export class BotMessages {
       const target: BotMessageTarget = { ...base, conversationId: conversation.id, conversationName: conversation.name };
       const scope = async (admitting = true) => {
         await guard(); if (admitting) await localAdmission?.(); await this.store.requireMember("owner", target.conversationId); await this.store.requireBot(bot.id, target.conversationId);
+        if (this.trustedWorkspace && !await this.store.db.get("SELECT 1 FROM conversations c WHERE c.id=?" + scopeCondition, [target.conversationId, ...scopeArguments])) throw new HubError("bot_message_conversation_forbidden", 403);
         // The owner may archive between resolution and upload admission.
         if (admitting && path.startsWith("/api/uploads") && await this.store.db.get("SELECT 1 FROM conversations WHERE id=? AND archived=1", [target.conversationId])) throw new HubError("conversation_archived", 409);
       };
@@ -938,11 +952,13 @@ export class BotMessages {
     // refusal becomes a queued task, the source must still be allowed now.
     const recheck = async (): Promise<string | undefined> => {
       if (!found.sourceKey) return "grant_revoked";
-      const grant = await this.memo<Grant>(memoKey("grant", found.sourceKey, found.origin.botId, botId));
-      if (!grant || grant.revoked || grant.admissionScope !== found.admissionScope
-        || found.admissionScope !== await this.network.messageAdmissionScopeInTransaction(found.sourceKey)) return "grant_revoked";
+      if (found.admissionScope !== await this.network.messageAdmissionScopeInTransaction(found.sourceKey)) return "source_not_peer";
+      if (!this.trustedWorkspace) {
+        const grant = await this.memo<Grant>(memoKey("grant", found.sourceKey, found.origin.botId, botId));
+        if (!grant || grant.revoked || grant.admissionScope !== found.admissionScope) return "grant_revoked";
+      }
       try { await this.network.requireMessagePeerInTransaction(found.sourceKey); } catch (error) { if (error instanceof HubError) return "source_not_peer"; throw error; }
-      if (!await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL", [botId])) return "bot_deleted";
+      if (!await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL AND (?=0 OR COALESCE(role,'')!='worker')", [botId, Number(this.trustedWorkspace)])) return "bot_deleted";
     };
     await this.settleSteer(found.origin, botId, messageId, found.key, result, found.turn, true, recheck);
   }

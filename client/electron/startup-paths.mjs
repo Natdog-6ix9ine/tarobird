@@ -1,5 +1,17 @@
 import path from 'node:path';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
+import { developmentPaths } from './isolation.mjs';
+
+export const NATDOG_APP_ID = 'com.tarobot.client.natdog';
+export const NATDOG_APP_NAME = 'TaroBird natdog';
+
+export async function natdogPaths({ localAppData, resources }) {
+  if (!path.isAbsolute(localAppData ?? '') || !path.isAbsolute(resources)) throw new Error('desktop_paths_unavailable');
+  const root = path.join(await realpath(localAppData), `${NATDOG_APP_ID}.noindex`);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  if (await realpath(root) !== root) throw new Error('isolated_path_redirected');
+  return { ...await developmentPaths(root), resourcesDir: path.join(resources, 'host') };
+}
 
 /** Preserve Tauri's app_data_dir/app_local_data_dir split. Chromium's default
  * product-name directory must never become the Host or credential namespace. */

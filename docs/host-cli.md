@@ -171,6 +171,8 @@ tarobot start
 
 **群组功能的源码边界（2026-10-22）**：当前源码使用 schema 21，提供 `groups.discussion.v1` 与 `groups.parallel.v1`；尚未改变上面的已发布版本说明。群组模式、课题文件与控制命令见[群组讨论说明](client/group-discussion-2026-10-20.md)。新增[并行回复](client/group-parallel-replies-2026-10-22.md)：通过 `groups update` 保存 `policy.mode: "parallel"`，未 @ 时全员独立回复用户，指定时只投递给被点名的 Bot。发版时 App 与独立 CLI 必须来自同一修订。
 
+支持 `groups.cross-host.create.v1` 的主机可用 `tarobot groups directory` 查看远程 Bot，再用 `tarobot groups create --members local:writer,remote:peer_b:reviewer --title "文档协作"` 一次创建群组和跨设备成员。远程成员用设备 ID 和 Bot ID 区分，支持同名 Bot。跨设备创建需要主机所有者和至少一个本机 Bot；首次创建不会将旧对话带入群组。Agent Bus 仍只使用单台设备上的 Bot。
+
 ## Windows 数据目录检查与离线恢复
 
 Windows 启动会同时核对真实进程的 MSIX 包身份和系统 Known Folder，不能仅凭 `%APPDATA%` 字符串相同认定是同一份数据。商店应用的重定向上下文、活动隔离副本、两份数据冲突或缺失的原身份都会阻止启动；不会自动新建替代身份。请从开始菜单或普通非打包终端运行。
@@ -440,7 +442,7 @@ tarobird network share-workspace --from invitation.txt --yes
 tarobird network activate-workspace --from invitation.txt --yes
 ```
 
-首次申请任选一条 `connect-workspace` 命令。只有 `--share-host` 一并申请共享本机，请在确认前核对 `devices review` 返回的主机名称与公钥。核对通过后用 `activate-workspace` 完成本机加入。已获得工作室设备访问的 CLI 可以直接运行 `share-workspace`，无需第二次配对或其他设备确认；协调主机在线且支持自助共享时，该命令会提交并激活本机共享，完成后返回 `active`。命令共用本机控制器与签名回执；本机需已有可发布的工作室线路。查看 `network status` 后，`network routes --from routes.json --yes` 可更新本机对外发布的基础线路。失败时保留设备访问和本机数据。
+新版协调设备的邀请有效期为 5 分钟，仅允许一台设备加入。`connect-workspace` 返回 `joined: true` 表示设备已加入网络，无需另一台设备输入 8 位码；请仅向信任的设备分享邀请。旧版邀请仍按 8 位码流程处理。若加了 `--share-host` 并看到 `sharing: "pending"`，用 `activate-workspace` 激活本机 Agent 共享。也可在加入后运行 `share-workspace`，无需第二次配对。共享需本机已有可发布的线路；可用 `network status` 检查，或以 `network routes --from routes.json --yes` 更新。共享失败不影响已加入的设备和本地数据。
 
 管理工作室的设备与共享候选地址时，可以使用协调主机上的本机控制器，也可以用 `--workspace-from INVITATION` 选择已经获批的远程 CLI 设备。该参数使用保存的设备身份和邀请中的协调主机身份，不发起新的配对。
 

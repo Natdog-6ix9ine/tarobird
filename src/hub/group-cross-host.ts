@@ -20,6 +20,7 @@ import {
   groupHistoryVisibilitySchema,
   groupMailDeliverSchema,
   groupMailReplySchema,
+  groupSessionCandidateSchema,
   makeGroupMemberKey,
   setDesignatedMemberInputSchema,
   switchGroupMemberSessionInputSchema,
@@ -33,6 +34,7 @@ import {
   type GroupMemberSession,
   type GroupMembersState,
   type GroupPeerBot,
+  type RemoteGroupBotRef,
   type GroupSessionCandidate,
   type RemoteGroupQuestion,
   type RemoteGroupQuestionStatus,
@@ -350,6 +352,7 @@ export class HubCrossHostGroups {
   private localHostNameProvider: () => Promise<string>;
   private networkPeersProvider?: () => Promise<GroupPeerEndpoint[]>;
   private requireNetworkPeerInTransaction?: (publicKey: string) => Promise<void>;
+  private trustedGroupScopeInTransaction?: (publicKey: string) => Promise<string>;
   private onGroupStopLocal?: (groupId: string, userId: string) => Promise<void>;
   private onConversationsChanged?: (userId: string, conversations: Conversation[]) => void;
   private stoppingProvider: () => boolean;
@@ -366,6 +369,7 @@ export class HubCrossHostGroups {
       localHostName?: () => Promise<string>;
       networkPeers?: () => Promise<GroupPeerEndpoint[]>;
       requireNetworkPeerInTransaction?: (publicKey: string) => Promise<void>;
+      trustedGroupScopeInTransaction?: (publicKey: string) => Promise<string>;
       onGroupStopLocal?: (groupId: string, userId: string) => Promise<void>;
       onConversationsChanged?: (userId: string, conversations: Conversation[]) => void;
       stopping?: () => boolean;
@@ -376,6 +380,7 @@ export class HubCrossHostGroups {
     this.localHostNameProvider = options?.localHostName ?? (async () => "local");
     this.networkPeersProvider = options?.networkPeers;
     this.requireNetworkPeerInTransaction = options?.requireNetworkPeerInTransaction;
+    this.trustedGroupScopeInTransaction = options?.trustedGroupScopeInTransaction;
     this.onGroupStopLocal = options?.onGroupStopLocal;
     this.onConversationsChanged = options?.onConversationsChanged;
     this.stoppingProvider = options?.stopping ?? (() => false);
@@ -599,8 +604,9 @@ export class HubCrossHostGroups {
       if (!peer.manualPeer && this.requireNetworkPeerInTransaction) {
         await this.requireNetworkPeerInTransaction(peer.publicKey);
       }
-      const allowedBots = await this.peerAllowedBotIdsInTransaction(peer.publicKey);
-      if (!allowedBots.size) return { hostName, bots: [] };
+      const trustedScope = !peer.manualPeer && await this.trustedGroupScopeInTransaction?.(peer.publicKey);
+      const allowedBots = trustedScope ? undefined : await this.peerAllowedBotIdsInTransaction(peer.publicKey);
+      if (allowedBots && !allowedBots.size) return { hostName, bots: [] };
       const owner = await this.store.db.get<{ id: string }>("SELECT id FROM users WHERE role='owner' ORDER BY id ASC LIMIT 1");
       const ownerId = owner?.id ?? "owner";
       const bots = await this.store.db.all<{ id: string; name: string; engine: string; online: number }>(
@@ -608,8 +614,8 @@ export class HubCrossHostGroups {
       );
       const result: GroupPeerBot[] = [];
       for (const bot of bots) {
-        if (!allowedBots.has(bot.id)) continue;
-        const sessions = await this.listLocalBotSessionsInTransaction(ownerId, bot.id);
+        if (allowedBots && !allowedBots.has(bot.id)) continue;
+        const sessions = trustedScope ? [] : await this.listLocalBotSessionsInTransaction(ownerId, bot.id);
         const avatar = await this.resolveBotAvatarInTransaction(bot.id);
         result.push({
           hostId: "remote",
@@ -641,15 +647,16 @@ export class HubCrossHostGroups {
       if (!bot) throw new HubError("bot_not_found", 404);
       if (bot.role === "dispatcher") throw new HubError("dispatcher_group_forbidden", 409);
       if (bot.role === "worker") throw new HubError("dispatch_worker_internal", 409);
-      const allowedBots = await this.peerAllowedBotIdsInTransaction(peer.publicKey);
-      if (!allowedBots.has(bot.id)) throw new HubError("bot_message_not_authorized", 403);
+      const trustedScope = !peer.manualPeer && await this.trustedGroupScopeInTransaction?.(peer.publicKey);
+      if (!trustedScope && !(await this.peerAllowedBotIdsInTransaction(peer.publicKey)).has(bot.id)) throw new HubError("bot_message_not_authorized", 403);
 
       const owner = await this.store.db.get<{ id: string }>("SELECT id FROM users WHERE role='owner' ORDER BY id ASC LIMIT 1");
       const ownerId = owner?.id ?? "owner";
       const actionId = body.requestId
-        ? `gsess_${hashSecret(JSON.stringify([peer.publicKey, bot.id, body.requestId])).slice(0, 24)}`
+        ? `gsess_${hashSecret(JSON.stringify([trustedScope || peer.publicKey, bot.id, body.requestId])).slice(0, 24)}`
         : `sess_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
       const conv = await this.store.createConversationInTransaction(ownerId, [bot.id], body.title.slice(0, 256), actionId, { type: "direct" });
+      if (trustedScope) await this.store.db.run("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", ["group-peer-session:" + conv.id, trustedScope]);
       return { ownerId, conv };
     });
     this.onConversationsChanged?.(created.ownerId, [created.conv]);
@@ -700,8 +707,16 @@ export class HubCrossHostGroups {
       if (!bot) throw new HubError("remote_bot_not_found", 404);
       if (bot.role === "dispatcher") throw new HubError("dispatcher_group_forbidden", 409);
       if (bot.role === "worker") throw new HubError("dispatch_worker_internal", 409);
-      const allowedBots = await this.peerAllowedBotIdsInTransaction(peer.publicKey);
-      if (!allowedBots.has(bot.id)) throw new HubError("bot_message_not_authorized", 403);
+      const trustedScope = !peer.manualPeer && await this.trustedGroupScopeInTransaction?.(peer.publicKey);
+      const allowed = async () => (await this.peerAllowedBotIdsInTransaction(peer.publicKey)).has(bot.id);
+      if (trustedScope) {
+        const binding = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", ["group-peer-session:" + input.sessionId]);
+        const legacy = !binding && await allowed() && await this.store.db.get(
+          "SELECT 1 FROM group_mail_inbox WHERE source_public_key=? AND group_id=? AND session_id=? AND bot_id=? LIMIT 1",
+          [peer.publicKey, input.groupId, input.sessionId, bot.id],
+        );
+        if (binding?.value !== trustedScope && !legacy) throw new HubError("remote_session_mismatch", 409);
+      } else if (!await allowed()) throw new HubError("bot_message_not_authorized", 403);
 
       const owner = await this.store.db.get<{ id: string }>("SELECT id FROM users WHERE role='owner' ORDER BY id ASC LIMIT 1");
       const ownerId = owner?.id ?? "owner";
@@ -1191,6 +1206,72 @@ export class HubCrossHostGroups {
       }
     }
     return directory;
+  }
+
+  async createGroup(userId: string, botIds: string[], remoteBots: RemoteGroupBotRef[], title: string, actionId: string, workspacePath?: string, validate?: TransactionGuard): Promise<Conversation> {
+    await this.init();
+    const keys = new Set(remoteBots.map(ref => makeGroupMemberKey("remote", ref.hostId, ref.botId)));
+    if (keys.size !== remoteBots.length || new Set(botIds).size + keys.size > GROUP_MAX_TOTAL_MEMBERS) throw new HubError("group_member_limit", 409);
+    const readReceipt = async () => {
+      await validate?.();
+      await this.store.requireOwner(userId);
+      const existing = await this.store.db.get<{ id: string; type: string; parent_id: string | null }>("SELECT id,type,parent_id FROM conversations WHERE owner_id=? AND client_action_id=?", [userId, actionId]);
+      if (existing && (existing.type !== "group" || existing.parent_id)) throw new HubError("idempotency_conflict", 409);
+      if (existing) return this.store.createConversationInTransaction(userId, botIds, title, actionId, { type: "group" });
+      for (const botId of botIds) {
+        const bot = await this.store.db.get<{ role: string | null }>("SELECT role FROM bots WHERE id=? AND deleted_at IS NULL", [botId]);
+        if (!bot) throw new HubError("bot_not_found", 404);
+        if (bot.role === "dispatcher" || bot.role === "worker") throw new HubError("bot_forbidden", 403);
+      }
+    };
+    const existing = await this.store.db.serial(readReceipt);
+    if (existing) return existing;
+
+    const peerByHostId = new Map((await this.allPeers()).map(peer => [peer.hostId, peer]));
+    const directories = new Map<string, Promise<{ hostName?: string; bots?: GroupPeerBot[] }>>();
+    const candidates = await Promise.all(remoteBots.map(async ref => {
+      const peer = peerByHostId.get(ref.hostId);
+      if (!peer) throw new HubError("peer_host_not_found", 404);
+      let directory = directories.get(ref.hostId);
+      if (!directory) {
+        directory = this.callPeer(peer, "GET", "/api/group-mail/directory").then(res => {
+          if (res.status !== 200 || !res.json || typeof res.json !== "object") throw new HubError("peer_host_unavailable", 503);
+          return res.json as { hostName?: string; bots?: GroupPeerBot[] };
+        }, () => { throw new HubError("peer_host_offline", 503); });
+        directories.set(ref.hostId, directory);
+      }
+      const data = await directory;
+      const bot = data.bots?.find(candidate => candidate.botId === ref.botId);
+      if (!bot) throw new HubError("remote_bot_not_found", 404);
+      return { peer, bot, hostName: data.hostName || peer.hostName };
+    }));
+    const members = await Promise.all(candidates.map(async ({ peer, bot, hostName }) => {
+      const requestId = hashSecret(JSON.stringify([userId, actionId, peer.publicKey, bot.botId]));
+      const res = await this.callPeer(peer, "POST", "/api/group-mail/sessions", { botId: bot.botId, title: groupAutoSessionTitle(title, bot.name), requestId })
+        .catch(() => { throw new HubError("peer_host_offline", 503); });
+      const session = groupSessionCandidateSchema.safeParse(res.json);
+      if (res.status !== 200 || !session.success) throw new HubError("remote_session_create_failed", 502);
+      return { peer, bot, hostName, session: session.data };
+    }));
+
+    return this.store.db.transaction(async () => {
+      const existing = await readReceipt();
+      if (existing) return existing;
+      for (const { peer } of members) if (!peer.manualPeer) await this.requireNetworkPeerInTransaction?.(peer.publicKey);
+      const group = await this.store.createConversationInTransaction(userId, botIds, title, actionId, { type: "group", workspacePath });
+      for (const { peer, bot, hostName, session } of members) {
+        await this.store.db.run(
+          `INSERT INTO group_session_members(
+            conversation_id, group_id, member_key, kind, host_id, host_name, host_public_key, bot_id,
+            session_id, session_title, name_snapshot, avatar_snapshot, engine_snapshot,
+            joined_at, joined_after_seq, history_visibility_json, history_backfilled, active, removed_at
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,0,1,NULL)`,
+          [group.id, group.id, makeGroupMemberKey("remote", peer.hostId, bot.botId), "remote", peer.hostId, hostName, peer.publicKey, bot.botId,
+            session.sessionId, session.title, bot.name, bot.avatar ?? null, bot.engine, Date.now(), JSON.stringify({ kind: "none" })],
+        );
+      }
+      return group;
+    });
   }
 
   /** Strictly read-only: never inserts conversations or member rows. Caps formerSessions at 512 per schema contract. */

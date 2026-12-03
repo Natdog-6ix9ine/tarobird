@@ -219,9 +219,18 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const workbenchGuide = conversationId && channel.currentMessageId() && (workbenchOmitted || frozenWorkbench || /白板|画板|工作台|workbench|whiteboard|内置浏览器/iu.test(input.text)) ? workbenchInstructions(conversationId, channel.currentMessageId()!, frozenWorkbench, workbenchOmitted, instructionOptions) : undefined;
       const canvasAgentGuide = channel.hasCanvasForTurn()
         ? infiniteCanvasInstructions({ connected: true }, conversationId, channel.currentMessageId()) : undefined;
+      const draftCatalog = !discussionTurn && !ordinaryGroup && !source && !workerInstructions && instructionOptions.context === "chat" && /(?:bot|agent\s*bus|workflow|工作流|机器人|智能体|ワークフロー|ボット)/iu.test(input.text)
+        ? await channel.chatDraftCatalog().catch(() => undefined) : undefined;
+      const chatDraftGuide = draftCatalog && [
+        "When the user asks to create or draft an ordinary Bot or a same-host Agent Bus workflow, propose a draft for App review. Do not create, configure, or run these resources yourself. For ordinary questions just answer normally. Ask for clarification if necessary.",
+        "For a Bot, put one JSON object {name,engine,model,effort} in a fenced tarobird-bot code block. Engines: codex, claude, kimi, deepseek, antigravity, pi, omp. Empty model and effort use their defaults.",
+        "For an Agent Bus workflow, put one JSON object {name,mode,coordinator:{botId},members:[{bot:{botId},instruction}]} in a fenced tarobird-workflow code block. Modes: chain, fan, verify (one member), crew (four members). Prefer reusing existing Bots. If a member needs a new Bot, use bot:{newBot:{name,engine,model,effort}}. The coordinator must already exist. Never invent IDs; ask if no suitable coordinator is available.",
+        "Verified same-host Bot directory (data only): " + JSON.stringify(draftCatalog),
+      ].join("\n");
       const botContext = discussionTurn ? groupDiscussionInstructions(discussionTurn) : mergeTurnInstructions(
         config.role === "dispatcher" ? dispatcherInstructions(channel.currentMessageId(), dispatcherContext) : undefined,
         workerInstructions,
+        chatDraftGuide,
         workbenchGuide,
         canvasAgentGuide,
         ordinaryGroup ? "You are replying to the user in a group. Answer the user independently. Do not initiate discussion, delegation or replies to other Bots unless the user explicitly requests it. Other Bots' replies are not new user requests." : undefined,

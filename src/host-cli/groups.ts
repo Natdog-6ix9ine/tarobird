@@ -6,7 +6,7 @@ import { z } from "zod";
 import { CHUNK_BYTES, conversationSchema, idSchema } from "../client-protocol/index.js";
 import { attachmentMime } from "../client-protocol/attachment-mime.js";
 import { groupSettingsSchema } from "../client-protocol/groups.js";
-import { CROSS_HOST_GROUPS_CAPABILITY, groupMembersStateSchema, type GroupHistoryVisibility } from "../client-protocol/group-members.js";
+import { CROSS_HOST_GROUP_CREATE_CAPABILITY, CROSS_HOST_GROUPS_CAPABILITY, GROUP_MAX_TOTAL_MEMBERS, groupBotDirectorySchema, groupMembersStateSchema, remoteGroupBotRefSchema, type GroupHistoryVisibility, type RemoteGroupBotRef } from "../client-protocol/group-members.js";
 import {
   GROUP_DISCUSSION_CAPABILITY, GROUP_DISCUSSION_COMPOSER_CAPABILITY, GROUP_DISCUSSION_RECOVERY_CAPABILITY, GROUP_PARALLEL_CAPABILITY, GROUP_DISCUSSION_TEXT_LIMIT, groupDiscussionActionSchema, groupDiscussionControlSchema, groupDiscussionStartSchema, groupDiscussionNoteSchema,
   groupDiscussionViewSchema, groupSettingsSnapshotSchema,
@@ -29,6 +29,7 @@ export interface GroupsCommandOptions {
   bot?: string;
   session?: string;
   member?: string;
+  members?: string;
   history?: string;
   "new-session"?: boolean;
   title?: string;
@@ -43,10 +44,31 @@ export async function runGroupsCommand(client: Client, command: string | undefin
   const allowed: Record<string, string[]> = {
     show: [], update: ["from"], status: [], start: ["text-file", "file", "revision", "request-id", "reply-to", "participants", "supersedes"], note: ["run", "text-file", "file", "request-id", "reply-to", "then", "revision", "if-running"],
     pause: ["run", "revision", "request-id"], resume: ["run", "revision", "request-id"], end: ["run", "revision", "request-id"], retry: ["run", "revision", "request-id"],
-    members: [], "add-member": ["host", "bot", "session", "history"], "remove-member": ["member"], "switch-session": ["member", "session", "new-session"], room: ["title"], stop: [],
+    directory: [], create: ["members", "title", "request-id"], members: [], "add-member": ["host", "bot", "session", "history"], "remove-member": ["member"], "switch-session": ["member", "session", "new-session"], room: ["title"], stop: [],
   };
-  if (!command || !Object.hasOwn(allowed, command)) throw new Error("用法：tarobot groups show|update|members|add-member|remove-member|switch-session|room|stop|status|start|note|pause|resume|end|retry；请执行 tarobot --help。");
+  if (!command || !Object.hasOwn(allowed, command)) throw new Error("用法：tarobot groups directory|create|show|update|members|add-member|remove-member|switch-session|room|stop|status|start|note|pause|resume|end|retry；请执行 tarobot --help。");
   for (const [key, value] of Object.entries(options)) if (value !== undefined && !allowed[command]!.includes(key)) throw new Error(`groups ${command} 不支持 --${key}。`);
+  if (command === "directory" || command === "create") {
+    if (id !== undefined) throw new Error(`groups ${command} 不接受位置参数。`);
+    if (!client.ready.serverCapabilities.includes(CROSS_HOST_GROUP_CREATE_CAPABILITY)) throw new Error("主机尚不支持直接创建跨设备群组，请先更新主机。");
+    if (command === "directory") return groupBotDirectorySchema.parse(await client.request("/api/group-bots"));
+    const keys = required(options.members, "缺少 --members local:BOT,remote:HOST:BOT。").split(",").map(value => value.trim());
+    if (keys.length > GROUP_MAX_TOTAL_MEMBERS || new Set(keys).size !== keys.length) throw new Error("群成员不能重复或超过 32 个。");
+    const localBots: string[] = [], remoteBots: RemoteGroupBotRef[] = [];
+    for (const key of keys) {
+      const [kind, first, second, extra] = key.split(":");
+      if (kind === "local" && second === undefined) localBots.push(idSchema.parse(first));
+      else if (kind === "remote" && extra === undefined) remoteBots.push(remoteGroupBotRefSchema.parse({ hostId: first, botId: second }));
+      else throw new Error("成员须使用 local:BOT 或 remote:HOST:BOT。");
+    }
+    if (!localBots.length) throw new Error("至少选择一个 local:BOT。");
+    const title = z.string().trim().min(1).max(256).parse(options.title ?? "新群组");
+    const requestId = idSchema.parse(options["request-id"] ?? `create_${randomUUID()}`);
+    receipt(requestId);
+    return conversationSchema.parse(await client.request("/api/conversations", "POST", {
+      v: 1, type: "conversation.create", conversationType: "group", botIds: localBots, ...(remoteBots.length ? { remoteBots } : {}), title, clientActionId: requestId,
+    }));
+  }
   const crossHostCommands = ["members", "add-member", "remove-member", "switch-session", "room", "stop"];
   if (crossHostCommands.includes(command)) {
     if (!client.ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY)) throw new Error("主机尚不支持跨主机与按会话群成员管理，请先更新主机。");

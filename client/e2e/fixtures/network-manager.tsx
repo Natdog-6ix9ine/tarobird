@@ -42,7 +42,7 @@ class FixtureConnection {
   confirmedChanges: NetworkView[] = [];
   constructor(readonly index: number) {
     this.identity = { routes: [{ name: "Direct" as const, url: `https://host-${index ? "b" : "a"}.test` }], hubPublicKey: keys[index], publicKey: key(index + 5), deviceId: `device-${index}`, name: "Fixture" };
-    this.state = { networkChange: undefined as NetworkView | undefined, status: "online", networkAvailable: true, networkRecoveryAvailable: true, user: { id: "owner", role: "owner", name: "Owner" }, hostProfile: { name: "同名主机", revision: 0 }, network: { host: { publicKey: keys[index]!, name: "同名主机", routes: this.identity.routes, state: "active" as const, revoked: false }, ...(index ? {} : { membership: structuredClone(initial) }), sync: index ? "standalone" : "current", lastSyncedAt: Date.now(), hostCapabilities: index ? recoveryCaps(keys[index]!) : recoveryCaps(keys[0]!, keys[2]!) } as NetworkView };
+    this.state = { bots: [], networkChange: undefined as NetworkView | undefined, status: "online", networkAvailable: true, networkRecoveryAvailable: true, user: { id: "owner", role: "owner", name: "Owner" }, hostProfile: { name: "同名主机", revision: 0 }, network: { host: { publicKey: keys[index]!, name: "同名主机", routes: this.identity.routes, state: "active" as const, revoked: false }, ...(index ? {} : { membership: structuredClone(initial) }), sync: index ? "standalone" : "current", lastSyncedAt: Date.now(), hostCapabilities: index ? recoveryCaps(keys[index]!) : recoveryCaps(keys[0]!, keys[2]!) } as NetworkView };
   }
   subscribe(callback: () => void) { this.listeners.add(callback); return () => this.listeners.delete(callback); }
   emit() { this.listeners.forEach(callback => callback()); }
@@ -308,13 +308,36 @@ function Fixture() {
   const [open, setOpen] = useState(true), [connectionsOpen, setConnectionsOpen] = useState(false);
   const [localHostKey, setLocalHostKey] = useState("");
   const [hosts, setHosts] = useState(entries), [destination, setDestination] = useState("");
-  const [deviceApproval, setDeviceApproval] = useState(false);
+  const [deviceApproval, setDeviceApproval] = useState(false), [staleConnection, setStaleConnection] = useState(false);
   const [target, setTarget] = useState<{ key?: string; details?: boolean; mount: number }>({ mount: 0 });
   Object.assign((window as any).networkFixture, {
     localController: (enabled: boolean) => setLocalHostKey(enabled ? keys[0]! : ""), noHosts: () => setHosts([]), deviceApproval: setDeviceApproval,
+    workspaceDevices(stale = false) {
+      const [coordinator, local] = connections;
+      coordinator!.state.hostProfile.name = "Desk-B";
+      local!.state.hostProfile.name = "Desk-A";
+      const membership = structuredClone(initial);
+      membership.manifest.v = 3;
+      const authorityKey = keys[0]!;
+      membership.manifest.hosts = [{ ...coordinator!.state.network.host, name: "Desk-B" }];
+      const binding = { host: authorityKey, originHost: authorityKey, attestedBy: authorityKey, revoked: false } as const;
+      membership.manifest.devices = [
+        { ...binding, id: coordinator!.identity.deviceId, publicKey: coordinator!.identity.publicKey, memberId: "local-access", name: "DESKA", platform: "windows", scope: "network" },
+        { ...binding, id: "controller", publicKey: key(7), memberId: "controller", name: "Desk-B", platform: "windows", scope: "host" },
+        { ...binding, id: "phone", publicKey: key(8), memberId: "phone", name: "My phone", platform: "android", scope: "network" },
+      ];
+      coordinator!.state.network = { ...coordinator!.state.network, membership };
+      if (stale) {
+        setStaleConnection(true);
+        setHosts(entries.map((entry, index) => index === 0 ? { ...entry, host: { ...entry.host, networkBlocked: true } } : entry));
+        local!.state.network = { ...local!.state.network, membership };
+      }
+      setLocalHostKey(keys[1]!);
+      coordinator!.emit();
+    },
     openFor: (index: number, details = false) => { setTarget(old => ({ key: keys[index], details, mount: old.mount + 1 })); setOpen(true); },
   });
   const [initialJoin, setInitialJoin] = useState<{hostId:string;networkHostId:string}>();
-  return <><button onClick={() => setOpen(true)}>打开网络</button><button onClick={() => { setInitialJoin({hostId:entries[1]!.host.id,networkHostId:entries[0]!.host.id}); setOpen(true); }}>继续配对后加入</button>{connectionsOpen && <p>连接设置入口</p>}{destination && <p>{destination}</p>}{open && <NetworkManager key={target.mount} initialHostKey={target.key} initialHostDetails={target.details} joined={async () => { if (failParentRefresh) throw new Error("模拟父级目录刷新失败"); }} initialJoin={initialJoin} entries={hosts} localHostKey={localHostKey} close={() => setOpen(false)} addHost={() => { setOpen(false); setDestination("配对入口"); }} confirmDevice={deviceApproval ? (hostKey, mode) => setDestination(`确认新设备入口：${keys.indexOf(hostKey)}:${mode}`) : undefined} manageConnections={() => { setOpen(false); setConnectionsOpen(true); }}/>}</>;
+  return <><button onClick={() => setOpen(true)}>打开网络</button><button onClick={() => { setInitialJoin({hostId:entries[1]!.host.id,networkHostId:entries[0]!.host.id}); setOpen(true); }}>继续配对后加入</button>{connectionsOpen && <p>连接设置入口</p>}{destination && <p>{destination}</p>}{open && <NetworkManager key={target.mount} initialHostKey={target.key} initialHostDetails={target.details} joined={async () => { if (failParentRefresh) throw new Error("模拟父级目录刷新失败"); }} initialJoin={initialJoin} entries={hosts} localHostKey={localHostKey} close={() => setOpen(false)} addHost={() => { setOpen(false); setDestination("配对入口"); }} confirmDevice={deviceApproval ? (hostKey, mode) => setDestination(`确认新设备入口：${keys.indexOf(hostKey)}:${mode}`) : undefined} manageConnections={() => { setOpen(false); setConnectionsOpen(true); }} embedded={staleConnection} renderSavedConnection={staleConnection ? entry => <p>旧连接：{entry.host.registrationId}</p> : undefined}/>}</>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture/>);

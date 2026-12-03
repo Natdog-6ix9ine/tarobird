@@ -10,11 +10,11 @@ import { pathToFileURL } from 'node:url';
 export function frontendArchiveEntry(file, separators = path) {
   return separators.join('dist', ...file.split('/'));
 }
-export async function verifyElectronShell({ resources, frontend, version, commit }) {
+export async function verifyElectronShell({ resources, frontend, version, commit, natdog = false }) {
   const archive = path.join(resources, 'app.asar');
   const pkg = JSON.parse(extractFile(archive, 'package.json'));
   const metadata = JSON.parse(extractFile(archive, 'desktop.json'));
-  if (pkg.version !== version || pkg.main !== 'main.mjs' || metadata.format !== 1 || !['production', 'development'].includes(metadata.mode)) throw new Error('Packaged Electron version or metadata differs');
+  if (pkg.version !== version || pkg.main !== 'main.mjs' || metadata.format !== 1 || !(natdog ? metadata.mode === 'natdog' : ['production', 'development'].includes(metadata.mode))) throw new Error('Packaged Electron version or metadata differs');
   if (commit && (metadata.sourceCommit !== commit || metadata.dirty || metadata.mode !== 'production')) throw new Error('Packaged Electron source does not match the clean production commit');
   const files = [];
   const walk = async relative => {

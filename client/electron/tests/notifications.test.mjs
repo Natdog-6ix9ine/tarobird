@@ -24,6 +24,16 @@ test('every notification command is reachable through the desktop bridge allowli
   assert.ok(NOTIFICATION_COMMANDS.includes('desktop_notification_diagnostics') && NOTIFICATION_COMMANDS.includes('desktop_notification_shortcut'));
 });
 
+test('previews without native notifications can skip notification cleanup', async () => {
+  const preview = service(undefined, { platform: 'win32' });
+  const regular = service(addon(), { platform: 'win32' });
+  try {
+    assert.equal(await preview.request('desktop_notifications_supported', {}), false);
+    assert.equal(await regular.request('desktop_notifications_supported', {}), true);
+    await assert.rejects(preview.request('desktop_notification_clear', { documentId: 'preview' }), /native_notification_unavailable/);
+  } finally { preview.dispose(); regular.dispose(); }
+});
+
 test('a permission read never carries a confirmation; a request forwards only a bounded body', async () => {
   const native = addon(), notifications = service(native, { platform: 'win32' });
   try {

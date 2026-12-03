@@ -4,6 +4,7 @@ const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
 const memberKey = z.string().min(1).max(260).regex(/^[A-Za-z0-9_.:-]+$/);
 
 export const CROSS_HOST_GROUPS_CAPABILITY = "groups.cross-host.v1" as const;
+export const CROSS_HOST_GROUP_CREATE_CAPABILITY = "groups.cross-host.create.v1" as const;
 export const GROUP_MAX_TOTAL_MEMBERS = 32;
 export const GROUP_MAX_REMOTE_MEMBERS = 31;
 
@@ -95,6 +96,9 @@ export const groupPeerBotSchema = z.object({
   sessions: z.array(groupSessionCandidateSchema).max(64),
 }).strict();
 export type GroupPeerBot = z.infer<typeof groupPeerBotSchema>;
+export const groupBotDirectorySchema = z.object({ bots: z.array(groupPeerBotSchema).max(256) }).strict();
+export const remoteGroupBotRefSchema = z.object({ hostId: id.refine(value => value !== "local"), botId: id }).strict();
+export type RemoteGroupBotRef = z.infer<typeof remoteGroupBotRefSchema>;
 
 export const groupMembersStateSchema = z.object({
   groupId: id,

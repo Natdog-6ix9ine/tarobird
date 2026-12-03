@@ -10,6 +10,7 @@ import { signedNetworkProposalSchema } from "./private-network.js";
 
 export const PAIRING_INVITES_CAPABILITY = "pairing-invites.v1";
 export const WORKSPACE_INVITATIONS_CAPABILITY = "workspace-invitations.v1";
+export const WORKSPACE_DIRECT_JOIN_CAPABILITY = "workspace-direct-join.v1";
 export const WORKSPACE_ROUTES_CAPABILITY = "workspace-routes.v1";
 export const WORKSPACE_ROUTES_PATH = "/api/network/workspace-routes";
 export const workspaceRoutesViewSchema = z.object({ routes: workspaceRoutesSchema }).strict();
@@ -42,7 +43,7 @@ export function sameWorkspacePairingScope(a: WorkspacePairingScope | undefined, 
   return a?.networkId === b?.networkId && a?.authorityKey === b?.authorityKey && a?.networkName === b?.networkName;
 }
 const workspacePairingFields = { v: z.literal(2), kind: z.literal("connect"), hubPublicKey: z.string(),
-  deployment: deploymentSchema.optional(), workspace: workspacePairingScopeSchema };
+  deployment: deploymentSchema.optional(), workspace: workspacePairingScopeSchema, directJoin: z.literal(true).optional() };
 const expandedWorkspacePairingSchema = z.object({ ...workspacePairingFields, routes: workspaceRoutesSchema }).strict()
   .refine(payload => payload.routes.length > 0 && payload.workspace.authorityKey === payload.hubPublicKey
     && deploymentMatchesRoutes(payload.deployment, payload.routes), "invalid_workspace_invitation_routes");
@@ -96,14 +97,14 @@ export function workspacePairingLink(payload: WorkspacePairingPayload, invite: s
  * produced before, so a lost response cannot exhaust the caller's capacity.
  * `replaces` closes one more of the caller's own invites; it never touches
  * another creator's invite. Neither option closes anything if issuance fails. */
-export const pairingInviteCreateSchema = z.object({ requestId: pairingRequestIdSchema, replaces: pairingInviteIdSchema.optional(), workspace: workspacePairingScopeSchema.optional() }).strict();
+export const pairingInviteCreateSchema = z.object({ requestId: pairingRequestIdSchema, replaces: pairingInviteIdSchema.optional(), workspace: workspacePairingScopeSchema.optional(), directJoin: z.literal(true).optional() }).strict();
 export type PairingInviteCreate = z.infer<typeof pairingInviteCreateSchema>;
 export const pairingInviteRevokeSchema = z.object({ id: pairingInviteIdSchema }).strict();
 export type PairingInviteRevoke = z.infer<typeof pairingInviteRevokeSchema>;
 
 const time = z.number().int().nonnegative().safe();
 /** Issuance response; the only place the raw token ever appears. */
-export const pairingInviteIssuedSchema = z.object({ id: pairingInviteIdSchema, invite: pairingInviteTokenSchema, expiresAt: time, serverTime: time, workspace: workspacePairingScopeSchema.optional() }).strict();
+export const pairingInviteIssuedSchema = z.object({ id: pairingInviteIdSchema, invite: pairingInviteTokenSchema, expiresAt: time, serverTime: time, workspace: workspacePairingScopeSchema.optional(), directJoin: z.literal(true).optional() }).strict();
 export type PairingInviteIssued = z.infer<typeof pairingInviteIssuedSchema>;
 
 /**
@@ -146,6 +147,7 @@ export const pairRequestSchema = pairingDeviceSchema.extend({
   requestId: pairingRequestIdSchema.optional(),
   workspace: workspacePairingScopeSchema.optional(),
   sharing: signedNetworkProposalSchema.optional(),
+  directJoin: z.literal(true).optional(),
 }).strict();
 export type PairRequest = z.infer<typeof pairRequestSchema>;
 /** Unchanged response shape. A retry with the identical device fields and
@@ -154,6 +156,8 @@ export const pairingCodeSchema = z.string().regex(/^\d{8}$/);
 export const pairingTargetDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const pairResponseSchema = z.object({ code: pairingCodeSchema, expiresAt: time, hubPublicKey: z.string(), workspace: workspacePairingScopeSchema.optional() }).strict();
 export type PairResponse = z.infer<typeof pairResponseSchema>;
+export const workspaceJoinedSchema = z.object({ joined: z.literal(true), hubPublicKey: z.string(), workspace: workspacePairingScopeSchema }).strict();
+export type WorkspaceJoined = z.infer<typeof workspaceJoinedSchema>;
 export const workspacePairingReviewSchema = pairingDeviceSchema.extend({ name: hostNameSchema, expiresAt: time, workspace: workspacePairingScopeSchema, targetDigest: pairingTargetDigestSchema,
   sharing: signedNetworkProposalSchema.optional(), existingDevice: z.literal(true).optional() }).strict();
 export const workspaceSharingRequestSchema = z.object({ workspace: workspacePairingScopeSchema, sharing: signedNetworkProposalSchema }).strict();

@@ -23,6 +23,7 @@ export function modelEffortChoices(engine: InstanceEngine, model: string, discov
   return engine === "antigravity" ? antigravityEffortChoices(discovered, model) : ["", ...EFFORT_LEVELS.filter(effort => !getEngineEffortValidationError(engine, effort, model || undefined))];
 }
 export type ModelCatalogRead = {
+  confirmedIds?: readonly string[];
   choices: ModelSettings["choices"]; status?: "ready" | "no-models" | "unavailable";
   /** False when the engine did not answer and the choices are this release's fallback. */
   answered: boolean;
@@ -89,7 +90,7 @@ async function legacyModelCatalog(engine: InstanceEngine, env: NodeJS.ProcessEnv
   }
   // Built-in entries the CLI did not list (e.g. "claude-opus-5-5[1m]") stay selectable.
   for (const choice of fixed) if (!choices.some(existing => existing.id === choice.id)) choices.push(choice);
-  return { choices, answered: true };
+  return { choices, answered: true, confirmedIds: discovered.models.map(model => model.id) };
 }
 
 /** What an engine offers when its catalog cannot be read in time: the same

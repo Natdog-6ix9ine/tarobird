@@ -51,10 +51,10 @@ export function hostPairingLink(
   publicKey: string,
   routes: Route[],
   invite: string,
-  options: { version?: 1 | 2; cloudflare?: boolean; workspace?: WorkspacePairingScope } = {},
+  options: { version?: 1 | 2; cloudflare?: boolean; workspace?: WorkspacePairingScope; directJoin?: true } = {},
 ): string {
   if (!/^[A-Za-z0-9+/]{59}=$/.test(publicKey)) throw new Error("主机身份公钥无效。");
-  if (options.workspace) return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: publicKey, routes, workspace: options.workspace }, invite);
+  if (options.workspace) return workspacePairingLink({ v: 2, kind: "connect", hubPublicKey: publicKey, routes, workspace: options.workspace, directJoin: options.directJoin }, invite);
   // A phone cannot connect to the computer's loopback, even if both use localhost.
   if (options.cloudflare) {
     // `pair --cloudflare`: authorized Cloudflare routes only, always a v1 payload

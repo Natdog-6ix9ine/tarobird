@@ -7,14 +7,6 @@ import { CreationDialog } from "./CreationDialog.js";
 import { refreshAgentBuses } from "./AgentBusList.js";
 import type { Bot, HubConnection } from "./connection.js";
 
-export function workflowDraftPrompt(bots: Bot[]) {
-  const names = bots.map(bot => ({ botId: bot.id, name: bot.name, engine: bot.engine }));
-  return ["请根据以下目标设计一个同主机 Agent Bus 工作流草案。优先复用下列现有 Bot，只有缺角色才建议新建。不要创建或运行任何资源。",
-    "输出一个 tarobird-workflow 代码块，内容为 JSON：{name, mode, coordinator:{botId}, members:[{bot:{botId}, instruction}]}。",
-    "新成员可用 bot:{newBot:{name,engine,model,effort}}；model 和 effort 可留空字符串表示默认。mode 为 chain、fan、verify、crew；verify 需要 1 个成员，crew 需要 4 个。",
-    "已有 Bot：" + JSON.stringify(names), "", "工作流目标："].join("\n");
-}
-
 export function WorkflowDraftReview({ connection, bots, draft, close }: { connection: HubConnection; bots: Bot[]; draft: WorkflowDraft; close: () => void }) {
   const [text, setText] = useState(() => JSON.stringify(draft, null, 2));
   const [busy, setBusy] = useState(false);

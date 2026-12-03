@@ -16,6 +16,7 @@ import { networkCanonical, networkManifestSchema } from "../src/client-protocol/
 import { parseBotDestination, resolveBotTarget, type BotLocalRequest, type BotPassport } from "../src/client-protocol/bot-messages.js";
 import { HubPromptQueue } from "../src/hub/prompt-queue.js";
 import { HubMaintenance } from "../src/hub/maintenance.js";
+import { HubCrossHostGroups } from "../src/hub/group-cross-host.js";
 
 let root: string, a: HubServer, b: HubServer, source: BotMessages;
 const guard = async () => undefined;
@@ -38,6 +39,45 @@ const input = (operation: BotLocalRequest["operation"], data: Record<string, unk
 const call = (request: BotLocalRequest) => source.local(request, "source", guard, true) as Promise<any>;
 const target = async () => call(input("resolve"));
 const send = async (conversation: string, text = "Task", requestId = randomUUID(), attachments: string[] = []) => call(input("send", { text, attachments }, conversation, requestId));
+
+it("admits ordinary collaboration without a grant but preserves network and private-chat isolation", async () => {
+  const trusted = new BotMessages(b.store, b.auth, b.network, b.attachments, undefined, undefined, undefined, undefined, true);
+  source = new BotMessages(a.store, a.auth, a.network, a.attachments, async (_peer, signed, body) => trusted.receive(signed, signed.passport.method, signed.passport.path, body), undefined, undefined, undefined, true);
+  await b.store.db.run("DELETE FROM meta WHERE key LIKE 'bot-messages:grant:%'");
+  const personal = await b.store.createConversation("owner", ["target"], "Personal", "personal");
+  const chat = await target();
+  expect(chat.conversationId).not.toBe(personal.id);
+  expect(await send(chat.conversationId)).toMatchObject({ conversationId: chat.conversationId });
+  await expect(send(personal.id)).rejects.toThrow();
+  expect((await call(input("list"))).conversations.map((entry: { id: string }) => entry.id)).toEqual([chat.conversationId]);
+  await expect(source.local(input("resolve", {}, chat.conversationId), "target", guard, true)).rejects.toThrow();
+  await b.store.db.run("UPDATE bots SET role='worker' WHERE id='target'");
+  await expect(target()).rejects.toThrow();
+  await b.store.db.run("UPDATE bots SET role='' WHERE id='target'");
+  const row = await b.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key='private-network:v1'");
+  const state = JSON.parse(row!.value);
+  const manifest = networkManifestSchema.parse({ ...state.membership.manifest, v: 3, revision: 2, hosts: state.membership.manifest.hosts.map((host: { publicKey: string }) => host.publicKey === b.auth.publicKey ? { ...host, workspaceSharing: false } : host) });
+  state.membership = { manifest, signature: a.auth.signNetworkManifest(manifest) };
+  await b.store.db.run("UPDATE meta SET value=? WHERE key='private-network:v1'", [JSON.stringify(state)]);
+  await expect(send(chat.conversationId)).rejects.toThrow(/bot_message_peer_revoked/);
+});
+
+it("lets a trusted group create a dedicated remote session without listing or accepting a private chat", async () => {
+  await b.store.db.run("DELETE FROM meta WHERE key LIKE 'bot-messages:grant:%'");
+  const personal = await b.store.createConversation("owner", ["target"], "Personal", "personal");
+  const groups = new HubCrossHostGroups(b.store, b.auth, {
+    requireNetworkPeerInTransaction: async publicKey => { await b.network.requireMessagePeerInTransaction(publicKey); },
+    trustedGroupScopeInTransaction: async publicKey => hashSecret(JSON.stringify([publicKey, await b.network.messageAdmissionScopeInTransaction(publicKey)])),
+  });
+  const peer = { hostId: "mac", hostName: "Mac", publicKey: a.auth.publicKey, url: a.url };
+  const directory = await groups.handlePeerDirectory(peer);
+  expect(directory.bots.find(bot => bot.botId === "target")).toMatchObject({ sessions: [] });
+  const session = await groups.handlePeerEnsureSession(peer, { botId: "target", title: "Group session", requestId: "same" });
+  expect(await groups.handlePeerEnsureSession(peer, { botId: "target", title: "Group session", requestId: "same" })).toEqual(session);
+  const input = { requestId: "task", groupId: "group", groupTitle: "Group", conversationId: "group", sourceHostId: "mac", sourceHostName: "Mac", sourceMessageId: "msg", botId: "target", text: "Task", contextMessages: [] };
+  await expect(groups.handlePeerDeliver(peer, { ...input, sessionId: personal.id })).rejects.toThrow("remote_session_mismatch");
+  expect(await groups.handlePeerDeliver(peer, { ...input, sessionId: session.sessionId })).toMatchObject({ status: "delivered", sessionId: session.sessionId });
+});
 
 it("rejects invalid passports before reading bodies and isolates their rate bucket from network sync", async () => {
   const malformed = await fetch(`${b.url}/api/bot-messages/send`, { method: "POST", headers: { "x-tarobot-message-passport": "invalid" }, body: "{}" });

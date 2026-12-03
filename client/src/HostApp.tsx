@@ -721,6 +721,11 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   useEffect(() => { if (!loading && !pairing) window.dispatchEvent(new Event("tarocub-navigation-ready")); }, [loading, pairing, navigationAvailability]);
   const create = (kind: "bot" | "group" | "direct" | "schedule") => {
     const hosts = state.hosts.filter((entry) => entry.connection && !networkHostBlocked(entry, localHostKey) && (kind === "bot" || !filter || entry.host.id === filter));
+    if (kind === "group") {
+      const online = hosts.filter(entry => entry.connection?.state.status === "online" && !entry.connection.isReadOnly);
+      const target = online.find(entry => entry.host.id === activeId) ?? online.find(entry => entry.host.publicKey === localHostKey) ?? online[0];
+      if (target?.connection?.state.trustedBotCollaboration) { command(target.host.id, { kind }); return; }
+    }
     if (hosts.length === 1 && hosts[0]!.connection?.state.status === "online" && (!(kind === "bot" || kind === "schedule") || hosts[0]!.connection?.state.user?.role === "owner")) command(hosts[0]!.host.id, { kind }); else setChooseCreation(kind);
   };
   const allHosts = state.hosts.map((entry) => ({ ...entry, host: { ...entry.host, name: state.hosts.filter((other) => other.host.name === entry.host.name).length > 1 ? `${entry.host.name} · ${entry.host.id.slice(4, 12)}` : entry.host.name } }));

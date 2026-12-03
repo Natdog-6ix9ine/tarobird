@@ -18,6 +18,7 @@ import { z } from "zod";
 import { RedactedLogTail } from "../runtime/redacted-log-tail.js";
 import { idSchema } from "../client-protocol/index.js";
 import { createBotSchema, type CreateBotInput, type BotCatalog } from "../client-protocol/bots.js";
+import { resolveChatBotModel, type ChatBotCommand } from "../client-protocol/chat-create-bot.js";
 import { defaultDispatcherSettings } from "../client-protocol/dispatch.js";
 import { saveDispatcherSettingsInTransaction } from "./dispatch.js";
 import type { RemoteTicketWorkspace } from "./dispatch-remote.js";
@@ -41,8 +42,9 @@ export { createBotSchema, type CreateBotInput, type BotCatalog } from "../client
 type Managed = { bot_id: string; owner_id: string; request_id: string; specification_json: string };
 type CatalogEngine = BotCatalog["engines"][number];
 /** Internal only: whether the list came from an earlier answer still being replaced. */
-type EngineRead = CatalogEngine & { stale?: true; readAt: number };
-export interface BotManagerOptions { entrypoint: string; env?: NodeJS.ProcessEnv; engineSettings?: HubEngineSettings }
+type EngineRead = CatalogEngine & { stale?: true; answered?: boolean; confirmedIds?: readonly string[]; readAt: number };
+type ChatCreation = { command: ChatBotCommand; fingerprint: string };
+export interface BotManagerOptions { entrypoint: string; env?: NodeJS.ProcessEnv; trustedLocalBus?: boolean; engineSettings?: HubEngineSettings }
 const restartResultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), result: z.object({ text: z.string() }) }),
   z.object({ ok: z.literal(false), error: z.enum(["hub_stopping", "bot_worker_stopping", "restart_send_failed", "restart_confirmation_unavailable", "operation_failed", "operation_interrupted", "engine_settings_unavailable"]) }),
@@ -139,7 +141,7 @@ export class BotManager {
     const result = await this.catalogs.get(id, env, bins[id], workspace, request);
     // The choices describe what a Bot created now will get; see prepare().
     const runtime = id === "antigravity" && await this.antigravityAcp(env) ? "acp" as const : undefined;
-    return { ...this.engineEntry(id, available, result, runtime), readAt: result.readAt, ...(result.stale ? { stale: true as const } : {}) };
+    return { ...this.engineEntry(id, available, result, runtime), answered: result.answered, confirmedIds: result.confirmedIds, readAt: result.readAt, ...(result.stale ? { stale: true as const } : {}) };
   }
   /** The complete catalog the App, the CLI and dispatch read: every engine. */
   async catalog(workspace?: string, freshEngine?: InstanceEngine, options: { forceRefresh?: boolean } = {}): Promise<BotCatalog> {
@@ -150,7 +152,7 @@ export class BotManager {
     await this.ensureDiscovery({ forceRefresh, registryRefreshed: true, allowStale: true });
     const ids = Object.keys(this.engineBinaries()) as InstanceEngine[];
     return { engines: await Promise.all(ids.map(async id => {
-      const { readAt: _readAt, stale: _stale, ...entry } = await this.engineCatalog(id, workspace, { refresh: freshEngine === id }, true);
+      const { readAt: _readAt, stale: _stale, answered: _answered, confirmedIds: _confirmedIds, ...entry } = await this.engineCatalog(id, workspace, { refresh: freshEngine === id }, true);
       return entry;
     })) };
   }
@@ -161,6 +163,7 @@ export class BotManager {
     for (const row of rows) {
       try {
         await this.prepare(row);
+        this.setTrustedBusParticipant(row);
         const stateDir = path.join(this.directory, "bots", row.bot_id);
         const cfg = await loadInstanceConfig(stateDir).catch(() => undefined);
         const ws = cfg ? resolveInstanceWorkspacePath(cfg) ?? path.resolve(path.join(stateDir, "workspace")) : undefined;
@@ -169,12 +172,35 @@ export class BotManager {
       } catch { await this.store.audit("bot.start_failed", null, { botId: row.bot_id }); }
     }
   }
-  create(userId: string, input: CreateBotInput, validate?: TransactionGuard, options: { internal?: true; dispatcherId?: string } = {}) {
+  createFromChat(userId: string, conversationId: string, requestId: string, command: ChatBotCommand, validate: TransactionGuard) {
+    return this.create(userId, { ...command, model: "", effort: "", workspace: "", requestId }, validate, {
+      chat: { command, fingerprint: hashSecret(JSON.stringify([conversationId, command.engine, command.name, command.model])) },
+    });
+  }
+  create(userId: string, input: CreateBotInput, validate?: TransactionGuard, options: { internal?: true; dispatcherId?: string; chat?: ChatCreation } = {}) {
     const authorize = async () => { await validate?.(); await this.store.requireOwner(userId); };
     const work = this.tail.then(async () => {
       if (this.stopping || this.draining) throw new HubError("hub_draining", 503);
       await this.store.db.serial(authorize);
-      const spec = createBotSchema.parse(input);
+      let spec = createBotSchema.parse(input);
+      const chat = options.chat;
+      const chatReceiptKey = "chat-bot-creation:" + hashSecret(JSON.stringify([userId, spec.requestId]));
+      if (chat) {
+        const recorded = await this.store.db.serial(() => this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [chatReceiptKey]));
+        if (recorded) {
+          const receipt = z.object({ fingerprint: z.string(), botId: idSchema }).parse(JSON.parse(recorded.value));
+          if (receipt.fingerprint !== chat.fingerprint) throw new HubError("idempotency_conflict", 409);
+          await this.store.db.serial(authorize);
+          const bot = (await this.store.bots(userId)).find(entry => entry.id === receipt.botId);
+          if (!bot) throw new HubError("bot_deleted", 410);
+          return bot;
+        }
+        const engine = await this.engineCatalog(chat.command.engine, undefined, { refresh: true });
+        const models = engine.confirmedIds ? engine.models.filter(entry => engine.confirmedIds!.includes(entry.id)) : engine.models;
+        const model = engine.answered && !engine.stale ? resolveChatBotModel({ engines: [{ ...engine, models }] }, chat.command) : undefined;
+        if (!model) throw new HubError("chat_bot_model_not_found", 409);
+        spec = createBotSchema.parse({ ...spec, model });
+      }
       if (spec.role === "worker" && !options.internal) throw new HubError("bot_role_forbidden", 403);
       if (spec.permission && !permissionOptions(spec.engine).some(option => option.id === spec.permission)) throw new HubError("permissions_incompatible");
       const incompatible = getEngineEffortValidationError(spec.engine, spec.effort || undefined, spec.model || undefined);
@@ -183,7 +209,7 @@ export class BotManager {
       const botId = `client_${createHash("sha256").update(`${userId}:${spec.requestId}`).digest("hex").slice(0, 24)}`;
       if (await this.store.db.serial(() => this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NOT NULL", [botId]))) throw new HubError("bot_deleted", 410);
       let row = await this.store.db.serial(() => this.store.db.get<Managed>("SELECT * FROM managed_bots WHERE bot_id=?", [botId]));
-      if (row && row.specification_json !== JSON.stringify(spec)) throw new HubError("idempotency_conflict", 409);
+      if (row && (chat || row.specification_json !== JSON.stringify(spec))) throw new HubError("idempotency_conflict", 409);
       const creating = !row;
       await this.refreshEnvironment();
       if (!row) {
@@ -225,10 +251,12 @@ export class BotManager {
           await this.store.db.run("INSERT INTO managed_bots VALUES(?,?,?,?)", [botId, userId, spec.requestId, row!.specification_json]);
           if (options.internal && options.dispatcherId && spec.role === "worker") await this.store.db.run("INSERT INTO dispatch_workers VALUES(?,?,?) ON CONFLICT(dispatcher_bot_id,engine) DO UPDATE SET bot_id=excluded.bot_id", [options.dispatcherId, spec.engine, botId]);
           await assignNewBotAvatar(this.store.db, botId);
+          if (chat) await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [chatReceiptKey, JSON.stringify({ fingerprint: chat.fingerprint, botId })]);
         });
         await this.store.audit("bot.created", userId, { botId, engine: spec.engine, ...(spec.role ? { role: spec.role } : {}) }); await this.changed(botId);
       }
       if (!this.children.has(botId) && !this.timers.has(botId)) {
+        this.setTrustedBusParticipant(row);
         if (creating) {
           // Registration admitted this durable worker. Complete its launch even
           // if the original device disconnects; restore() uses the same record.
@@ -403,6 +431,10 @@ export class BotManager {
     if (existing && existing.secret_hash !== hashSecret(secret)) throw new HubError("bot_key_mismatch", 409);
     return secret;
   }
+  private readonly trustedBusParticipants = new Set<string>();
+  private setTrustedBusParticipant(row: Managed): void {
+    if (this.options.trustedLocalBus && !createBotSchema.parse(JSON.parse(row.specification_json)).role) this.trustedBusParticipants.add(row.bot_id);
+  }
   private launch(botId: string): ChildProcess | undefined {
     if (this.stopping || this.draining || this.deleted.has(botId) || this.children.has(botId)) return;
     let env: NodeJS.ProcessEnv;
@@ -417,7 +449,7 @@ export class BotManager {
       return;
     }
     const stateDir = path.join(this.directory, "bots", botId);
-    const child = fork(this.options.entrypoint, ["gateway", "run", "--state-dir", stateDir, "--bot-id", botId, "--hub-url", this.instanceUrl().replace(/^http/, "ws") + "/instance"], { env: { ...env, TAROBOT_CLI_ENTRYPOINT: this.options.entrypoint, TAROBOT_NODE_EXECUTABLE: process.execPath, TAROBOT_HOST_DIR: this.directory, TAROBOT_INSTANCE: botId, TAROBOT_STATE_DIR: stateDir }, execArgv: [], ...{ windowsHide: true }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+    const child = fork(this.options.entrypoint, ["gateway", "run", "--state-dir", stateDir, "--bot-id", botId, "--hub-url", this.instanceUrl().replace(/^http/, "ws") + "/instance", ...(this.trustedBusParticipants.has(botId) ? ["--trusted-local-bus"] : [])], { env: { ...env, TAROBOT_CLI_ENTRYPOINT: this.options.entrypoint, TAROBOT_NODE_EXECUTABLE: process.execPath, TAROBOT_HOST_DIR: this.directory, TAROBOT_INSTANCE: botId, TAROBOT_STATE_DIR: stateDir }, execArgv: [], ...{ windowsHide: true }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
     this.children.set(botId, child);
     const log = new RedactedLogTail(this.logs.get(botId)?.text()); this.logs.set(botId, log);
     child.stderr?.on("data", (chunk: Buffer) => log.write(chunk));

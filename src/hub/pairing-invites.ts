@@ -18,10 +18,10 @@ export const MAX_DEAD_RECORDS = 64;
 
 type Deadline = { wall: number; mono: number };
 export type InviteCreator = { deviceId: string; publicKey: string };
-export type InviteBinding = { fingerprint: string; deviceId: string; name: string; platform: string; code: string; expires: Deadline; approved?: Deadline };
+export type InviteBinding = { fingerprint: string; deviceId: string; name: string; platform: string; code?: string; expires: Deadline; approved?: Deadline };
 export type InviteRecord = {
   readonly id: string; readonly hash: string; readonly creator: InviteCreator; readonly requestId: string;
-  readonly createdAt: number; readonly expires: Deadline; readonly workspace?: WorkspacePairingScope; readonly workspaceRevision?: number; readonly localAccessEpoch?: string; closedAt?: number;
+  readonly createdAt: number; readonly expires: Deadline; readonly workspace?: WorkspacePairingScope; readonly workspaceRevision?: number; readonly localAccessEpoch?: string; readonly directJoin?: true; closedAt?: number;
   /** Set only after the pending request committed. Holds the plaintext code
    * in memory until the request expires so an identical retry gets it again;
    * the database keeps only its hash. */
@@ -31,9 +31,9 @@ export type InviteRecord = {
 
 const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");
 /** All device-supplied fields: a retry may not rename or retarget the request. */
-export function pairingFingerprint(input: { deviceId: string; name: string; platform: string; publicKey: string; requestId: string; workspace?: WorkspacePairingScope; sharing?: SignedNetworkProposal }): string {
+export function pairingFingerprint(input: { deviceId: string; name: string; platform: string; publicKey: string; requestId: string; workspace?: WorkspacePairingScope; sharing?: SignedNetworkProposal; directJoin?: true }): string {
   const workspace = input.workspace ? [input.workspace.networkId, input.workspace.networkName, input.workspace.authorityKey] : [];
-  return createHash("sha256").update(JSON.stringify(["tarocub/pairing-request/v1", input.deviceId, input.name, input.platform, input.publicKey, input.requestId, ...workspace, ...(input.sharing ? [networkCanonical(input.sharing)] : [])])).digest("hex");
+  return createHash("sha256").update(JSON.stringify(["tarocub/pairing-request/v1", input.deviceId, input.name, input.platform, input.publicKey, input.requestId, ...workspace, ...(input.directJoin ? ["direct-join"] : []), ...(input.sharing ? [networkCanonical(input.sharing)] : [])])).digest("hex");
 }
 
 /** In-memory only: a Hub restart invalidates every invite, never a pending
@@ -87,7 +87,7 @@ export class PairingInviteRegistry {
   /** Capacity counts invites that can still admit or hold an admitted,
    * unapproved request; owner approval frees the slot. Nothing is closed
    * unless the new invite is issued. */
-  issue(creator: InviteCreator, requestId: string, replaces?: string, workspace?: WorkspacePairingScope, workspaceRevision?: number, localAccessEpoch?: string): { record: InviteRecord; token: string } {
+  issue(creator: InviteCreator, requestId: string, replaces?: string, workspace?: WorkspacePairingScope, workspaceRevision?: number, localAccessEpoch?: string, directJoin?: true): { record: InviteRecord; token: string } {
     this.prune();
     // A local Host removal expires invitations from its former admission.
     for (const record of this.byId.values()) if (record.localAccessEpoch !== localAccessEpoch && !record.waiting) this.drop(record);
@@ -105,7 +105,7 @@ export class PairingInviteRegistry {
     if (replaced && replaced.closedAt === undefined) replaced.closedAt = now;
     const token = randomBytes(32).toString("base64url");
     const record: InviteRecord = { id: randomBytes(16).toString("base64url"), hash: hashToken(token), creator: { ...creator }, requestId,
-      createdAt: now, expires: this.deadline(PAIRING_INVITE_TTL_MS), workspace, workspaceRevision, localAccessEpoch, claimAttempts: 0, replays: 0, waiting: 0, tail: Promise.resolve() };
+      createdAt: now, expires: this.deadline(PAIRING_INVITE_TTL_MS), workspace, workspaceRevision, localAccessEpoch, directJoin, claimAttempts: 0, replays: 0, waiting: 0, tail: Promise.resolve() };
     this.byId.set(record.id, record); this.byHash.set(record.hash, record);
     return { record, token };
   }

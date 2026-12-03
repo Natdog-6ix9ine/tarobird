@@ -1,3 +1,5 @@
+import { CHAT_CREATE_BOT, TRUSTED_BOT_COLLABORATION, chatCreateBotRequestSchema, parseChatBotCommand } from "../client-protocol/chat-create-bot.js";
+import { CHAT_DRAFT_CAPABILITY } from "../client-protocol/bot-draft.js";
 import { HISTORY_RELEASE_AFTER_MS, HubConversationHistory } from "./conversation-history.js";
 import { LocaleSchema } from "../runtime/locale.js";
 import { CONVERSATION_HISTORY_CAPABILITY, HISTORY_SIDE_REASON_QUERY, compatHistoryReason, historyChangeSchema } from "../client-protocol/conversation-history.js";
@@ -18,7 +20,7 @@ import { readWorkbenchTurnMetadata, type WorkbenchContextReceipt } from "./workb
 import type { WorkbenchContext } from "../client-protocol/workbench.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchRequestSchema, workbenchContextSchema, workbenchPublishedSource, workbenchOpenerOnly } from "../client-protocol/workbench.js";
 import { WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY } from "../client-protocol/workbench-design.js";
-import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_CAPABILITY, WORKSPACE_ROUTES_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
+import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_DIRECT_JOIN_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_CAPABILITY, WORKSPACE_ROUTES_PATH, pairingCodeSchema, pairingTargetDigestSchema } from "../client-protocol/pairing-invites.js";
 import { WORKSPACE_PAIRING_ENVELOPE_LIMIT, WORKSPACE_PAIRING_PROOF_PATH, WORKSPACE_PAIRING_SUBMIT_PATH } from "../client-protocol/workspace-pairing-transport.js";
 import { WorkspacePairingTransport } from "./workspace-pairing-transport.js";
 import { ConversationBatchOperations } from './conversation-batch.js';
@@ -49,7 +51,7 @@ import { BOT_MESSAGE_STEER_CAPABILITY, botMessageSteeringCommandSchema } from ".
 import { HubAgentBuses } from "./agent-bus.js";
 import { HubGroupDiscussions } from "./group-discussions.js";
 import { HubCrossHostGroups, MAX_GROUP_MAIL_REQUEST_BYTES } from "./group-cross-host.js";
-import { CROSS_HOST_GROUPS_CAPABILITY } from "../client-protocol/group-members.js";
+import { CROSS_HOST_GROUP_CREATE_CAPABILITY, CROSS_HOST_GROUPS_CAPABILITY } from "../client-protocol/group-members.js";
 import { GROUP_DISCUSSION_WORKER_CAPABILITY, GROUP_PARALLEL_CAPABILITY } from "../client-protocol/group-discussion.js";
 import { AGENT_BUS_WORKER_CAPABILITY } from "../client-protocol/agent-bus.js";
 import { BOT_TRANSFER_BYTES } from "./bot-message-transport.js";
@@ -199,7 +201,7 @@ function gatewayWorkbenchMetadata<T extends { workbench?: WorkbenchContext }>(me
 type BotConnection = { canvasAgent: boolean; audioRecording: boolean; botSteer: boolean; engineQuota: boolean; engineQuotaAccountMatch: boolean; contextUsage: boolean; history: boolean; designOpen: boolean; nativeInput: boolean; nativeReviewInput: boolean; engineTasks: boolean; piSession: boolean; ws: WebSocket; botId: string; queueCapable: boolean; queuePull: boolean; queueAdvertised: boolean; botMessages: boolean; agentBus: boolean; groupDiscussion: boolean; voicePolicy: boolean; widgetPolicy: boolean; replayQueue: boolean; ready: boolean };
 type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; ws: WebSocket };
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
-export interface HubServerOptions { pluginArtifactsDir?: string; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer }
+export interface HubServerOptions { pluginArtifactsDir?: string; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; trustedBotCollaboration?: boolean; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer }
 export class HubServer {
   private readonly workspacePairingTransport: WorkspacePairingTransport;
   private readonly relaySources: RelaySources;
@@ -494,7 +496,7 @@ export class HubServer {
         status: (botId, conversationId) => this.callBot(botId, "botMessage.steer.status", { conversationId }, STEER_STATUS_TIMEOUT_MS),
         steer: (botId, call) => this.callBot(botId, "botMessage.steer", call, STEER_CALL_TIMEOUT_MS),
         reconcile: (botId, call) => this.callBot(botId, "botMessage.steer.reconcile", call, STEER_RECONCILE_TIMEOUT_MS),
-        dispatch: botId => { this.trackTask(this.dispatchPending(botId).catch(() => options.onWarning?.("queue_dispatch_failed"))); } });
+        dispatch: botId => { this.trackTask(this.dispatchPending(botId).catch(() => options.onWarning?.("queue_dispatch_failed"))); } }, options.trustedBotCollaboration ?? !!options.managedBots);
     this.dispatch = new HubDispatch(store, {
       source: () => this.botMessages.ownSource(),
       conversationCreated: (userId, conversation) => conversationsCreated(userId, [conversation]),
@@ -617,6 +619,10 @@ export class HubServer {
           }));
       },
       requireNetworkPeerInTransaction: async (publicKey) => { await this.network.requireMessagePeerInTransaction(publicKey); },
+      ...(this.botMessages.trustedWorkspace ? { trustedGroupScopeInTransaction: async (publicKey: string) => {
+        const scope = await this.network.messageAdmissionScopeInTransaction(publicKey);
+        return hashSecret(JSON.stringify([publicKey, scope]));
+      } } : {}),
       onConversationsChanged: (userId, conversations) => conversationsCreated(userId, conversations, true),
       onGroupStopLocal: async (groupId, userId) => {
         await this.groupDiscussions.endActiveForGroup(groupId, userId).catch(() => options.onWarning?.("group_discussion_settle_failed"));
@@ -852,7 +858,7 @@ export class HubServer {
       }, 30_000); retryListeners.unref(); hub.disposers.push(() => clearInterval(retryListeners));
       if (options.managedBots) {
         const running = hub;
-        hub.botManager = new BotManager(store, options.stateDir, { ...options.managedBots, engineSettings: hub.engineSettings }, () => running.instanceUrl, (id) => running.broadcastBotStatus(id), options.onWarning);
+        hub.botManager = new BotManager(store, options.stateDir, { ...options.managedBots, trustedLocalBus: hub.botMessages.trustedWorkspace, engineSettings: hub.engineSettings }, () => running.instanceUrl, (id) => running.broadcastBotStatus(id), options.onWarning);
         hub.dispatch.workers = hub.botManager;
         await hub.botManager.restore();
       }
@@ -1358,7 +1364,7 @@ export class HubServer {
             if (!client.capabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HubError("workspace_sharing_upgrade_required", 409);
             client.workspaceControl = true; client.session = session; client.readySent = true; client.syncing = false;
             await this.send(ws, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(),
-              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
+              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_DIRECT_JOIN_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
               workspaceControl: true, user: await this.store.user(session.userId), bots: [], conversations: [], avatars: [] });
             await this.send(ws, { v: 1, type: "sync.complete" });
             return;
@@ -1370,7 +1376,7 @@ export class HubServer {
           if (client.capabilities.includes("management.v1")) {
             const user = await this.store.user(session.userId);
             const bots = listedBots(await this.store.bots(session.userId, client.capabilities.includes("bots.delete.v1")), client.capabilities);
-            await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: SERVER_CAPABILITIES,
+            await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, CROSS_HOST_GROUP_CREATE_CAPABILITY, ...(this.botMessages.trustedWorkspace ? [TRUSTED_BOT_COLLABORATION] : []), ...(this.botManager ? [CHAT_CREATE_BOT] : [])],
               uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations: [], avatars: [] });
             client.readySent = true; client.syncing = false;
             client.pendingPublications.length = 0; client.pendingSync.clear();
@@ -1395,7 +1401,7 @@ export class HubServer {
           const user = await this.store.user(session.userId);
           const bots = listedBots(await this.store.bots(session.userId, client.capabilities.includes("bots.delete.v1")), client.capabilities);
           const avatars = await this.avatars.list(session.userId, session);
-          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: SERVER_CAPABILITIES, uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), avatars });
+          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, CROSS_HOST_GROUP_CREATE_CAPABILITY, ...(this.botMessages.trustedWorkspace ? [TRUSTED_BOT_COLLABORATION] : []), ...(this.botManager ? [CHAT_CREATE_BOT] : [])], uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), avatars });
           while (client.pendingPublications.length) await this.sendClient(client, client.pendingPublications.shift());
           client.readySent = true;
           if (client.capabilities.includes(CONVERSATION_SYNC_CAPABILITY)) {
@@ -1460,11 +1466,12 @@ export class HubServer {
   private async createConversation(userId: string, frame: Extract<ClientFrame, { type: "conversation.create" | "topic.create" }>, validate: () => Promise<unknown>) {
     let workspacePath: string | undefined;
     if (frame.type === "conversation.create") {
+      if (frame.remoteBots && frame.conversationType !== "group") throw new HubError("invalid_request", 400);
       if (frame.workspacePath) {
         await this.store.db.serial(() => this.store.requireOwner(userId));
         workspacePath = await resolveExistingWorkspaceDirectory(frame.workspacePath);
         await this.savedWorkspaces.touch(userId, workspacePath);
-      } else {
+      } else if (!frame.remoteBots) {
         const uniqueBots = [...new Set(frame.botIds)];
         if (uniqueBots.length === 1) {
           workspacePath = await this.resolveBotDefaultWorkspace(uniqueBots[0]!);
@@ -1473,6 +1480,7 @@ export class HubServer {
     }
     const conversation = frame.type === "topic.create"
       ? await this.store.createConversation(userId, [], frame.title, frame.clientActionId, { parentId: frame.groupId }, validate)
+      : frame.remoteBots ? await this.crossHostGroups.createGroup(userId, frame.botIds, frame.remoteBots, frame.title, frame.clientActionId, workspacePath, validate)
       : await this.store.createConversation(userId, frame.botIds, frame.title, frame.clientActionId, { type: frame.conversationType, ...(workspacePath ? { workspacePath } : {}) }, validate);
     await this.broadcastConversation(
       conversation,
@@ -1799,7 +1807,7 @@ export class HubServer {
           const ownsConnection = () => active() && this.bots.get(botId!) === connection;
           if (!await new HubPromptQueue(this.store).registerWorker(botId, queueCapable, ownsConnection, frame) || !ownsConnection()) return;
           connection.ready = true;
-          this.send(ws, { v: 1, type: "instance.ready", ...(connection.engineQuotaAccountMatch ? { quotaProofKey: this.quotaProofKey.toString("hex") } : {}), capabilities: [CONVERSATION_HISTORY_CAPABILITY, PI_SESSION_CAPABILITY, WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY, NATIVE_INPUT_CAPABILITY, NATIVE_REVIEW_INPUT_CAPABILITY, STEERING_OUTCOME_CAPABILITY, FRAGMENT_CAPABILITY, RUN_CAPABILITY, RUN_RECOVERY_CAPABILITY, RUN_SCOPES_CAPABILITY, RUN_CHANGES_CAPABILITY, BACKGROUND_TASK_GROUP_CAPABILITY, PROMPT_QUEUE_CAPABILITY, PROMPT_QUEUE_PULL_CAPABILITY, SWARM_TASKS_CAPABILITY, CANVAS_AGENT_HOST_CAPABILITY] });
+          this.send(ws, { v: 1, type: "instance.ready", ...(connection.engineQuotaAccountMatch ? { quotaProofKey: this.quotaProofKey.toString("hex") } : {}), capabilities: [CHAT_DRAFT_CAPABILITY, CONVERSATION_HISTORY_CAPABILITY, PI_SESSION_CAPABILITY, WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY, NATIVE_INPUT_CAPABILITY, NATIVE_REVIEW_INPUT_CAPABILITY, STEERING_OUTCOME_CAPABILITY, FRAGMENT_CAPABILITY, RUN_CAPABILITY, RUN_RECOVERY_CAPABILITY, RUN_SCOPES_CAPABILITY, RUN_CHANGES_CAPABILITY, BACKGROUND_TASK_GROUP_CAPABILITY, PROMPT_QUEUE_CAPABILITY, PROMPT_QUEUE_PULL_CAPABILITY, SWARM_TASKS_CAPABILITY, CANVAS_AGENT_HOST_CAPABILITY] });
           // Never await RPC results in this socket's frame chain: its result
           // frames are handled by that same chain after hello completes.
           if (connection.history) this.trackTask(this.conversationHistory.recoverBot(botId).catch(() => this.options.onWarning?.("history_recovery_failed")));
@@ -1854,7 +1862,7 @@ export class HubServer {
               error => this.send(ws, {v: 1, type: "instance.result", id: frame.id, error: error instanceof HubError ? error.code : "invalid_request"})
             ).catch(() => undefined)); return;
           }
-          try { this.send(ws, { v: 1, type: "instance.result", id: frame.id, result: await this.instanceRequest(botId, frame.method, frame.params) }); }
+          try { this.send(ws, { v: 1, type: "instance.result", id: frame.id, result: await this.instanceRequest(botId, frame.method, frame.params, ws) }); }
           catch (error) { this.send(ws, { v: 1, type: "instance.result", id: frame.id, error: error instanceof HubError ? error.code : "invalid_request" }); }
         }
       }).catch(async () => { rejected = true; await this.errorFrame(ws, new HubError("instance_request_rejected", 401)).catch(() => undefined); ws.close(4001); });
@@ -1934,6 +1942,20 @@ export class HubServer {
         const operationId = await this.conversationHistory.acceptResult(botId, params);
         this.trackTask(this.conversationHistory.finish(operationId)); return null;
       }
+    }
+    if (method === "chat.draft.catalog") {
+      const { conversationId, messageId } = z.object({ conversationId: idSchema, messageId: idSchema }).strict().parse(params);
+      const connection = this.bots.get(botId);
+      if (!connection || connection.ws !== socket || !connection.ready || this.stopping) throw new HubError("bot_forbidden", 403);
+      const conversation = await this.store.conversationForBot(botId, conversationId);
+      const message = await this.store.messageForBot(botId, messageId);
+      if (conversation.type !== "direct" || conversation.archived || conversation.ticket || conversation.ownerId !== message.authorId ||
+        message.conversationId !== conversationId || message.authorType !== "user" || message.status === "deleted" || message.botSource || message.forwardedFrom ||
+        !await this.liveRunSource(botId, conversationId, messageId, connection)) throw new HubError("bot_forbidden", 403);
+      await this.store.requireOwner(message.authorId);
+      const bots = await this.store.bots(message.authorId);
+      if (this.bots.get(botId) !== connection || !await this.liveRunSource(botId, conversationId, messageId, connection)) throw new HubError("bot_forbidden", 403);
+      return bots.filter(bot => bot.role !== "worker").slice(0, 100).map(bot => ({ botId: bot.id, name: bot.name, engine: bot.engine }));
     }
     if (method === "pi.session.authorize") {
       const input = z.object({ conversationId: idSchema, userId: idSchema }).strict().parse(params);
@@ -2530,6 +2552,7 @@ export class HubServer {
         return;
       }
       if (route === "/api/bot-messages/grants" && (req.method === "GET" || req.method === "POST")) {
+        if (this.botMessages.trustedWorkspace) throw new HubError("bot_message_grants_retired", 410);
         await requireOwner();
         if (req.method === "GET") await reply(200, await this.botMessages.readGrants(userId, validateInQueue));
         else {
@@ -2543,6 +2566,7 @@ export class HubServer {
       // Bots. Same signed domain/storage as the local tab; the legacy loopback
       // CLI route below keeps its own local-controller requirement.
       if (route === "/api/bot-messages/cross-host-grants" && (req.method === "GET" || req.method === "POST")) {
+        if (this.botMessages.trustedWorkspace) throw new HubError("bot_message_grants_retired", 410);
         await requireOwner();
         if (req.method === "GET") await reply(200, await this.botMessages.readCrossHostGrants(userId, validateInQueue));
         else {
@@ -2566,6 +2590,7 @@ export class HubServer {
         return;
       }
       if (route === "/api/bot-messages/grant" && req.method === "POST") {
+        if (this.botMessages.trustedWorkspace) throw new HubError("bot_message_grants_retired", 410);
         if (!instanceAllowed || !isLoopback(req.socket.remoteAddress ?? "")) throw new HubError("local_controller_required", 403);
         messageControllerRequired = true; await requireOwner();
         const input = z.object({ command: z.record(z.string(), z.unknown()), proof: deviceActionProofSchema }).strict().parse(await this.jsonBody(req));
@@ -2697,6 +2722,11 @@ export class HubServer {
         });
         await reply(200, { routes }); return;
       }
+      if (route === WORKSPACE_SELF_SHARE_PATH && req.method === "POST") {
+        await requireOwner();
+        await this.auth.admitWorkspaceSharing(session, await this.jsonBody(req, MAX_NETWORK_BYTES));
+        await reply(200, { ok: true }); return;
+      }
       if (route === WORKSPACE_SHARING_REQUEST_PATH && req.method === "POST") {
         await requireOwner();
         await reply(201, await this.auth.requestWorkspaceSharing(session, await this.jsonBody(req, MAX_NETWORK_BYTES))); return;
@@ -2720,11 +2750,6 @@ export class HubServer {
       }
       if (route === HOST_LAN_SELECTION_PATH && req.method === "POST") {
         await requireOwner();
-      if (route === WORKSPACE_SELF_SHARE_PATH && req.method === "POST") {
-        await requireOwner();
-        await this.auth.admitWorkspaceSharing(session, await this.jsonBody(req, MAX_NETWORK_BYTES));
-        await reply(200, { ok: true }); return;
-      }
         const input = managedLanSelectionSchema.parse(await this.jsonBody(req));
         await this.hostRoutes.selectLan(input.route, validateInQueue);
         await reply(200, await this.hostRoutes.view(validateInQueue)); return;
@@ -3081,6 +3106,25 @@ export class HubServer {
         if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
         await reply(200, botCapabilitiesSchema.parse(await this.botManager.capabilities("codex"))); return;
       }
+      const chatBotCreate = /^\/api\/conversations\/([\w-]+)\/create-bot$/.exec(route);
+      if (chatBotCreate && req.method === "POST") {
+        await requireOwner();
+        if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
+        const input = chatCreateBotRequestSchema.parse(await this.jsonBody(req, 4096));
+        const draft = parseChatBotCommand(input.text);
+        if (!draft) throw new HubError("chat_bot_command_invalid", 400);
+        const authorize = async () => {
+          await validateInQueue();
+          await this.store.requireOwner(userId);
+          const conversationId = chatBotCreate[1]!;
+          await this.store.requireMember(userId, conversationId);
+          const scope = await this.store.db.get<{ type: string; owner_id: string; archived: number; hidden: number }>(
+            "SELECT type,owner_id,archived,hidden FROM conversations WHERE id=?", [conversationId]);
+          if (scope?.type !== "direct" || scope.owner_id !== userId || scope.archived || scope.hidden) throw new HubError("chat_bot_scope_invalid", 403);
+        };
+        await reply(201, await this.botManager.createFromChat(userId, chatBotCreate[1]!, input.requestId, draft, authorize));
+        return;
+      }
       if (route === "/api/bots/catalog" && req.method === "GET" || route === "/api/bots" && req.method === "POST") {
         await requireOwner();
         if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
@@ -3096,7 +3140,11 @@ export class HubServer {
           const includeOmp = url.searchParams.get("includeOmp") === "1";
           await reply(200, { ...catalog, engines: catalog.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp)) });
         }
-        else await reply(201, await this.botManager.create(userId, createBotSchema.parse(await this.jsonBody(req)), validateInQueue));
+        else {
+          const spec = createBotSchema.parse(await this.jsonBody(req));
+          if (this.botMessages.trustedWorkspace && spec.role) throw new HubError("dispatcher_creation_retired", 410);
+          await reply(201, await this.botManager.create(userId, spec, validateInQueue));
+        }
         return;
       }
       const deleteBotRoute = route.match(/^\/api\/bots\/([A-Za-z0-9_-]+)$/);
@@ -3136,6 +3184,10 @@ export class HubServer {
         const changed = await this.store.updateGroup(userId, groupSettingsRoute[1]!, groupSettingsSchema.parse(await this.jsonBody(req)), validateInQueue);
         for (const conversation of changed) await this.broadcastConversation(conversation, client => client.conversationIds.has(conversation.id));
         await reply(200, await Promise.all(changed.map(conversation => this.conversationForUser(userId, conversation)))); return;
+      }
+      if (route === "/api/group-bots" && req.method === "GET") {
+        const bots = await this.crossHostGroups.listAvailableDirectory(userId, validateInQueue);
+        await reply(200, { bots: bots.filter(bot => bot.hostId !== "local").slice(0, 256) }); return;
       }
       const groupMembersRoute = route.match(/^\/api\/groups\/([A-Za-z0-9_-]+)\/members(?:\/([A-Za-z0-9_.:%-]+)(?:\/(session))?)?$/);
       if (groupMembersRoute) {
@@ -3546,7 +3598,7 @@ export class HubServer {
           await saveCollaboration(this.botManager, userId, botId, await this.jsonBody(req), validateInQueue);
           await this.store.audit("bot.collaboration_updated", session.deviceId, { botId });
         }
-        await reply(200, await readCollaboration(this.botManager, userId, botId)); return;
+        await reply(200, await readCollaboration(this.botManager, userId, botId, this.botMessages.trustedWorkspace)); return;
       }
       const capabilities = route.match(/^\/api\/bots\/([A-Za-z0-9_-]+)\/capabilities$/);
       if (capabilities && req.method === "GET") {

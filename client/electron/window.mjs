@@ -10,14 +10,13 @@ import { APP_ENTRY } from './contract.mjs';
 /** Main-owned constructor; none of these paths/options come from renderer IPC.
  * Production launch remains gated until data migration and desktop capabilities
  * pass acceptance. This constructor is exercised by the isolated native suite. */
-export async function createDesktopWindow({ assets, preload, nativeConfig, partition, owners, visible = true, addon, screenService, launchLinks, badgeChanged, migration, autostart, updater, restart, reveal, quitting, production = false, cloudAccountOrigin }) {
+export async function createDesktopWindow({ assets, preload, nativeConfig, partition, owners, visible = true, addon, screenService, launchLinks, badgeChanged, migration, autostart, updater, restart, reveal, quitting, production = false, cloudAccountOrigin, title = 'TaroBird' }) {
   const desktopSession = session.fromPartition(partition);
   secureSession(desktopSession, { owns: contents => owners.has(contents.id), systemPreferences: electron.systemPreferences });
   if (await desktopSession.protocol.isProtocolHandled('tarobot')) desktopSession.protocol.unhandle('tarobot');
   if (await desktopSession.protocol.isProtocolHandled('tarobot-widget')) desktopSession.protocol.unhandle('tarobot-widget');
   desktopSession.protocol.handle('tarobot', assetHandler(assets, url => net.fetch(url)));
   desktopSession.protocol.handle('tarobot-widget', assetHandler(assets, url => net.fetch(url), { widget: true }));
-  const title = 'TaroBird';
   // Electron's y is the top of the 14px controls, not the legacy Tauri anchor.
   // Centre them at y=28, alongside the 56px sidebar brand row.
   const window = new BrowserWindow({ title, width: 1200, height: 820, minWidth: 600, minHeight: 480,

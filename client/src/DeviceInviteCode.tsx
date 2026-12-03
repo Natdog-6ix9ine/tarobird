@@ -148,11 +148,11 @@ export function DeviceInviteCode({ connection, localHost, busyChange, workspaceO
     const availableRoutes = read?.routes ?? [];
     const hasLan = availableRoutes.some(route => route.name === "Direct");
     const hasTailscale = availableRoutes.some(route => route.name === "Tailscale");
-    return <section className="device-invite" aria-label={workspaceOnly ? t("网络邀请") : t("工作室邀请")}>
-      {workspaceOnly ? <h3>{t("网络「{0}」", workspace.networkName)}</h3> : <p className="settings-note">{t("工作室「{0}」", workspace.networkName)}</p>}
+    return <section className="device-invite" aria-label={t("网络邀请")}>
+      <h3>{t("网络「{0}」", workspace.networkName)}</h3>
       {availableRoutes.length ? <>
         <ConnectionInviteCode connection={connection} payload={{ v: 2, kind: "connect", hubPublicKey: key, routes: availableRoutes, workspace }}/>
-        <p className="settings-note device-invite-note">{t("扫码后仍需核对 8 位配对码并确认，才会授权新设备。")}</p>
+        <p className="settings-note device-invite-note">{connection.workspaceDirectJoinAvailable ? t("此二维码可直接加入网络，仅分享给你信任的设备。") : t("扫码后仍需核对 8 位配对码并确认，才会授权新设备。")}</p>
       </> : <>
         <p className="settings-note">{localHost ? t("请先准备本机连接，然后生成邀请二维码。") : t("工作室尚无可用入口，请在协调主机上准备连接。")}</p>
         <button type="button" className="secondary" onClick={() => setRetry(value => value + 1)}>{t("重新检查连接")}</button>

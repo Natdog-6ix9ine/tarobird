@@ -4,7 +4,7 @@ import { get } from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { workspacePairingPayloadSchema, workspacePairingReviewSchema } from "../src/client-protocol/pairing-invites.js";
+import { workspaceJoinedSchema, workspacePairingPayloadSchema } from "../src/client-protocol/pairing-invites.js";
 import { runHostCli } from "../src/host-cli/cli.js";
 import { LocalHostClient } from "../src/host-cli/client.js";
 import { HubServer } from "../src/hub/server.js";
@@ -12,7 +12,7 @@ import { startHubControl } from "../src/hub/service.js";
 import { desktopTls } from "../src/hub/desktop-tls.js";
 import { deviceFields, pairingRequestId, testDevice } from "./helpers/pairing-invite.js";
 
-it("creates a workspace and keeps inviting through the CLI after its first device is approved", async () => {
+it("creates a workspace and keeps inviting through the CLI after its first device joins", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "workspace-cli-"));
   const printed = vi.spyOn(console, "log").mockImplementation(() => {});
   const run = (...args: string[]) => runHostCli([...args, "--state-dir", directory, "--json"]);
@@ -57,15 +57,11 @@ it("creates a workspace and keeps inviting through the CLI after its first devic
     expect(issued.routes).toEqual(routes);
 
     const phone = testDevice("workspace_cli_phone", "First phone"); phone.platform = "android";
-    const submitted = await fetch(hub.url + "/api/pair", { method: "POST", body: JSON.stringify({ ...deviceFields(phone), requestId: pairingRequestId(), workspace: payload.workspace, invite: link.searchParams.get("invite") }) });
+    expect(payload.directJoin).toBe(true);
+    const submitted = await fetch(hub.url + "/api/pair", { method: "POST", body: JSON.stringify({ ...deviceFields(phone), requestId: pairingRequestId(), workspace: payload.workspace, directJoin: true, invite: link.searchParams.get("invite") }) });
     expect(submitted.status).toBe(201);
-    const { code } = await submitted.json() as { code: string };
-    await expect(run("devices", "approve", code)).rejects.toThrow("workspace_pairing_review_required");
-    await run("devices", "review", code);
-    const review = workspacePairingReviewSchema.parse(result());
-    expect(review).toMatchObject({ workspace: payload.workspace, deviceId: phone.deviceId, name: phone.name, publicKey: phone.publicKey });
-    await run("devices", "approve", code, "--review-digest", review.targetDigest);
-    expect(result()).toEqual({ deviceId: phone.deviceId });
+    expect(workspaceJoinedSchema.parse(await submitted.json()).workspace).toEqual(payload.workspace);
+    expect((await hub.network.view()).membership!.manifest.devices).toContainEqual(expect.objectContaining({ id: phone.deviceId, publicKey: phone.publicKey, revoked: false }));
     await run("pair", "--workspace-invite", "--routes", routesFile);
     const next = result();
     expect(next.workspace).toEqual(payload.workspace);
@@ -106,13 +102,9 @@ it.skipIf(!routeAddress)("self-shares an enrolled headless computer and uses a f
     const invite = path.join(root, "invitation.txt");
     await authority.run("pair", "--workspace-invite", "--out", invite);
     await member.run("network", "connect-workspace", "--from", invite, "--yes");
-    const { code, sharing } = result();
-    expect(code).toMatch(/^\d{8}$/);
-    expect(sharing).toBe("off");
-    await authority.run("devices", "review", code);
-    const review = workspacePairingReviewSchema.parse(result());
-    expect(review.sharing).toBeUndefined();
-    await authority.run("devices", "approve", code, "--review-digest", review.targetDigest);
+    expect(result()).toMatchObject({ joined: true, sharing: "off" });
+    const firstDevice = (await authority.hub.network.view()).membership!.manifest.devices.find(device => device.workspaceInvite && device.name === "Workstation")!;
+    expect(firstDevice.revoked).toBe(false);
     await member.run("network", "share-workspace", "--from", invite, "--yes");
     expect(result().sharing).toBe("active");
     expect(result().code).toBeUndefined();
@@ -131,7 +123,7 @@ it.skipIf(!routeAddress)("self-shares an enrolled headless computer and uses a f
     expect(result().view.host).toMatchObject({ publicKey: authority.hub.auth.publicKey, state: "active", workspaceSharing: true });
 
     await authority.run("network", "remove", member.hub.auth.publicKey, "--yes");
-    expect(result().membership.manifest.devices).toContainEqual(expect.objectContaining({ id: review.deviceId, revoked: true }));
+    expect(result().membership.manifest.devices).toContainEqual(expect.objectContaining({ id: firstDevice.id, revoked: true }));
     await vi.waitFor(async () => {
       await member.run("network", "status");
       expect(result().sync).toBe("removed");
@@ -141,13 +133,9 @@ it.skipIf(!routeAddress)("self-shares an enrolled headless computer and uses a f
     const fresh = path.join(root, "fresh-invitation.txt");
     await authority.run("pair", "--workspace-invite", "--out", fresh);
     await member.run("network", "connect-workspace", "--from", fresh, "--yes", "--share-host");
-    const freshCode = result().code;
-    expect(freshCode).toMatch(/^\d{8}$/);
-    await authority.run("devices", "review", freshCode);
-    const freshReview = workspacePairingReviewSchema.parse(result());
-    expect(freshReview.deviceId).not.toBe(review.deviceId);
-    expect(freshReview.sharing?.proposal.host.publicKey).toBe(member.hub.auth.publicKey);
-    await authority.run("devices", "approve", freshCode, "--review-digest", freshReview.targetDigest);
+    expect(result()).toMatchObject({ joined: true, sharing: "pending" });
+    const freshDevice = (await authority.hub.network.view()).membership!.manifest.devices.find(device => device.workspaceInvite && !device.revoked && device.workspaceHost === member.hub.auth.publicKey)!;
+    expect(freshDevice.id).not.toBe(firstDevice.id);
     await member.run("network", "activate-workspace", "--from", fresh, "--yes");
     expect(result().sharing).toBe("active");
     await member.run("network", "status");
@@ -158,17 +146,13 @@ it.skipIf(!routeAddress)("self-shares an enrolled headless computer and uses a f
     await member.run("pair", "--workspace-invite", "--workspace-from", fresh, "--out", delegated);
     const third = await host("Third device");
     await third.run("network", "connect-workspace", "--from", delegated, "--yes");
-    const delegatedCode = result().code;
-    await member.run("devices", "review", delegatedCode, "--workspace-from", fresh);
-    const delegatedReview = workspacePairingReviewSchema.parse(result());
-    expect(delegatedReview.name).toBe("Third device");
-    await member.run("devices", "approve", delegatedCode, "--review-digest", delegatedReview.targetDigest, "--workspace-from", fresh);
-    expect(result().deviceId).toBe(delegatedReview.deviceId);
+    expect(result()).toMatchObject({ joined: true, sharing: "off" });
+    expect((await authority.hub.network.view()).membership!.manifest.devices).toContainEqual(expect.objectContaining({ name: "Third device", revoked: false, workspaceInvite: true }));
     await expect(member.run("pair", "--workspace-invite", "--workspace-from", invite)).rejects.toThrow();
 
     await authority.run("network", "pause-sharing", "--yes");
     await third.run("devices", "list", "--workspace-from", delegated);
-    expect(result()).toContainEqual(expect.objectContaining({ id: freshReview.deviceId }));
+    expect(result()).toContainEqual(expect.objectContaining({ id: freshDevice.id }));
     const proofFile = path.join(root, "verified-route.json");
     await member.run("network", "prove-workspace-route", member.route.url, "--out", proofFile);
     await third.run("network", "edit-workspace-route", member.hub.auth.publicKey, "--from", proofFile, "--yes", "--workspace-from", delegated);
@@ -195,7 +179,7 @@ it.skipIf(!routeAddress)("self-shares an enrolled headless computer and uses a f
       }).on("error", reject);
     });
     expect(newIdentity).toMatchObject({ publicKey: member.hub.auth.publicKey });
-    await third.run("devices", "revoke", freshReview.deviceId, "--yes", "--workspace-from", delegated);
+    await third.run("devices", "revoke", freshDevice.id, "--yes", "--workspace-from", delegated);
     expect(result()).toEqual({ ok: true });
     await expect(third.run("network", "remove", member.hub.auth.publicKey, "--yes", "--workspace-from", delegated, "--out", proofFile)).rejects.toThrow("EEXIST");
     expect((await authority.hub.network.view()).membership!.manifest.hosts.find(host => host.publicKey === member.hub.auth.publicKey)?.revoked).toBe(false);

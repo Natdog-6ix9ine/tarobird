@@ -33,19 +33,21 @@ async function authorize(manager: BotManager, userId: string, botId: string): Pr
   await manager.store.db.serial(() => manager.store.requireOwner(userId));
   if (!await manager.owns(botId)) throw new HubError("collaboration_managed_only", 403);
 }
-export async function readCollaboration(manager: BotManager, userId: string, botId: string): Promise<CollaborationSnapshot> {
+export async function readCollaboration(manager: BotManager, userId: string, botId: string, trustedWorkspace = false): Promise<CollaborationSnapshot> {
   await authorize(manager, userId, botId);
   const config = await readConfig(path.join(manager.directory, "bots", botId, "config.json"));
   const active = await listActiveInstances(path.join(manager.directory, "bots")).then((entries) => new Set(entries.map((entry) => entry.name)), () => null);
   const listener = (id: string) => active === null ? "unknown" as const : active.has(id) ? "online" as const : "offline" as const;
   const peers: CollaborationSnapshot["peers"] = [];
   for (const bot of await manager.store.bots(userId)) {
-    if (bot.id === botId || !await manager.owns(bot.id)) continue;
+    if (bot.id === botId || !await manager.owns(bot.id) || trustedWorkspace && bot.role === "worker") continue;
     let allowsThisBot: boolean | null = null;
-    try { const peer = settings((await readConfig(path.join(manager.directory, "bots", bot.id, "config.json"))).bus); allowsThisBot = peer.enabled && (peer.peers === "*" || peer.peers.includes(botId)); } catch { /* Unknown is not permission. */ }
+    if (trustedWorkspace) allowsThisBot = true;
+    else try { const peer = settings((await readConfig(path.join(manager.directory, "bots", bot.id, "config.json"))).bus); allowsThisBot = peer.enabled && (peer.peers === "*" || peer.peers.includes(botId)); } catch { /* Unknown is not permission. */ }
     peers.push({ id: bot.id, name: bot.name, online: !!bot.online, allowsThisBot, listener: listener(bot.id) });
   }
-  return { taskSelection: true, revision: digest(config.bus), settings: settings(config.bus), listener: listener(botId), peers };
+  const configured = settings(config.bus);
+  return { taskSelection: true, ...(trustedWorkspace ? { trustedWorkspace: true } : {}), revision: digest(config.bus), settings: trustedWorkspace ? { ...configured, enabled: true, peers: "*" } : configured, listener: listener(botId), peers };
 }
 /** Only the managed instance's Bus subtree is owned here. Use the same mutex as
  * native /model and /config writers, but never reset or repair unreadable config. */

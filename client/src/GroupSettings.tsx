@@ -1,6 +1,6 @@
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 import { BotName } from "./BotName.js";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { CircleStop, Laptop, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Avatar, AvatarEditor } from "./Avatar.js";
 import { useBotLabels } from "./BotReferences.js";
@@ -10,9 +10,11 @@ import { t, useLocale } from "./i18n.js";
 import type { Bot, HubConnection } from "./connection.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import { defaultGroupDiscussionPolicy, groupSettingsSnapshotSchema, GROUP_DISCUSSION_MAX_MEMBERS, automaticGroupDiscussion, type GroupDiscussionPolicy, type GroupSettingsSnapshot } from "../../src/client-protocol/group-discussion.js";
-import { groupMembersStateSchema, type GroupHistoryVisibility, type GroupMembersState, type RemoteGroupQuestionStatus } from "../../src/client-protocol/group-members.js";
+import { groupMembersStateSchema, makeGroupMemberKey, type GroupHistoryVisibility, type GroupMembersState, type GroupPeerBot, type RemoteGroupQuestionStatus } from "../../src/client-protocol/group-members.js";
 import { GroupDiscussionOptions } from "./GroupDiscussionOptions.js";
 import "./group-settings.css";
+
+const candidateKey = (bot: GroupPeerBot) => makeGroupMemberKey(bot.hostId === "local" ? "local" : "remote", bot.hostId, bot.botId);
 
 function historyVisibilityLabel(v: GroupHistoryVisibility): string {
   if (v.kind === "none") return t("不看入群前消息");
@@ -50,12 +52,11 @@ export function GroupSettings({ connection, group, bots, close, returnFocus, mem
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmClose, setConfirmClose] = useState(false);
   const [memberState, setMemberState] = useState<GroupMembersState>();
   const [memberFeedback, setMemberFeedback] = useState("");
-  const [addHostId, setAddHostId] = useState("local");
-  const [addBotId, setAddBotId] = useState("");
+  const [addCandidateKey, setAddCandidateKey] = useState("");
   const [addSessionId, setAddSessionId] = useState("");
   const [addHistory, setAddHistory] = useState<"none" | "recent:20" | "all">("recent:20");
   const [memberBusy, setMemberBusy] = useState(false);
-  const saving = useRef(false), alive = useRef(false), pickerInitialized = useRef(false), titleInput = useRef<HTMLInputElement>(null), members = useRef<HTMLFieldSetElement>(null);
+  const saving = useRef(false), alive = useRef(false), titleInput = useRef<HTMLInputElement>(null), members = useRef<HTMLFieldSetElement>(null);
   const settingsRead = useRef(0), appliedSettingsRead = useRef(0);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const allowed = state.status === "online" && state.user?.id === group.ownerId && !group.archived;
@@ -68,18 +69,7 @@ export function GroupSettings({ connection, group, bots, close, returnFocus, mem
     try {
       const raw = await connection.http(`/api/groups/${group.id}/members`, { signal: timeoutSignal(15_000) });
       const parsed = groupMembersStateSchema.parse(raw);
-      if (alive.current) {
-        setMemberState(parsed);
-        if (!pickerInitialized.current) {
-          const firstPeer = parsed.directory?.find((b) => b.hostId !== "local") ?? parsed.directory?.[0];
-          if (firstPeer) {
-            pickerInitialized.current = true;
-            setAddHostId(firstPeer.hostId);
-            setAddBotId(firstPeer.botId);
-            setAddSessionId(firstPeer.sessions[0]?.sessionId ?? "");
-          }
-        }
-      }
+      if (alive.current) setMemberState(parsed);
     } catch { /* older Host without cross-host group sessions */ }
   }, [connection, group.id, state.crossHostGroupsAvailable]);
 
@@ -113,21 +103,12 @@ export function GroupSettings({ connection, group, bots, close, returnFocus, mem
   }, [readSettings, state.groupDiscussionAvailable]);
 
   useEffect(() => {
-    pickerInitialized.current = false;
     void loadMemberState();
   }, [loadMemberState]);
 
-  const hostsInDirectory = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const bot of memberState?.directory ?? []) map.set(bot.hostId, bot.hostName);
-    return [...map.entries()].map(([hostId, hostName]) => ({ hostId, hostName }));
-  }, [memberState?.directory]);
-
-  const botsForSelectedHost = useMemo(
-    () => (memberState?.directory ?? []).filter((b) => b.hostId === addHostId),
-    [memberState?.directory, addHostId],
-  );
-  const selectedCandidateBot = botsForSelectedHost.find((b) => b.botId === addBotId) ?? botsForSelectedHost[0];
+  const memberCandidates = memberState?.directory ?? [];
+  const selectedCandidateBot = addCandidateKey ? memberCandidates.find(bot => candidateKey(bot) === addCandidateKey) : memberCandidates.find(bot => bot.hostId !== "local") ?? memberCandidates[0];
+  const selectedSession = selectedCandidateBot?.sessions.some(session => session.sessionId === addSessionId) ? addSessionId : "";
 
   const handleAddSessionMember = async () => {
     if (!selectedCandidateBot || memberBusy || !allowed) return;
@@ -144,7 +125,7 @@ export function GroupSettings({ connection, group, bots, close, returnFocus, mem
         body: JSON.stringify({
           hostId: selectedCandidateBot.hostId,
           botId: selectedCandidateBot.botId,
-          ...(addSessionId ? { sessionId: addSessionId } : {}),
+          ...(selectedSession ? { sessionId: selectedSession } : {}),
           historyVisibility,
         }),
       });
@@ -361,33 +342,21 @@ export function GroupSettings({ connection, group, bots, close, returnFocus, mem
             <p className="muted group-former-note">{t("已移出/切换的旧会话：{0} 个（历史保留，访问权限已回收）", memberState.formerSessionIds.length)}</p>
           )}
 
-          {hostsInDirectory.length > 0 && (
+          {memberCandidates.length > 0 && (
             <div className="group-add-member-box">
               <strong>{t("添加成员（按会话，支持其他电脑）")}</strong>
               <div className="group-add-member-grid">
-                <label>{t("电脑")}
-                  <select value={addHostId} disabled={!allowed || memberBusy} onChange={(e) => {
-                    const nextHost = e.target.value;
-                    setAddHostId(nextHost);
-                    const firstBot = (memberState.directory ?? []).find((b) => b.hostId === nextHost);
-                    setAddBotId(firstBot?.botId ?? "");
-                    setAddSessionId(firstBot?.sessions[0]?.sessionId ?? "");
-                  }}>
-                    {hostsInDirectory.map((h) => <option key={h.hostId} value={h.hostId}>{h.hostName}</option>)}
-                  </select>
-                </label>
                 <label>Bot
-                  <select value={selectedCandidateBot?.botId ?? ""} disabled={!allowed || memberBusy} onChange={(e) => {
-                    const nextBotId = e.target.value;
-                    setAddBotId(nextBotId);
-                    const bot = botsForSelectedHost.find((b) => b.botId === nextBotId);
-                    setAddSessionId(bot?.sessions[0]?.sessionId ?? "");
+                  <select value={selectedCandidateBot ? candidateKey(selectedCandidateBot) : ""} disabled={!allowed || memberBusy} onChange={event => {
+                    setAddCandidateKey(event.target.value);
+                    setAddSessionId("");
                   }}>
-                    {botsForSelectedHost.map((b) => <option key={b.botId} value={b.botId}>{b.name} ({b.engine})</option>)}
+                    {!selectedCandidateBot && <option value="" disabled>{t("选择 Bot")}</option>}
+                    {memberCandidates.map(bot => <option key={candidateKey(bot)} value={candidateKey(bot)}>{bot.name}{memberCandidates.filter(candidate => candidate.name === bot.name).length > 1 && ` · ${bot.hostName}`} ({bot.engine})</option>)}
                   </select>
                 </label>
                 <label>{t("带入会话")}
-                  <select value={addSessionId} disabled={!allowed || memberBusy} onChange={(e) => setAddSessionId(e.target.value)}>
+                  <select value={selectedSession} disabled={!allowed || memberBusy} onChange={(e) => setAddSessionId(e.target.value)}>
                     <option value="">{t("自动选择最近会话（无则新建）")}</option>
                     {(selectedCandidateBot?.sessions ?? []).map((s) => (
                       <option key={s.sessionId} value={s.sessionId}>{s.title}</option>

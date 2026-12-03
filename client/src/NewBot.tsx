@@ -41,7 +41,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   // Chosen only here; the Host fixes the role at creation.
   const [dispatcher, setDispatcher] = useState(false), [dispatch, setDispatch] = useState<DispatcherSettings>(defaultDispatcherSettings);
   const targets = installedEngines(catalog);
-  const dispatcherAvailable = !!state.dispatchAvailable && engine !== "pi" && engine !== "omp";
+  const dispatcherAvailable = !!state.dispatchAvailable && !state.trustedBotCollaboration && engine !== "pi" && engine !== "omp";
   const [busy, setBusy] = useState(false), [error, setError] = useState(""); const [created, setCreated] = useState<Bot>();
   const pending = useRef<CreateBotInput>(undefined);
   const selectionOnRefresh = useRef<{ connection: HubConnection; engine: CreateBotInput["engine"] }>(undefined);

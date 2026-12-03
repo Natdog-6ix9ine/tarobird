@@ -1,0 +1,10 @@
+.composer-text-entry{position:relative;width:100%;min-width:0}
+.composer-skill-highlight{position:absolute;inset:0 auto auto 0;box-sizing:border-box;overflow:hidden;pointer-events:none;color:transparent;white-space:pre-wrap}
+.composer-skill-highlight mark{color:transparent;background:var(--surface-alt);background:color-mix(in srgb,var(--blue) 19%,transparent);border-radius:3px}
+.command-menu button[aria-selected=true]{background:var(--surface-alt)}
+.chat-draft-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+@media(max-width:760px){
+  .composer-wrap .composer-input-row .composer > .composer-text-entry{flex:1;width:0}
+  .composer-wrap .composer-input-row .composer > .composer-text-entry > textarea{width:100%}
+  .composer-wrap .composer-input-row .composer:is(.is-expanded,:has(.attachment-draft,.link-preview-draft,.voice-recording)) > .composer-text-entry{flex:0 1 auto;width:100%}
+}

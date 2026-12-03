@@ -4,7 +4,7 @@ import { lstat, open } from "node:fs/promises";
 import { Agent, request } from "node:https";
 import path from "node:path";
 import { z } from "zod";
-import { MAX_WORKSPACE_PAIRING_LINK_LENGTH, pairResponseSchema, parsePairingLinkEnvelope, parseWorkspacePairingEnvelope, sameWorkspacePairingScope, type WorkspaceAccess, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
+import { MAX_WORKSPACE_PAIRING_LINK_LENGTH, pairResponseSchema, parsePairingLinkEnvelope, parseWorkspacePairingEnvelope, sameWorkspacePairingScope, workspaceJoinedSchema, type WorkspaceAccess, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import type { DeviceAction } from "../client-protocol/device-actions.js";
 import { WORKSPACE_ROUTE_ATTEST_PATH, MAX_NETWORK_BYTES, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SELF_SHARE_PATH, WORKSPACE_SHARING_CAPABILITY, networkViewSchema, signedNetworkProposalSchema, type SignedNetworkProposal, type SignedNetworkManifest } from "../client-protocol/private-network.js";
 import { orderedRoutes, type Route } from "../client-protocol/routes.js";
@@ -195,7 +195,7 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
         if (operation === "connect-workspace") {
           const raw = await workspaceHttp(route, "/api/pair", { pin }, { deviceId: enrolled.deviceId, publicKey: enrolled.publicKey,
             name: enrolled.name, platform: process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "web",
-            requestId: enrolled.requestId, workspace, invite: invitation, ...(enrolled.sharing ? { sharing: enrolled.sharing } : {}) });
+            requestId: enrolled.requestId, workspace, invite: invitation, ...(payload.directJoin ? { directJoin: true } : {}), ...(enrolled.sharing ? { sharing: enrolled.sharing } : {}) });
           return checkedReceipt(raw, enrolled.sharing, unavailable);
         }
         const { ready, client } = await connectWorkspaceDevice(route, pin, workspace.authorityKey, enrolled);
@@ -240,8 +240,8 @@ export async function workspaceEnrollment(network: HostNetwork, directory: strin
   });
 
   function checkedReceipt(raw: unknown, sharing: SignedNetworkProposal | undefined, unavailable: boolean) {
-    const result = pairResponseSchema.parse(raw);
+    const result = payload.directJoin ? workspaceJoinedSchema.parse(raw) : pairResponseSchema.parse(raw);
     if (result.hubPublicKey !== workspace.authorityKey || !sameWorkspacePairingScope(result.workspace, workspace)) throw new HostCliError("workspace_invitation_mismatch");
-    return { ...result, sharing: sharing ? "awaiting-approval" : unavailable ? "unprepared" : "off" };
+    return { ...result, sharing: sharing ? payload.directJoin ? "pending" : "awaiting-approval" : unavailable ? "unprepared" : "off" };
   }
 }

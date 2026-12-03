@@ -142,6 +142,11 @@ export function parseBusConfig(raw: unknown): BusConfig | null {
   return { peers, maxDepth, port, secret, parallel, chain, verifier, crew };
 }
 
+const managedBusSecrets = new Map<string, string>();
+export function enableTrustedLocalBus(stateDir: string): void {
+  managedBusSecrets.set(path.resolve(stateDir), randomBytes(32).toString("base64url"));
+}
+
 export async function loadBusConfig(stateDir: string): Promise<BusConfig | null> {
   try {
     const raw = await readFile(path.join(stateDir, "config.json"), "utf8");
@@ -150,7 +155,10 @@ export async function loadBusConfig(stateDir: string): Promise<BusConfig | null>
     if (!result.success) {
       return null;
     }
-    return parseBusConfig(result.data.bus);
+    const managedSecret = managedBusSecrets.get(path.resolve(stateDir));
+    const rawBus = result.data.bus;
+    if (!managedSecret) return parseBusConfig(rawBus);
+    return parseBusConfig({ ...(typeof rawBus === "object" && rawBus !== null ? rawBus : {}), peers: "*", secret: managedSecret });
   } catch {
     return null;
   }

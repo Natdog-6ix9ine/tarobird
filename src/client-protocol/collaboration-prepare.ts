@@ -8,7 +8,7 @@ export interface CollaborationConnection {
 }
 const listenerSchema = z.enum(["online", "offline", "unknown"]);
 export const collaborationSnapshotSchema: z.ZodType<CollaborationSnapshot> = z.object({
-  taskSelection: z.boolean().optional(), revision: collaborationPatchSchema.shape.revision,
+  taskSelection: z.boolean().optional(), trustedWorkspace: z.boolean().optional(), revision: collaborationPatchSchema.shape.revision,
   settings: collaborationSettingsSchema, listener: listenerSchema,
   peers: z.array(z.object({ id: idSchema, name: z.string(), online: z.boolean(), allowsThisBot: z.boolean().nullable(), listener: listenerSchema })),
 });

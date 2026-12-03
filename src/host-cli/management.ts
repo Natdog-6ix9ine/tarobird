@@ -1,4 +1,4 @@
-import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_CAPABILITY, WORKSPACE_ROUTES_PATH,
+import { PAIRING_INVITES_CAPABILITY, PAIRING_INVITES_PATH, PAIRING_INVITE_REVOKE_PATH, WORKSPACE_ACCESS_PATH, WORKSPACE_DIRECT_JOIN_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_PAIRING_REVIEW_PATH, WORKSPACE_ROUTES_CAPABILITY, WORKSPACE_ROUTES_PATH,
   pairingCodeSchema, pairingInviteCreateSchema, pairingInviteIssuedSchema, pairingInviteListSchema, pairingInviteRevokeSchema, pairingInviteStatusSchema, pairingTargetDigestSchema,
   sameWorkspacePairingScope, workspaceAccessSchema, workspacePairingReviewSchema, workspaceRoutesViewSchema, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { chromeSettingsSchema, chromePatchSchema, type ChromePatch } from "../client-protocol/chrome.js";
@@ -58,8 +58,9 @@ export class HostManagement<Client extends HostManagementClient = LocalHostClien
   }
   async issuePairingInvite(requestId = randomBytes(32).toString("base64url"), replaces?: string, workspace?: WorkspacePairingScope) {
     this.requirePairingInvites();
-    const issued = pairingInviteIssuedSchema.parse(await this.client.request(PAIRING_INVITES_PATH, "POST", pairingInviteCreateSchema.parse({ requestId, replaces, workspace })));
-    if (!sameWorkspacePairingScope(workspace, issued.workspace)) throw new Error("workspace_invitation_mismatch");
+    const directJoin = workspace && this.client.supports(WORKSPACE_DIRECT_JOIN_CAPABILITY) ? true : undefined;
+    const issued = pairingInviteIssuedSchema.parse(await this.client.request(PAIRING_INVITES_PATH, "POST", pairingInviteCreateSchema.parse({ requestId, replaces, workspace, directJoin })));
+    if (!sameWorkspacePairingScope(workspace, issued.workspace) || issued.directJoin !== directJoin) throw new Error("workspace_invitation_mismatch");
     return issued;
   }
   async workspaceAccess() {

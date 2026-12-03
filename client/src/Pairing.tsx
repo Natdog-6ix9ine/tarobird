@@ -10,7 +10,7 @@ import type { HubConnection } from "./connection.js";
 import { BrandMark, PairingIntro } from "./BrandScenes.js";
 import { connectionConfiguration, multipathConfiguration } from "./connection-routes.js";
 import { orderedRoutes, type Deployment } from "../../src/client-protocol/routes.js";
-import { sameWorkspacePairingScope, workspacePairingScopeSchema, type WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
+import { sameWorkspacePairingScope, workspaceJoinedSchema, workspacePairingScopeSchema, type WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
 import { WORKSPACE_PAIRING_SUBMIT_PATH } from "../../src/client-protocol/workspace-pairing-transport.js";
 import { createIdentity, randomNonce } from "./identity.js";
 import { cache, type Route, type Identity, type PendingPairing } from "./storage.js";
@@ -26,6 +26,7 @@ import { CloudAccountEntry } from "./CloudMembershipSettings.js";
 import { raceWorkspaceRoutes, sealWorkspacePairingRequest, tryWorkspaceRoutes } from "./workspace-pairing.js";
 import { proposeWorkspaceSharing, workspaceDeviceReceipt } from "./workspace-sharing.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
+import { prepareLocalNetworkSharing } from "./useDesktopHostAccess.js";
 
 const PairingCode = lazy(() => import("./PairingCode.js").then(module => ({ default: module.PairingCode })));
 const PairingScanner = lazy(() => import("./PairingCode.js").then(module => ({ default: module.PairingScanner })));
@@ -58,6 +59,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [scan, setScan] = useState(false), [inputMode, setInputMode] = useState<"scan" | "text" | "image">("scan"), [optionsOpen, setOptionsOpen] = useState(false), [expectedKey, setExpectedKey] = useState<string>();
   const [invite, setInvite] = useState<string>();
   const [workspace, setWorkspace] = useState<WorkspacePairingScope>();
+  const [directJoin, setDirectJoin] = useState<true>();
   const [workspaceRoutes, setWorkspaceRoutes] = useState<Route[]>();
   const [shareHost, setShareHost] = useState(false), [sharingNotice, setSharingNotice] = useState(""), [preparingSharing, setPreparingSharing] = useState(false);
   const localState = useSyncExternalStore(localConnection ? notify => localConnection.subscribe(notify) : noopSubscribe, () => localConnection?.state);
@@ -71,7 +73,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const [deployment, setDeployment] = useState<Deployment>(), [legacyDirect, setLegacyDirect] = useState<Route>(), [importedDirects, setImportedDirects] = useState<Route[]>([]), [importedRoutes, setImportedRoutes] = useState<Route[]>([]);
   const [address, setAddress] = useState(nativePlatform() === "web" && location.origin.startsWith("http") ? location.origin : ""), [relays, setRelays] = useState<Route[]>([]);
   const [editedName, setName] = useState<string>();
-  const name = editedName ?? (workspace && existingWorkspaceDeviceName?.(workspace)) ?? defaultDeviceName(platform);
+  const name = editedName ?? (workspace && existingWorkspaceDeviceName?.(workspace))
+    ?? (workspace && desktop ? localState?.hostProfile?.name : undefined) ?? defaultDeviceName(platform);
   const [fromBrowserLink, setFromBrowserLink] = useState(false);
   const pairButton = useRef<HTMLButtonElement>(null), imported = useRef(false), failure = useRef<HTMLParagraphElement>(null);
   const handledBrowserImport = useRef(0);
@@ -179,6 +182,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     setFromBrowserLink(true);
     setInvite(payload.invite);
     setWorkspace("workspace" in payload ? payload.workspace : undefined);
+    setDirectJoin("workspace" in payload ? payload.directJoin : undefined);
     setWorkspaceRoutes("workspace" in payload ? payload.routes : undefined);
     setShareHost(false);
     setSharingNotice("");
@@ -227,7 +231,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     completing.current = true;
     void (async () => {
       const scope = pending.request?.workspace;
-      if (scope && connection) await workspaceDeviceReceipt(connection, scope).catch(() => { throw new Error(t("未能验证此工作室的设备授权，请检查连接后重试。")); });
+      if (scope && connection) await workspaceDeviceReceipt(connection, scope).catch(() => { throw new Error(t("无法验证此设备已加入网络，请检查连接后重试。")); });
       await connected(identity);
     })().catch((e: unknown) => { showError(e instanceof Error ? e.message : t("连接失败")); });
   }, [identity, pending, connection, status.status, connected, desktop, remote]);
@@ -255,8 +259,12 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     if (key !== result.hubPublicKey) throw new Error("tls_identity_mismatch");
     const returnedWorkspace = workspacePairingScopeSchema.optional().parse(result.workspace);
     if (!sameWorkspacePairingScope(request.workspace, returnedWorkspace)) throw new Error("workspace_invitation_mismatch");
-    if (!/^\d{8}$/.test(result.code) || !Number.isFinite(result.expiresAt)) throw new Error(t("配对请求失败"));
     const { invite: _invite, ...receipt } = request;
+    if (request.directJoin) {
+      workspaceJoinedSchema.parse(result);
+      return { code: "", expiresAt: 0, joined: true, request: receipt };
+    }
+    if (!/^\d{8}$/.test(result.code) || !Number.isFinite(result.expiresAt)) throw new Error(t("配对请求失败"));
     return { code: result.code, expiresAt: result.expiresAt, request: receipt, serverTimeOffset: Number.isFinite(result.serverTime) ? result.serverTime! - Date.now() : pairingClockOffset(response.headers.get("date"), Date.now()) };
   };
   const workspaceRouteError = (error: unknown) => {
@@ -348,16 +356,24 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       if (attempt.signal.aborted) return;
       const replacement = await beforePair?.(key, workspace, verifiedNetworkId);
       if (attempt.signal.aborted) return;
+      if (workspace && directJoin && shareHost && shareAvailable && localConnection) {
+        try { if (!await prepareLocalNetworkSharing(localConnection, attempt.signal)) return; }
+        catch { throw new Error(t("本机共享尚未准备好。可以先获得设备访问，再到设备与网络中开启共享。")); }
+      }
+      if (attempt.signal.aborted) return;
       const device = await createIdentity(name.trim(), identityRoutes); device.deployment = routeDeployment; device.hubPublicKey = key; created = device;
       if (attempt.signal.aborted) throw attempt.signal.reason;
       const requestId = randomNonce();
       let sharing: NonNullable<PendingPairing["request"]>["sharing"];
       if (workspace && shareHost && shareAvailable && localConnection) {
         try { sharing = await proposeWorkspaceSharing(localConnection, workspace, device, requestId); }
-        catch { setSharingNotice(t("本机共享尚未准备好。可以先获得设备访问，再到设备与网络中开启共享。")); }
+        catch {
+          if (directJoin) throw new Error(t("本机共享尚未准备好。可以先获得设备访问，再到设备与网络中开启共享。"));
+          setSharingNotice(t("本机共享尚未准备好。可以先获得设备访问，再到设备与网络中开启共享。"));
+        }
       }
       if (attempt.signal.aborted) throw attempt.signal.reason;
-      device.pendingPairing = { code: "", expiresAt: 0, request: { invite, requestId, ...(workspace ? { workspace } : {}), ...(sharing ? { sharing } : {}) } };
+      device.pendingPairing = { code: "", expiresAt: 0, request: { invite, requestId, ...(workspace ? { workspace, ...(directJoin ? { directJoin } : {}) } : {}), ...(sharing ? { sharing } : {}) } };
       if (save) await save(device, hostName, replacement || undefined); else await cache.saveIdentity(device);
       persisted = true;
       setIdentity(device); setNow(Date.now());
@@ -442,10 +458,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const attempted = useRef(new Set<string>()), submitRef = useRef(submitPending); submitRef.current = submitPending;
   useEffect(() => {
     const requestId = pending?.request?.requestId;
-    if (!busy && !admission.current && !(desktop && !remote) && connection?.identity.deviceId === identity?.deviceId && connection?.identity.hubPublicKey === identity?.hubPublicKey && !pending?.code && requestId && !attempted.current.has(requestId)) {
+    if (!busy && !admission.current && !(desktop && !remote) && connection?.identity.deviceId === identity?.deviceId && connection?.identity.hubPublicKey === identity?.hubPublicKey && !pending?.code && !pending?.joined && requestId && !attempted.current.has(requestId)) {
       attempted.current.add(requestId); void submitRef.current();
     }
-  }, [connection, pending?.code, pending?.request?.requestId, busy, desktop, remote]);
+  }, [connection, pending?.code, pending?.joined, pending?.request?.requestId, busy, desktop, remote]);
   // A different host starts from an empty form: details read for this request
   // (its invite, address and key) must not be submitted for another host.
   const startAnother = () => {
@@ -475,7 +491,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     {sharingNotice && <p role="status">{sharingNotice}</p>}
     {pending?.request?.sharing && <p role="status">{t("设备访问和本机共享等待同一配对码的确认。")}</p>}
     {pending ? <section className="pairing-waiting">
-      <p>{!pending.code ? t("正在核对这台设备的配对申请。回执丢失时会复用原申请，设备身份不会重新生成。")
+      <p>{pending.joined ? t("已加入网络，正在连接…") : pending.request?.directJoin ? t("正在加入网络…") : !pending.code ? t("正在核对这台设备的配对申请。回执丢失时会复用原申请，设备身份不会重新生成。")
         : legacyDesktopJoin ? t("打开已配对手机的「设备与网络 › 输入配对码确认」，输入下方 8 位配对码。手机确认后，这里会继续设置本机线路并确认加入网络。")
         : pendingWorkspace ? t("在发送邀请的设备上打开「网络与连接 → 邀请设备」，输入下方 8 位配对码并确认。")
         : t("打开已配对手机或电脑的「设备与网络」，选择「输入配对码确认」，输入下方 8 位配对码。无需回到主机旁，确认后这里会自动进入聊天。")}</p>
@@ -483,13 +499,13 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       <p className="muted">{t("新设备：{0}", identity?.name ?? name)}</p>
       {pending.code && <><div className="pair-code" aria-label={t("配对码")}>{pending.code}</div>
       <p className="pairing-countdown">{remaining ? t("有效时间 {0}:{1}", Math.floor(remaining / 60), String(remaining % 60).padStart(2, "0")) : t("配对码已过期，请扫描新的限时连接码。")}</p></>}
-      <div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={18}/>}<span>{status.status === "online"
+      {!pending.request?.directJoin && <div role="status" className="pairing-connection-status">{remaining > 0 && <LoaderCircle className="spin" size={18}/>}<span>{status.status === "online"
         ? legacyDesktopJoin ? t("已连接，正在继续加入网络…")
           : pendingWorkspace ? t("已连接，正在验证工作室授权…") : t("已连接，正在打开聊天…")
-        : !pending.code ? busy ? t("正在核对申请…") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : status.awaitingApproval ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>
+        : !pending.code ? busy ? t("正在核对申请…") : t("配对申请结果待确认，请核对上次申请。") : !remaining ? t("配对码已过期，请扫描新的限时连接码。") : status.awaitingApproval ? t("等待已配对设备确认…") : t("正在连接主机…")}</span></div>}
       {displayedError && <p ref={failure} className="error-text" role="alert">{displayedError}</p>}
       <button className="secondary full" disabled={busy || status.status === "connecting"} onClick={() => { showError(""); completing.current = false; connection?.resume(true); }}>{t("重新检查连接")}</button>
-      {!pending.code && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
+      {!pending.code && !pending.joined && pending.request && <button className="primary full" disabled={busy} onClick={() => void submitPending()}>{pending.request.directJoin ? busy ? t("正在加入网络…") : t("重试") : busy ? t("正在核对申请…") : t("核对上次申请")}</button>}
       {((!!pending.code && !remaining) || ["pairing_invite_invalid", "pairing_invite_expired", "pairing_invite_used", "pairing_invite_required"].includes(requestError ?? "")) && <>
         <button className="secondary full" disabled={busy} onClick={() => { setInputMode("scan"); setScan(true); }}>{t("扫描新的连接码")}</button>
         <button className="secondary full" disabled={busy} onClick={() => { setInputMode("text"); setScan(true); }}>{t("粘贴连接信息")}</button>
@@ -531,10 +547,10 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
               : t("此主机已经添加。请在「设置 → 网络与设备」中打开主机详情并更新地址。")}</p>
           {manageConnections && <button type="button" className="secondary" disabled={busy} onClick={manageConnections}>{t("打开此设备的连接")}</button>}
         </div>}
-        {desktop && workspace && <div className="workspace-sharing-option">
-          <label><input type="checkbox" checked={shareHost} disabled={busy || preparingSharing || !shareAvailable} onChange={event => setShareHost(event.target.checked)}/>{t("共享本机")}</label>
-          <p className="muted">{t("授权设备可以使用本机的 Bot。")}</p>
-          {shareHost && localConnection?.identity.hubPublicKey && !localState?.network?.host.routes.length &&
+        {workspace && shareAvailable && <div className="workspace-sharing-option">
+          <label><input type="checkbox" checked={shareHost} disabled={busy || preparingSharing} onChange={event => setShareHost(event.target.checked)}/>{t("共享本机 Agent")}</label>
+          <p className="muted">{t("网络中的设备可以使用本机的 Bot。")}</p>
+          {!directJoin && shareHost && localConnection?.identity.hubPublicKey && !localState?.network?.host.routes.length &&
             <DesktopHostInvite hubKey={localConnection.identity.hubPublicKey} connection={localConnection} purpose="network" compact confirmRestart automatic busyChange={setPreparingSharing}/>}
         </div>}
         {!reviewing && routeHint}
@@ -546,8 +562,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
             {usesPinnedTransport() && !expectedKey && <label>{t("主机身份公钥")}<input disabled={busy} value={manualKey} maxLength={120} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setManualKey(e.target.value)} placeholder="MCowBQYDK2VwAyEA…"/></label>}
             <details className="pairing-options" open={optionsOpen} onToggle={(e) => setOptionsOpen(e.currentTarget.open)}><summary>{t("连接选项与备用中转（可选）")}</summary>{optionsOpen && <Suspense fallback={null}><PairingRouteOptions relays={relays} busy={busy} setRelays={setRelays}/></Suspense>}</details>
           </details>}
-          {reviewing && <p id="pairing-next-help" className="pairing-next-hint">{t("之后会显示 8 位配对码，需在已连接的手机或电脑上确认，才会完成连接。")}</p>}
-          <button ref={pairButton} className="primary full" disabled={busy} aria-describedby={reviewing ? "pairing-next-help" : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <ShieldCheck size={17}/>}{busy ? t("正在请求连接…") : reviewing ? t("下一步：配对此设备") : t("配对此设备")}</button>
+          {reviewing && !directJoin && <p id="pairing-next-help" className="pairing-next-hint">{t("之后会显示 8 位配对码，需在已连接的手机或电脑上确认，才会完成连接。")}</p>}
+          <button ref={pairButton} className="primary full" disabled={busy} aria-describedby={reviewing && !directJoin ? "pairing-next-help" : undefined}>{busy ? <LoaderCircle className="spin" size={17}/> : <ShieldCheck size={17}/>}{directJoin ? busy ? t("正在加入网络…") : t("加入网络") : busy ? t("正在请求连接…") : reviewing ? t("下一步：配对此设备") : t("配对此设备")}</button>
         </>}
         {!manual && !expectedKey && <button type="button" className="pairing-manual full" disabled={busy} onClick={() => setManual(true)}>{t("手动连接与高级选项")}</button>}
       </form>
@@ -571,6 +587,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     const directRoutes = payload.routes.filter(isDirectRoute);
     setInvite(payload.invite);
     setWorkspace("workspace" in payload ? payload.workspace : undefined);
+    setDirectJoin("workspace" in payload ? payload.directJoin : undefined);
     setWorkspaceRoutes("workspace" in payload ? payload.routes : undefined);
     setShareHost(false); setSharingNotice("");
     setDeployment(payload.deployment); setImportedRoutes(payload.routes); setImportedDirects(directRoutes); setLegacyDirect(directRoutes[0]); setAddress(directRoutes[0]?.url ?? ""); setRelays(payload.routes.filter(isRelayRoute)); setExpectedKey(payload.hubPublicKey); setManual(false); setOptionsOpen(false); clearError(); setRouteFailure(undefined);

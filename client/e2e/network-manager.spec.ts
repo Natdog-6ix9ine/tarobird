@@ -3,12 +3,39 @@ import { test, expect, type Page } from "@playwright/test";
 import { createServer } from "./fixtures/vite.js";
 
 const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/e2e/fixtures/network-manager.tsx"></script></body></html>';
+
+test("uses the local profile name and identical system and status formatting for devices", async ({ page }) => {
+  const vite = await fixture(page);
+  try {
+    await page.evaluate(() => (window as any).networkFixture.workspaceDevices());
+    const devices = page.getByRole("region", { name: "设备", exact: true });
+    await expect(devices.getByRole("button")).toHaveCount(3);
+    await expect(devices.getByText("DESKA", { exact: true })).toHaveCount(0);
+    await expect(devices.getByRole("button", { name: /Desk-A.*Windows.*已连接/ })).toBeVisible();
+    await expect(devices.getByRole("button", { name: /Desk-B.*Windows.*已连接/ })).toBeVisible();
+    await expect(devices.getByRole("button", { name: /My phone.*Android.*已连接/ })).toBeVisible();
+    await expect(devices.locator(".network-member-status > i")).toHaveCount(3);
+    await expect(devices).not.toContainText("电脑");
+  } finally { await vite.close(); }
+});
 const overview = (page: Page) => page.getByRole("dialog", { name: "设备与网络", exact: true });
 async function fixture(page: Page) {
   const vite = await createServer({ optimizeDeps: { entries: ["e2e/fixtures/network-manager.tsx"] }, plugins: [{ name: "network-manager-fixture", configureServer(server) { server.middlewares.use(async (request, response, next) => { if (request.url !== "/__network-manager") return next(); response.setHeader("Content-Type", "text/html"); response.end(await server.transformIndexHtml("/__network-manager", html)); }); } }], server: { host: "127.0.0.1", port: 0, hmr: false } });
   await vite.listen(); await page.goto(vite.resolvedUrls!.local[0]! + "__network-manager"); return vite;
 }
 const inspectCalls = (page: Page) => page.evaluate(() => (window as unknown as { networkFixture: { calls: Array<{ host: number; command: { operation: string } }> } }).networkFixture.calls);
+
+test("a shared network device with an expired saved connection offers local history and cleanup", async ({ page }) => {
+  const vite = await fixture(page);
+  try {
+    await page.evaluate(() => (window as any).networkFixture.workspaceDevices(true));
+    await page.getByRole("region", { name: "设备", exact: true }).getByRole("button", { name: /Desk-B.*授权已失效/ }).click();
+    const detail = page.getByRole("dialog", { name: "Desk-B", exact: true });
+    await detail.getByRole("button", { name: "历史记录与清理", exact: true }).click({ timeout: 5000 });
+    await expect(page.getByText("旧连接：fixture-0", { exact: true })).toBeVisible();
+    expect(await inspectCalls(page)).toHaveLength(0);
+  } finally { await page.close(); await vite.close(); }
+});
 
 test("online coordinator without administration rights is not reported unavailable", async ({ page }) => {
   const vite = await fixture(page);

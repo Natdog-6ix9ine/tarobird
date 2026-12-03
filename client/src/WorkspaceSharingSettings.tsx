@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { WorkspacePairingScope } from "../../src/client-protocol/pairing-invites.js";
 import { WORKSPACE_SELF_SHARE_PATH, type NetworkHost } from "../../src/client-protocol/private-network.js";
-import { DesktopHostInvite } from "./DesktopHostInvite.js";
+import { prepareLocalNetworkSharing } from "./useDesktopHostAccess.js";
 import type { HubConnection } from "./connection.js";
 import { randomNonce } from "./identity.js";
 import { t } from "./i18n.js";
@@ -10,8 +10,10 @@ import { finishWorkspaceSharing, proposeWorkspaceSharing, workspaceDeviceReceipt
 export function WorkspaceSharingSettings({ local, coordinator, workspace, host, deviceDetail = false }: {
   local: HubConnection; coordinator?: HubConnection; workspace: WorkspacePairingScope; host?: NetworkHost; deviceDetail?: boolean;
 }) {
-  const [requested, setRequested] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [changing, setChanging] = useState<boolean>();
+  const operation = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => operation.current?.abort(), [local, coordinator]);
   const view = local.state.network;
   const admitted = view?.membership?.manifest.id === workspace.networkId && view.membership.manifest.authorityKey === workspace.authorityKey
     && view.host.state === "active" && !view.host.revoked;
@@ -24,7 +26,6 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host, 
   const expiredOwnPending = !!host && host.state === "pending" && !pending && local.state.network?.host.state === "pending"
     && local.state.network.membership?.manifest.id === workspace.networkId && local.state.network.host.proposalNonce === host.proposalNonce;
   const canRequest = local !== coordinator && !host?.revoked && (!local.state.network?.membership || expiredOwnPending);
-  const routes = local.state.network?.host.routes ?? [];
   const canToggle = local.state.status === "online" && local.workspaceSharingControlAvailable;
 
   const setSharing = async (enabled: boolean) => {
@@ -38,47 +39,45 @@ export function WorkspaceSharingSettings({ local, coordinator, workspace, host, 
   };
 
   const confirm = async () => {
-    if (busy || !coordinator) return;
+    if (operation.current || !coordinator || !available || !pending && !shared && !canRequest) return;
+    const controller = new AbortController(); operation.current = controller;
+    const { signal } = controller;
     setBusy(true); setError("");
     try {
       const signed = await workspaceDeviceReceipt(coordinator, workspace);
+      if (signal.aborted) return;
       const current = signed.manifest.hosts.find(item => item.publicKey === local.identity.hubPublicKey);
       const now = Date.now() + (coordinator.state.serverTimeOffset ?? 0);
       if (current?.state === "pending" && (current.expiresAt ?? 0) > now || current?.state === "active") {
         if (!await finishWorkspaceSharing(local, coordinator, signed)) throw new Error("workspace_sharing_pending");
-        setRequested(false); return;
+        return;
       }
       if (!coordinator.workspaceSelfShareAvailable) throw new Error("workspace_sharing_upgrade_required");
+      if (!await prepareLocalNetworkSharing(local, signal) || signal.aborted) return;
       if (expiredOwnPending && current?.state === "pending" && current.proposalNonce === host?.proposalNonce) {
         await local.networkCommand({ operation: "leave", networkId: workspace.networkId, expectedState: "pending" });
       }
       const sharing = await proposeWorkspaceSharing(local, workspace, coordinator.identity, randomNonce());
+      if (signal.aborted) return;
       await coordinator.http(WORKSPACE_SELF_SHARE_PATH, { method: "POST", body: JSON.stringify({ workspace, sharing }) });
       if (!await finishWorkspaceSharing(local, coordinator, await workspaceDeviceReceipt(coordinator, workspace), sharing.proposal.nonce)) throw new Error("workspace_sharing_pending");
-      setRequested(false);
     } catch (cause) {
-      setError(cause instanceof Error && cause.message === "workspace_sharing_upgrade_required"
+      if (!signal.aborted) setError(cause instanceof Error && cause.message === "workspace_sharing_upgrade_required"
         ? t("请更新协调主机后再申请共享本机。") : t("本机共享尚未完成，请检查连接后重试。设备访问仍然有效。"));
-    } finally { setBusy(false); }
+    } finally { operation.current = undefined; setBusy(false); }
   };
 
-  const label = deviceDetail ? t("作为主机加入网络") : t("共享本机");
+  const label = t("共享本机 Agent");
   return <section className="network-members workspace-sharing-option" aria-label={label}>
-    <label><input type="checkbox" checked={admitted ? (changing ?? (active || change === "resume")) : requested || !!pending}
-      disabled={admitted ? changing !== undefined || !canToggle : busy || !available || !canRequest || !!pending}
-      onChange={event => {
-        const checked = event.target.checked;
-        if (admitted) void setSharing(checked); else { setRequested(checked); setError(""); }
-      }}/>{label}</label>
+    {admitted && <label><input type="checkbox" checked={changing ?? (active || change === "resume")}
+      disabled={changing !== undefined || !canToggle} onChange={event => void setSharing(event.target.checked)}/>{label}</label>}
     <p className="muted" role="status">{changing !== undefined ? t("正在更改本机共享…")
       : change === "pause" ? t("本机已暂停共享，正在等待同步。")
       : change === "resume" ? t("正在同步恢复共享的状态。")
       : active ? t("授权设备可以使用本机的 Bot。") : admitted ? t("本机已暂停共享，仍可在本机使用 Bot。")
       : pending || shared ? t("本机共享尚未同步完成。") : t("共享后，授权设备可以使用本机的 Bot。")}</p>
     {change && <button type="button" className="network-secondary" disabled={changing !== undefined || !canToggle} onClick={() => void setSharing(change === "resume")}>{t("重试同步")}</button>}
-    {!admitted && requested && !routes.length && local.identity.hubPublicKey && <DesktopHostInvite
-      hubKey={local.identity.hubPublicKey} connection={local} purpose="network" compact confirmRestart automatic/>}
-    {!admitted && (requested || pending || shared) && <button type="button" className="network-secondary" disabled={busy || !available || !pending && !shared && !routes.length} onClick={() => void confirm()}>
+    {!admitted && (canRequest || pending || shared) && <button type="button" className="network-secondary" disabled={busy || !available} onClick={() => void confirm()}>
       {busy ? t("处理中…") : pending || shared ? t("重新检查连接") : t("共享本机")}
     </button>}
     {error && <p className="error-text" role="alert">{error}</p>}

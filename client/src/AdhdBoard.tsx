@@ -387,7 +387,7 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
     </main>
     {browserOpened && <Suspense fallback={null}><AdhdBrowserDock visible={browserOpen && !compact && browserLayout !== "pending"} close={closeBrowser}/></Suspense>}
     <div ref={busDock} className={`agent-bus-dock ${busOpen ? "is-open" : ""}`} aria-hidden={!busOpen} inert={!busOpen}>
-      {busHost && busSelection && <AgentBusPanel key={`${busSelection.registrationId}/${busSelection.workspaceId ?? "new"}`} host={busHost} hosts={toolHosts} workspaceId={busSelection.workspaceId} visible={busOpen && !compact} close={closeBus} selectHost={host => selectBus(host)} guard={busGuardChanged} changed={busChanged} reveal={revealBus} focusMember={conversationId => {
+      {busHost && busSelection && <AgentBusPanel key={`${busSelection.registrationId}/${busSelection.workspaceId ?? "new"}`} host={busHost} workspaceId={busSelection.workspaceId} visible={busOpen && !compact} close={closeBus} guard={busGuardChanged} changed={busChanged} reveal={revealBus} focusMember={conversationId => {
         const memberHost = hosts.find(item => item.host.registrationId === busSelection.registrationId);
         if (!memberHost || memberHost.blocked) return;
         add({ hostId: memberHost.host.id, registrationId: memberHost.host.registrationId, conversationId });

@@ -225,6 +225,8 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   groups update GROUP --from FILE         用完整设置 JSON 保存（title、botIds、expectedTitle、expectedBotIds，
     可选 policy {mode: designated|mentions|parallel|sequential|independent, botOrder, maxRounds} 与 expectedRevision）
     parallel 为并行回复：不 @ 时全员各自回复用户，@ 时仅点名 Bot；designated 为指定 Bot 回复
+  groups directory                        列出已共享的远程 Bot
+  groups create --members local:BOT,remote:HOST:BOT [--title T] [--request-id ID]
   groups members GROUP                    查看群的按会话与跨主机成员、旧会话与跨主机提问状态
   groups add-member GROUP --bot BOT [--host HOST] [--session SESSION] [--history none|all|recent:N]
     按会话添加本机或跨主机 Bot 成员；未指定 --session 时选择最近会话或自动新建
@@ -288,7 +290,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   devices revoke DEVICE_ID --yes --workspace-from INVITATION
   network status | create --name N | routes --from FILE --yes
   network create-workspace --name N [--no-share-host]  建立工作室，可只运行协调主机
-  network connect-workspace --from INVITATION --yes [--share-host] 申请设备访问，可同时申请共享本机
+  network connect-workspace --from INVITATION --yes [--share-host] 加入网络，可同时准备共享本机 Agent
   network share-workspace --from INVITATION --yes     已入网设备自行共享本机，无需新配对码
   network activate-workspace --from INVITATION --yes  完成首次配对时一并申请的主机共享
   network pause-sharing --yes | resume-sharing --yes  暂停或恢复本机的工作室共享
@@ -413,7 +415,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     side: ["bot", "text", "text-file", "file", "timeout", "request-id"],
     changes: ["bot", "path", "preview", "message", "operation"],
     bus: ["from", "revision", "text-file", "request-id", "run", "yes", "coordinator", "members", "abandon"],
-    groups: ["from", "revision", "text-file", "file", "run", "request-id", "reply-to", "participants", "supersedes", "then", "if-running", "host", "bot", "session", "member", "history", "new-session", "title"],
+    groups: ["from", "revision", "text-file", "file", "run", "request-id", "reply-to", "participants", "supersedes", "then", "if-running", "host", "bot", "session", "member", "members", "history", "new-session", "title"],
   };
   for (const key of Object.keys(v)) if (!["state-dir", "json", "help", ...(allowed[command] ?? [])].includes(key)) throw new Error(`此命令不支持 --${key}。请执行 tarobot --help。`);
   const workspaceFrom = v["workspace-from"];
@@ -908,7 +910,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       throw error;
     });
     const publicKey = invitation.workspace?.authorityKey ?? service!.publicKey;
-    const link = hostPairingLink(publicKey, routes, invitation.invite, invitation.workspace ? { workspace: invitation.workspace } : v.cloudflare ? { version: 1, cloudflare: true } : { version: v.v2 ? 2 : 1 });
+    const link = hostPairingLink(publicKey, routes, invitation.invite, invitation.workspace ? { workspace: invitation.workspace, directJoin: invitation.directJoin } : v.cloudflare ? { version: 1, cloudflare: true } : { version: v.v2 ? 2 : 1 });
     if (outputFile) { await outputFile.writeFile(link + "\n"); await outputFile.sync(); exported = true; }
     if (v.json) await output({ ...(service ? { host: await readHostProfile(directory) } : {}), publicKey, ...(invitation.workspace ? { workspace: invitation.workspace } : {}), routes, ...(candidates ? { candidates } : {}), ...(windowsFirewall?.supported ? { windowsFirewall } : {}), link, inviteId: invitation.id, expiresAt: invitation.expiresAt, serverTime: invitation.serverTime });
     else {
@@ -1000,8 +1002,8 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
       await output(await runGroupsCommand(management.client, sub, argument, {
         from: v.from, revision: v.revision, "text-file": v["text-file"], file: v.file, run: v.run, "request-id": v["request-id"], "reply-to": v["reply-to"],
         participants: v.participants, supersedes: v.supersedes, then: v.then, "if-running": v["if-running"],
-        host: v.host, bot: v.bot, session: v.session, member: v.member, history: v.history, "new-session": v["new-session"], title: v.title,
-      }, id => console.error(`群讨论请求编号：${id}。断线或超时不会自动重发；请保留此编号和原参数核对结果。`)));
+        host: v.host, bot: v.bot, session: v.session, member: v.member, members: v.members, history: v.history, "new-session": v["new-session"], title: v.title,
+      }, id => console.error(`群组请求编号：${id}。断线或超时不会自动重发；请保留此编号和原参数核对结果。`)));
       return;
     }
     if (command === "widgets") { if (v.enabled !== undefined || v.revision !== undefined) throw new Error("widgets publish 不接受设置参数。"); await output(await runWidgetsCommand(management.client, sub, argument, { htmlFile: v["html-file"], reportFile: v["report-file"], title: v.title, summary: v.summary, requestId: v["request-id"] })); return; }

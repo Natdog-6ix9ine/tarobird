@@ -288,6 +288,49 @@ test("the desktop and first phone can both invite after the phone joins a worksp
   } finally { await Promise.all(contexts.map(context => context.close())); await page.close(); await fixture.close(); }
 });
 
+for (const restartRequired of [false, true]) test(`one-click network join can share a desktop (${restartRequired ? "restart declined" : "no restart needed"})`, async ({ page }) => {
+  const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭网络", restartRequired });
+  const [coordinator, newcomer] = fixture.hubs;
+  try {
+    await page.goto(fixture.origin + "__novice");
+    await page.getByRole("button", { name: "开始连接", exact: true }).click();
+    await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+    await page.getByLabel("配对信息", { exact: true }).fill(await fixture.workspaceInvite(0, true));
+    await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
+    const share = page.getByRole("checkbox", { name: "共享本机 Agent", exact: true });
+    await expect(share).not.toBeChecked();
+    await share.check();
+    await expect(page.getByRole("button", { name: "准备连接", exact: true })).toHaveCount(0);
+    let confirmations = 0;
+    page.on("dialog", async dialog => { confirmations++; if (confirmations === 1) await dialog.dismiss(); else await dialog.accept(); });
+    const join = page.getByRole("button", { name: "加入网络", exact: true });
+    await join.click();
+    if (restartRequired) {
+      await expect.poll(() => confirmations).toBe(1);
+      await expect(join).toBeEnabled();
+      expect((await newcomer!.network.view()).host.routes).toEqual([]);
+      expect((await coordinator!.network.view()).membership!.manifest.hosts).toHaveLength(1);
+      await share.uncheck();
+      await join.click();
+      await expect.poll(async () => (await coordinator!.network.view()).membership!.manifest.devices.some(device => device.workspaceInvite)).toBe(true);
+      expect((await coordinator!.network.view()).membership!.manifest.hosts).toHaveLength(1);
+      await page.getByRole("button", { name: "设置", exact: true }).filter({ visible: true }).click();
+      await page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: /^网络与设备/ }).click();
+      const deviceName = (await newcomer!.profile.read()).name;
+      await page.getByRole("region", { name: "设备", exact: true }).getByRole("button").filter({ hasText: deviceName }).click();
+      const settings = page.getByRole("region", { name: "共享本机 Agent", exact: true }).filter({ visible: true });
+      await settings.getByRole("button", { name: "共享本机", exact: true }).click();
+      await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing, { timeout: 20_000 }).toBe(true);
+      await expect(settings.getByRole("checkbox", { name: "共享本机 Agent", exact: true })).toBeChecked();
+      expect(confirmations).toBe(2);
+    } else {
+      await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing, { timeout: 20_000 }).toBe(true);
+      await expect.poll(async () => (await coordinator!.network.view()).membership!.manifest.hosts.find(host => host.publicKey === newcomer!.auth.publicKey)?.state).toBe("active");
+      expect(confirmations).toBe(0);
+    }
+  } finally { await page.close(); await fixture.close(); }
+});
+
 for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode === "share" ? "share, pause and rejoin the workspace with the same Host identity" : "pair as a device after cancelling listener restart"}`, async ({ page }) => {
   test.setTimeout(120_000);
   const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭工作室", restartRequired: mode === "cancel" });

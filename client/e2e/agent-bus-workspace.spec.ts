@@ -933,7 +933,10 @@ test("same Bus and conversation IDs stay bound to their host; the phone has no A
   try {
     await seed(a, "主机 A"); await seed(b, "主机 B");
     const fa = await api(page, a, [workspace("same_bus", "A 工作流")]), fb = await api(page, b, [workspace("same_bus", "B 工作流")]);
-    await page.goto(a.url); await pair(page, a, "主机 A"); await clickAppAction(page, "连接另一台主机"); await pair(page, b, "主机 B");
+    await page.goto(a.url); await pair(page, a, "主机 A");
+    await clickAppAction(page, "网络与连接");
+    await page.getByRole("button", { name: "加入网络", exact: true }).click({ timeout: 5000 });
+    await pair(page, b, "主机 B");
     await page.getByRole("button", { name: "按对话", exact: true }).filter({ visible: true }).click();
     const visibleSidebar = () => page.locator(".host-workspace:not([hidden]) .sidebar");
     for (const grouped of [false, true]) {
@@ -961,6 +964,10 @@ test("same Bus and conversation IDs stay bound to their host; the phone has no A
     await editor.getByRole("button", { name: "保存配置", exact: true }).click();
     expect(fa.updates).toEqual([]); expect(fb.updates).toHaveLength(1);
     await expect(pa.locator(".composer textarea")).toHaveValue("A 的草稿"); await expect(pb.locator(".composer textarea")).toHaveValue("B 的草稿");
+    await page.getByRole("button", { name: "新建 Agent Bus", exact: true }).filter({ visible: true }).click();
+    await expect(editor.getByRole("heading", { name: "新建 Agent Bus", exact: true })).toBeVisible();
+    await expect(editor.getByRole("combobox", { name: "Bus 所属主机", exact: true })).toHaveCount(0);
+    await expect(editor.getByLabel("Bus 所属主机", { exact: true })).toHaveText("主机 B");
     await phone.goto(a.url); await pair(phone, a, "主机 A");
     await expect(phone.getByRole("button", { name: "打开 Agent Bus", exact: true })).toHaveCount(0);
     await expect(phone.locator(".agent-bus-list,.agent-bus-panel")).toHaveCount(0);

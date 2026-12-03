@@ -12,6 +12,7 @@ import { ELECTRON_RIGHTS, electronSigningRole, credentialCodeIdentifier, electro
 import { entitlementsPlist } from './macos-signing.mjs';
 import { verifyElectronShell } from './verify-electron-shell.mjs';
 import { cloudAccountOrigin } from '../electron/cloud-account.mjs';
+import { NATDOG_APP_ID, NATDOG_APP_NAME } from '../electron/startup-paths.mjs';
 
 const exec = promisify(execFile), client = fileURLToPath(new URL('..', import.meta.url));
 // ESM main also bundles CommonJS dependencies such as ws. Give esbuild's
@@ -26,6 +27,10 @@ export async function packageDesktop(options) {
   if (!['darwin', 'win32'].includes(platform) || !['arm64', 'x64'].includes(arch)) throw new Error('unsupported_desktop_target');
   if (platform === 'darwin' && process.platform !== 'darwin') throw new Error('macos_packaging_requires_macos');
   const production = options.production === true;
+  const natdog = options.natdog === true;
+  if (natdog && (platform !== 'win32' || production || options.updater || options.exporter || options.updateConfig)) throw new Error('invalid_natdog_trial_configuration');
+  const appName = natdog ? NATDOG_APP_NAME : 'TaroBird';
+  const executableName = natdog ? 'TaroBird-natdog' : 'tarocub-client';
   const accountOrigin = cloudAccountOrigin(process.env.TAROBIRD_CLOUD_ORIGIN);
   const developerSigned = production || options.signedAcceptance === true;
   if (developerSigned && platform === 'darwin' && (!options.identity || options.identity === '-')) throw new Error('developer_signing_identity_required');
@@ -59,8 +64,8 @@ export async function packageDesktop(options) {
     cp(addon, path.join(native, 'tarobot-desktop-native.node')),
     cp(await realpath(options.host), host, { recursive: true, dereference: true }),
   ]);
-  await writeFile(path.join(source, 'package.json'), JSON.stringify({ name: 'tarobot-desktop', productName: 'TaroBird', author: nativeConfig.bundle.publisher, version: pkg.version, main: 'main.mjs', type: 'module' }));
-  await writeFile(path.join(source, 'desktop.json'), JSON.stringify({ format: 1, mode: production ? 'production' : 'development', sourceCommit: head, dirty, cloudAccountOrigin: accountOrigin }));
+  await writeFile(path.join(source, 'package.json'), JSON.stringify({ name: natdog ? 'tarobird-natdog' : 'tarobot-desktop', productName: appName, author: nativeConfig.bundle.publisher, version: pkg.version, main: 'main.mjs', type: 'module' }));
+  await writeFile(path.join(source, 'desktop.json'), JSON.stringify({ format: 1, mode: natdog ? 'natdog' : production ? 'production' : 'development', sourceCommit: head, dirty, cloudAccountOrigin: accountOrigin }));
   if (options.updater) {
     const binary = await readFile(await realpath(options.updater));
     if (binary.includes(Buffer.from('TAROBOT_UPDATER_LAB'))) throw new Error('updater_lab_binary_forbidden');
@@ -76,8 +81,8 @@ export async function packageDesktop(options) {
   await writeFile(path.join(native, 'update-config.json'), JSON.stringify(updateConfig));
   const rights = path.join(root, 'signing-policy'); await mkdir(rights);
   for (const [role, names] of Object.entries(ELECTRON_RIGHTS)) await writeFile(path.join(rights, `${role}.plist`), entitlementsPlist(Object.fromEntries(names.map(name => [name, true]))));
-  const identifier = production ? 'com.tarobot.client' : 'com.tarobot.electron.acceptance';
-  const paths = await packager({ dir: source, name: 'TaroBird', executableName: 'tarocub-client',
+  const identifier = natdog ? NATDOG_APP_ID : production ? 'com.tarobot.client' : 'com.tarobot.electron.acceptance';
+  const paths = await packager({ dir: source, name: appName, executableName,
     platform, arch, appBundleId: identifier, appVersion: pkg.version, buildVersion: pkg.version,
     electronVersion: pkg.devDependencies.electron, out: path.join(root, 'packages'), overwrite: false,
     tmpdir: path.join(root, 'packager.noindex'), download: { cacheRoot: cache },
@@ -89,7 +94,7 @@ export async function packageDesktop(options) {
   });
   const frontendChecks = [];
   for (const directory of paths) {
-    const binary = platform === 'darwin' ? path.join(directory, 'TaroBird.app') : path.join(directory, 'tarocub-client.exe');
+    const binary = platform === 'darwin' ? path.join(directory, 'TaroBird.app') : path.join(directory, `${executableName}.exe`);
     if (platform === 'darwin') await exec('/usr/bin/plutil', ['-replace', 'CFBundleDisplayName', '-string', 'TaroBird', path.join(binary, 'Contents/Info.plist')]);
     if (platform === 'darwin' && options.exporter) {
       const reader = await readFile(await realpath(options.exporter));
@@ -98,7 +103,7 @@ export async function packageDesktop(options) {
     }
     await flipFuses(binary, { version: FuseVersion.V1,
       [FuseV1Options.RunAsNode]: false, [FuseV1Options.EnableCookieEncryption]: true,
-      [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false, [FuseV1Options.EnableNodeCliInspectArguments]: !production,
+      [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false, [FuseV1Options.EnableNodeCliInspectArguments]: !production && !natdog,
       [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true, [FuseV1Options.OnlyLoadAppFromAsar]: true,
       [FuseV1Options.GrantFileProtocolExtraPrivileges]: false,
     });
@@ -107,7 +112,7 @@ export async function packageDesktop(options) {
       optionsForFile: target => ({ hardenedRuntime: developerSigned, entitlements: path.join(rights, `${electronSigningRole(binary, target)}.plist`),
         ...(credentialCodeIdentifier(binary, target, developerSigned) ? { additionalArguments: ['--identifier', credentialCodeIdentifier(binary, target, developerSigned)] } : {}) }) });
     frontendChecks.push(await verifyElectronShell({ resources: platform === 'darwin' ? path.join(binary, 'Contents/Resources') : path.join(directory, 'resources'),
-      frontend: path.join(client, 'dist'), version: pkg.version, ...(production ? { commit: head } : {}) }));
+      frontend: path.join(client, 'dist'), version: pkg.version, natdog, ...(production ? { commit: head } : {}) }));
   }
   const receipt = { format: 1, sourceCommit: head, dirty, production, developerSigned, platform, arch, version: pkg.version, paths, frontendChecks };
   await writeFile(path.join(root, 'package-receipt.json'), JSON.stringify(receipt, null, 2) + '\n');

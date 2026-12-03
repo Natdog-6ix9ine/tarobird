@@ -15,6 +15,74 @@ import { routesSchema } from "../../src/client-protocol/routes.js";
 import { loadPreferredPairingAddress, savePreferredPairingAddress } from "./network-address-label.js";
 import { t } from "./i18n.js";
 
+type DesktopListener = { running: boolean; publicKey: string; routes: Route[]; unavailableRouteCount?: number; restartRequired?: boolean; candidates?: unknown[]; windowsFirewall?: unknown };
+
+async function detectDesktopListener(hubKey: string, method: "network" | "tailscale", confirmRestart: boolean, automatic: boolean, current: () => boolean): Promise<DesktopListener | undefined> {
+  const local = await invoke<{ running: boolean; publicKey?: string }>("desktop_host", { action: "status" });
+  if (!current()) return;
+  if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
+  const detect = (confirmListenerRestart?: boolean) => invoke<DesktopListener>("desktop_host", { action: method,
+    ...(confirmListenerRestart === undefined && !automatic ? {} : { device: { confirmListenerRestart, ...(automatic ? { includeAvailableNetworks: true } : {}) } }) });
+  let result = await detect(confirmRestart ? false : undefined);
+  if (!current()) return;
+  if (confirmRestart && result.restartRequired) {
+    if (!window.confirm(t("共享此线路需要重启本机的 TaroBird 主机服务。请先等正在运行的任务结束。现在重启？"))) return;
+    result = await detect(true);
+  }
+  if (!current()) return;
+  if (!result.running || result.publicKey !== hubKey || !result.routes.length) throw new Error("invalid_host");
+  return result;
+}
+
+async function publishDesktopRoute(connection: HubConnection, route: Route, hubKey: string, current: () => boolean): Promise<boolean> {
+  const view = await connection.refreshNetwork();
+  if (!current()) return false;
+  if (!view) throw new Error("network_view_unavailable");
+  const merged = mergeNetworkInviteRoute(view.host.routes, route);
+  if (!merged.some(item => item.url === route.url) && !connection.state.hostRoutesAvailable) throw new Error("network_route_preserved");
+  await connection.networkCommand({ operation: "routes", routes: merged });
+  if (!current()) return false;
+  if (!merged.some(item => item.url === route.url)) {
+    const own = hostRoutesViewSchema.parse(await (connection.state.hostLanSelectionAvailable
+      ? connection.http(HOST_LAN_SELECTION_PATH, { method: "POST", body: JSON.stringify({ route }) })
+      : connection.http(HOST_ROUTES_PATH)));
+    if (own.hostPublicKey !== hubKey || !own.routes.some(entry => entry.route.url === route.url
+      && entry.route.certificateAuthority === route.certificateAuthority)) throw new Error("host_route_not_published");
+  }
+  return current();
+}
+
+export async function prepareLocalNetworkSharing(connection: HubConnection, signal: AbortSignal): Promise<boolean> {
+  signal.throwIfAborted();
+  if (connection.state.network?.host.routes.length) return true;
+  const hubKey = connection.identity.hubPublicKey;
+  if (!hubKey) throw new Error("not_local_host");
+  const result = await detectDesktopListener(hubKey, "network", true, true, () => !signal.aborted);
+  if (!result) return false;
+  const routes = routesSchema.parse(result.routes);
+  const candidates = (result.candidates ?? []).flatMap(candidate => {
+    const parsed = networkCandidateMetaSchema.safeParse(candidate);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const route = candidates.length || routes.length === 1 && !result.unavailableRouteCount
+    ? selectPrimaryPairingRoute(routes, candidates, loadPreferredPairingAddress(hubKey)) : undefined;
+  if (!route) throw new Error("network_route_selection_required");
+  await new Promise<void>((resolve, reject) => {
+    const deadline = setTimeout(() => finish(new Error("network_view_unavailable")), 20_000);
+    const unsubscribe = connection.subscribe(check);
+    function finish(error?: unknown) {
+      clearTimeout(deadline); unsubscribe(); signal.removeEventListener("abort", check);
+      if (error) reject(error); else resolve();
+    }
+    function check() {
+      if (signal.aborted || connection.isClosed) finish(new Error("network_view_unavailable"));
+      else if (connection.state.status === "online" && connection.state.networkAvailable) finish();
+    }
+    signal.addEventListener("abort", check, { once: true }); check();
+  });
+  return publishDesktopRoute(connection, route, hubKey, () => !signal.aborted);
+}
+
 export type DesktopHostAccessReady = (
   route: Route,
   unavailableRouteCount?: number,
@@ -73,26 +141,7 @@ export function useDesktopHostAccess({
       }
       if (!connection.state.networkAvailable) return;
       publishing = true; setPublishingRoute(true);
-      void (async () => {
-        const view = await connection.refreshNetwork();
-        if (disposed) return false;
-        if (!view) throw new Error("network_view_unavailable");
-        const merged = mergeNetworkInviteRoute(view.host.routes, routes[selected]!);
-        if (!merged.some(route => route.url === routes[selected]!.url) && !connection.state.hostRoutesAvailable) throw new Error("network_route_preserved");
-        await connection.networkCommand({ operation: "routes", routes: merged });
-        if (disposed) return false;
-        if (!merged.some(route => route.url === routes[selected]!.url)) {
-          // Keep the signed Tailscale route while recording an explicit choice
-          // among this host's live managed LAN listeners. Older hosts retain
-          // the readback/manual-QR fallback without pretending to save a choice.
-          const own = hostRoutesViewSchema.parse(await (connection.state.hostLanSelectionAvailable
-            ? connection.http(HOST_LAN_SELECTION_PATH, { method: "POST", body: JSON.stringify({ route: routes[selected]! }) })
-            : connection.http(HOST_ROUTES_PATH)));
-          if (own.hostPublicKey !== hubKey || !own.routes.some(entry => entry.route.url === routes[selected]!.url
-            && entry.route.certificateAuthority === routes[selected]!.certificateAuthority)) throw new Error("host_route_not_published");
-        }
-        return !disposed;
-      })().then(ok => { if (ok) { clearTimeout(timeout); published = true; if (!disposed) { setPublishedRoute(routes[selected]!.url); setError(""); } } }).catch(cause => { clearTimeout(timeout); failed = true; if (!disposed) setPublicationFailed(true); if (!disposed) setError(cause instanceof Error && cause.message.includes("managed_lan_route_unavailable") ? t("所选地址已变化或尚未就绪，请重新准备线路并选择地址。") : purpose === "connection" ? t("本机入口已准备，但地址尚未同步。请重试；已配对设备的授权不会改变。") : cause instanceof Error && cause.message === "network_route_preserved" ? t("连接码已生成。自动同步局域网与 Tailscale 多条线路需要先更新本机主机。") : cause instanceof Error && cause.message === "host_route_not_published" ? t("连接码已生成，但此地址尚未自动共享。请在其他设备扫码添加这条线路。") : t("连接码已生成，但网络线路尚未同步。请刷新连接码重试。")); }).finally(() => { publishing = false; if (!disposed) setPublishingRoute(false); });
+      void publishDesktopRoute(connection, routes[selected]!, hubKey, () => !disposed).then(ok => { if (ok) { clearTimeout(timeout); published = true; if (!disposed) { setPublishedRoute(routes[selected]!.url); setError(""); } } }).catch(cause => { clearTimeout(timeout); failed = true; if (!disposed) setPublicationFailed(true); if (!disposed) setError(cause instanceof Error && cause.message.includes("managed_lan_route_unavailable") ? t("所选地址已变化或尚未就绪，请重新准备线路并选择地址。") : purpose === "connection" ? t("本机入口已准备，但地址尚未同步。请重试；已配对设备的授权不会改变。") : cause instanceof Error && cause.message === "network_route_preserved" ? t("连接码已生成。自动同步局域网与 Tailscale 多条线路需要先更新本机主机。") : cause instanceof Error && cause.message === "host_route_not_published" ? t("连接码已生成，但此地址尚未自动共享。请在其他设备扫码添加这条线路。") : t("连接码已生成，但网络线路尚未同步。请刷新连接码重试。")); }).finally(() => { publishing = false; if (!disposed) setPublishingRoute(false); });
     };
     const stop = connection.subscribe(publish); publish();
     return () => { disposed = true; clearTimeout(timeout); stop(); };
@@ -124,20 +173,8 @@ export function useDesktopHostAccess({
     setBusy(true); setError(""); setPublicationFailed(false); setRoutes([]); setCandidates([]); setWindowsFirewall(undefined);
     setSelected(-1); setUnavailableRouteCount(0); setPublishedRoute("");
     try {
-      const local = await invoke<{ running: boolean; publicKey?: string }>("desktop_host", { action: "status" });
-      if (current !== operation.current) return;
-      if (!local.running || local.publicKey !== hubKey) throw new Error("not_local_host");
-      type Result = { running: boolean; publicKey: string; routes: Route[]; unavailableRouteCount?: number; restartRequired?: boolean; candidates?: unknown[]; windowsFirewall?: unknown };
-      const detect = (confirmListenerRestart?: boolean) => invoke<Result>("desktop_host", { action: method,
-        ...(confirmListenerRestart === undefined && !automatic ? {} : { device: { confirmListenerRestart, ...(automatic ? { includeAvailableNetworks: true } : {}) } }) });
-      let result = await detect(confirmRestart ? false : undefined);
-      if (current !== operation.current) return;
-      if (confirmRestart && result.restartRequired) {
-        if (!window.confirm(t("共享此线路需要重启本机的 TaroBird 主机服务。请先等正在运行的任务结束。现在重启？"))) return;
-        result = await detect(true);
-      }
-      if (current !== operation.current) return;
-      if (!result.running || result.publicKey !== hubKey || !result.routes.length) throw new Error("invalid_host");
+      const result = await detectDesktopListener(hubKey, method, confirmRestart, automatic, () => current === operation.current);
+      if (!result || current !== operation.current) return;
       const readyRoutes = result.routes.map((route) => routesSchema.parse([route])[0]!);
       if (onPrepared) {
         // Workspace invitations read the bound listeners from the coordinator.

@@ -16,6 +16,7 @@ export const collaborationSettingsSchema = z.object({
 export const collaborationPatchSchema = z.object({ revision: z.string().regex(/^[a-f0-9]{64}$/), settings: collaborationSettingsSchema }).strict();
 export type CollaborationSettings = z.infer<typeof collaborationSettingsSchema>;
 export type CollaborationSnapshot = {
+  trustedWorkspace?: boolean;
   taskSelection?: boolean;
   revision: string; settings: CollaborationSettings;
   listener: "online" | "offline" | "unknown";

@@ -316,6 +316,38 @@ it("pauses and resumes a coordinator without tearing down local work or invitati
   expect(pushed).toHaveLength(5);
 });
 
+it("redeems a direct invitation once, without creating an approval request", async () => {
+  const controller = testDevice("controller"), phone = testDevice("phone"), second = testDevice("second_phone");
+  phone.platform = "ios";
+  await hub.enrollLocalController(deviceFields(controller));
+  const { token } = await loginFor(hub.auth, controller);
+  const command = { operation: "create-workspace", name: "Test network" };
+  const creation = await http<{ membership: SignedNetworkManifest }>("/api/network/manage", {
+    command, proof: await proof(controller, token, { operation: "network", target: hashSecret(networkCanonical(command)) }),
+  }, token);
+  expect(creation.status).toBe(200);
+  const { id: networkId, name: networkName, authorityKey } = creation.body.membership.manifest;
+  const workspace = { networkId, networkName, authorityKey };
+  const issue = () => http<{ id: string; invite: string }>("/api/devices/invites", { requestId: pairingRequestId(), workspace, directJoin: true }, token);
+  const issued = await issue();
+  expect(issued.body).toMatchObject({ directJoin: true });
+  const claim = { ...deviceFields(phone), requestId: pairingRequestId(), workspace, directJoin: true };
+  const receipt = { status: 201, body: { joined: true, hubPublicKey: authorityKey, workspace } };
+  expect(await http("/api/pair", { ...claim, invite: issued.body.invite })).toEqual(receipt);
+  expect(await http("/api/pair", claim)).toEqual(receipt);
+  expect((await http("/api/pair", { ...claim, ...deviceFields(second), invite: issued.body.invite })).status).toBe(409);
+  expect((await http("/api/devices/pending", undefined, token)).body).toEqual([]);
+  const { token: phoneToken } = await loginFor(hub.auth, phone);
+  const directory = await http<{ membership: SignedNetworkManifest }>("/api/network", undefined, phoneToken);
+  expect(directory.body.membership.manifest.devices.filter(device => device.id === phone.deviceId)).toMatchObject([{ workspaceInvite: true, revoked: false }]);
+  expect((await http("/api/devices/revoke", { deviceId: phone.deviceId,
+    proof: await proof(controller, token, { operation: "revoke", target: phone.deviceId }) }, token)).status).toBe(200);
+  expect((await http("/api/pair", claim)).body).toEqual({ error: "device_revoked" });
+  const closed = await issue();
+  expect((await http("/api/devices/invites/revoke", { id: closed.body.id }, token)).status).toBe(200);
+  expect((await http("/api/pair", { ...claim, ...deviceFields(second), invite: closed.body.invite })).status).toBe(403);
+});
+
 it.each(["with enrollment", "after enrollment", "self-service"])("admits the exact desktop Host %s and requires a signed commit before sharing is active", async mode => {
   const controller = testDevice("workspace_controller"), desktop = testDevice("joining_desktop"),
     localDesktop = testDevice("joining_local_controller"), impersonator = testDevice("platform_impersonator");

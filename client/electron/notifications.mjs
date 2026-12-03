@@ -43,9 +43,9 @@ export class DesktopNotifications {
     const parsed = schemas[command]?.safeParse(input);
     if (!parsed?.success) throw new Error('invalid_notification');
     const args = parsed.data, addon = this.addon;
+    if (command === 'desktop_notifications_supported') return !!addon;
     if (!addon) throw new Error('native_notification_unavailable');
     switch (command) {
-      case 'desktop_notifications_supported': return true;
       case 'desktop_notification_context': return addon.notificationContext();
       case 'desktop_notification_permission': {
         const permission = () => args.confirmation ? addon.notificationPermission(args.request, args.confirmation.body) : addon.notificationPermission(args.request);

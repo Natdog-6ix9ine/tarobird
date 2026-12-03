@@ -63,6 +63,33 @@ async function openOwnerSession(
 }
 
 describe("Cross-host group chat, session-based members & Orca-style group settings (#85)", () => {
+  it("creates groups from either Host with same-ID Bots and never commits a partial roster", async () => {
+    const first = (await startHub("first")).hub;
+    const second = (await startHub("second")).hub;
+    for (const [source, target] of [[first, second], [second, first]] as const) {
+      source.crossHostGroups.registerPeer({ hostId: "other", hostName: "Other", publicKey: target.auth.publicKey, url: target.url });
+      await source.store.db.run("INSERT INTO bots(id,name,engine,secret_hash,online) VALUES('shared_id','Same name','codex','fixture',0)");
+    }
+    const sessions = await Promise.all([openOwnerSession(first), openOwnerSession(second)]);
+    sockets.push(...sessions.map(session => session.ws));
+    for (const [index, source] of [first, second].entries()) {
+      const headers = { Authorization: "Bearer " + sessions[index]!.token, "Content-Type": "application/json" };
+      const request = { v: 1, type: "conversation.create", conversationType: "group", clientActionId: "cross_create", botIds: ["shared_id"], remoteBots: [{ hostId: "other", botId: "shared_id" }], title: "Together" };
+      const create = () => fetch(source.url + "/api/conversations", { method: "POST", headers, body: JSON.stringify(request) });
+      expect((await create()).status).toBe(404);
+      expect(await source.store.db.get("SELECT id FROM conversations WHERE client_action_id='cross_create'")).toBeUndefined();
+      const target = index === 0 ? second : first;
+      await target.crossHostGroups.grantPeerBot(source.auth.publicKey, "shared_id");
+      const directory = await fetch(source.url + "/api/group-bots", { headers });
+      expect(directory.status).toBe(200);
+      expect(await directory.json()).toMatchObject({ bots: [{ hostId: "other", botId: "shared_id" }] });
+      const response = await create();
+      expect(response.status).toBe(201);
+      const group = await response.json() as { id: string };
+      expect((await source.crossHostGroups.getState("owner", group.id, false)).members.map(member => member.memberKey).sort()).toEqual(["local:shared_id", "remote:other:shared_id"]);
+      expect(await (await create()).json()).toMatchObject({ id: group.id });
+    }
+  });
   const dirs: string[] = [];
   const hubs: HubServer[] = [];
   const gateways: Array<Awaited<ReturnType<typeof attachGateway>>> = [];

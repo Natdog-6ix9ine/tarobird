@@ -13,9 +13,9 @@ import type { InstanceEngine } from "../../src/state/instance-config.js";
 import { DEFAULT_PALETTE } from "../src/palettes.js";
 
 test.use({ serviceWorkers: "block" });
-async function fixture(page: Page, alpha: { engine: InstanceEngine; model: string; effort: string } = { engine: "codex", model: "gpt-6.1-sol", effort: "high" }) {
+async function fixture(page: Page, alpha: { engine: InstanceEngine; model: string; effort: string } = { engine: "codex", model: "gpt-6.1-sol", effort: "high" }, respond?: (turn: { text: string; turnInstructions?: string }) => string, managed = false) {
   const root=await mkdtemp(path.join(os.tmpdir(),"composer-model-"));
-  const hub=await HubServer.start({stateDir:path.join(root,"hub"),clientDir:path.resolve("dist")});
+  const hub=await HubServer.start({stateDir:path.join(root,"hub"),clientDir:path.resolve("dist"), ...(managed ? { managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs") } } : {})});
   await hub.profile.update({name:"测试主机",revision:(await hub.profile.read()).revision});
   const gateways=[];let calls=0;
   for(const [id,engine,model,effort] of [["alpha",alpha.engine,alpha.model,alpha.effort],["beta","claude","opus","high"]] as const) {
@@ -23,7 +23,7 @@ async function fixture(page: Page, alpha: { engine: InstanceEngine; model: strin
     await writeFile(path.join(stateDir,"config.json"),JSON.stringify({engine,model,...(effort ? {effort} : {}),locale:"zh"}));
     await writeFile(path.join(stateDir,"session.json"),"preserved-session");
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)",[id,id,hashSecret(secret)]);
-    gateways.push(await attachGateway({stateDir,url:hub.instanceUrl.replace("http","ws")+"/instance",secret,botId:id,engine,model,effort,runtime:createCoreServiceRuntime(),bridge:{handleAuthorizedMessage:async()=>{calls++;return{text:"unused"};}}}));
+    gateways.push(await attachGateway({stateDir,url:hub.instanceUrl.replace("http","ws")+"/instance",secret,botId:id,engine,model,effort,runtime:createCoreServiceRuntime(),bridge:{handleAuthorizedMessage:async(turn)=>{calls++;return{text:respond?.(turn) ?? "unused"};}}}));
   }
   const direct=await hub.store.createConversation("owner",["alpha"],"模型快捷选择","direct");
   const other=await hub.store.createConversation("owner",["beta"],"另一个 Bot","other");
@@ -36,8 +36,47 @@ async function fixture(page: Page, alpha: { engine: InstanceEngine; model: strin
 }
 const controls=(page:Page)=>page.locator(".host-workspace:not([hidden]) .composer-model-controls");
 
+test("phone composer uses a separate owner action to create once and retries with the same request", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const setup = await fixture(page, undefined, undefined, true);
+  try {
+    const requests: { requestId: string; text: string }[] = [];
+    await page.route("**/api/conversations/*/create-bot", async route => {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) await route.fulfill({ status: 409, json: { error: "chat_bot_model_not_found" } });
+      else await route.fulfill({ status: 201, json: { id: "new-bot", engine: "codex", name: "文档编写", model: "gpt-6.2-sol", effort: "", online: 0, managed: 1 } });
+    });
+    await selectConversation(page, setup.direct.title);
+    const input = page.getByLabel("消息", { exact: true });
+    const action = page.getByRole("button", { name: "创建 Bot：文档编写（6.2sol）", exact: true });
+    const command = "帮我创建一个codex机器人，用6.2sol模型，叫做文档编写";
+    await input.fill("> " + command);
+    await expect(action).toHaveCount(0);
+    await input.fill(command);
+    await expect(action).toBeVisible();
+    await action.dispatchEvent("click");
+    expect(requests).toHaveLength(0);
+    await action.click();
+    await expect(page.getByRole("alert")).toContainText("未创建 Bot");
+    await expect(input).toHaveValue(command);
+    await action.click();
+    await expect(page.getByRole("status").filter({ hasText: "已创建 Bot「文档编写」" })).toBeVisible();
+    await expect(input).toHaveValue("");
+    expect(requests).toEqual([{ requestId: requests[0]?.requestId, text: command }, requests[0]]);
+    expect(setup.calls()).toBe(0);
+  } finally { await setup.dispose(); }
+});
+
 test("a chat Bot draft prefills the creation form without submitting until confirmed", async ({ page }) => {
-  const setup = await fixture(page);
+  const turns: { text: string; turnInstructions?: string }[] = [];
+  const proposal = { name: "Editorial reviewer", engine: "codex", model: "", effort: "" };
+  const workflow = { name: "Editorial workflow", mode: "chain", coordinator: { botId: "alpha" }, members: [{ bot: { botId: "beta" } }] };
+  const fence = String.fromCharCode(96).repeat(3);
+  const setup = await fixture(page, undefined, turn => {
+    turns.push(turn);
+    if (/工作流/.test(turn.text)) return [fence + "tarobird-workflow", JSON.stringify(workflow), fence].join("\n");
+    return [fence + "tarobird-bot", JSON.stringify(proposal), fence].join("\n");
+  });
   const submissions: unknown[] = [];
   try {
     await page.route("**/api/bots/catalog*", route => route.fulfill({ json: { engines: [{ id: "codex", available: true, models: [{ id: "", efforts: [""] }], defaultModel: "", defaultEffort: "" }] } }));
@@ -47,11 +86,16 @@ test("a chat Bot draft prefills the creation form without submitting until confi
       return route.fulfill({ status: 403, json: { error: "forbidden" } });
     });
     await selectConversation(page, setup.direct.title);
-    await page.getByRole("button", { name: "起草 Bot", exact: true }).click();
-    await expect(page.getByLabel("消息", { exact: true })).toHaveValue(/tarobird-bot/);
-    const proposal = { name: "Editorial reviewer", engine: "codex", model: "", effort: "" };
-    await setup.hub.store.publishBotMessage("alpha", { conversationId: setup.direct.id, status: "complete", blocks: [{ type: "text", text: ["```tarobird-bot", JSON.stringify(proposal), "```"].join("\n") }] });
-    await page.getByRole("button", { name: "审阅 Bot 草案", exact: true }).click();
+    await expect(page.locator(".composer-toolbar")).not.toContainText(/起草 Bot|起草工作流|Skills/);
+    const input = page.getByLabel("消息", { exact: true });
+    const request = "帮我创建一个编辑审稿 Bot";
+    await input.fill(request);
+    await input.press("Enter");
+    const reviewBot = page.locator("article").getByRole("button", { name: "审阅 Bot 草案", exact: true });
+    await expect(reviewBot).toBeVisible();
+    expect(turns[0]?.text).toContain(request);
+    expect(turns[0]?.turnInstructions).toContain("tarobird-bot");
+    await reviewBot.click();
     await expect(page.getByLabel("Bot 名称", { exact: true })).toHaveValue(proposal.name);
     const create = page.getByRole("button", { name: "创建 Bot", exact: true });
     await expect(create).toBeEnabled();
@@ -59,6 +103,65 @@ test("a chat Bot draft prefills the creation form without submitting until confi
     await create.click();
     await expect.poll(() => submissions.length).toBe(1);
     expect(submissions[0]).toMatchObject({ name: proposal.name, engine: "codex", workspace: "" });
+    await page.keyboard.press("Escape");
+    const busRequests: unknown[] = [];
+    await page.route("**/api/agent-buses", route => {
+      if (route.request().method() !== "POST") return route.continue();
+      busRequests.push(route.request().postDataJSON());
+      return route.fulfill({ json: { name: workflow.name } });
+    });
+    await input.fill("帮我用 alpha 和 beta 起草一个审稿工作流");
+    await input.press("Enter");
+    const reviewWorkflow = page.locator("article").getByRole("button", { name: "审阅工作流草案", exact: true });
+    await expect(reviewWorkflow).toBeVisible();
+    expect(turns.at(-1)?.turnInstructions).toContain('"botId":"beta"');
+    await reviewWorkflow.click();
+    const confirm = page.getByRole("button", { name: "确认并保存", exact: true });
+    await expect(confirm).toBeEnabled();
+    expect(busRequests).toHaveLength(0);
+    await confirm.click();
+    await expect(page.getByRole("status").filter({ hasText: "未自动运行" })).toBeVisible();
+    expect(busRequests).toHaveLength(1);
+    expect(submissions).toHaveLength(1);
+  } finally { await setup.dispose(); }
+});
+
+test("skill selection preserves text around the caret and does not consume slash commands or IME", async ({ page }) => {
+  const setup = await fixture(page);
+  try {
+    const entries = ["explain", "grill", "hidden"].map(name => ({ id: name, kind: "skill", name, description: "", scope: "user", source: "test", status: name === "hidden" ? "disabled" : "discovered" }));
+    await page.route("**/api/bots/alpha/capabilities", route => route.fulfill({ json: { generatedAt: new Date().toISOString(), engine: "codex", workspace: null, runtime: "unverified", coverage: "partial", entries, sources: [], warnings: [] } }));
+    await selectConversation(page, setup.direct.title);
+    const input = page.getByLabel("消息", { exact: true });
+    const menu = page.getByRole("listbox", { name: "选择技能" });
+    await expect(menu).toHaveCount(0);
+    await input.fill("$ me");
+    await input.press("Home");
+    await input.press("ArrowRight");
+    await expect(menu.getByRole("option")).toHaveText(["$explain", "$grill"]);
+    const [menuBox, inputBox] = await Promise.all([menu.boundingBox(), input.boundingBox()]);
+    expect(menuBox!.y + menuBox!.height).toBeLessThan(inputBox!.y);
+    await input.press("ArrowDown");
+    await expect(menu.getByRole("option", { name: "$grill", exact: true })).toHaveAttribute("aria-selected", "true");
+    await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await expect(input).toHaveValue("$ me");
+    await input.press("Enter");
+    await expect(input).toHaveValue("$grill me");
+    await expect(page.locator(".composer-skill-highlight mark")).toHaveText("$grill");
+    await expect(menu).toHaveCount(0);
+    expect(setup.calls()).toBe(0);
+    await input.fill("$");
+    await expect(menu).toBeVisible();
+    await input.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(input).toHaveValue("$");
+    await input.press("g");
+    await menu.getByRole("option", { name: "$grill", exact: true }).click();
+    await expect(input).toHaveValue("$grill ");
+    await expect(input).toBeFocused();
+    await input.fill("/");
+    await expect(page.getByRole("group", { name: "查看命令" })).toBeVisible();
+    await expect(menu).toHaveCount(0);
   } finally { await setup.dispose(); }
 });
 
