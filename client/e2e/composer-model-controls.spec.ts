@@ -36,6 +36,32 @@ async function fixture(page: Page, alpha: { engine: InstanceEngine; model: strin
 }
 const controls=(page:Page)=>page.locator(".host-workspace:not([hidden]) .composer-model-controls");
 
+test("a chat Bot draft prefills the creation form without submitting until confirmed", async ({ page }) => {
+  const setup = await fixture(page);
+  const submissions: unknown[] = [];
+  try {
+    await page.route("**/api/bots/catalog*", route => route.fulfill({ json: { engines: [{ id: "codex", available: true, models: [{ id: "", efforts: [""] }], defaultModel: "", defaultEffort: "" }] } }));
+    await page.route("**/api/bots", route => {
+      if (route.request().method() !== "POST") return route.continue();
+      submissions.push(route.request().postDataJSON());
+      return route.fulfill({ status: 403, json: { error: "forbidden" } });
+    });
+    await selectConversation(page, setup.direct.title);
+    await page.getByRole("button", { name: "起草 Bot", exact: true }).click();
+    await expect(page.getByLabel("消息", { exact: true })).toHaveValue(/tarobird-bot/);
+    const proposal = { name: "Editorial reviewer", engine: "codex", model: "", effort: "" };
+    await setup.hub.store.publishBotMessage("alpha", { conversationId: setup.direct.id, status: "complete", blocks: [{ type: "text", text: ["```tarobird-bot", JSON.stringify(proposal), "```"].join("\n") }] });
+    await page.getByRole("button", { name: "审阅 Bot 草案", exact: true }).click();
+    await expect(page.getByLabel("Bot 名称", { exact: true })).toHaveValue(proposal.name);
+    const create = page.getByRole("button", { name: "创建 Bot", exact: true });
+    await expect(create).toBeEnabled();
+    expect(submissions).toHaveLength(0);
+    await create.click();
+    await expect.poll(() => submissions.length).toBe(1);
+    expect(submissions[0]).toMatchObject({ name: proposal.name, engine: "codex", workspace: "" });
+  } finally { await setup.dispose(); }
+});
+
 async function expectControlsBesideSend(page: Page) {
   const toolbar = page.locator(".host-workspace:not([hidden]) .composer-toolbar");
   const geometry = await toolbar.evaluate(node => {

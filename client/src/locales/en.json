@@ -530,6 +530,8 @@
   "正在创建 Bot…": "Creating Bot…",
   "重试创建": "Retry creation",
   "创建 Bot": "Create Bot",
+  "起草 Bot": "Draft a Bot",
+  "审阅 Bot 草案": "Review Bot draft",
   "新话题": "New topic",
   "新群组": "New group",
   "在「{0}」里开始独立话题，沿用群组的 Bot。": "Start an independent topic in “{0}” using its existing Bots.",
