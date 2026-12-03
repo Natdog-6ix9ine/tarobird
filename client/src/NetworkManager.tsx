@@ -4,11 +4,10 @@ import { PlatformIcon, platformName } from "./SettingsParts.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
 import { WorkspaceSharingSettings } from "./WorkspaceSharingSettings.js";
 import { NetworkDeviceAddresses } from "./NetworkDeviceAddresses.js";
-import { networkDeviceDirectory, type NetworkDeviceRow } from "./network-device-directory.js";
-import { deviceDisplayName } from "./device-presentation.js";
+import { networkDeviceDirectory, networkDeviceInventory, networkDeviceReceiptKey, type Device, type ManagedNetworkDevice, type NetworkDeviceRow } from "./network-device-directory.js";
+import { comparableDeviceName, deviceDisplayName, deviceSystem, duplicateDeviceNames } from "./device-presentation.js";
 import { nativePlatform } from "./native.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
-import type { Device, ManagedNetworkDevice } from "./PreferencesPanel.js";
 import type { ReactNode } from "react";
 import { HostAddressSyncHelp } from "./HostAddressSyncHelp.js";
 import { ConnectionPanel } from "./ConnectionPanel.js";
@@ -31,20 +30,7 @@ import { clearNetworkJoinAttempt, loadNetworkJoinAttempt, saveNetworkJoinAttempt
 import { t, useLocale } from "./i18n.js";
 import "./network-manager.css";
 
-type Connection = HubConnection & {
-  state: HubConnection["state"] & { network?: NetworkView; networkAvailable?: boolean; networkRecoveryAvailable?: boolean; hostProfile?: HostProfileState; networkChange?: NetworkView };
-  refreshNetwork(): Promise<NetworkView | undefined>;
-  confirmNetworkChange(review: NetworkView): Promise<void>;
-};
 type Tone = "ok" | "warn" | "bad" | "muted";
-const deviceSystem = (platform?: string) => {
-  switch (platform) {
-    case "windows": return "Windows";
-    case "macos": return "macOS";
-    case "ios": return "iOS / iPadOS";
-    case "android": return "Android";
-  }
-};
 function DeviceRow({ name, platform, badges, suffix, disambiguation, note, status, tone, disabled, onOpen }: {
   name: string; platform?: string; badges?: ReactNode; suffix?: string; disambiguation?: string; note?: string;
   status: string; tone: Tone; disabled?: boolean; onOpen: () => void;
@@ -58,7 +44,7 @@ function DeviceRow({ name, platform, badges, suffix, disambiguation, note, statu
     <span className={`network-member-status${tone === "ok" ? " is-online" : ""}`} data-tone={tone}><i aria-hidden="true"/>{status}</span><ChevronRight size={15} aria-hidden="true"/>
   </button>;
 }
-const connectionOf = (entry: ConnectedHost | undefined) => entry?.connection as Connection | undefined;
+const connectionOf = (entry: ConnectedHost | undefined) => entry?.connection;
 const canManage = (entry: ConnectedHost | undefined) => { const c = connectionOf(entry); return !!c && !entry?.host.networkBlocked && c.state.status === "online" && c.state.user?.role === "owner" && c.state.networkAvailable; };
 // Used by both the overview and admission review. Permission, connectivity and
 // protocol support must not be described as interchangeable failures.
@@ -530,20 +516,20 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
       ? item.host.publicKey === localHostKey && !localAccessBinding && !network.hosts.some(host => host.publicKey === localHostKey && host.revoked)
       : !(item.host.networkId && networkHostBlocked(item, localHostKey)) && !item.connection?.isRevoked
         && (item.host.publicKey === localHostKey || !network || !currentNetwork(item))));
-  const deviceValue = (row: NetworkDeviceRow) => {
-    const receipt = deviceReceipts[network?.id + ":" + row.hostKey + ":" + row.device.id];
-    return receipt ? { ...receipt, revoked: Number(!!receipt.revoked || !!row.device.revoked) } : row.device;
-  };
-  const openAccessDevice = (row: NetworkDeviceRow, linkedHost = false) => setDeviceDetail({ hostKey: row.hostKey, device: deviceValue(row), linkedHost, networkMember: network?.v === 3 });
-  const detailAccess = deviceRows.filter(row => row.hostPublicKey === details && !row.hostController && !row.current && !deviceValue(row).revoked);
+  const deviceInventory = networkDeviceInventory(deviceRows, {
+    networkId: network?.id, receipts: deviceReceipts,
+    localAccess: localAccessBinding && localAccessEntry ? { memberId: localAccessBinding.memberId, name: hostName(localAccessEntry) } : undefined,
+  });
+  const openAccessDevice = (row: NetworkDeviceRow, linkedHost = false) => setDeviceDetail({ hostKey: row.hostKey, device: row.device, linkedHost, networkMember: network?.v === 3 });
+  const detailAccess = details ? deviceInventory.accessByHost.get(details) ?? [] : [];
   const displayNames = new Map<string, string>();
   for (const host of [...visibleHosts, ...revokedHosts]) {
     const entry = entries.find(value => value.host.publicKey === host.publicKey);
     displayNames.set(host.publicKey, entry ? hostName(entry, host) : host.name);
   }
   for (const entry of network ? [...candidates, ...unjoined] : standalone) displayNames.set(entry.host.publicKey, hostName(entry));
-  const comparableName = (name: string) => name.normalize("NFKC").trim().toLowerCase();
-  const duplicateName = (name: string) => [...displayNames.values()].filter(value => comparableName(value) === comparableName(name)).length > 1;
+  const duplicateHostNames = duplicateDeviceNames(displayNames.values());
+  const duplicateName = (name: string) => duplicateHostNames.has(comparableDeviceName(name));
   const entryOf = (publicKey: string) => entries.find(entry => entry.host.publicKey === publicKey);
   const isOnline = (host: NetworkHost, entry?: ConnectedHost) => !entry?.host.networkBlocked && host.state === "active" && entry?.connection?.state.status === "online";
   const activeCount = visibleHosts.filter(host => host.state === "active").length;
@@ -562,11 +548,6 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
     if (c.state.networkAvailable === false) return t("需要更新后才能组网");
     return !c.state.network ? t("正在读取网络状态…") : "";
   };
-  const hostPlatforms = new Map<string, string>();
-  for (const device of deviceRows) {
-    if (!device.hostPublicKey || device.device.revoked || !deviceSystem(device.device.platform)) continue;
-    if (device.hostController || !hostPlatforms.has(device.hostPublicKey)) hostPlatforms.set(device.hostPublicKey, device.device.platform);
-  }
   const row = (host: NetworkHost, entry?: ConnectedHost, note = "") => {
     const name = entry ? hostName(entry, host) : host.name;
     const online = isOnline(host, entry);
@@ -576,31 +557,21 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
     const status = host.state === "pending" ? t("待完成加入") : blocked ? t("授权已失效") : paused ? t("共享已暂停") : online ? t("已连接") : localStopped ? t("已停止") : entry?.connection?.state.status === "connecting" ? t("连接中…") : entry?.connection ? t("离线") : t("未连接");
     const tone: Tone = host.state === "pending" ? "warn" : blocked ? "bad" : online && !paused ? "ok" : "muted";
     if (localStopped) note = t("本机主机已停用，App 不会自动重新启用。");
-    const member = <DeviceRow key={host.publicKey} name={name} platform={hostPlatforms.get(host.publicKey) ?? (host.publicKey === localHostKey ? nativePlatform() : undefined)}
+    const member = <DeviceRow key={host.publicKey} name={name} platform={deviceInventory.hostPlatforms.get(host.publicKey) ?? (host.publicKey === localHostKey ? nativePlatform() : undefined)}
       badges={tags(host.publicKey)} suffix={embedded && !memberKeys.has(host.publicKey) && !blocked ? t("未加入网络") : undefined}
       disambiguation={duplicateName(name) ? fingerprint(host.publicKey) : undefined} note={note} status={status} tone={tone}
       disabled={busy} onOpen={() => openDetails(host.publicKey)}/>;
     // A sibling, not nested in the row button: the same explicit start as the banner.
     return localStopped && !embedded ? <Fragment key={host.publicKey}>{member}<div className="network-local-start"><LocalHostStartButton control={localHostStart!} className="network-secondary"/><LocalHostStartError control={localHostStart!} live/></div></Fragment> : member;
   };
-  const accessRows = deviceRows.filter(item => !item.hostPublicKey && !deviceValue(item).revoked).map(row => {
-    const device = deviceValue(row);
-    const local = !!localAccessEntry && row.key === localAccessBinding?.memberId;
-    return { row, device, local, name: local ? hostName(localAccessEntry) : deviceDisplayName(device) };
-  });
-  const nameCounts = new Map<string, number>();
-  for (const item of accessRows) {
-    const name = comparableName(item.name);
-    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  }
   const unifiedDevices = <section className="network-members" aria-label={t("设备")}>
     <header><h3>{t("设备")}</h3></header>
     <div className="network-member-list">
       {visibleHosts.map(host => row(host, entryOf(host.publicKey)))}
       {otherDevices.map(item => row(hostFallback(item), item))}
-      {accessRows.map(({ row, device, local, name }) => <DeviceRow key={row.key} name={name} platform={device.platform}
+      {deviceInventory.access.map(({ row, local, name, disambiguation }) => <DeviceRow key={row.key} name={name} platform={row.device.platform}
         badges={local ? tags(localHostKey) : undefined} suffix={!local && row.current ? t("你正在使用") : undefined}
-        disambiguation={(nameCounts.get(comparableName(name)) ?? 0) > 1 ? "ID …" + device.id.slice(-8) : undefined}
+        disambiguation={disambiguation}
         status={network?.v === 3 ? t("已连接") : t("已授权")} tone="ok" disabled={busy} onOpen={() => local ? openDetails(localHostKey) : openAccessDevice(row)}/>)}
     </div>
   </section>;
@@ -973,7 +944,7 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
     </CreationDialog>}
 
     {deviceDetail && (renderDeviceDetail?.(deviceDetail, () => setDeviceDetail(undefined), device => {
-      setDeviceReceipts(old => ({ ...old, [network?.id + ":" + deviceDetail.hostKey + ":" + device.id]: device }));
+      setDeviceReceipts(old => ({ ...old, [networkDeviceReceiptKey(network?.id, deviceDetail.hostKey, device.id)]: device }));
       if (device.revoked) setDeviceDetail(undefined);
       void changed();
     }) ?? <CreationDialog mobilePage title={deviceDisplayName(deviceDetail.device)} close={() => setDeviceDetail(undefined)} closeLabel={returnToNetwork} back showHost={false} className="network-subpage">

@@ -12,7 +12,7 @@ import { LocalHostStartButton, LocalHostStartError, type LocalHostStartControl }
 import { coalescedReader } from "./coalesced-reader.js";
 import { shareDirectory } from "./share-directory.js";
 import type { OpenNetwork, NetworkNavigationGuard, NetworkOpenOptions } from "./network-navigation.js";
-import type { Device, ManagedNetworkDevice } from "./PreferencesPanel.js";
+import type { Device, ManagedNetworkDevice } from "./network-device-directory.js";
 import { NetworkSettingsContext } from "./network-navigation.js";
 import { NetworkShortcuts } from "./NetworkShortcuts.js";
 import { FolderListOptions } from "./ConversationFolders.js";

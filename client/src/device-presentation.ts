@@ -2,6 +2,27 @@ import { t } from './i18n.js';
 import { relativeDeviceName } from '../../src/client-protocol/device-name.js';
 import type { NetworkView } from '../../src/client-protocol/private-network.js';
 
+export function deviceSystem(platform?: string): string | undefined {
+  switch (platform) {
+    case 'windows': return 'Windows';
+    case 'macos': return 'macOS';
+    case 'ios': return 'iOS / iPadOS';
+    case 'android': return 'Android';
+  }
+}
+
+export const comparableDeviceName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
+
+export function duplicateDeviceNames(names: Iterable<string>): Set<string> {
+  const seen = new Set<string>(), duplicates = new Set<string>();
+  for (const name of names) {
+    const key = comparableDeviceName(name);
+    if (seen.has(key)) duplicates.add(key);
+    else seen.add(key);
+  }
+  return duplicates;
+}
+
 /** Display labels never identify a device or change its authorization. */
 export function defaultDeviceName(platform: string): string {
   switch (platform) {
