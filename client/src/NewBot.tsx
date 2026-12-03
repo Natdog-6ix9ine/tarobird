@@ -25,14 +25,15 @@ import { DispatcherRoutingHelp } from "./DispatcherRoutingHelp.js";
 import { formatUnavailableEngineList, unavailableEngines } from "./new-bot-hints.js";
 import "./conversation-creation.css";
 import "./new-bot.css";
+import type { BotDraft } from "../../src/client-protocol/bot-draft.js";
 
-export function NewBot({ hostName, localHost = false, connection, close, chat, setup, selecting = false }: { hostName?: string; localHost?: boolean; connection: HubConnection; close: () => void; chat: (bot: Bot) => void; selecting?: boolean; setup?: (bot: Bot, features: IntegrationFeature[]) => void }) {
+export function NewBot({ hostName, localHost = false, connection, close, chat, setup, selecting = false, proposal }: { hostName?: string; localHost?: boolean; connection: HubConnection; close: () => void; chat: (bot: Bot) => void; selecting?: boolean; setup?: (bot: Bot, features: IntegrationFeature[]) => void; proposal?: BotDraft }) {
   useLocale(); const state = useSyncExternalStore((f) => connection.subscribe(f), () => connection.state);
   const [firstBot] = useState(() => !state.bots.length && !state.deletedBots?.length);
   const recommend = localHost && firstBot && !!setup;
   const cliHelp = useId();
-  const [catalog, setCatalog] = useState<BotCatalog>(), [catalogLoading, setCatalogLoading] = useState(true); const [name, setName] = useState("");
-  const [engine, setEngine] = useState<CreateBotInput["engine"]>("codex"), [model, setModel] = useState(""), [effort, setEffort] = useState<CreateBotInput["effort"]>(""); const [workspace, setWorkspace] = useState("");
+  const [catalog, setCatalog] = useState<BotCatalog>(), [catalogLoading, setCatalogLoading] = useState(true); const [name, setName] = useState(proposal?.name ?? "");
+  const [engine, setEngine] = useState<CreateBotInput["engine"]>(proposal?.engine ?? "codex"), [model, setModel] = useState(proposal?.model ?? ""), [effort, setEffort] = useState<CreateBotInput["effort"]>(proposal?.effort ?? ""); const [workspace, setWorkspace] = useState("");
   const [capabilityIds, setCapabilityIds] = useState<string[]>([]);
   const [permission, setPermission] = useState<PermissionChoice>("bypass");
   const [slowStart, setSlowStart] = useState(false);
@@ -76,7 +77,8 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
       setCatalog(value);
       const keep = selectionOnRefresh.current ?? (catalog && loadedCatalog.current?.connection === connection ? { connection, engine } : undefined);
       loadedCatalog.current = { connection, attempt: catalogAttempt };
-      if (keep?.connection !== connection || !value.engines.some(e => e.id === keep.engine && e.available)) changeEngine(value.engines.find((e) => e.available)?.id ?? "codex", value);
+      if (!keep && proposal) setPermission(value.engines.find(item => item.id === engine)?.permissions?.defaultChoice ?? "bypass");
+      else if (keep?.connection !== connection || !value.engines.some(e => e.id === keep.engine && e.available)) changeEngine(value.engines.find((e) => e.available)?.id ?? "codex", value);
       selectionOnRefresh.current = undefined;
     } }).catch((e: unknown) => {
       if (!alive) return;
