@@ -206,7 +206,9 @@ const CODEX_TRANSIENT_HTTP_ERROR_KINDS = new Set([
 
 /** Retryable provider failures from Codex's structured `codexErrorInfo` (0.163
  * schema). Quota, auth, policy, context, sandbox and unknown variants stay fatal. */
-export function codexTransientRetryReason(info: unknown): EngineRetryReason | undefined {
+export function codexTransientRetryReason(info: unknown): EngineRetryReason | undefined
+import { explicitSkillNames } from "../runtime/explicit-skills.js";
+import { nativeSkillInputs } from "./native-skills.js"; {
   if (info === "serverOverloaded") return "capacity";
   if (info === "rateLimitExceeded") return "rate-limit";
   if (info === "internalServerError") return "connection";
@@ -1080,6 +1082,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     );
     const cwd = input.workspaceOverride ?? this.cwd;
     let writerRecoveryAttempted = false;
+    const skillNames = explicitSkillNames(input.authoredText);
 
     while (true) {
       const reservations = new Set<string>();
@@ -1127,6 +1130,9 @@ export class CodexAppServerAdapter implements CodexAdapter {
         const prompt = input.appPlatformTools
           ? this.buildPrompt({ ...input, turnInstructions: undefined }, null)
           : this.buildPrompt(input, instructions);
+        const skills = skillNames.length ? nativeSkillInputs(await this.request("skills/list", { cwds: [cwd] }, {
+          idleBlocking: false, timeoutMs: this.threadReadTimeoutMs,
+        }).catch(() => undefined), cwd, skillNames) : [];
         const turn = await this.startTurn(
           threadId,
           prompt,
@@ -1142,7 +1148,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
           appTools,
           input.appPlatformTools ? [appInstructions, appTools ? appTools.turnInstructions : input.turnInstructions].filter(Boolean).join("\n\n") : undefined,
           false,
-          [],
+          skills,
           turnSettings,
           suppliedTools?.executionInstructions,
         );
