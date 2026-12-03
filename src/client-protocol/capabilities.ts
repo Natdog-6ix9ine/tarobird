@@ -17,3 +17,19 @@ export const botCapabilitiesSchema = z.object({
 });
 export type BotCapabilities = z.infer<typeof botCapabilitiesSchema>;
 export type BotCapability = BotCapabilities["entries"][number];
+
+export const BOT_CAPABILITY_PROFILE_FILE = "capability-profile.json";
+const toolName = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,79}$/);
+export const botCapabilityProfileSchema = z.object({ skills: z.array(toolName).max(64), enabledMcp: z.array(toolName).max(64), disabledMcp: z.array(toolName).max(1000) }).strict();
+export type BotCapabilityProfile = z.infer<typeof botCapabilityProfileSchema>;
+
+export function capabilityProfile(entries: BotCapability[], ids: string[]): BotCapabilityProfile | undefined {
+  const unique = [...new Set(ids)];
+  const eligible = entries.filter(entry => entry.status !== "disabled" && toolName.safeParse(entry.name).success);
+  const selected = unique.map(id => eligible.find(entry => entry.id === id));
+  if (selected.some(entry => !entry)) return;
+  const names = (kind: BotCapability["kind"]) => [...new Set(selected.flatMap(entry => entry?.kind === kind ? [entry.name] : []))];
+  const skills = names("skill"), enabledMcp = names("mcp");
+  const disabledMcp = enabledMcp.length ? [...new Set(eligible.flatMap(entry => entry.kind === "mcp" && !enabledMcp.includes(entry.name) ? [entry.name] : []))] : [];
+  return botCapabilityProfileSchema.parse({ skills, enabledMcp, disabledMcp });
+}

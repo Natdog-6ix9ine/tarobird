@@ -11,6 +11,10 @@ import { spawnEngine } from "../runtime/engine-process.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { explicitSkillNames } from "../runtime/explicit-skills.js";
+import { nativeSkillInputs } from "./native-skills.js";
+import { BOT_CAPABILITY_PROFILE_FILE, botCapabilityProfileSchema, type BotCapabilityProfile } from "../client-protocol/capabilities.js";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
@@ -206,9 +210,7 @@ const CODEX_TRANSIENT_HTTP_ERROR_KINDS = new Set([
 
 /** Retryable provider failures from Codex's structured `codexErrorInfo` (0.163
  * schema). Quota, auth, policy, context, sandbox and unknown variants stay fatal. */
-export function codexTransientRetryReason(info: unknown): EngineRetryReason | undefined
-import { explicitSkillNames } from "../runtime/explicit-skills.js";
-import { nativeSkillInputs } from "./native-skills.js"; {
+export function codexTransientRetryReason(info: unknown): EngineRetryReason | undefined {
   if (info === "serverOverloaded") return "capacity";
   if (info === "rateLimitExceeded") return "rate-limit";
   if (info === "internalServerError") return "connection";
@@ -1076,9 +1078,11 @@ export class CodexAppServerAdapter implements CodexAdapter {
     await this.ensureInitialized(runtimeOptions);
 
     const personaInstructions = this.instructionsPath ? await this.loadInstructions() : null;
+    const preferences = runtimeOptions.capabilityProfile?.skills.length
+      ? "For relevant requests, prefer these configured Skills: " + runtimeOptions.capabilityProfile.skills.join(", ") : null;
     const instructions = combineInstructions(
       personaInstructions,
-      input.instructions ?? null,
+      combineInstructions(input.instructions ?? null, preferences),
     );
     const cwd = input.workspaceOverride ?? this.cwd;
     let writerRecoveryAttempted = false;
@@ -1123,7 +1127,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
           : suppliedTools && await suppliedTools.isRegistered(threadId) ? suppliedTools : undefined;
         const appInstructions = input.appPlatformTools ? combineInstructions(
           personaInstructions,
-          appTools?.instructions ?? input.instructions ?? null,
+          combineInstructions(appTools?.instructions ?? input.instructions ?? null, preferences),
         ) : null;
         // App context is a protocol field, not a synthetic user message. This
         // keeps platform/persona prose out of the first-message session title.
@@ -1756,6 +1760,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     codexServiceTier?: "fast";
     initializeArgs: string[];
     initializeKey: string;
+    capabilityProfile?: BotCapabilityProfile;
   }> {
     if (!this.configPath) {
       return {
@@ -1771,6 +1776,12 @@ export class CodexAppServerAdapter implements CodexAdapter {
     const model = typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : undefined;
     const codexServiceTier = parsed.codexServiceTier === "fast" ? "fast" : undefined;
     const initializeArgs = ["app-server"];
+    const filename = path.join(path.dirname(this.configPath), BOT_CAPABILITY_PROFILE_FILE);
+    const capabilityProfile = await readFile(filename, "utf8").then(value => botCapabilityProfileSchema.parse(JSON.parse(value)), error => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    });
+    for (const name of capabilityProfile?.disabledMcp ?? []) initializeArgs.push("-c", "mcp_servers." + name + ".enabled=false");
 
     if (approvalMode === "bypass") {
       initializeArgs.push("-c", 'sandbox_mode="danger-full-access"');
@@ -1796,7 +1807,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
       model,
       codexServiceTier,
       initializeArgs,
-      initializeKey: JSON.stringify({ approvalMode, effort, model, codexServiceTier }),
+      capabilityProfile,
+      initializeKey: JSON.stringify({ approvalMode, effort, model, codexServiceTier, capabilityProfile }),
     };
   }
 
