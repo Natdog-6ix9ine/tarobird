@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://github.com/cloveric/tarobird/releases/latest"><b>ダウンロード</b></a> &nbsp;·&nbsp;
   <a href="https://apps.apple.com/app/tarobird/id6828071641"><b>iOS App Store</b></a> &nbsp;·&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=com.tarobot.client"><b>Android · Google Play</b></a> &nbsp;·&nbsp;
   <a href="https://testflight.apple.com/join/ByFWEfFW"><b>iOS TestFlight ベータ</b></a> &nbsp;·&nbsp;
   <a href="docs/client/web-client.md"><b>Web 版</b></a> &nbsp;·&nbsp;
   <a href="#クイックスタート"><b>クイックスタート</b></a> &nbsp;·&nbsp;
@@ -314,7 +315,7 @@ Agent Bus のワークフローは引き続き 1 台のホスト内で実行さ�
 
 ### 02 · スマートフォンをペアリング
 
-1. スマートフォンに TaroBird をインストールします。**iOS**：[App Store](https://apps.apple.com/app/tarobird/id6828071641) から安定版をダウンロードするか、Apple の TestFlight アプリをインストールして[パブリックベータに参加](https://testflight.apple.com/join/ByFWEfFW)します。App Store での提供状況は国や地域によって異なり、現在、中国本土では配信されていません。**Android**：[Releases](https://github.com/cloveric/tarobird/releases/latest) の APK を使用します。
+1. スマートフォンに TaroBird をインストールします。**iOS**：[App Store](https://apps.apple.com/app/tarobird/id6828071641) から安定版をダウンロードするか、Apple の TestFlight アプリをインストールして[パブリックベータに参加](https://testflight.apple.com/join/ByFWEfFW)します。App Store での提供状況は国や地域によって異なり、現在、中国本土では配信されていません。**Android**：[Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) からインストールするか、[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK をダウンロードします。
 2. コンピュータで **設定 → ネットワークと接続 → デバイスを追加** を開き、[接続方法](#connection-options)を選んで QR コードを生成します。初回はホストが一時的に再起動するため、実行中のタスクが終わってから行ってください。
 3. スマートフォンで TaroBird を開き、**接続 QR コードをスキャン** をタップします。**QR 画像を読み込む** や **接続情報を貼り付け** も使えます。
 4. スマートフォンに **8 桁のペアリングコード** が表示されます（有効期限は 5 分）。コンピュータでこのコードを入力して **ペアリングを承認** をクリックすると、スマートフォンで自動的にチャットが開きます。
@@ -450,7 +451,7 @@ TaroBird は、AI エージェントのためのオープンソース・セル�
 <details>
 <summary><b>どのプラットフォームに対応していますか？</b></summary>
 
-デスクトップ App は macOS（Apple シリコン）と Windows（x64）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
+デスクトップ App は macOS（Apple シリコン）と Windows（x64）に対応しています。iOS は App Store（現在、中国本土では未配信）と TestFlight のパブリックベータで提供しています。Android は [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) で配信しています。[Releases](https://github.com/cloveric/tarobird/releases/latest) から APK として入手できます。ヘッドレスの TaroBird CLI は Linux を含むコンピュータやサーバーでホストを実行でき、ペアリング済みのブラウザからはホストの [Web クライアント](docs/client/web-client.md)を使えます。
 
 </details>
 

@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://github.com/cloveric/tarobird/releases/latest"><b>下载</b></a> &nbsp;·&nbsp;
   <a href="https://apps.apple.com/app/tarobird/id6828071641"><b>iOS App Store 正式版</b></a> &nbsp;·&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=com.tarobot.client"><b>Android · Google Play</b></a> &nbsp;·&nbsp;
   <a href="https://testflight.apple.com/join/ByFWEfFW"><b>iOS TestFlight 公测</b></a> &nbsp;·&nbsp;
   <a href="docs/client/web-client.zh-CN.md"><b>浏览器网页版</b></a> &nbsp;·&nbsp;
   <a href="#快速开始"><b>快速开始</b></a> &nbsp;·&nbsp;
@@ -314,7 +315,7 @@ Agent Bus 流程仍在同一台主机内运行；跨主机协作通过 Bot 直�
 
 ### 02 · 配对手机
 
-1. 在手机上安装 TaroBird。**iOS：**从 [App Store 下载正式版](https://apps.apple.com/app/tarobird/id6828071641)，或先安装 Apple 的 TestFlight App，再[加入公开测试](https://testflight.apple.com/join/ByFWEfFW)。App Store 可用性因国家或地区而异，目前中国大陆商店暂未上架。**Android：**安装 [Releases](https://github.com/cloveric/tarobird/releases/latest) 中的 APK。
+1. 在手机上安装 TaroBird。**iOS：**从 [App Store 下载正式版](https://apps.apple.com/app/tarobird/id6828071641)，或先安装 Apple 的 TestFlight App，再[加入公开测试](https://testflight.apple.com/join/ByFWEfFW)。App Store 可用性因国家或地区而异，目前中国大陆商店暂未上架。**Android：**从 [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) 安装，或从 [Releases](https://github.com/cloveric/tarobird/releases/latest) 下载 APK。
 2. 在电脑上打开 **设置 → 网络与连接 → 添加设备**，选择[联机方式](#联机方式)并生成二维码。首次生成时主机会短暂重启，建议待当前任务完成后操作。
 3. 在手机上打开 TaroBird，点击 **扫描连接二维码**；也可以选择 **导入二维码图片** 或 **粘贴连接信息**。
 4. 手机将显示 **8 位配对码**（5 分钟内有效）。在电脑上输入该配对码并点击 **确认配对**，手机即自动进入聊天。
@@ -452,7 +453,7 @@ TaroBird 是开源、自托管的 AI 智能体 IM，也是一个聊天式的 ADE
 <details>
 <summary><b>支持哪些平台？</b></summary>
 
-桌面 App 有 macOS（Apple 芯片）和 Windows（x64）版。iOS 可在 App Store 下载（目前中国大陆商店未上架），也有 TestFlight 公测。Android 在 [Releases](https://github.com/cloveric/tarobird/releases/latest) 提供 APK。无界面的 TaroBird CLI 可以把电脑或服务器（包括 Linux）作为主机运行，配对过的浏览器也可以使用主机自带的[网页版](docs/client/web-client.zh-CN.md)。
+桌面 App 有 macOS（Apple 芯片）和 Windows（x64）版。iOS 可在 App Store 下载（目前中国大陆商店未上架），也有 TestFlight 公测。Android 可从 [Google Play](https://play.google.com/store/apps/details?id=com.tarobot.client) 安装，也可在 [Releases](https://github.com/cloveric/tarobird/releases/latest) 提供 APK。无界面的 TaroBird CLI 可以把电脑或服务器（包括 Linux）作为主机运行，配对过的浏览器也可以使用主机自带的[网页版](docs/client/web-client.zh-CN.md)。
 
 </details>
 
