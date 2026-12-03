@@ -191,6 +191,26 @@ test("skill selection preserves text around the caret and does not consume slash
   } finally { await setup.dispose(); }
 });
 
+test("a hidden skill picker does not consume Enter", async ({ page }) => {
+  const setup = await fixture(page);
+  try {
+    await page.route("**/api/bots/alpha/capabilities", route => route.fulfill({ json: {
+      generatedAt: new Date().toISOString(), engine: "codex", workspace: null, runtime: "unverified", coverage: "partial",
+      entries: [{ id: "grill", kind: "skill", name: "grill", description: "", scope: "user", source: "test", status: "discovered" }], sources: [], warnings: [],
+    } }));
+    await selectConversation(page, setup.direct.title);
+    const input = page.getByLabel("消息", { exact: true });
+    await input.fill("$g");
+    const menu = page.getByRole("listbox", { name: "选择技能", includeHidden: true });
+    await expect(menu.getByRole("option")).toHaveText("$grill");
+    await menu.evaluate(element => { element.dataset.noSpace = "true"; });
+    await expect(menu).toBeHidden();
+    await input.press("Enter");
+    await expect.poll(setup.calls).toBe(1);
+    await expect(input).toHaveValue("");
+  } finally { await setup.dispose(); }
+});
+
 async function expectControlsBesideSend(page: Page) {
   const toolbar = page.locator(".host-workspace:not([hidden]) .composer-toolbar");
   const geometry = await toolbar.evaluate(node => {
