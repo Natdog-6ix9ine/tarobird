@@ -15,6 +15,7 @@ export const createBotSchema = z.object({
   effort: z.enum(["", ...EFFORT_LEVELS]),
   permission: permissionChoiceSchema.optional(),
   workspace: z.string().trim().max(4096).default(""),
+  capabilityIds: z.array(z.string().min(1).max(128)).max(64).optional(),
   // Optional and omitted for ordinary Bots: the stored specification of an
   // existing Bot must stay byte-identical for idempotent retries.
   role: botRoleSchema.optional(),

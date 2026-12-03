@@ -2886,6 +2886,11 @@ export class HubServer {
         }
         throw new HubError("not_found", 404);
       }
+      if (route === "/api/bots/creation-capabilities" && req.method === "GET") {
+        await requireOwner();
+        if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
+        await reply(200, botCapabilitiesSchema.parse(await this.botManager.capabilities("codex"))); return;
+      }
       if (route === "/api/bots/catalog" && req.method === "GET" || route === "/api/bots" && req.method === "POST") {
         await requireOwner();
         if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);

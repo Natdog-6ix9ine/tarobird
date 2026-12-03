@@ -28,6 +28,7 @@ import { antigravitySupportsAcp } from "../codex/antigravity-acp-support.js";
 import { findDeepSeekModel } from "../codex/deepseek-models.js";
 import { decodePiModel } from "../codex/pi-models.js";
 import { readEngineCapabilities } from "../runtime/bot-capabilities.js";
+import { BOT_CAPABILITY_PROFILE_FILE, capabilityProfile } from "../client-protocol/capabilities.js";
 import { applyEngineSelection, getEngineEffortValidationError, loadInstanceConfig, readValidatedConfigFile, resolveInstanceWorkspacePath, updateInstanceConfig, type InstanceEngine } from "../state/instance-config.js";
 import { hashSecret } from "./auth.js";
 import { HubError, type HubStore, type TransactionGuard } from "./store.js";
@@ -374,6 +375,16 @@ export class BotManager {
     const key = path.join(stateDir, "gateway.key");
     try { await publishExclusive(key, randomBytes(32).toString("base64url")); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
     const workspace = spec.workspace || path.join(stateDir, "workspace"); await mkdir(workspace, { recursive: true, mode: 0o700 });
+    if (spec.capabilityIds?.length) {
+      if (spec.engine !== "codex") throw new HubError("bot_capabilities_unsupported", 409);
+      const profilePath = path.join(stateDir, BOT_CAPABILITY_PROFILE_FILE);
+      if (!await stat(profilePath).then(() => true, () => false)) {
+        const catalog = await readEngineCapabilities("codex", { env: this.env });
+        const profile = capabilityProfile(catalog.entries, spec.capabilityIds);
+        if (!profile) throw new HubError("bot_capability_unavailable", 409);
+        await publishExclusive(profilePath, JSON.stringify(profile));
+      }
+    }
     // Only initialize a new config. /model and /effort changes survive Hub restarts.
     const fresh = !await stat(path.join(stateDir, "config.json")).then(() => true, () => false);
     // A new ordinary Antigravity Bot runs through `agy acp` when the installed CLI is new enough: steering,

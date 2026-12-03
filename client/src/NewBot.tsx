@@ -13,6 +13,7 @@ import { useSavedWorkspaces } from "./WorkspacePicker.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { Avatar } from "./Avatar.js";
 import { CreationDialog } from "./CreationDialog.js";
+import { CreationCapabilities } from "./CreationCapabilities.js";
 import { HubHttpError } from "./http-error.js";
 import { t, useLocale } from "./i18n.js";
 import { IntegrationRecommendations, type IntegrationFeature } from "./IntegrationRecommendations.js";
@@ -32,6 +33,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   const cliHelp = useId();
   const [catalog, setCatalog] = useState<BotCatalog>(), [catalogLoading, setCatalogLoading] = useState(true); const [name, setName] = useState("");
   const [engine, setEngine] = useState<CreateBotInput["engine"]>("codex"), [model, setModel] = useState(""), [effort, setEffort] = useState<CreateBotInput["effort"]>(""); const [workspace, setWorkspace] = useState("");
+  const [capabilityIds, setCapabilityIds] = useState<string[]>([]);
   const [permission, setPermission] = useState<PermissionChoice>("bypass");
   const [slowStart, setSlowStart] = useState(false);
   const [effortAdjusted, setEffortAdjusted] = useState(false);
@@ -109,7 +111,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   const submit = async () => {
     if (creationBlocked) return; setBusy(true); setError("");
     const selection = selectModelEffort(selectedModel, model, displayedEffort)!;
-    pending.current ??= { requestId: `bot_${crypto.randomUUID()}`, name: name.trim(), engine, ...selection, workspace, ...(options?.permissions ? { permission } : {}), ...(dispatcher && dispatcherAvailable ? { role: "dispatcher" as const, dispatcher: normalizedDispatcherSettings(dispatch, targets) } : {}) };
+    pending.current ??= { requestId: `bot_${crypto.randomUUID()}`, name: name.trim(), engine, ...selection, workspace, ...(engine === "codex" && capabilityIds.length && !dispatcher ? { capabilityIds } : {}), ...(options?.permissions ? { permission } : {}), ...(dispatcher && dispatcherAvailable ? { role: "dispatcher" as const, dispatcher: normalizedDispatcherSettings(dispatch, targets) } : {}) };
     try { setCreated(await connection.createBot(pending.current)); }
     catch (e) {
       if (e instanceof HubHttpError && e.status >= 400 && e.status < 500) pending.current = undefined;
@@ -154,6 +156,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
       </div>}
       {permissions && <PermissionSelect value={permission} choices={permissions.choices} defaultChoice={permissions.defaultChoice} change={setPermission}/>}
     </div>}
+    {engine === "codex" && !dispatcher && <CreationCapabilities connection={connection} ids={capabilityIds} change={setCapabilityIds}/>}
     {!selecting && <details><summary>{t("高级设置")}</summary><label>{t("工作区（可选）")}<input value={workspace} placeholder={t("留空，自动创建独立工作区")} onChange={(e) => setWorkspace(e.target.value)} onBlur={() => { if ((engine === "pi" || engine === "omp" || engine === "deepseek") && !pending.current) reloadCatalog(); }}/></label>{savedWorkspaces.items.some(item => item.exists !== false) && <div className="workspace-quick-chips">{savedWorkspaces.items.filter(item => item.exists !== false).map(item => <button key={item.id} type="button" className={`workspace-chip${workspace.trim() === item.path ? " is-selected" : ""}`} title={item.path} onClick={() => { setWorkspace(item.path); if ((engine === "pi" || engine === "omp" || engine === "deepseek") && !pending.current) reloadCatalog(); }}><Folder size={13} aria-hidden="true"/><span>{item.name || workspaceDisplayName(item.path)}</span></button>)}</div>}<p className="new-bot-hint">{t("填写运行 Bot 的主机上的文件夹路径；主机在 VPS 时，请填写 VPS 路径。")}</p></details>}</fieldset>
     <div className="new-bot-footer">
       {catalogLoading && <p role="status" className="new-bot-status"><LoaderCircle className="spin" size={14} aria-hidden="true"/>{t("正在读取可用引擎…")}</p>}
