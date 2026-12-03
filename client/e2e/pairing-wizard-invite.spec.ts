@@ -288,6 +288,29 @@ test("the desktop and first phone can both invite after the phone joins a worksp
   } finally { await Promise.all(contexts.map(context => context.close())); await page.close(); await fixture.close(); }
 });
 
+test("a replacement direct invitation joins without a pairing code", async ({ page }) => {
+  const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭网络" });
+  const [coordinator] = fixture.hubs;
+  try {
+    const submissions = "**/__novice/proxy/*/api/pair";
+    await page.route(submissions, route => route.fulfill({ status: 400, json: { error: "pairing_invite_expired" } }));
+    await page.goto(fixture.origin + "__novice");
+    await page.getByRole("button", { name: "开始连接", exact: true }).click();
+    const pasteInvite = async () => {
+      await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+      await page.getByLabel("配对信息", { exact: true }).fill(await fixture.workspaceInvite(0, true));
+      await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
+    };
+    await pasteInvite();
+    await page.getByRole("button", { name: "加入网络", exact: true }).click();
+    await expect(page.getByRole("button", { name: "扫描新的连接码", exact: true })).toBeVisible();
+    await page.unroute(submissions);
+    await pasteInvite();
+    await expect.poll(async () => (await coordinator!.network.view()).membership!.manifest.devices.some(device => device.workspaceInvite)).toBe(true);
+    await expect(page.getByLabel("配对码", { exact: true })).toHaveCount(0);
+  } finally { await page.close(); await fixture.close(); }
+});
+
 for (const restartRequired of [false, true]) test(`one-click network join can share a desktop (${restartRequired ? "restart declined" : "no restart needed"})`, async ({ page }) => {
   const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭网络", restartRequired });
   const [coordinator, newcomer] = fixture.hubs;

@@ -145,7 +145,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       const sharing = workspace && targetPending.request?.sharing && localConnection
         ? await proposeWorkspaceSharing(localConnection, workspace, snapshot, requestId)
         : undefined;
-      const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: payload.invite!, requestId, ...(workspace ? { workspace } : {}), ...(sharing ? { sharing } : {}) } };
+      const directJoin = "directJoin" in payload ? payload.directJoin : undefined;
+      const next: PendingPairing = { code: "", expiresAt: 0, request: { invite: payload.invite!, requestId, ...(workspace ? { workspace, ...(directJoin ? { directJoin } : {}) } : {}), ...(sharing ? { sharing } : {}) } };
       const scannedDirects = payload.routes.filter(isDirectRoute);
       const unchanged = !scannedDirects.length || scannedDirects.every(direct =>
         snapshot.routes.some(route => isDirectRoute(route) && route.url === direct.url && route.certificateAuthority === direct.certificateAuthority)
