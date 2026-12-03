@@ -6,18 +6,25 @@ export const CHAT_CREATE_BOT = "bots.create-from-chat.v1";
 export const chatCreateBotRequestSchema = z.object({ requestId: createBotSchema.shape.requestId, text: z.string().max(300) }).strict();
 export type ChatBotCommand = Pick<CreateBotInput, "engine" | "model" | "name">;
 
+const explicitCommand = /^\/create-bot\s+(?<engine>\w+)\s+"(?<name>[^"\r\n]{1,100})"\s+(?<model>\S+)$/iu;
+const naturalPrefix = /^(?:请|请你|帮我)?(?:在(?:这台|当前)主机(?:上)?[ \t]*)?(?:创建|新建)\s*(?:一个\s*)?(?<engine>\w+)\s*(?:Bot|机器人)/u;
+const separator = /\s*[,，]\s*/u;
+const naturalName = /(?:叫做?|名称(?:是|为))\s*(?<name>[^，,。！!；;“”"\x60]{1,100})/u;
+const naturalModel = /(?:用|使用|模型(?:是|为))\s*(?<model>[\w. /:+-]+?)(?:\s*模型)?/u;
+const naturalEnd = /[。！!]?$/u;
+const naturalCommand = (first: RegExp, second: RegExp) =>
+  new RegExp([naturalPrefix, separator, first, separator, second, naturalEnd].map(part => part.source).join(""), "iu");
+const nameFirst = naturalCommand(naturalName, naturalModel);
+const modelFirst = naturalCommand(naturalModel, naturalName);
+
 export function parseChatBotCommand(text: string): ChatBotCommand | undefined {
   if (/[\r\n]/.test(text) || text.length > 300) return;
   const source = text.trim();
-  const explicit = /^\/create-bot\s+(\w+)\s+"([^"\r\n]{1,100})"\s+(\S+)$/iu.exec(source);
-  const natural = /^(?:请|请你|帮我)?(?:在(?:这台|当前)主机(?:上)?[ \t]*)?(?:创建|新建)\s*(?:一个\s*)?(\w+)\s*(?:Bot|机器人)\s*[,，]\s*(?:叫做?|名称(?:是|为))\s*([^，,。！!；;“”"\x60]{1,100})\s*[,，]\s*(?:用|使用|模型(?:是|为))\s*([\w. /:+-]+?)(?:\s*模型)?[。！!]?$/iu.exec(source);
-  const reverse = /^(?:请|请你|帮我)?(?:在(?:这台|当前)主机(?:上)?[ \t]*)?(?:创建|新建)\s*(?:一个\s*)?(\w+)\s*(?:Bot|机器人)\s*[,，]\s*(?:用|使用|模型(?:是|为))\s*([\w. /:+-]+?)(?:\s*模型)?\s*[,，]\s*(?:叫做?|名称(?:是|为))\s*([^，,。！!；;“”"\x60]{1,100})[。！!]?$/iu.exec(source);
-  const match = explicit ?? natural ?? reverse;
+  const match = explicitCommand.exec(source)?.groups ?? nameFirst.exec(source)?.groups ?? modelFirst.exec(source)?.groups;
   if (!match) return;
-  const reversed = match === reverse;
-  const engine = createBotSchema.shape.engine.safeParse(match[1]?.toLowerCase());
-  const name = createBotSchema.shape.name.safeParse(match[reversed ? 3 : 2]);
-  const model = match[reversed ? 2 : 3]?.trim();
+  const engine = createBotSchema.shape.engine.safeParse(match.engine?.toLowerCase());
+  const name = createBotSchema.shape.name.safeParse(match.name);
+  const model = match.model?.trim();
   if (!engine.success || !name.success || !model) return;
   return { engine: engine.data, name: name.data, model };
 }
