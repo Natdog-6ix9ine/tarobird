@@ -1607,13 +1607,17 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
       sendBusy.current = true; setSending(true); setError(""); setChatCreateReceipt(undefined);
       const prior = chatCreateAttempt.current;
       const attempt = prior?.conversationId === selected && prior.text === draft ? prior : { conversationId: selected, text: draft, requestId: newId("chatbot") };
+      const version = draftVersions.current.get(selected) ?? 0;
       chatCreateAttempt.current = attempt;
       try {
         const bot = await connection.createBotFromChat(selected, { requestId: attempt.requestId, text: attempt.text });
         chatCreateAttempt.current = undefined;
         if (currentSelection.current === selected) {
           setChatCreateReceipt({ conversationId: selected, name: bot.name, model: bot.model });
-          if (ownerTypedBotCommand.current === typed && typed?.revision === draftRevision.current && composer.current?.value === draft) changeDraft("");
+        }
+        if ((draftVersions.current.get(selected) ?? 0) === version) {
+          const cleared = await clearSentDraft(selected, attempt.text).then(() => true, () => false);
+          if (cleared && currentSelection.current === selected && (draftVersions.current.get(selected) ?? 0) === version && composer.current?.value === attempt.text) setDraft("");
         }
       } catch (error) {
         if (currentSelection.current === selected) setError(error instanceof Error && error.message === "chat_bot_model_not_found"
