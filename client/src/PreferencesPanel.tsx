@@ -54,12 +54,10 @@ import { AboutSettings, type AboutNavigationState } from "./AboutSettings.js";
 import { LoadBalancingSettings } from "./LoadBalancingSettings.js";
 import { CloudMembershipSettings, useCloudAccountSurface } from "./CloudMembershipSettings.js";
 import { WORKSPACE_PAIRING_REVIEW_PATH, workspacePairingReviewSchema, type WorkspacePairingReview } from "../../src/client-protocol/pairing-invites.js";
+import type { Device, ManagedNetworkDevice } from "./network-device-directory.js";
 
 type Section = "appleWatch" | "workbench" | "plugins" | "backups" | "general" | "network" | "notifications" | "devices" | "botMessages" | "voice" | "engines" | "quota" | "about" | "cloudAccount";
-/** `created_at`/`last_seen` come from the host; 0 or missing means never recorded. */
-export type Device = { id: string; name: string; nameSource?: "host"; platform: string; revoked: number; created_at?: number | string | null; last_seen?: number | string | null };
 /** Messages appear beside the control that produced them, not at the page end. */
-export type ManagedNetworkDevice = { hostKey: string; device: Device; linkedHost?: boolean; networkMember?: boolean };
 type Feedback = { area: "pair" | "devices" | "danger"; text: string | (() => string); error?: boolean; operationKind?: Operation["kind"] };
 /** The device operation in flight, kept so its progress can say what and where. */
 type Operation = { kind: "approve"; code: string } | { kind: "revoke"; id: string; label: string } | { kind: "rename" };
