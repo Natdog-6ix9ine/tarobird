@@ -59,10 +59,29 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
+  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${APP_EXE}", i 0x40000000, i 7, p 0, i 3, i 0x80, p 0) p.r0'
+    ${If} $0 == -1
+      MessageBox MB_ICONSTOP "Close TaroBird natdog from its system tray icon, then try again." /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${EndIf}
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\natdog-stop-host.cjs "${HOST_STOP_SCRIPT}"
+  nsExec::Exec /TIMEOUT=100000 '"$INSTDIR\resources\host\node.exe" "$PLUGINSDIR\natdog-stop-host.cjs" "$INSTDIR\resources\host" "$LOCALAPPDATA"'
+  Pop $0
+  ${If} $0 != "0"
+    MessageBox MB_ICONSTOP "The TaroBird natdog background Host could not be confirmed stopped. Close natdog and try uninstalling again." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   ClearErrors
   Delete "$INSTDIR\${APP_EXE}"
   ${If} ${Errors}
     MessageBox MB_ICONSTOP "Close TaroBird natdog from its system tray icon, then try again." /SD IDOK
+    SetErrorLevel 1
     Abort
   ${EndIf}
   !include "${UNINSTALL_FILES}"

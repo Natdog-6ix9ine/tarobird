@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { findMakensis } from './windows-electron-installer.mjs';
 
 const template = fileURLToPath(new URL('../windows-electron/natdog.nsi', import.meta.url));
+const hostStopScript = fileURLToPath(new URL('../windows-electron/natdog-stop-host.cjs', import.meta.url));
 const icon = fileURLToPath(new URL('../src-tauri/icons/icon.ico', import.meta.url));
 
 async function uninstallFiles(directory, relative = '') {
@@ -26,12 +27,12 @@ async function uninstallFiles(directory, relative = '') {
 export async function buildNatdogInstaller({ appDir, out, version }) {
   if (process.platform !== 'win32' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('windows_natdog_installer_requires_windows');
   appDir = await realpath(appDir);
-  await access(path.join(appDir, 'TaroBird-natdog.exe'));
+  await Promise.all(['TaroBird-natdog.exe', 'resources/host/node.exe', 'resources/host/dist/src/index.js'].map(file => access(path.join(appDir, file))));
   const installer = path.join(out, `TaroBird-natdog-${version}-Windows-x64-Setup.exe`);
   const scratch = await mkdtemp(path.join(out, 'natdog-nsis-'));
   const list = path.join(scratch, 'uninstall.nsh');
   await writeFile(list, '\uFEFF' + (await uninstallFiles(appDir)).join('\r\n') + '\r\n', { flag: 'wx' });
-  const defines = { APP_DIR: appDir, APP_VERSION: version, APP_ICON: icon, SETUP_FILE: installer, UNINSTALL_FILES: list };
+  const defines = { APP_DIR: appDir, APP_VERSION: version, APP_ICON: icon, SETUP_FILE: installer, UNINSTALL_FILES: list, HOST_STOP_SCRIPT: hostStopScript };
   await new Promise((resolve, reject) => {
     const child = spawn(findMakensis(), ['/V2', '/WX', ...Object.entries(defines).map(([name, value]) => `/D${name}=${value}`), template], { stdio: 'inherit' });
     child.once('error', reject);
