@@ -27,6 +27,7 @@ test('exported mobile and CLI artifacts get the current brand without changing b
     const names = releaseArtifactNames('1.2.3');
     assert.equal(names.macos, 'TaroBird_1.2.3_aarch64.dmg');
     assert.equal(names.windows, 'TaroBird_1.2.3_x64-setup.exe');
+    assert.equal(names.windowsNatdog, 'TaroBird-natdog_1.2.3_x64-setup.exe');
     for (const kind of ['android', 'ios', 'cli']) {
       const source = path.join(root, 'exported' + path.extname(names[kind]));
       await writeFile(source, 'signed bytes stay identical');
