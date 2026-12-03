@@ -92,6 +92,9 @@ import { searchPageQuerySchema, searchQuerySchema } from "../client-protocol/sea
 import { conversationFilesQuerySchema } from "../client-protocol/conversation-files.js";
 import { conversationFiles } from "./conversation-files.js";
 import { readBotCapabilities } from "../runtime/bot-capabilities.js";
+import { homedir } from "node:os";
+import { exportSkillPackage, importSkillPackage } from "../runtime/skill-package.js";
+import { MAX_SKILL_PACKAGE_BYTES, skillPackageSchema } from "../client-protocol/skill-package.js";
 import { botCapabilitiesSchema } from "../client-protocol/capabilities.js";
 import { readBotDashboard } from "../runtime/bot-dashboard.js";
 import { botDashboardSchema } from "../client-protocol/dashboard.js";
@@ -2885,6 +2888,22 @@ export class HubServer {
           await this.store.audit("file_center.revealed", session.deviceId, { unitId }); await reply(200, { ok: true }); return;
         }
         throw new HubError("not_found", 404);
+      }
+      if (route === "/api/skills/package" && (req.method === "GET" || req.method === "POST")) {
+        await requireOwner();
+        const root = path.join(homedir(), ".agents", "skills");
+        if (req.method === "GET") {
+          const name = z.string().parse(url.searchParams.get("name"));
+          const result = await exportSkillPackage(root, name).catch(() => { throw new HubError("skill_package_unavailable", 409); });
+          await validate(); await reply(200, result); return;
+        }
+        const input = z.object({ bundle: skillPackageSchema, sha256: z.string().regex(/^[a-f0-9]{64}$/), confirm: z.literal(true) }).strict().parse(await this.jsonBody(req, MAX_SKILL_PACKAGE_BYTES + 96 * 1024));
+        const result = await importSkillPackage(root, input.bundle, input.sha256, validateInQueue).catch((error: unknown) => {
+          if (error instanceof HubError) throw error;
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new HubError("skill_package_exists", 409);
+          throw new HubError("skill_package_import_failed", 409);
+        });
+        await reply(201, result); return;
       }
       if (route === "/api/bots/creation-capabilities" && req.method === "GET") {
         await requireOwner();
