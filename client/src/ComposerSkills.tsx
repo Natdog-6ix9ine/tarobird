@@ -29,6 +29,6 @@ export function ComposerSkills({ connection, botId, text, change }: { connection
       setForceOpen(false);
       change(prefix + "$" + name + " ");
     }}>${name}</button>)}
-    {open && !matches.length && <span className="muted">{t("没有匹配项")}</span>}
+    {open && !matches.length && <span className="muted">{t("没有匹配的条目，试试调整筛选条件。")}</span>}
   </div>;
 }

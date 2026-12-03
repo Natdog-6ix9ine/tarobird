@@ -17,7 +17,7 @@ export function CreationCapabilities({ connection, ids, change }: { connection: 
     return () => { active = false; };
   }, [connection, open]);
   return <details onToggle={event => setOpen(event.currentTarget.open)}><summary>Skills &amp; MCP{ids.length ? " · " + ids.length : ""}</summary>
-    {failed ? <p role="alert">{t("暂时无法读取可用引擎，请重试。")}</p> : entries?.length === 0 ? <p>{t("没有匹配项")}</p> : null}
+    {failed ? <p role="alert">{t("暂时无法读取可用引擎，请重试。")}</p> : entries?.length === 0 ? <p>{t("没有匹配的条目，试试调整筛选条件。")}</p> : null}
     {entries?.map(entry => <label key={entry.id} className="bot-option"><input type="checkbox" checked={ids.includes(entry.id)} disabled={!ids.includes(entry.id) && ids.length >= 64} onChange={event => change(event.target.checked ? [...ids, entry.id] : ids.filter(id => id !== entry.id))}/><span>{entry.kind === "skill" ? "Skill" : "MCP"} · {entry.name}</span><small className="muted">{entry.source}</small></label>)}
   </details>;
 }
