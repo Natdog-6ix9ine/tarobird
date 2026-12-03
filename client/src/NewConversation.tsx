@@ -74,6 +74,7 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
         ))}
       </div>
       {(workspaceOverride || defaultWorkspacePath) && <p className="workspace-chip-hint" title={workspaceOverride || defaultWorkspacePath}>{workspaceOverride || defaultWorkspacePath}</p>}
+      {workspaceOverride && defaultWorkspacePath && workspaceOverride !== defaultWorkspacePath && <p className="workspace-chip-hint" title={defaultWorkspacePath}>{t("Bot 默认目录")} · {defaultWorkspacePath}</p>}
       {savedWorkspaces.error && <p role="alert" className="error-text">{savedWorkspaces.error}</p>}
       {addingWorkspace && <WorkspaceAddForm connection={connection} disabled={busy || !!submitted.current || state.status !== "online"} onAdded={async workspace => { setAddingWorkspace(false); await savedWorkspaces.reload(); setWorkspaceOverride(workspace.path); }} onCancel={() => setAddingWorkspace(false)}/>}
     </div>}

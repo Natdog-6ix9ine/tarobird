@@ -12,6 +12,15 @@ export class ClaudeTurnWorkspaceUnavailableError extends Error {
   }
 }
 
+export function botWorkspaceReference(botWorkspace?: string, turnWorkspace?: string): string | undefined {
+  if (!botWorkspace || !turnWorkspace || !path.isAbsolute(botWorkspace) || !path.isAbsolute(turnWorkspace)) return;
+  const normalize = (directory: string) => process.platform === "win32" ? path.resolve(directory).toLowerCase() : path.resolve(directory);
+  if (normalize(botWorkspace) === normalize(turnWorkspace)) return;
+  return "The conversation project is the active working directory. Your Bot's own workspace is "
+    + JSON.stringify(botWorkspace) + ". Use it only as a reference when needed. Do not write to it as part of project work. "
+    + "This reference does not change filesystem permissions.";
+}
+
 async function canEnterWorkspace(workspace: string): Promise<boolean> {
   if (!(await stat(workspace)).isDirectory()) return false;
   await access(workspace, constants.X_OK);
