@@ -7,16 +7,20 @@ import { workspaceDisplayName } from "../../src/client-protocol/saved-workspaces
 import type { Bot, HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { CreationDialog } from "./CreationDialog.js";
+import { NewBot } from "./NewBot.js";
 import { t, useLocale } from "./i18n.js";
 import { useSavedWorkspaces, WorkspaceAddForm } from "./WorkspacePicker.js";
 import "./conversation-creation.css";
 import "./workspace-picker.css";
 
 export type ConversationCreation = { kind: "direct" | "group"; botId?: string } | { kind: "topic"; group: Conversation };
-export function NewConversation({ hostName, connection, bots, request, created, close, newBot }: { hostName?: string; connection: HubConnection; bots: Bot[]; request: ConversationCreation; created: (conversation: Conversation) => void; close: () => void; newBot: () => void }) {
+export function NewConversation({ hostName, connection, bots: directoryBots, request, created, close }: { hostName?: string; connection: HubConnection; bots: Bot[]; request: ConversationCreation; created: (conversation: Conversation) => void; close: () => void }) {
   useLocale(); const labels = useBotLabels();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
   const [title, setTitle] = useState("");
+  const [creatingBot, setCreatingBot] = useState(false);
+  const [createdBots, setCreatedBots] = useState<Bot[]>([]);
+  const bots = [...directoryBots, ...createdBots.filter(bot => !directoryBots.some(item => item.id === bot.id))];
   const [chosen, setChosen] = useState(request.kind === "topic" ? request.group.botIds : request.botId ? [request.botId] : []);
   const [workspaceOverride, setWorkspaceOverride] = useState<string>("");
   const [addingWorkspace, setAddingWorkspace] = useState(false);
@@ -40,6 +44,11 @@ export function NewConversation({ hostName, connection, bots, request, created, 
     }
     finally { setBusy(false); }
   };
+  if (creatingBot) return <NewBot hostName={hostName} connection={connection} chat={bot => {
+    setCreatedBots(previous => [...previous, bot]);
+    setChosen(previous => request.kind === "group" ? [...new Set([...previous, bot.id])] : [bot.id]);
+    setCreatingBot(false);
+  }} selecting close={() => setCreatingBot(false)}/>;
   return <CreationDialog className="conversation-creation" title={heading} close={close} busy={busy} movable><form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
     <p className="creation-help">{request.kind === "topic" ? t("在「{0}」里开始独立话题，沿用群组的 Bot。", request.group.title) : request.kind === "group" ? t("选择已有 Bot 即可开群，一个 Bot 也可以。模型和 effort 沿用 Bot 设置。") : t("为已有 Bot 开一个新的独立对话。旧对话和记录仍然保留。")}</p>
     <label>{request.kind === "topic" ? t("话题名称（可选）") : request.kind === "group" ? t("群组名称（可选）") : t("对话名称（可选）")}<input autoFocus maxLength={256} placeholder={t("为这段对话起个名字")} disabled={busy || !!submitted.current} value={title} onChange={(e) => setTitle(e.target.value)}/></label>
@@ -69,7 +78,7 @@ export function NewConversation({ hostName, connection, bots, request, created, 
       {addingWorkspace && <WorkspaceAddForm connection={connection} disabled={busy || !!submitted.current || state.status !== "online"} onAdded={async workspace => { setAddingWorkspace(false); await savedWorkspaces.reload(); setWorkspaceOverride(workspace.path); }} onCancel={() => setAddingWorkspace(false)}/>}
     </div>}
     {request.kind === "topic" && <div className="inherited-bots">{bots.filter((b) => chosen.includes(b.id)).map((b) => <span key={b.id}><BotIcon size={15}/>{labels.get(b.id) ?? b.name}</span>)}</div>}
-    {!bots.length && <div className="creation-empty"><p>{t("先创建一个 Bot，之后就能快速开对话和群组。")}</p><button type="button" onClick={newBot}>{t("新建 Bot")}</button></div>}
+    {request.kind !== "topic" && state.user?.role === "owner" && <div className="creation-empty">{!bots.length && <p>{t("先创建一个 Bot，之后就能快速开对话和群组。")}</p>}<button type="button" disabled={busy || !!submitted.current || state.status !== "online"} onClick={() => setCreatingBot(true)}>{t("新建 Bot")}</button></div>}
     {chosen.some((id) => !bots.find((b) => b.id === id)?.online) && <p className="muted">{t("离线 Bot 会在上线后处理消息。")}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
     <button className="primary full" disabled={busy || !chosen.length || connection.state.status !== "online"}>{busy ? <LoaderCircle className="spin" size={17}/> : <Plus size={17}/>} {busy ? t("正在创建…") : error ? t("重试创建") : request.kind === "group" ? t("创建群组") : request.kind === "topic" ? t("创建话题") : t("创建对话")}</button>
