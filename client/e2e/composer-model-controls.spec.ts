@@ -36,7 +36,7 @@ async function fixture(page: Page, alpha: { engine: InstanceEngine; model: strin
 }
 const controls=(page:Page)=>page.locator(".host-workspace:not([hidden]) .composer-model-controls");
 
-test("phone composer uses a separate owner action to create once and retries with the same request", async ({ page }) => {
+test("phone composer requests confirmation only after a trusted Bot command send and retries with the same request", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const setup = await fixture(page, undefined, undefined, true);
   try {
@@ -49,17 +49,23 @@ test("phone composer uses a separate owner action to create once and retries wit
     await selectConversation(page, setup.direct.title);
     const input = page.getByLabel("消息", { exact: true });
     const action = page.getByRole("button", { name: "创建 Bot：文档编写（6.2sol）", exact: true });
+    const send = page.getByRole("button", { name: "发送消息", exact: true });
     const command = "帮我创建一个codex机器人，用6.2sol模型，叫做文档编写";
     await input.fill("> " + command);
     await expect(action).toHaveCount(0);
     await input.fill(command);
-    await expect(action).toBeVisible();
-    await action.dispatchEvent("click");
+    await expect(action).toHaveCount(0);
+    await send.dispatchEvent("click");
     expect(requests).toHaveLength(0);
-    await action.click();
+    page.once("dialog", dialog => dialog.dismiss());
+    await send.click();
+    await expect(input).toHaveValue(command);
+    expect(requests).toHaveLength(0);
+    page.on("dialog", dialog => dialog.accept());
+    await send.click();
     await expect(page.getByRole("alert")).toContainText("未创建 Bot");
     await expect(input).toHaveValue(command);
-    await action.click();
+    await send.click();
     await expect(page.getByRole("status").filter({ hasText: "已创建 Bot「文档编写」" })).toBeVisible();
     await expect(input).toHaveValue("");
     expect(requests).toEqual([{ requestId: requests[0]?.requestId, text: command }, requests[0]]);
@@ -79,7 +85,8 @@ test("Bot creation settles the originating draft after switching conversations",
     await selectConversation(page, setup.direct.title);
     const input = page.getByLabel("消息", { exact: true });
     await input.fill('/create-bot codex "Draft Test" gpt-6.2-sol');
-    await page.getByRole("button", { name: /创建 Bot：Draft Test/ }).click();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await received.promise;
     await selectConversation(page, setup.other.title);
     await input.fill("keep the other draft");
