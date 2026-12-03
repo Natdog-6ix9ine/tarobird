@@ -13,6 +13,7 @@ import type { HubConnection, Bot } from "./connection.js";
 import { IntegrationRecommendations } from "./IntegrationRecommendations.js";
 import type { CapabilityHelpRequest } from "./CapabilityHelpDialog.js";
 import { capabilityGroupStatus, filterCapabilityGroups, groupCapabilities, type CapabilityStateFilter } from "./capability-groups.js";
+import { SkillPackages } from "./SkillPackages.js";
 import "./capabilities.css";
 
 type Kind = BotCapability["kind"];
@@ -149,6 +150,7 @@ export function CapabilitiesPanel({ connection, bots, initialBot, close, help }:
   const clearFilters = () => { setQuery(""); setScope(""); setState("all"); resetView(); search.current?.focus(); };
   const ask = (request: Omit<HelpRequest, "botId">) => { if (help && canHelp) help({ botId, ...request }); };
   return <div className="modal-scrim settings-page-scrim"><section ref={panel} tabIndex={-1} className="settings-panel capabilities-panel mobile-settings-page" role="dialog" aria-modal="true" aria-label={t("Skills 与 MCP")}>
+    {connection.state.user?.role === "owner" && !connection.isReadOnly && <SkillPackages connection={connection}/>}
     <SettingsPageHeader title={t("Skills 与 MCP")} eyebrow={t("主机能力")} closeLabel={t("关闭能力页面")} close={close}/>
     <div className="capabilities-context">
       <div className="capabilities-host-row"><span>{t("当前连接主机")}</span><details ref={host} className="capabilities-host"><summary data-disclosure-icon><span>{hostName}</span><ChevronDown size={14} aria-hidden/></summary><code>{hostFingerprint}</code><p>{t("仅显示当前连接主机上的 Bot。")}</p></details></div>
