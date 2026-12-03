@@ -25,6 +25,7 @@ import type { TurnPoolWaitEvent } from "../runtime/turn-pool.js";
 import { engineEventTimelineMetadata, shouldPersistEngineTimelineEvent } from "../runtime/timeline-events.js";
 import { FileWorkflowStore } from "../state/file-workflow-store.js";
 import {
+  botWorkspaceReference,
   hasConversationResume,
   migrateLegacyConversationResume,
   resolveConversationTurnWorkspace,
@@ -2604,6 +2605,7 @@ async function runNormalizedCoreMessage(
           turnInstructions: mergeTurnInstructions(
             coreDeliveryFollowupInstruction(commandText),
             larkMediaTaskInstruction(requestText),
+            channelProfile() === "gateway" ? botWorkspaceReference(cfg.workspacePath, workspaceOverride) : undefined,
           ),
           extraEnv: {
             [channelProfile() === "gateway" ? "TAROBOT_ACTIVE_TURN" : "CCTB_LARK_ACTIVE_TURN"]: "1",
