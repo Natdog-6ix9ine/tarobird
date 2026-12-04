@@ -2,6 +2,7 @@ import { preparePairing } from "./fixtures/pairing-invite.js";
 import { showDisconnectedBots } from "./fixtures/mobile.js";
 import { clickAppAction, revealReplyBots, dismissReplyBots } from "./fixtures/desktop-actions.js";
 import { test, expect, type Page } from "@playwright/test";
+import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +18,37 @@ async function pair(page: Page, hub: HubServer) {
   if ((page.viewportSize()?.width ?? 1360) <= 760) await expect(page.locator(".host-workspace:not([hidden]) .mobile-home")).toBeVisible();
   else await expect(page.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeVisible();
 }
+test("a new private conversation offers Antigravity and keeps the existing Bot", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "conversation-engine-ui-"));
+  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve(process.env.TAROBOT_E2E_CLIENT_DIR ?? "dist") });
+  const stateDir = path.join(root, "bot");
+  const secret = randomBytes(32).toString("base64url");
+  await mkdir(stateDir);
+  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex" }));
+  await hub.store.db.run("INSERT INTO bots(id,name,engine,secret_hash) VALUES('alpha','文档编写','codex',?)", [hashSecret(secret)]);
+  const bridge = { handleAuthorizedMessage: async () => ({ text: "Fixture reply" }) };
+  const worker = await attachGateway({ stateDir, botId: "alpha", engine: "codex", secret, url: hub.instanceUrl.replace(/^http/, "ws") + "/instance", runtime: createCoreServiceRuntime(), bridge,
+    conversationEngines: {
+      choices: async () => ({ engines: [{ id: "codex", models: [] }, { id: "antigravity", models: [{ id: "fixture-agy", label: "Fixture Antigravity" }] }] }),
+      get: async () => { throw new Error("This test does not start a turn"); }, close: async () => {},
+    },
+  });
+  try {
+    await pair(page, hub);
+    await clickAppAction(page, "新建对话", page.getByRole("button", { name: "新建对话", exact: true }));
+    const dialog = page.getByRole("dialog", { name: "新建对话", exact: true });
+    await dialog.getByRole("checkbox").check();
+    const engine = dialog.getByRole("combobox", { name: "选择引擎", exact: true });
+    await expect(engine.getByRole("option", { name: "Antigravity", exact: true })).toBeAttached();
+    await engine.selectOption("antigravity");
+    await dialog.getByRole("combobox", { name: "会话模型", exact: true }).selectOption("fixture-agy");
+    await dialog.getByPlaceholder("为这段对话起个名字").fill("Antigravity 写作");
+    await dialog.getByRole("button", { name: "创建对话", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Antigravity 写作", exact: true })).toBeVisible();
+    expect(await hub.store.conversations("owner")).toMatchObject([{ botIds: ["alpha"], execution: { engine: "antigravity", model: "fixture-agy" } }]);
+    expect(await hub.store.bots("owner")).toMatchObject([{ id: "alpha", engine: "codex" }]);
+  } finally { await worker.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
 test("conversation dialog drags by its desktop header, stays reachable and preserves creation and mobile layout", async ({ page }, info) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "creation-drag-ui-"));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve(process.env.TAROBOT_E2E_CLIENT_DIR ?? "dist") });

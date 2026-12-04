@@ -3,6 +3,7 @@ import { DeepSeekModelCatalogNotice, deepSeekCatalogBlocked, deepSeekSettingsErr
 import { ENGINE_SETTINGS_REPAIR_HINT } from "../../src/client-protocol/engine-settings.js";
 import { deepSeekDefaultUnavailable } from "../../src/client-protocol/model.js";
 import { EngineSettings } from "./EngineSettings.js";
+import { EnginePicker } from "./EnginePicker.js";
 import { PermissionSelect } from "./PermissionSelect.js";
 import { permissionOptions, type PermissionChoice } from "../../src/state/permission-options.js";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
@@ -136,7 +137,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
     </div>
     <div className="new-bot-block" role="group" aria-labelledby={`${cliHelp}-model`}>
       <h3 id={`${cliHelp}-model`} className="new-bot-heading">{t("模型配置")}</h3>
-      <label>{t("引擎")}<select aria-label={t("引擎")} aria-describedby={cliHelp} value={engine} disabled={catalogLoading} onChange={(e) => changeEngine(e.target.value as CreateBotInput["engine"])}>{catalog?.engines.map((e) => <option key={e.id} value={e.id} disabled={!e.available}>{e.id}{!e.available ? t("（未检测到 CLI）") : ""}</option>)}</select></label>
+      <EnginePicker label={t("引擎")} engines={catalog?.engines ?? []} aria-describedby={cliHelp} value={engine} disabled={catalogLoading} onChange={event => changeEngine(event.target.value as CreateBotInput["engine"])}/>
       {/* Detection only proves the executable exists; sign-in is still the owner's step. */}
       <p id={cliHelp} className="new-bot-hint new-bot-cli"><SquareTerminal size={14} aria-hidden="true"/><span>{hostName ? t("需先在「{0}」安装此引擎的 CLI，并完成登录或 API 密钥配置。", hostName) : t("需先在运行主机上安装此引擎的 CLI，并完成登录或 API 密钥配置。")}</span></p>
       {availability.partialUnavailable && <div className="new-bot-unavailable"><p className="new-bot-hint">{t(state.engineSettingsAvailable ? "未检测到 {0}。若刚安装 CLI，可点击重新检测或在「找不到引擎？检查 CLI 路径」中指定路径；如仍找不到，请重启主机。" : "未检测到 {0}。若刚安装 CLI，可点击重新检测或在「设置 → 引擎程序路径」中配置；如仍找不到，请重启主机。", formatUnavailableEngineList(availability.unavailableLabels, t("、")))}</p><button type="button" className="secondary new-bot-redetect" disabled={busy || catalogLoading || !online || !!pending.current} onClick={redetectCatalog}>{t("重新检测引擎")}</button></div>}

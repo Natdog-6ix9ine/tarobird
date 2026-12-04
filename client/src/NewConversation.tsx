@@ -9,7 +9,8 @@ import { anySignal, timeoutSignal } from "./abort-signals.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { CreationDialog } from "./CreationDialog.js";
-import { conversationEngineName, readConversationEngines } from "./ConversationEngine.js";
+import { readConversationEngines } from "./ConversationEngine.js";
+import { EnginePicker } from "./EnginePicker.js";
 import type { ConversationExecution } from "../../src/client-protocol/conversation-engine.js";
 import { NewBot } from "./NewBot.js";
 import { t, useLocale } from "./i18n.js";
@@ -33,7 +34,7 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
   const [workspaceOverride, setWorkspaceOverride] = useState<string>("");
   const [addingWorkspace, setAddingWorkspace] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [catalog, setCatalog] = useState<{ botId: string; engines: Awaited<ReturnType<typeof readConversationEngines>> }>();
+  const [catalog, setCatalog] = useState<{ botId: string; workspace: string; engines: Awaited<ReturnType<typeof readConversationEngines>> }>();
   const [choice, setChoice] = useState<{ botId: string; execution: ConversationExecution }>();
   const [catalogLoading, setCatalogLoading] = useState(false);
   const submitted = useRef<Extract<ClientFrame, { type: "conversation.create" | "topic.create" }>>(undefined);
@@ -42,7 +43,7 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
   const candidateCount = chosen.length + remoteChoices.length;
   const primaryBot = candidateCount === 1 && chosen.length === 1 ? bots.find(bot => bot.id === chosen[0]) : undefined;
   const engineBotId = request.kind === "direct" ? primaryBot?.id : undefined;
-  const engines = catalog?.botId === engineBotId ? catalog?.engines ?? [] : [];
+  const engines = catalog?.botId === engineBotId && catalog?.workspace === workspaceOverride ? catalog.engines : [];
   const execution = choice?.botId === engineBotId ? choice?.execution : undefined;
   const currentEngine = execution?.engine ?? primaryBot?.engine;
   const currentModels = engines.find(engine => engine.id === currentEngine)?.models ?? [];
@@ -50,12 +51,12 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
     if (!engineBotId || !primaryBot?.online || state.status !== "online") { setCatalogLoading(false); return; }
     const abort = new AbortController();
     setCatalogLoading(true);
-    void readConversationEngines(connection, engineBotId, anySignal([abort.signal, timeoutSignal(14_000)]))
-      .then(engines => { if (!abort.signal.aborted) setCatalog({ botId: engineBotId, engines }); })
-      .catch(() => { if (!abort.signal.aborted) setCatalog({ botId: engineBotId, engines: [] }); })
+    void readConversationEngines(connection, engineBotId, anySignal([abort.signal, timeoutSignal(20_000)]), workspaceOverride)
+      .then(engines => { if (!abort.signal.aborted) setCatalog({ botId: engineBotId, workspace: workspaceOverride, engines }); })
+      .catch(() => { if (!abort.signal.aborted) setCatalog({ botId: engineBotId, workspace: workspaceOverride, engines: [] }); })
       .finally(() => { if (!abort.signal.aborted) setCatalogLoading(false); });
     return () => abort.abort();
-  }, [connection, engineBotId, primaryBot?.online, state.status]);
+  }, [connection, engineBotId, primaryBot?.online, state.status, workspaceOverride]);
   const defaultWorkspacePath = primaryBot?.workspacePath;
   const defaultWorkspaceLabel = defaultWorkspacePath ? workspaceDisplayName(defaultWorkspacePath) : t("Bot 默认目录");
   const heading = request.kind === "topic" ? t("新建话题") : request.kind === "group" ? t("新建群聊") : t("新建对话");
@@ -107,13 +108,10 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
     {remoteChoices.length > 0 && !chosen.length && <p role="status" className="muted">{t("跨设备群组目前至少需要一个当前设备的 Bot。")}</p>}
     {engineBotId && catalogLoading && <p className="muted" role="status">{t("正在读取会话引擎…")}</p>}
     {engineBotId && engines.length > 0 && <div className="conversation-engine-fields">
-      <label>{t("选择引擎")}<select value={currentEngine ?? ""} disabled={busy || !!submitted.current} onChange={event => {
+      <EnginePicker label={t("选择引擎")} engines={primaryBot?.engine && !engines.some(engine => engine.id === primaryBot.engine) ? [{ id: primaryBot.engine }, ...engines] : engines} value={currentEngine ?? ""} disabled={busy || !!submitted.current} onChange={event => {
         const selected = engines.find(engine => engine.id === event.target.value);
         setChoice(selected ? { botId: engineBotId, execution: { engine: selected.id, ...(selected.id !== primaryBot?.engine ? { model: "" } : {}) } } : undefined);
-      }}>
-        {!engines.some(engine => engine.id === primaryBot?.engine) && <option value={primaryBot?.engine ?? ""}>{conversationEngineName(primaryBot?.engine ?? "")}</option>}
-        {engines.map(engine => <option key={engine.id} value={engine.id}>{conversationEngineName(engine.id)}</option>)}
-      </select></label>
+      }}/>
       <label>{t("会话模型")}<select value={execution?.model ?? ""} disabled={busy || !!submitted.current || !currentModels.length} onChange={event => {
         const selected = engines.find(engine => engine.id === currentEngine);
         if (selected) setChoice({ botId: engineBotId, execution: { engine: selected.id, model: event.target.value } });

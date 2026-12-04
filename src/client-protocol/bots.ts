@@ -4,14 +4,15 @@ import { z } from "zod";
 import { EFFORT_LEVELS } from "../state/config-file-schema.js";
 import { idSchema } from "./index.js";
 import { botRoleSchema, dispatcherSettingsSchema } from "./dispatch.js";
+import { conversationEngineSchema, conversationModelSchema } from "./conversation-engine.js";
 
 // Shared HTTP contract. Keep host process, database and filesystem imports out
 // of this module so clients can build with only their own dependencies.
 export const createBotSchema = z.object({
   requestId: idSchema,
   name: z.string().trim().min(1).max(100),
-  engine: z.enum(["codex", "claude", "kimi", "deepseek", "antigravity", "pi", "omp"]),
-  model: z.string().trim().max(512),
+  engine: conversationEngineSchema,
+  model: conversationModelSchema,
   effort: z.enum(["", ...EFFORT_LEVELS]),
   permission: permissionChoiceSchema.optional(),
   workspace: z.string().trim().max(4096).default(""),

@@ -143,7 +143,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
-import { CONVERSATION_ENGINE_CAPABILITY, conversationEngineChoicesSchema, conversationModelPatchSchema, selectableConversationEngineSchema } from "../client-protocol/conversation-engine.js";
+import { CONVERSATION_ENGINE_CAPABILITY, CONVERSATION_ENGINE_CATALOG_CAPABILITY, conversationEngineChoicesSchema, conversationEngineSchema, conversationModelPatchSchema, legacyConversationEngineSchema } from "../client-protocol/conversation-engine.js";
 import { AUDIO_RECORDING_CAPABILITY, SERVER_CAPABILITIES, CHUNK_BYTES, MAX_FRAME_BYTES, blocksText, idSchema, messageSchema, pairingSchema, parseClientFrame, type Block, type CardElement, type ClientFrame, type Conversation, type HubEvent, type Json, type Message } from "../client-protocol/index.js";
 import { DISPATCH_CAPABILITY, legacyDispatcherSettings, legacyDispatchTicket, REMOTE_DISPATCH_TARGET_BOT } from "../client-protocol/dispatch.js";
 import { HubDispatch } from "./dispatch.js";
@@ -201,7 +201,7 @@ function gatewayWorkbenchMetadata<T extends { workbench?: WorkbenchContext }>(me
   const { workbench, ...rest } = metadata, { openTarget: _opener, ...context } = workbench;
   return (workbenchOpenerOnly(workbench) ? rest : { ...rest, workbench: context }) as T;
 }
-type BotConnection = { engine?: string; conversationEngines?: boolean; canvasAgent: boolean; audioRecording: boolean; botSteer: boolean; engineQuota: boolean; engineQuotaAccountMatch: boolean; contextUsage: boolean; history: boolean; designOpen: boolean; nativeInput: boolean; nativeReviewInput: boolean; engineTasks: boolean; piSession: boolean; ws: WebSocket; botId: string; queueCapable: boolean; queuePull: boolean; queueAdvertised: boolean; botMessages: boolean; agentBus: boolean; groupDiscussion: boolean; voicePolicy: boolean; widgetPolicy: boolean; replayQueue: boolean; ready: boolean };
+type BotConnection = { engine?: string; conversationEngines?: boolean; conversationEngineCatalog?: boolean; canvasAgent: boolean; audioRecording: boolean; botSteer: boolean; engineQuota: boolean; engineQuotaAccountMatch: boolean; contextUsage: boolean; history: boolean; designOpen: boolean; nativeInput: boolean; nativeReviewInput: boolean; engineTasks: boolean; piSession: boolean; ws: WebSocket; botId: string; queueCapable: boolean; queuePull: boolean; queueAdvertised: boolean; botMessages: boolean; agentBus: boolean; groupDiscussion: boolean; voicePolicy: boolean; widgetPolicy: boolean; replayQueue: boolean; ready: boolean };
 type Rpc = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; ws: WebSocket };
 export interface HubTlsListener { exposure?: ListenerExposure; host: string; port: number; tls: TlsOptions; managed?: boolean }
 export interface HubServerOptions { pluginArtifactsDir?: string; voiceSettings?: HubVoiceSettings; asrSetup?: QwenAsrSetup; /** Internal lease duration override for isolated tests. */ drainLeaseMs?: number; /** Max silence before a foreground client socket stops suppressing pushes. */ foregroundTimeoutMs?: number; relaySources?: RelaySources; screenUdpRelay?: ConstructorParameters<typeof HubRemoteScreen>[4]; exposure?: ListenerExposure; maxFileBytes?: number; managedBots?: BotManagerOptions; hostResourcesSampler?: () => Promise<OsProcessSample[]>; hostResourcesBotPids?: () => Map<string, number>; hostResourcesTurnPids?: (botId: string) => ReadonlyMap<string, readonly number[]> | undefined; hostResourcesKillPid?: (pid: number) => Promise<void>; hostResourcesStopBotTurn?: (botId: string, conversationId: string, userId: string) => Promise<boolean>; hostResourcesDesktopAppPid?: number | (() => number | undefined); hostResourcesSampleCacheTtlMs?: number; hostResourcesNow?: () => number; hostTerminalSpawner?: (options: { cwd: string; cols: number; rows: number }) => Promise<TerminalProcessHandle>; hostTerminalDefaultWorkspace?: string; hostTerminalIdleTimeoutMs?: number; stateDir: string; host?: string; port?: number; tls?: TlsOptions; instancePort?: number; edgePort?: number; tlsListeners?: HubTlsListener[]; push?: PushConfig; origins?: string[]; clientDir?: string; googleDocs?: () => Promise<GoogleDocs>; trustedBotCollaboration?: boolean; onWarning?: (code: string) => void; networkExchange?: typeof exchangeNetworkPeer }
@@ -1478,14 +1478,20 @@ export class HubServer {
     const row = await this.store.db.serial(() => this.store.db.get<{ workspace_path: string | null }>("SELECT workspace_path FROM bots WHERE id=?", [botId]));
     return row?.workspace_path?.trim() || undefined;
   }
-  private async conversationEngineChoices(userId: string, botId: string) {
+  private async conversationEngineChoices(userId: string, botId: string, includeAll: boolean, workspace?: string, engine?: z.infer<typeof conversationEngineSchema>) {
     if (!(await this.store.bots(userId)).some(bot => bot.id === botId)) throw new HubError("bot_forbidden", 403);
-    if (!this.bots.get(botId)?.conversationEngines) return { engines: [] };
-    return conversationEngineChoicesSchema.parse(await this.callBot(botId, "conversation.engines", {}, 12_000));
+    const worker = this.bots.get(botId);
+    if (!worker?.conversationEngines) return { engines: [] };
+    const expanded = includeAll && worker.conversationEngineCatalog;
+    if (expanded && this.botManager && await this.botManager.owns(botId)) {
+      const cwd = workspace ?? await this.resolveBotDefaultWorkspace(botId);
+      const entries = engine ? [await this.botManager.engineCatalog(engine, cwd)] : (await this.botManager.catalog(cwd)).engines;
+      return conversationEngineChoicesSchema.parse({ engines: entries.filter(entry => entry.available).map(({ id, models }) => ({ id, models })) });
+    }
+    return conversationEngineChoicesSchema.parse(await this.callBot(botId, "conversation.engines", expanded ? { includeAll: true } : {}, 12_000));
   }
-  private async requireConversationModel(userId: string, botId: string, engine: string, model?: string) {
-    if (!selectableConversationEngineSchema.safeParse(engine).success) throw new HubError("conversation_engine_unavailable", 409);
-    const choices = await this.conversationEngineChoices(userId, botId);
+  private async requireConversationModel(userId: string, botId: string, engine: z.infer<typeof conversationEngineSchema>, model?: string, workspace?: string) {
+    const choices = await this.conversationEngineChoices(userId, botId, true, workspace, engine);
     const choice = choices.engines.find(item => item.id === engine);
     if (!choice) throw new HubError("conversation_engine_unavailable", 409);
     if (model && !choice.models.some(item => item.id === model)) throw new HubError("model_unavailable", 409);
@@ -1500,18 +1506,18 @@ export class HubServer {
       if (frame.remoteBots && frame.conversationType !== "group") throw new HubError("invalid_request", 400);
       if (frame.execution) {
         if (frame.remoteBots || frame.conversationType === "group" || new Set(frame.botIds).size !== 1) throw new HubError("conversation_engine_requires_direct", 400);
-        if (!await this.store.createdConversation(userId, frame.clientActionId)) await this.requireConversationModel(userId, frame.botIds[0]!, frame.execution.engine, frame.execution.model);
       }
       if (frame.workspacePath) {
         await this.store.db.serial(() => this.store.requireOwner(userId));
         workspacePath = await resolveExistingWorkspaceDirectory(frame.workspacePath);
-        await this.savedWorkspaces.touch(userId, workspacePath);
       } else if (!frame.remoteBots) {
         const uniqueBots = [...new Set(frame.botIds)];
         if (uniqueBots.length === 1) {
           workspacePath = await this.resolveBotDefaultWorkspace(uniqueBots[0]!);
         }
       }
+      if (frame.execution && !await this.store.createdConversation(userId, frame.clientActionId)) await this.requireConversationModel(userId, frame.botIds[0]!, frame.execution.engine, frame.execution.model, workspacePath);
+      if (frame.workspacePath && workspacePath) await this.savedWorkspaces.touch(userId, workspacePath);
     }
     const conversation = frame.type === "topic.create"
       ? await this.store.createConversation(userId, [], frame.title, frame.clientActionId, { parentId: frame.groupId }, validate)
@@ -1852,6 +1858,7 @@ export class HubServer {
           // must replace this exact socket, not both replace its predecessor.
           connection.engine = frame.engine;
           connection.conversationEngines = frame.capabilities?.includes(CONVERSATION_ENGINE_CAPABILITY);
+          connection.conversationEngineCatalog = frame.capabilities?.includes(CONVERSATION_ENGINE_CATALOG_CAPABILITY);
           this.bots.set(botId, connection);
           this.quotaAccountProofs.delete(botId);
           const ownsConnection = () => active() && this.bots.get(botId!) === connection;
@@ -3370,7 +3377,12 @@ export class HubServer {
       }
       const conversationEngineRoute = route.match(/^\/api\/bots\/([A-Za-z0-9_-]+)\/conversation-engines$/);
       if (conversationEngineRoute && req.method === "GET") {
-        await reply(200, await this.conversationEngineChoices(userId, conversationEngineRoute[1]!)); return;
+        const includeAll = url.searchParams.get("includeAll") === "1";
+        const requestedWorkspace = z.string().max(4096).optional().parse(url.searchParams.get("workspace") ?? undefined);
+        if (requestedWorkspace) await requireOwner();
+        const workspace = requestedWorkspace ? await resolveExistingWorkspaceDirectory(requestedWorkspace) : undefined;
+        const catalog = await this.conversationEngineChoices(userId, conversationEngineRoute[1]!, includeAll, workspace);
+        await reply(200, includeAll ? catalog : { engines: catalog.engines.filter(({ id }) => legacyConversationEngineSchema.safeParse(id).success) }); return;
       }
       const conversationModelRoute = route.match(/^\/api\/conversations\/([A-Za-z0-9_-]+)\/model$/);
       if (conversationModelRoute && req.method === "PUT") {
@@ -3378,7 +3390,7 @@ export class HubServer {
         const current = await this.store.conversationForMember(userId, conversationModelRoute[1]!);
         if (current.ownerId !== userId) throw new HubError("conversation_owner_required", 403);
         if (!current.execution || current.type !== "direct" || current.archived || current.hidden || !current.botIds[0]) throw new HubError("conversation_engine_unavailable", 409);
-        await this.requireConversationModel(userId, current.botIds[0], current.execution.engine, model);
+        await this.requireConversationModel(userId, current.botIds[0], current.execution.engine, model, current.workspacePath);
         const updated = await this.store.setConversationModel(userId, current.id, current.execution.engine, model, validateInQueue);
         await this.broadcastConversation(updated, client => client.conversationIds.has(updated.id) || client.session?.userId === userId);
         await reply(200, await this.conversationForUser(userId, updated)); return;

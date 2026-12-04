@@ -1,6 +1,6 @@
 import { buildEngineEnvironment } from "../core/engine-factory.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { CONVERSATION_ENGINE_CAPABILITY } from "../client-protocol/conversation-engine.js";
+import { CONVERSATION_ENGINE_CAPABILITY, CONVERSATION_ENGINE_CATALOG_CAPABILITY } from "../client-protocol/conversation-engine.js";
 import type { createConversationEngines } from "./conversation-engines.js";
 import { gatewayConversationHistory } from "./conversation-history.js";
 import { CONVERSATION_HISTORY_CAPABILITY, historyAnchorEvidenceSchema } from "../client-protocol/conversation-history.js";
@@ -107,7 +107,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       .catch(() => undefined);
   }
   const quotaEngine = quotaEngineSchema.safeParse(options.engine);
-  const channel = new GatewayChannel(new GatewayTransport({ ...options, ...(options.conversationEngines ? { extraCapabilities: [CONVERSATION_ENGINE_CAPABILITY] } : {}), engineQuotaAccountMatch: quotaEngine.success }));
+  const channel = new GatewayChannel(new GatewayTransport({ ...options, ...(options.conversationEngines ? { extraCapabilities: [CONVERSATION_ENGINE_CAPABILITY, CONVERSATION_ENGINE_CATALOG_CAPABILITY] } : {}), engineQuotaAccountMatch: quotaEngine.success }));
   let disconnecting = false;
   const blockedPulls = new Map<string, ReturnType<typeof setTimeout>>();
   const activePulls = new Set<Promise<void>>();
@@ -465,9 +465,10 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       return z.json().parse(await modelSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "model.set" ? raw : undefined));
     }
     if (method === "conversation.engines") {
-      z.strictObject({}).parse(raw);
       if (!options.conversationEngines) throw new Error("conversation_engine_unavailable");
-      return z.json().parse(await options.conversationEngines.choices(options.engine));
+      const { includeAll } = z.strictObject({ includeAll: z.boolean().optional() }).parse(raw);
+      const catalog = await options.conversationEngines.choices(options.engine, !!includeAll);
+      return z.json().parse(includeAll ? catalog : { engines: catalog.engines.filter(({ id }) => id === "codex" || id === "claude") });
     }
     if (method === "steer" || method === "steer.status" || method === "input.control" || method === "botMessage.steer" || method === "botMessage.steer.status") return scoped(async () => z.json().parse(await steering(method, raw)));
     if (method === "botMessage.steer.reconcile") return z.json().parse(await steering(method, raw));

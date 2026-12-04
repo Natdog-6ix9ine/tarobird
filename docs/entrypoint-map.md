@@ -656,7 +656,7 @@ Regressions: `core-side-sessions`, `bridge-side-sessions`, `hub-side-sessions`,
 
 ## Headless host CLI
 
-Private chats bind an engine in `conversations.execution_json`. The new-chat dialog reads the selected Bot worker's engine/model catalog, and only the model can be edited after creation. Gateway routes turns and native controls to the matching adapter without changing the Bot ID, workspace or conversation key. The Hub keeps incompatible legacy workers from claiming those inputs. Group sessions still use independent per-Bot bindings; there is no group-wide engine. Regression coverage: `tests/conversation-engines.test.ts`.
+Private chats bind an engine in `conversations.execution_json`. Managed Bots use the same installed-engine catalog as Bot creation, scoped to the conversation workspace; standalone Bots report the catalog from their own worker. The two creation dialogs share the engine picker. Only the model can be edited after conversation creation. Gateway routes turns and native controls to the matching adapter without changing the Bot ID, workspace or conversation key. The Hub keeps incompatible legacy workers from claiming those inputs. Group sessions still use independent per-Bot bindings; there is no group-wide engine. Regression coverage: `tests/conversation-engines.test.ts` and `client/e2e/creation.spec.ts`.
 
 **Ongoing parity rule:** every App/host feature change must assess its CLI impact.
 Host capabilities use the same core/API and remain available without a desktop
