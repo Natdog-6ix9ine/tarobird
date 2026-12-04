@@ -2,20 +2,20 @@ import { useRef, useState } from "react";
 import type { AgentBusWorkspace } from "../../src/client-protocol/agent-bus.js";
 import { agentBusWritableConfigSchema } from "../../src/client-protocol/agent-bus.js";
 import { createBotSchema } from "../../src/client-protocol/bots.js";
-import { workflowDraftSchema, type WorkflowDraft } from "../../src/client-protocol/workflow-draft.js";
+import { legacyWorkflowDraftSchema, type LegacyWorkflowDraft } from "../../src/client-protocol/workflow-draft.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { refreshAgentBuses } from "./AgentBusList.js";
 import type { Bot, HubConnection } from "./connection.js";
 
-export function WorkflowDraftReview({ connection, bots, draft, close }: { connection: HubConnection; bots: Bot[]; draft: WorkflowDraft; close: () => void }) {
+export function WorkflowDraftReview({ connection, bots, draft, close }: { connection: HubConnection; bots: Bot[]; draft: LegacyWorkflowDraft; close: () => void }) {
   const [text, setText] = useState(() => JSON.stringify(draft, null, 2));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<AgentBusWorkspace>();
   const [created, setCreated] = useState<Record<number, string>>({});
-  const attempt = useRef<{ key: string; draft: WorkflowDraft }>(undefined);
+  const attempt = useRef<{ key: string; draft: LegacyWorkflowDraft }>(undefined);
   const locked = useRef(false);
-  const parsed = (() => { try { return workflowDraftSchema.parse(JSON.parse(text)); } catch { return undefined; } })();
+  const parsed = (() => { try { return legacyWorkflowDraftSchema.parse(JSON.parse(text)); } catch { return undefined; } })();
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   const available = !!parsed && byId.has(parsed.coordinator.botId) && parsed.members.every(({ bot }) => "newBot" in bot || byId.has(bot.botId));
   const confirm = async () => {

@@ -118,14 +118,14 @@ test('short visual viewport keeps group creation scrollable and settings navigat
     await pair(page, hub);
     const home = page.locator('.mobile-home');
     await home.getByRole('button', { name: '新建', exact: true }).click();
-    await home.getByRole('menu').getByRole('menuitem', { name: '新建群组', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: '新建群组', exact: true });
+    await home.getByRole('menu').getByRole('menuitem', { name: '新建群聊', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '新建群聊', exact: true });
     await dialog.getByLabel('群组名称（可选）', { exact: true }).fill('键盘下创建的群组');
     await viewport(page, 420, 20);
     await within(page, '.creation-dialog[open]', 20, 440);
     await expect.poll(() => dialog.locator('.profile-avatar').evaluateAll(elements => elements.every(element => { const rect = element.getBoundingClientRect(); return Math.abs(rect.width - rect.height) < 1 && rect.width >= 28; }))).toBe(true);
     await dialog.getByRole('checkbox').first().check();
-    const create = dialog.getByRole('button', { name: '创建群组', exact: true }); await create.scrollIntoViewIfNeeded();
+    const create = dialog.getByRole('button', { name: '创建群聊', exact: true }); await create.scrollIntoViewIfNeeded();
     await within(page, '.creation-dialog button.primary', 20, 440);
     await page.screenshot({ path: info.outputPath('keyboard-creation.png'), clip: { x: 0, y: 20, width: 390, height: 420 } });
     await create.click(); await expect(dialog).toBeHidden();

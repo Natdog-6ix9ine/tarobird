@@ -15,7 +15,7 @@ import { waitForClientOnline } from "./fixtures/mobile.js";
 // Real production UI -> Hub API -> queue -> Gateway -> local Bus HTTP ->
 // durable stage records. Only the model is scripted; no Bus API route mocks.
 test.use({ serviceWorkers: "block" });
-const panel = (page: Page) => page.getByRole("complementary", { name: "Agent Bus 设置与运行", exact: true });
+const panel = (page: Page) => page.getByRole("complementary", { name: "工作流设置与运行", exact: true });
 type Turn = Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0];
 async function setup(page: Page) {
   page.setDefaultTimeout(10_000);
@@ -70,7 +70,7 @@ test("real runtime: create, reopen, chain repeated Bots, fail, stop and return t
   const f = await setup(page);
   try {
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("真实链路验收");
     await editor.getByRole("button", { name: "串联步骤", exact: true }).click();
@@ -86,8 +86,8 @@ test("real runtime: create, reopen, chain repeated Bots, fail, stop and return t
     const [saved] = await f.hub.agentBuses.list("owner");
     expect(saved!.members.map(member => member.instruction)).toEqual(["FIRST_TASK", "SECOND_TASK"]);
     expect(new Set(saved!.members.map(member => member.conversationId)).size).toBe(2);
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Bus：真实链路验收", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：真实链路验收", exact: true }).click();
     const start = async (text: string, status: string) => {
       await editor.getByLabel("Bus 共同目标", { exact: true }).fill(text);
       await editor.getByRole("button", { name: "启动协作", exact: true }).click();
@@ -115,7 +115,7 @@ test("real runtime: create, reopen, chain repeated Bots, fail, stop and return t
     expect(incomplete.stages.every(stage => stage.status === "completed")).toBe(true);
     expect(f.calls).toHaveLength(6);
     await expect(editor.getByText("结果未完整交付，请查看发起者对话中的失败原因。已发送的附件不会自动重发。", { exact: true })).toBeVisible({ timeout: 8000 });
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     await expect.poll(() => page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) - innerHeight)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: info.outputPath("real-chain-return.png") });
     expect(f.errors).toEqual([]);
@@ -129,7 +129,7 @@ test("real Hub: choosing a default record repairs an archived binding and preser
     await f.hub.store.updateConversation("owner", saved.members[0]!.conversationId, { archived: true });
     await page.reload(); await waitForClientOnline(page);
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Bus：修复记录对话", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：修复记录对话", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     const member = editor.locator('.agent-bus-slot[data-slot-index="0"]');
@@ -160,7 +160,7 @@ test("real Hub: lost create and save replies reconcile without duplicate workspa
       await route.abort("failed");
     });
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("待修正的名称");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("alpha");
@@ -218,7 +218,7 @@ test("real Hub: a default-record draft cannot acknowledge another device's expli
     const ordinary = await f.hub.store.createConversation("owner", ["beta"], "另一设备选择的普通对话", "ordinary-record");
     await page.reload(); await waitForClientOnline(page);
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Bus：绑定冲突验收", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：绑定冲突验收", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     const record = editor.locator('.agent-bus-slot[data-slot-index="0"] .agent-bus-slot-record select');
@@ -244,7 +244,7 @@ test("real Hub: recovering a lost create cannot overwrite later edits from anoth
       await route.abort("failed");
     });
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("创建恢复竞争");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("alpha");
@@ -288,7 +288,7 @@ test("real Hub: retrying an uncertain create after deletion never creates anothe
       await route.abort("failed");
     });
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("丢失创建结果");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("alpha");
@@ -310,7 +310,7 @@ test("real Hub: retrying an uncertain create after deletion never creates anothe
     await editor.getByRole("button", { name: "放弃草稿", exact: true }).click();
     await discard.getByRole("button", { name: "放弃并离开", exact: true }).click();
     await expect(page.locator(".agent-bus-panel")).toHaveCount(0);
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect(editor.getByLabel("Bus 名称", { exact: true })).toHaveValue("");
     await editor.getByLabel("Bus 名称", { exact: true }).fill("明确新建的协作");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("alpha");
@@ -330,7 +330,7 @@ test("real Hub: a rejected initial create can be corrected without retrying the 
     const record = await f.hub.store.createConversation("owner", ["beta"], "将归档的记录", "retiring-record");
     await page.reload(); await waitForClientOnline(page);
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("修正被拒的创建");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("alpha");
@@ -359,7 +359,7 @@ for (const [id, role] of [["alpha", "发起者"], ["beta", "成员 1"]] as const
     await f.hub.store.deleteBot("owner", id, id === "alpha" ? "研究助手" : "复核助手");
     await page.reload(); await waitForClientOnline(page);
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Bus：成员变更验收", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：成员变更验收", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByText(`${role} Bot 已不可用，请在配置中重新选择。`, { exact: true }).first()).toBeVisible();
     await expect(editor.getByRole("button", { name: "检查并准备", exact: true })).toHaveCount(0);
@@ -388,7 +388,7 @@ test("real Hub: unsaved role changes cannot prepare grants and switching back re
     const saved = await f.hub.agentBuses.create("owner", { requestId: "round-trip-role", config: { name: "角色记录切换", mode: "ask", coordinator: { botId: "alpha" }, members: [{ botId: "beta", instruction: "保留角色任务" }] } });
     await page.reload(); await waitForClientOnline(page);
     await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Bus：角色记录切换", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：角色记录切换", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     const member = editor.getByLabel("成员 1 Bot", { exact: true });

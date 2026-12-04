@@ -12,7 +12,7 @@ import { networkCanonical, networkCommandSchema, type NetworkCommandInput } from
 import { workspacePairingLink } from "../../../src/client-protocol/pairing-invites.js";
 import { createServer } from "./vite.js";
 
-export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"], options?: { workspace?: string; restartRequired?: boolean; alternateCoordinatorRoute?: boolean }) {
+export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubServer.start>[0]["managedBots"], options?: { workspace?: string; restartRequired?: boolean; alternateCoordinatorRoute?: boolean; multipleLocalRoutes?: boolean }) {
   const root = await mkdtemp(path.join(tmpdir(), "tarobot-novice-"));
   const address = Object.values(networkInterfaces()).flat().find(value => value?.family === "IPv4" && !value.internal)!.address;
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.key", "-out", "tls.crt", "-days", "1", "-subj", "/CN=Disposable onboarding audit", "-addext", `subjectAltName=IP:${address}`, "-addext", "basicConstraints=critical,CA:TRUE"], { cwd: root, stdio: "ignore" });
@@ -40,11 +40,17 @@ export async function noviceNetworkFixture(managedBots?: Parameters<typeof HubSe
         const { command, args } = JSON.parse(body), local = hubs[1]!;
         let result: unknown;
         if (command === "desktop_host") {
+          const routes = [
+            ...(options?.multipleLocalRoutes ? [{ name: "Tailscale", url: "https://backup-device.example", certificateAuthority }] : []),
+            { name: "Direct", url: local.url, certificateAuthority },
+          ];
+          const candidates = options?.multipleLocalRoutes ? routes.map(route => ({ url: route.url, address: new URL(route.url).hostname,
+            interfaceName: route.name === "Tailscale" ? "Tailscale" : "Wi-Fi", adapterKind: route.name === "Tailscale" ? "tailscale" : "wifi", demoted: route.name === "Tailscale" })) : undefined;
           if (args.action === "start") { started = true; await local.profile.update({ name: args.device.hostName, revision: (await local.profile.read()).revision }); }
           if (args.action === "pair") { const { keyRef: _keyRef, ...device } = args.device; const pair = await local.auth.pair(device, "127.0.0.1").catch(error => { if (String(error).includes("device_already_registered")) return undefined; throw error; }); if (pair) await local.auth.approveLocalDesktop(pair.code); }
           result = { available: true, running: started, ...(started ? { url: origin.slice(0, -1), publicKey: local.auth.publicKey } : {}), hostName: (await local.profile.read()).name,
             ...(options?.restartRequired && args.device?.confirmListenerRestart === false ? { restartRequired: true } : {}),
-            ...(["network", "tailscale"].includes(args.action) ? { routes: [{ name: "Direct", url: local.url, certificateAuthority }] } : {}) };
+            ...(["network", "tailscale"].includes(args.action) ? { routes, candidates } : {}) };
         } else if (command === "device_create") {
           const key = generateKeyPairSync("ed25519"), deviceId = `device_${randomBytes(16).toString("hex")}`, publicKey = key.publicKey.export({ format: "der", type: "spki" }).toString("base64");
           keys.set(deviceId, { publicKey, privateKey: key.privateKey }); result = { deviceId, keyRef: deviceId, publicKey };

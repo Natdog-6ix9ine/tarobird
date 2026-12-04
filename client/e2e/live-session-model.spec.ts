@@ -69,7 +69,7 @@ test(`real ${definition.title} keeps workspace memory and persona while group se
     expect(answerText(initial)).toContain(story);
     const original = (await sessions.findByConversationKey(buildCoreConversationKey(direct.id)))!.codexSessionId;
     console.log("session-model: private session remembered persona, memory and temporary context");
-    await clickAppAction(page, "新建群组", page.getByRole("button", { name: "新建群组", exact: true })); await page.getByRole("dialog").getByRole("checkbox").check(); await page.getByPlaceholder("为这段对话起个名字").fill("独立项目群"); await page.getByRole("button", { name: "创建群组", exact: true }).click();
+    await clickAppAction(page, "新建群聊", page.getByRole("button", { name: "新建群聊", exact: true })); await page.getByRole("dialog").getByRole("checkbox").check(); await page.getByPlaceholder("为这段对话起个名字").fill("独立项目群"); await page.getByRole("button", { name: "创建群聊", exact: true }).click();
     await expect(page.getByRole("heading", { name: "独立项目群", exact: true })).toBeVisible();
     const group = (await hub.store.conversations("owner")).find((c) => c.type === "group")!;
     const isolated = await answer(page, group, "读取 MEMORY.md，回复长期项目标记和当前会话的临时故事标题；不知道标题就写 NO_SESSION_STORY。", "NO_SESSION_STORY");

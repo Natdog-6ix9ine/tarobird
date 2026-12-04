@@ -26,7 +26,7 @@ test('empty conversation lists do not mistake hidden Bots for hidden history or 
     await b.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('off','离线助手','fixture',0)");
     await pair(page, a, '主机 A');
     await mode(page, '按对话').click();
-    await expect(sidebar(page).locator('.empty-sidebar')).toHaveText('选择 Bot 开始新对话，或点击新建群组。');
+    await expect(sidebar(page).locator('.empty-sidebar')).toHaveText('选择 Bot 开始新对话，或点击新建群聊。');
     await pair(page, b, '主机 B', true);
     await expect(sidebar(page).getByText('未连接的 Bot 已隐藏，勾选「显示未连接 Bot」即可查看。', { exact: true })).toHaveCount(0);
     await setListOption(page, '按主机分组', true);

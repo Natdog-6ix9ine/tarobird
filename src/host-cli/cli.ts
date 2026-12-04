@@ -14,6 +14,7 @@ import { QwenAsrSetup } from "../runtime/qwen-asr-setup.js";
 import { assertWindowsRuntimeAdmission } from "./windows-state-admission.js";
 import { planDirectoryRecovery, verifyDirectoryRecovery } from "./directory-recovery.js";
 import { runBotMessagesCommand } from "./bot-messages.js";
+import { agentHandoffSendSchema, agentHandoffWaitSchema, agentWorkflowCommandSchema } from "../client-protocol/agent-handoff.js";
 import { allowedEnginesOption, runTicketsCommand } from "./tickets.js";
 import { runAttachmentsCommand } from "./attachments.js";
 import { runMessagesCommand } from "./messages.js";
@@ -226,6 +227,11 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     可选 policy {mode: designated|mentions|parallel|sequential|independent, botOrder, maxRounds} 与 expectedRevision）
     parallel 为并行回复：不 @ 时全员各自回复用户，@ 时仅点名 Bot；designated 为指定 Bot 回复
   groups directory                        列出已共享的远程 Bot
+  handoff directory CONVERSATION          列出当前设备和已共享设备上的接收 Bot
+  handoff send|wait CONVERSATION --from FILE
+    派发参数：sourceBotId、targetHostId、targetBotId、text、requestId（handoff_ 开头）；wait 只需 sourceBotId、requestId。
+  handoff workflow CONVERSATION [--from FILE]
+    查看工作流或执行 JSON 操作：save {config}、start {requestId,text}、resume/stop {runId}；JSON 中用 action 指定操作。
   groups create --members local:BOT,remote:HOST:BOT [--title T] [--request-id ID]
   groups members GROUP                    查看群的按会话与跨主机成员、旧会话与跨主机提问状态
   groups add-member GROUP --bot BOT [--host HOST] [--session SESSION] [--history none|all|recent:N]
@@ -447,7 +453,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     }
     if (sub !== "pin" && (v.enabled !== undefined || v.global !== undefined)) throw new Error("--enabled 与 --global 仅支持 conversations pin。");
   }
-  const positionalLimit: Record<string, number> = { history: 3, screens: 3, cloudflare: 3, workbench: 3, engines: 2, backups: 2, integrations: 3, directory: 2, name: 2, bots: 3, queue: 3, tasks: 3, steer: 3, side: 3, changes: 3, bus: 3, groups: 3, messages: 3, tickets: 3, widgets: 3, folders: 3, conversations: 2, devices: 3, service: 2, network: 3, update: 3, backup: 2, restore: 2 };
+  const positionalLimit: Record<string, number> = { history: 3, screens: 3, cloudflare: 3, workbench: 3, engines: 2, backups: 2, integrations: 3, directory: 2, name: 2, bots: 3, queue: 3, tasks: 3, steer: 3, side: 3, changes: 3, bus: 3, handoff: 3, groups: 3, messages: 3, tickets: 3, widgets: 3, folders: 3, conversations: 2, devices: 3, service: 2, network: 3, update: 3, backup: 2, restore: 2 };
   if (command === "conversations" && (sub === "pi-session" || sub === "pin")) positionalLimit.conversations = 3;
   if (command === "bus" && ["list", "create", "prepare"].includes(sub ?? "")) positionalLimit.bus = 2;
   if (command === "bots" && ["list", "catalog", "create"].includes(sub ?? "") || command === "devices" && ["list", "pending", "invites"].includes(sub ?? "") || command === "network" && !["remove", "reinstate", "prove-workspace-route", "edit-workspace-route"].includes(sub ?? "") || command === "update" && sub !== "apply") positionalLimit[command] = 2;
@@ -990,6 +996,15 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
   }
   if (command === "workbench") { await output(await runWorkbenchCommand(directory, sub, argument, { from: v.from, requestId: v["request-id"], contextMessageId: v["context-message"], file: v.file })); return; }
   await withHostManagement(directory, async management => {
+    if (command === "handoff") {
+      if (!argument || !/^[\w-]{1,128}$/.test(argument) || !sub || !["directory", "send", "wait", "workflow"].includes(sub)) throw new Error("请使用 tarobot handoff --help。");
+      const schema = sub === "send" ? agentHandoffSendSchema : sub === "wait" ? agentHandoffWaitSchema : sub === "workflow" ? agentWorkflowCommandSchema : undefined;
+      if (v.from && !schema || !v.from && (sub === "send" || sub === "wait")) throw new Error("请使用 tarobot handoff --help。");
+      const payload = v.from && schema ? schema.parse(await readJson(v.from)) : undefined;
+      const route = `/api/conversations/${argument}/agent-handoff/${sub}${sub === "directory" ? "?scope=all" : ""}`;
+      await output(await management.client.request(route, payload ? "POST" : "GET", payload));
+      return;
+    }
     if (command === "changes") { await output(await runChangesCommand(management.client, sub, argument, { bot: v.bot, path: v.path, preview: v.preview, message: v.message, operation: v.operation })); return; }
     if (command === "bus") {
       await output(await runAgentBusCommand(management.client, sub, argument, {

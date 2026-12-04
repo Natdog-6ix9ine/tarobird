@@ -311,8 +311,9 @@ test("a replacement direct invitation joins without a pairing code", async ({ pa
   } finally { await page.close(); await fixture.close(); }
 });
 
-for (const restartRequired of [false, true]) test(`one-click network join can share a desktop (${restartRequired ? "restart declined" : "no restart needed"})`, async ({ page }) => {
-  const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭网络", restartRequired });
+for (const scenario of ["no restart needed", "restart declined", "multiple local routes"] as const) test(`one-click network join can share a desktop (${scenario})`, async ({ page }) => {
+  const restartRequired = scenario === "restart declined";
+  const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭网络", restartRequired, multipleLocalRoutes: scenario === "multiple local routes" });
   const [coordinator, newcomer] = fixture.hubs;
   try {
     await page.goto(fixture.origin + "__novice");
@@ -348,6 +349,7 @@ for (const restartRequired of [false, true]) test(`one-click network join can sh
       expect(confirmations).toBe(2);
     } else {
       await expect.poll(async () => (await newcomer!.network.view()).host.workspaceSharing, { timeout: 20_000 }).toBe(true);
+      expect((await newcomer!.network.view()).host.routes.map(route => route.url)).toEqual([newcomer!.url]);
       await expect.poll(async () => (await coordinator!.network.view()).membership!.manifest.hosts.find(host => host.publicKey === newcomer!.auth.publicKey)?.state).toBe("active");
       expect(confirmations).toBe(0);
     }

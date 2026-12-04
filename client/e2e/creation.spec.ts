@@ -82,10 +82,10 @@ test("reuse a Bot for fast chats, one-Bot groups and isolated topics; retry a lo
   await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('alpha','研究助手',?)", [hashSecret("test-only-creation-secret-at-least-32")]);
   const gateway = await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "alpha", secret: "test-only-creation-secret-at-least-32", engine: "codex", model: "gpt-6-astra", effort: "high", runtime: createCoreServiceRuntime(), bridge: { handleAuthorizedMessage: async () => ({ text: "当前话题的回答" }) } });
   try {
-    await pair(page, hub); await clickAppAction(page, "新建群组", page.getByRole("button", { name: "新建群组", exact: true }));
-    const dialog = page.getByRole("dialog", { name: "新建群组" });
+    await pair(page, hub); await clickAppAction(page, "新建群聊", page.getByRole("button", { name: "新建群聊", exact: true }));
+    const dialog = page.getByRole("dialog", { name: "新建群聊" });
     await dialog.getByRole("checkbox").check(); await dialog.getByPlaceholder("为这段对话起个名字").fill("项目研究");
-    await expect(dialog.getByRole("combobox")).toHaveCount(0); await dialog.getByRole("button", { name: "创建群组", exact: true }).click();
+    await expect(dialog.getByRole("combobox")).toHaveCount(0); await dialog.getByRole("button", { name: "创建群聊", exact: true }).click();
     await expect(page.getByRole("heading", { name: "项目研究", exact: true })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "消息", exact: true })).toBeFocused();
     await revealReplyBots(page); await page.getByRole("checkbox", { name: "研究助手", exact: true }).check(); await dismissReplyBots(page);
@@ -196,11 +196,11 @@ test("a delayed creation receipt cannot undo a rename already synced from anothe
       const response = await route.fetch();
       await held; await route.fulfill({ response });
     });
-    await clickAppAction(first, "新建群组", first.getByRole("button", { name: "新建群组", exact: true }));
-    const dialog = first.getByRole("dialog", { name: "新建群组", exact: true });
+    await clickAppAction(first, "新建群聊", first.getByRole("button", { name: "新建群聊", exact: true }));
+    const dialog = first.getByRole("dialog", { name: "新建群聊", exact: true });
     await dialog.getByRole("checkbox").check();
     await dialog.getByPlaceholder("为这段对话起个名字").fill("创建时的名称");
-    await dialog.getByRole("button", { name: "创建群组", exact: true }).click();
+    await dialog.getByRole("button", { name: "创建群聊", exact: true }).click();
     await second.locator(".conversation-row").filter({ hasText: "创建时的名称" }).click();
     await clickAppAction(second, "对话设置", second.getByRole("button", { name: "对话设置", exact: true }));
     await second.getByLabel("对话名称", { exact: true }).fill("另一设备更新的名称");

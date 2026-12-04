@@ -2,6 +2,8 @@ import { flushWidgetStateWithin } from "./widget-state-lifecycle.js";
 import { AgentBusDraftDialog } from "./AgentBusDraftDialog.js";
 import { AgentBusPanel } from "./AgentBusPanel.js";
 import { AgentBusList, type AgentBusNavigation } from "./AgentBusList.js";
+import { AgentWorkflowDialog } from "./AgentWorkflowDialog.js";
+import { DelegationDialog } from "./DelegationDialog.js";
 import { busMemberStatus } from "./agent-bus-view.js";
 import type { AgentBusRun, AgentBusWorkspace } from "../../src/client-protocol/agent-bus.js";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -44,6 +46,8 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
   const busCapacityNotice = useRef<{ registrationId: string; workspaceId: string; text: string } | undefined>(undefined);
   const [opening, setOpening] = useState<Record<string, string>>({});
   const [busSelection, setBusSelection] = useState<AgentBusNavigation>();
+  const [workflowEntry, setWorkflowEntry] = useState<{ registrationId: string; conversationId?: string }>();
+  const workflowHost = hosts.find(host => host.host.registrationId === workflowEntry?.registrationId && host.connection && !host.blocked);
   const [busOpen, setBusOpen] = useState(false), [busLeave, setBusLeave] = useState<{ run: () => void }>();
   const [busWorkspace, setBusWorkspace] = useState<AgentBusWorkspace>(), [busRun, setBusRun] = useState<AgentBusRun>();
   const busToggle = useRef<HTMLButtonElement>(null), busDock = useRef<HTMLDivElement>(null);
@@ -66,9 +70,20 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
     if (busGuardState.current.dirty) { setBusLeave({ run }); return; }
     run();
   };
-  const selectBus = (host: AdhdHost, workspaceId?: string) => {
+  const selectBus = (host: AdhdHost, workspaceId?: string, kind?: "handoff") => {
+    if (kind === "handoff" || !workspaceId && host.connection?.workflowDirectoryAvailable) {
+      busGuard(() => {
+        setBusOpen(false);
+        setWorkflowEntry({ registrationId: host.host.registrationId, conversationId: workspaceId });
+      });
+      return;
+    }
     if (busSelection?.registrationId === host.host.registrationId && busSelection.workspaceId === workspaceId) { setBusOpen(true); if (busWorkspace) revealBus(busWorkspace); return; }
     busGuard(() => { setReveal(undefined); setBusWorkspace(undefined); setBusRun(undefined); setBusSelection({ hostId: host.host.id, registrationId: host.host.registrationId, workspaceId, serial: Date.now() }); setBusOpen(true); });
+  };
+  const toggleBus = (host: AdhdHost) => {
+    if (busOpen || busSelection && !host.connection?.workflowDirectoryAvailable) setBusOpen(!busOpen);
+    else selectBus(host);
   };
   const [query, setQuery] = useState(""), [focused, setFocused] = useState(""), [expanded, setExpanded] = useState("");
   // Disclosure choices last only for this visit to ADHD. Own them above list
@@ -287,7 +302,7 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
     if (!ready || !busNavigation || handledBus.current === busNavigation.serial) return;
     const host = hosts.find(item => item.host.id === busNavigation.hostId && item.host.registrationId === busNavigation.registrationId && item.connection && !item.blocked);
     if (!host) return;
-    handledBus.current = busNavigation.serial; selectBus(host, busNavigation.workspaceId);
+    handledBus.current = busNavigation.serial; selectBus(host, busNavigation.workspaceId, busNavigation.kind);
   }, [busNavigation, ready, hosts]);
   const revealBus = (workspace: AgentBusWorkspace) => {
     const host = hosts.find(item => item.host.registrationId === busSelection?.registrationId);
@@ -344,7 +359,7 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
         <SidebarLayoutSwitch value={preferences.sidebarLayout} change={layout => leave(layout)} adhd={{ active: true, open: () => {}, disabled: locked || saving || !!pendingLeave, reason: locked ? blockedTip : undefined }}/>
       </SidebarOverviewContext.Provider>
       <div className="adhd-picker-list">{renderConversations({ query: searchText, visible: !compact,
-        renderGroups: scopedHosts => <AgentBusList hosts={scopedHosts} visible={!compact} selected={busSelection} open={selectBus} create={() => { const target = scopedHosts.find(host => host.host.id === toolHost?.host.id) ?? scopedHosts.find(host => host.connection && !host.blocked && host.host.state === "ready"); if (target) { if (busSelection?.registrationId === target.host.registrationId && !busSelection.workspaceId) setBusOpen(true); else selectBus(target); } }}/>, focused: board.panes.find(pane => adhdPaneKey(pane) === focused), select: pane => ready && add(pane), selection: (hostId, registrationId) => ({
+        renderGroups: scopedHosts => <AgentBusList hosts={scopedHosts} visible={!compact} selected={busSelection} open={selectBus} create={() => { const target = scopedHosts.find(host => host.host.id === toolHost?.host.id) ?? scopedHosts.find(host => host.connection && !host.blocked && host.host.state === "ready"); if (target) { if (target.connection?.workflowDirectoryAvailable) selectBus(target); else busGuard(() => setWorkflowEntry({ registrationId: target.host.registrationId })); } }}/>, focused: board.panes.find(pane => adhdPaneKey(pane) === focused), select: pane => ready && add(pane), selection: (hostId, registrationId) => ({
         selected: new Set(board.panes.filter(pane => pane.hostId === hostId && pane.registrationId === registrationId).map(pane => pane.conversationId)), ready,
         key: conversationId => adhdPaneKey({ hostId, registrationId, conversationId }),
         topics: {
@@ -364,7 +379,7 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
     </Sidebar>
     <main className="adhd-workbench" aria-label={t("ADHD 多对话面板")}>
       <header className="adhd-toolbar"><div className="adhd-mode-title"><PanelsTopLeft size={18}/><h1>ADHD</h1><span>{t("{0} 个对话", count)}</span>{busyPanes[0] && <button className="adhd-busy-link" title={blockedTip} onClick={() => add(busyPanes[0]!, undefined, true)}>{t("查看进行中的操作（{0}）", busyPanes.length)}</button>}</div><span className="screen-reader-only" role="status" aria-live="off">{saving ? t("正在保存布局…") : ""}</span>
-        <div className="adhd-toolbar-actions">{agentBus && <button ref={busToggle} className="agent-bus-entry" aria-label={t("打开 Agent Bus")} aria-expanded={busOpen} disabled={!toolHost} onClick={() => { if (busSelection) setBusOpen(!busOpen); else if (toolHost) selectBus(toolHost); }}><Network size={15}/>Agent Bus</button>}{browserSupported && <button ref={browserToggle} className="adhd-browser-entry icon-button" aria-label={t("浏览器")} title={t("浏览器")} aria-expanded={browserOpen} aria-controls={browserOpened ? "adhd-personal-browser" : undefined} onClick={() => { if (browserOpen) closeBrowser(); else { setBusOpen(false); setBrowserOpened(true); setBrowserOpen(true); } }}><Globe size={17}/></button>}<label className="adhd-display-control"><span>{t("每行")}</span><select aria-label={t("ADHD 每行窗口数")} disabled={!ready || !!expanded} value={phoneBoard ? Math.min(board.columns, ADHD_PHONE_COLUMNS) : board.columns} onChange={event => persist({ ...current.current, columns: Number(event.target.value) as AdhdBoardState["columns"] })}>{(phoneBoard ? [0, 2] as const : [0, 2, 3, 4, 5, 6] as const).map(value => <option key={value} value={value}>{value ? t("{0} 列", value) : t("自动")}</option>)}</select></label>
+        <div className="adhd-toolbar-actions">{agentBus && <button ref={busToggle} className="agent-bus-entry" aria-label={t("打开工作流")} aria-expanded={busOpen || !!workflowEntry} disabled={!toolHost} onClick={() => { if (toolHost) toggleBus(toolHost); }}><Network size={15}/>{t("工作流")}</button>}{browserSupported && <button ref={browserToggle} className="adhd-browser-entry icon-button" aria-label={t("浏览器")} title={t("浏览器")} aria-expanded={browserOpen} aria-controls={browserOpened ? "adhd-personal-browser" : undefined} onClick={() => { if (browserOpen) closeBrowser(); else { setBusOpen(false); setBrowserOpened(true); setBrowserOpen(true); } }}><Globe size={17}/></button>}<label className="adhd-display-control"><span>{t("每行")}</span><select aria-label={t("ADHD 每行窗口数")} disabled={!ready || !!expanded} value={phoneBoard ? Math.min(board.columns, ADHD_PHONE_COLUMNS) : board.columns} onChange={event => persist({ ...current.current, columns: Number(event.target.value) as AdhdBoardState["columns"] })}>{(phoneBoard ? [0, 2] as const : [0, 2, 3, 4, 5, 6] as const).map(value => <option key={value} value={value}>{value ? t("{0} 列", value) : t("自动")}</option>)}</select></label>
         <label className="adhd-display-control" title={t("仅调整 ADHD 对话窗口，普通聊天字号不变。")}><span>{t("字号")}</span><select aria-label={t("ADHD 窗口字号")} disabled={!ready} value={board.fontSize} onChange={event => persist({ ...current.current, fontSize: Number(event.target.value) })}>{[11,12,13,14,15,16].map(value => <option key={value} value={value}>{value} px</option>)}</select></label>
         {expanded && <button className="adhd-overview" onClick={() => setExpanded("")}><Minimize2 size={15}/>{t("总览")}</button>}<button className="adhd-exit" disabled={locked || saving || !!pendingLeave} title={locked ? blockedTip : undefined} onClick={() => leave()}><ArrowLeft size={15}/>{t("返回聊天")}</button></div>
       </header>
@@ -386,6 +401,9 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
       </div>
     </main>
     {browserOpened && <Suspense fallback={null}><AdhdBrowserDock visible={browserOpen && !compact && browserLayout !== "pending"} close={closeBrowser}/></Suspense>}
+    {workflowHost?.connection && (workflowHost.connection.workflowDirectoryAvailable
+      ? <AgentWorkflowDialog key={`${workflowHost.host.registrationId}/${workflowEntry?.conversationId ?? "new"}`} connection={workflowHost.connection} conversationId={workflowEntry?.conversationId} close={() => setWorkflowEntry(undefined)}/>
+      : <DelegationDialog key={workflowHost.host.registrationId} connection={workflowHost.connection} bots={workflowHost.directory?.bots ?? workflowHost.connection.state.bots} members={(workflowHost.directory?.bots ?? workflowHost.connection.state.bots).map(bot => bot.id)} prompt="" changePrompt={() => {}} close={() => setWorkflowEntry(undefined)} saved={workspace => selectBus(workflowHost, workspace.id)}/>)}
     <div ref={busDock} className={`agent-bus-dock ${busOpen ? "is-open" : ""}`} aria-hidden={!busOpen} inert={!busOpen}>
       {busHost && busSelection && <AgentBusPanel key={`${busSelection.registrationId}/${busSelection.workspaceId ?? "new"}`} host={busHost} workspaceId={busSelection.workspaceId} visible={busOpen && !compact} close={closeBus} guard={busGuardChanged} changed={busChanged} reveal={revealBus} focusMember={conversationId => {
         const memberHost = hosts.find(item => item.host.registrationId === busSelection.registrationId);

@@ -395,8 +395,8 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   boardEntryLatest.current = continueBoardEntry;
   const enterBoard = () => { setBusNavigation(undefined); continueBoardEntry(); };
   const cancelBoardEntry = () => { widgetEntry.current = undefined; setBoardEntryConfirm(false); setBusNavigation(undefined); };
-  const openAgentBus = (hostId: string, registrationId: string, workspaceId?: string) => {
-    setBusNavigation({ hostId, registrationId, workspaceId, serial: ++sequence.current }); continueBoardEntry();
+  const openAgentBus = (hostId: string, registrationId: string, workspaceId?: string, kind?: "handoff") => {
+    setBusNavigation({ hostId, registrationId, workspaceId, kind, serial: ++sequence.current }); continueBoardEntry();
   };
   useEffect(() => { if (boardEntryPending) continueBoardEntry(); }, [workspaceLocks, boardEntryPending]);
   const initialized = useRef(false);
@@ -802,7 +802,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     const unreadFilterActive = !!activeInboxFilter;
     const toolbarHost = entries.find(entry => entry.host.id === activeId && entry.connection && dataFor(entry.host.id)) ?? entries.find(entry => entry.connection && dataFor(entry.host.id));
     const grouping = <>{multiHost && <HostGroupingSwitch menu checked={preferences.sidebarGroupByHost} change={sidebarGroupByHost => setPreferences({ ...preferences, sidebarGroupByHost })}/>}<DisconnectedBotsSwitch menu checked={preferences.showDisconnectedBots} change={showDisconnectedBots => setPreferences({ ...preferences, showDisconnectedBots })}/></>;
-    const leadingSection = desktopBoard ? board ? board.renderGroups(entries) : unreadFilterActive ? undefined : <AgentBusList hosts={entries.map(host => ({ ...host, blocked: networkHostBlocked(host, localHostKey) }))} visible={!adhd && !pairingVisible && currentId === activeId} open={(host, id) => openAgentBus(host.host.id, host.host.registrationId, id)}/> : undefined;
+    const leadingSection = desktopBoard ? board ? board.renderGroups(entries) : unreadFilterActive ? undefined : <AgentBusList hosts={entries.map(host => ({ ...host, blocked: networkHostBlocked(host, localHostKey) }))} visible={!adhd && !pairingVisible && currentId === activeId} open={(host, id, kind) => openAgentBus(host.host.id, host.host.registrationId, id, kind)}/> : undefined;
     const render = (id: string, slice?: SidebarSlice, showHostBadge = false) => {
       const entry = entries.find(entry => entry.host.id === id)!;
       const data = dataFor(id);

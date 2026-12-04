@@ -39,7 +39,7 @@ export function useConversationOutbox(connection: HubConnection, conversationId:
   useEffect(() => {
     const showing = (id: string) => active.current?.connection === connection && active.current.visible && active.current.conversationId === id;
     const unqueue = connection.subscribeOutboxQueued(frame => {
-      if (!("conversationId" in frame) || !showing(frame.conversationId)) return;
+      if (!("conversationId" in frame) || frame.conversationId === undefined || !showing(frame.conversationId)) return;
       const id = "clientMsgId" in frame ? frame.clientMsgId : "clientActionId" in frame ? frame.clientActionId : undefined;
       if (!id) return;
       let ids = tracked.get(frame.conversationId);
@@ -47,7 +47,7 @@ export function useConversationOutbox(connection: HubConnection, conversationId:
       ids.set(id, {});
     });
     const unsettle = connection.subscribeOutboxSettlement(receipt => {
-      if (!("conversationId" in receipt.entry.frame)) return;
+      if (!("conversationId" in receipt.entry.frame) || receipt.entry.frame.conversationId === undefined) return;
       const cid = receipt.entry.frame.conversationId, id = receipt.entry.id, target = scopes.get(cid);
       const locallyQueued = tracked.get(cid)?.delete(id);
       // Preserve feedback actually observed or queued while this view was open,

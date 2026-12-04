@@ -136,9 +136,9 @@ test("independently paired desktop and phone share conversations, messages, file
   try {
     await pair(desktop, hub, "验收电脑"); await pair(phone, hub, "验收手机");
     const devices = (await hub.store.devices("owner")).filter(device => device.id !== "pairing_fixture_owner"); expect(devices).toHaveLength(2); expect(new Set(devices.map((d) => d.id)).size).toBe(2);
-    await clickAppAction(desktop, "新建群组", desktop.getByRole("button", { name: "新建群组", exact: true }));
+    await clickAppAction(desktop, "新建群聊", desktop.getByRole("button", { name: "新建群聊", exact: true }));
     await desktop.getByRole("dialog").getByRole("checkbox").check(); await desktop.getByPlaceholder("为这段对话起个名字").fill("双端工作群");
-    await desktop.getByRole("button", { name: "创建群组", exact: true }).click();
+    await desktop.getByRole("button", { name: "创建群聊", exact: true }).click();
     await select(phone, "双端工作群");
     await clickAppAction(phone, "新建话题", phone.getByRole("button", { name: "新建话题", exact: true })); await phone.getByPlaceholder("为这段对话起个名字").fill("手机发起的话题");
     await phone.getByRole("button", { name: "创建话题", exact: true }).click(); await select(desktop, "手机发起的话题");

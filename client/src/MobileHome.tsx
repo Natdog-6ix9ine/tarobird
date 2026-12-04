@@ -14,7 +14,7 @@ import { botAgentSignal, buildConversationRows as buildMobileRows, folderSection
 export { buildConversationRows as buildMobileRows, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
 import { MobileListOptions } from "./MobileListOptions.js";
 import { HostSourceBadge } from "./HostSourceBadge.js";
-import { BotName } from "./BotName.js";
+import { ConversationEngineBadge } from "./ConversationEngine.js";
 import {
   createContext,
   memo,
@@ -63,7 +63,6 @@ type Locale = ReturnType<typeof useLocale>;
 
 export type MobileHomeProps = {
   hasNetwork?: boolean;
-  networkCollaboration?: boolean;
   density?: LayoutDensity;
   groupByHost?: boolean;
   showDisconnectedBots?: boolean;
@@ -281,7 +280,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
           {tab === 'messages' && scopeHost && scopeBot ? (
             <button type="button" className="mh-icon-button" aria-label={t('与 {0} 新建对话', scopeBot.name)} onClick={() => props.newChat(scopeHost.id, scopeBot.id)}><PlusIcon size={22}/></button>
           ) : tab !== 'me' && (
-            <CreateMenu hostName={hosts.length === 1 ? activeHost?.name : undefined} networkCollaboration={props.networkCollaboration} disabled={hosts.length === 0} onCreate={create} />
+            <CreateMenu hostName={hosts.length === 1 ? activeHost?.name : undefined} disabled={hosts.length === 0} onCreate={create} />
           )}
         </div>
         {searching && <SearchField key={tab} inputRef={searchInput} value={query} onChange={setQuery} close={closeSearch} scoped={tab === 'messages' && !!botScope} />}
@@ -558,7 +557,8 @@ function ConversationRow({ row, connection, conversations, dispatcher, dispatche
       <span className="mh-row-main">
         <span className="mh-row-top">
           <span className="mh-row-title">{title}</span>
-          {tag && <span className="mh-row-tag">{isGroup || conversation.parentId ? tag : <BotName id={botId ?? ""} name={tag} compact/>}</span>}
+          {tag && <span className="mh-row-tag">{tag}</span>}
+          <ConversationEngineBadge conversation={conversation} bot={connection.state.bots.find(bot => bot.id === botId)}/>
           {(row.pinned || row.globallyPinned) && (
             <span className="mh-pin" role="img" aria-label={row.globallyPinned ? t('已全局置顶') : t('已分组置顶')}><PinIcon size={13} /></span>
           )}
@@ -595,7 +595,7 @@ function BotRow({ host, bot, count, showHost, onBrowse, onNew, onSettings }: {
       </AgentAvatar>
       <span className="mh-row-main">
         <span className="mh-row-top">
-          <span className="mh-row-title"><BotName id={bot.id} name={bot.name} bot={bot}/></span>
+          <span className="mh-row-title">{bot.name}</span>
           {meta && <span className="mh-row-tag">{meta}</span>}
         </span>
         <span className="mh-row-bottom">
@@ -875,9 +875,8 @@ function FilterBar({ value, onChange, unread, attention }: { value: MobileFilter
 
 const CREATE_MENU_ID = 'mh-create-menu';
 
-function CreateMenu({ hostName, networkCollaboration, disabled, onCreate }: {
+function CreateMenu({ hostName, disabled, onCreate }: {
   hostName?: string;
-  networkCollaboration?: boolean;
   disabled: boolean;
   onCreate: (kind: MobileCreateKind) => void;
 }) {
@@ -925,7 +924,7 @@ function CreateMenu({ hostName, networkCollaboration, disabled, onCreate }: {
 
   const items: Array<{ kind: MobileCreateKind; label: string; icon: ReactNode }> = [
     { kind: 'direct', label: t('新建对话'), icon: <MessageIcon size={18} /> },
-    { kind: 'group', label: networkCollaboration ? t('新建协作') : t('新建群组'), icon: <UsersIcon size={18} /> },
+    { kind: 'group', label: t('新建群聊'), icon: <UsersIcon size={18} /> },
     { kind: 'bot', label: t('新建 Bot'), icon: <BotIcon size={18} /> },
     { kind: 'schedule', label: t('新建定时任务'), icon: <CalendarClock size={18} /> },
   ];

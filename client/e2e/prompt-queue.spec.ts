@@ -321,10 +321,10 @@ test("long queues scroll inside their drawer without overflowing ADHD or ordinar
         await page.setViewportSize({ width, height: 850 });
         await bounded();
         if (adhd) {
-          await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
-          const bus = page.getByRole("complementary", { name: "Agent Bus 设置与运行", exact: true });
+          await page.getByRole("button", { name: "打开工作流", exact: true }).click();
+          const bus = page.getByRole("complementary", { name: "工作流设置与运行", exact: true });
           await expect(bus).toBeVisible();
-          await bus.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+          await bus.getByRole("button", { name: "收起工作流", exact: true }).click();
           await expect(bus).toBeHidden();
           await bounded();
         }

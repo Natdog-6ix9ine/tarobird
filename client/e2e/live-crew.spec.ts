@@ -60,11 +60,11 @@ test("five native engines complete a configured group Crew after phone cancellat
       await page.getByRole("button", { name: "关闭运行状态", exact: true }).click();
     }
     await expect.poll(async () => Object.keys((await readRegistry(path.join(root, "hub", "bots"))).instances).length, { timeout: 20_000 }).toBe(5);
-    await clickAppAction(page, "新建群组", page.getByRole("button", { name: "新建群组", exact: true }));
-    const dialog = page.getByRole("dialog", { name: "新建群组", exact: true });
+    await clickAppAction(page, "新建群聊", page.getByRole("button", { name: "新建群聊", exact: true }));
+    const dialog = page.getByRole("dialog", { name: "新建群聊", exact: true });
     for (const bot of bots) await dialog.getByRole("checkbox", { name: new RegExp(bot.name) }).check();
     await dialog.getByPlaceholder("为这段对话起个名字").fill("五引擎协作验收");
-    await dialog.getByRole("button", { name: "创建群组", exact: true }).click();
+    await dialog.getByRole("button", { name: "创建群聊", exact: true }).click();
     await expect(page.getByRole("heading", { name: "五引擎协作验收", exact: true })).toBeVisible();
     await pair(phone);
     const conversation = (await hub.store.conversations("owner"))[0]!;

@@ -136,6 +136,14 @@ export class HubDatabase {
         if (!conversationColumns.some((c) => c.name === "hidden")) await result.exec("ALTER TABLE conversations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
         if (!conversationColumns.some((c) => c.name === "ticket_json")) await result.exec("ALTER TABLE conversations ADD COLUMN ticket_json TEXT");
         if (!conversationColumns.some((c) => c.name === "workspace_path")) await result.exec("ALTER TABLE conversations ADD COLUMN workspace_path TEXT");
+        if (!conversationColumns.some(column => column.name === "execution_json")) {
+          await result.exec("ALTER TABLE conversations ADD COLUMN execution_json TEXT");
+          await result.exec(`UPDATE conversations SET execution_json=(
+            SELECT json_object('engine',bots.engine) FROM conversation_members AS member JOIN bots ON bots.id=member.member_id
+            WHERE member.conversation_id=conversations.id AND member.member_type='bot'
+              AND bots.engine IN ('codex','claude','kimi','deepseek','antigravity','pi','omp')
+            LIMIT 1) WHERE type='direct' AND hidden=0 AND ticket_json IS NULL`);
+        }
         const ticketColumns = await result.all<{ name: string }>("PRAGMA table_info(dispatch_tickets)");
         if (!ticketColumns.some((c) => c.name === "batch_id")) await result.exec("ALTER TABLE dispatch_tickets ADD COLUMN batch_id TEXT");
         if (!ticketColumns.some((c) => c.name === "batch_index")) await result.exec("ALTER TABLE dispatch_tickets ADD COLUMN batch_index INTEGER");

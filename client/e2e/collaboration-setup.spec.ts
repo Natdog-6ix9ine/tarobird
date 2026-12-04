@@ -35,9 +35,9 @@ for (const phone of [false, true]) test(`guided collaboration setup on ${phone ?
   const config=async(id:string)=>JSON.parse(await readFile(path.join(root,"hub","bots",id,"config.json"),"utf8"));
   const add=async(name:string)=>hub.botManager!.create("owner",{requestId:`setup_${crypto.randomUUID()}`,name,engine:"codex",model:"",effort:"",workspace:""});
   const open=async()=>{
-    if(phone){await page.getByRole("button",{name:"更多聊天操作",exact:true}).click();await page.getByRole("dialog",{name:"聊天操作",exact:true}).getByRole("button",{name:"发起 Bot 协作",exact:true}).click();}
-    else await page.getByRole("button",{name:"发起 Bot 协作",exact:true}).click();
-    return page.getByRole("dialog",{name:"发起 Bot 协作",exact:true});
+    if(phone){await page.getByRole("button",{name:"更多聊天操作",exact:true}).click();await page.getByRole("dialog",{name:"聊天操作",exact:true}).getByRole("button",{name:"发起协作",exact:true}).click();}
+    else await page.getByRole("button",{name:"发起协作",exact:true}).click();
+    return page.getByRole("dialog",{name:"发起协作",exact:true});
   };
   try{
     const main=await add("协调助手");const chat=await hub.store.createConversation("owner",[main.id],"协作验收","setup_chat");
@@ -48,7 +48,7 @@ for (const phone of [false, true]) test(`guided collaboration setup on ${phone ?
     await page.screenshot({path:info.outputPath("01-no-members.png")});
     const beta=await add("研究助手"),gamma=await add("复核助手");await expect.poll(async()=>(await hub.store.bots("owner")).filter(b=>b.online).length).toBe(3);
     await dialog.getByRole("button",{name:"刷新协作状态",exact:true}).click();await dialog.getByRole("combobox",{name:"协作对象",exact:true}).selectOption(beta.id);
-    await expect(dialog).toContainText("尚未启用协作");await expect(dialog.getByRole("button",{name:"发送协作任务",exact:true})).toBeDisabled();
+    await expect(dialog).toContainText("尚未启用协作");await expect(dialog.getByRole("button",{name:"运行一次",exact:true})).toBeDisabled();
     await dialog.getByRole("button",{name:"准备这组协作",exact:true}).click();await expect(dialog).toContainText("不会发送任务");await dialog.getByRole("button",{name:"取消",exact:true}).click();expect((await config(main.id)).bus).toBeUndefined();
     await dialog.getByRole("button",{name:"准备这组协作",exact:true}).click();
     const enable = dialog.getByRole("button",{name:"启用并连接",exact:true});
@@ -75,16 +75,16 @@ for (const phone of [false, true]) test(`guided collaboration setup on ${phone ?
     expect((await config(main.id)).bus).toBeUndefined();
     await page.screenshot({path:info.outputPath("02-preparing-disabled.png"),animations:"disabled"});
     releasePreparation();
-    await expect(dialog.getByRole("button",{name:"发送协作任务",exact:true})).toBeEnabled({timeout:25_000});
+    await expect(dialog.getByRole("button",{name:"运行一次",exact:true})).toBeEnabled({timeout:25_000});
     expect((await config(main.id)).bus.peers).toEqual([beta.id]);expect((await config(beta.id)).bus.peers).toEqual([main.id]);expect((await config(gamma.id)).bus).toBeUndefined();expect((await hub.store.snapshot("owner",chat.id)).messages).toHaveLength(0);
     await page.screenshot({path:info.outputPath("03-ready.png")});
     await dialog.getByRole("combobox",{name:"协作方式",exact:true}).selectOption("chain");await dialog.getByRole("checkbox",{name:/研究助手/}).check();await dialog.getByRole("checkbox",{name:/复核助手/}).check();await dialog.getByRole("button",{name:"上移 复核助手",exact:true}).click();
     await expect(dialog.getByRole("list",{name:"执行顺序"}).locator("li").first()).toContainText("复核助手");
     await dialog.getByRole("button",{name:"编辑 协调助手 的协作设置",exact:true}).click();await expect(page.locator(".collaboration-panel")).toBeVisible();
-    await page.getByRole("button",{name:"返回协作任务",exact:true}).first().click();dialog=page.getByRole("dialog",{name:"发起 Bot 协作",exact:true});
+    await page.getByRole("button",{name:"返回协作任务",exact:true}).first().click();dialog=page.getByRole("dialog",{name:"发起协作",exact:true});
     await expect(dialog.getByRole("textbox",{name:"协作任务",exact:true})).toHaveValue("整理资料，保留我的草稿");await expect(dialog.getByRole("list",{name:"执行顺序"}).locator("li").first()).toContainText("复核助手");
     expect((await config(main.id)).bus.chain).toEqual([]);
-    await dialog.getByRole("button",{name:"准备这组协作",exact:true}).click();await dialog.getByRole("button",{name:"启用并连接",exact:true}).click();await expect(dialog.getByRole("button",{name:"发送协作任务",exact:true})).toBeEnabled({timeout:25_000});
+    await dialog.getByRole("button",{name:"准备这组协作",exact:true}).click();await dialog.getByRole("button",{name:"启用并连接",exact:true}).click();await expect(dialog.getByRole("button",{name:"运行一次",exact:true})).toBeEnabled({timeout:25_000});
     if(phone){
       await page.evaluate(()=>{document.documentElement.style.setProperty("--app-safe-top","36px");document.documentElement.style.setProperty("--app-safe-bottom","24px");});
       // Phone collaboration is a full-screen surface; safe areas protect the
@@ -93,7 +93,7 @@ for (const phone of [false, true]) test(`guided collaboration setup on ${phone ?
       expect(header!.y).toBeGreaterThanOrEqual(36);expect(footer!.y+footer!.height).toBeLessThanOrEqual(820);
       await page.setViewportSize({width:390,height:510});await dialog.getByRole("textbox",{name:"协作任务"}).focus();await expect(dialog.getByRole("textbox",{name:"协作任务"})).toBeInViewport();await page.screenshot({path:info.outputPath("04-keyboard.png")});await page.setViewportSize({width:390,height:844});
     }
-    await dialog.getByRole("heading",{name:"发起 Bot 协作",exact:true}).focus();await dialog.locator(".delegation-scroll").evaluate(el=>el.scrollTop=0);await page.screenshot({path:info.outputPath("05-chain.png")});
+    await dialog.getByRole("heading",{name:"发起协作",exact:true}).focus();await dialog.locator(".delegation-scroll").evaluate(el=>el.scrollTop=0);await page.screenshot({path:info.outputPath("05-chain.png")});
     expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
     await dialog.getByRole("button",{name:"关闭协作操作",exact:true}).click();await expect(page.getByRole("textbox",{name:"消息",exact:true})).toHaveValue("整理资料，保留我的草稿");expect(errors).toEqual([]);
   }finally{releasePreparation?.();await page.close();await hub.close();await rm(root,{recursive:true,force:true});}

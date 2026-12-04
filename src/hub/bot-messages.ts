@@ -10,6 +10,7 @@ import { HubError, type HubStore } from "./store.js";
 import type { HubAttachments } from "./attachments.js";
 import type { PrivateNetwork } from "./private-network.js";
 import { exchangeBotMessage } from "./bot-message-transport.js";
+import { agentHandoffReceiptSchema, agentHandoffResultSchema, type AgentHandoffSend, type AgentHandoffWait } from "../client-protocol/agent-handoff.js";
 import { botMessageGrantsCommandSchema, crossHostMessageGrantsCommandSchema, messageHostIdSchema, type BotMessageGrantsSnapshot, type CrossHostMessageGrantsSnapshot } from "../client-protocol/bot-message-grants.js";
 import { botMessageCapabilitiesSchema, botMessageSendSchema, botMessageSteeringCommandSchema, botSteerRejectionReason, supportsBotMessageSteerEngine,
   type BotMessageDelivery, type BotMessageDeliveryReceipt, type BotMessageSteeringSnapshot, type BotSteerFallbackReason } from "../client-protocol/bot-message-delivery.js";
@@ -342,8 +343,49 @@ export class BotMessages {
     }
     if (!await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL AND (?=0 OR COALESCE(role,'')!='worker')", [botId, Number(this.trustedWorkspace)])) throw new HubError("bot_deleted", 410);
   }
-  /** Only local instance auth or the enrolled owner controller may invoke this. */
-  async local(raw: unknown, sourceBot: string, guard: Guard, operator = false): Promise<unknown> {
+  handoffGuard(userId: string, conversationId: string, sourceBotId: string, guard: Guard): Guard {
+    return async () => {
+      await guard();
+      await this.store.requireOwner(userId);
+      await this.store.requireMember(userId, conversationId);
+      await this.store.requireBot(sourceBotId, conversationId);
+      const source = await this.store.db.get("SELECT 1 FROM conversations c JOIN managed_bots m ON m.bot_id=? AND m.owner_id=? JOIN bots b ON b.id=m.bot_id WHERE c.id=? AND c.owner_id=m.owner_id AND c.archived=0 AND c.hidden=0 AND COALESCE(b.role,'') NOT IN ('worker','dispatcher') AND NOT EXISTS(SELECT 1 FROM group_discussions r WHERE r.group_id=COALESCE(c.parent_id,c.id) AND r.status IN ('running','pausing','paused','ending'))", [sourceBotId, userId, conversationId]);
+      if (!source) throw new HubError("agent_handoff_source_unavailable", 409);
+    };
+  }
+
+  async handoff(userId: string, conversationId: string, input: AgentHandoffSend, guard: Guard, dedicatedTitle?: string) {
+    if (!this.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
+    const sourceGuard = this.handoffGuard(userId, conversationId, input.sourceBotId, guard);
+    const local = input.targetHostId === messageHostId(this.auth.publicKey);
+    if (local) await this.store.db.serial(async () => {
+      await sourceGuard();
+      if ((!dedicatedTitle && input.sourceBotId === input.targetBotId) || !await this.store.db.get("SELECT 1 FROM bots b JOIN managed_bots m ON m.bot_id=b.id WHERE b.id=? AND m.owner_id=? AND b.deleted_at IS NULL AND COALESCE(b.role,'') NOT IN ('dispatcher','worker')", [input.targetBotId, userId])) throw new HubError("bot_forbidden", 403);
+    });
+    const target = { host: input.targetHostId, bot: input.targetBotId, requestId: input.requestId, sourceBot: input.sourceBotId };
+    const resolved = botMessageTargetSchema.parse(await this.local({ ...target, operation: "resolve", data: dedicatedTitle ? { newConversation: dedicatedTitle } : {} }, input.sourceBotId, sourceGuard, true));
+    if (resolved.hostId !== input.targetHostId || resolved.botId !== input.targetBotId) throw new HubError("bot_message_reply_target_mismatch", 502);
+    const result = agentHandoffReceiptSchema.parse(await this.local({ ...target, operation: "send", conversation: resolved.conversationId,
+      data: { text: input.text, attachments: [], delivery: "queue" } }, input.sourceBotId, sourceGuard, true, conversationId));
+    if (result.hostId !== resolved.hostId || result.botId !== resolved.botId || result.conversationId !== resolved.conversationId || result.requestId !== input.requestId)
+      throw new HubError("bot_message_reply_target_mismatch", 502);
+    return result;
+  }
+
+  async waitHandoff(userId: string, conversationId: string, input: AgentHandoffWait, guard: Guard) {
+    if (!this.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
+    const sourceGuard = this.handoffGuard(userId, conversationId, input.sourceBotId, guard);
+    const trace = await this.store.db.serial(async () => {
+      await sourceGuard();
+      return this.memo<OutgoingTrace>(traceKey(conversationId, input.sourceBotId, input.requestId));
+    });
+    if (!trace?.targetMessageId || !trace.targetConversationId || !trace.targetBotId) throw new HubError("agent_handoff_not_found", 404);
+    const result = await this.local({ operation: "wait", host: trace.targetHostId, bot: trace.targetBotId,
+      conversation: trace.targetConversationId, requestId: input.requestId, data: { messageId: trace.targetMessageId } }, input.sourceBotId, sourceGuard, true) as ReplyState;
+    return agentHandoffResultSchema.parse({ status: result.status, text: result.text, ...(result.truncated ? { truncated: true } : {}) });
+  }
+
+  async local(raw: unknown, sourceBot: string, guard: Guard, operator = false, handoffConversationId?: string): Promise<unknown> {
     let requestId = "invalid";
     try {
       const input = botLocalRequestSchema.parse(raw); requestId = input.requestId;
@@ -358,7 +400,7 @@ export class BotMessages {
       // entry is not authority to start a new send after that turn has ended.
       const hosts = await this.hosts(guard), own = hosts.find(h => h.publicKey === this.auth.publicKey)!;
       const host = resolveBotTarget(input.host, hosts, "host");
-      let sourceConversationId: string | undefined;
+      let sourceConversationId = handoffConversationId;
       const { source, peerEpoch } = await this.store.db.serial(async () => {
         await guard(); const peerEpoch = await this.network.requireMessagePeerInTransaction(host.publicKey);
         const bot = await this.store.db.get<{ name: string }>("SELECT name FROM bots WHERE id=? AND deleted_at IS NULL AND (?=0 OR COALESCE(role,'')!='worker')", [sourceBot, Number(this.trustedWorkspace)]);
@@ -400,7 +442,7 @@ export class BotMessages {
         const key = memoKey("outgoing", sourceBot, input.requestId);
         // Delivery is a preference, not content: a retry may name another one.
         const { delivery: _delivery, ...sent } = data;
-        const content = hashSecret(networkCanonical({ target: host.publicKey, bot: input.bot, conversation: input.conversation, data: sent }));
+        const content = hashSecret(networkCanonical({ target: host.publicKey, bot: input.bot, conversation: input.conversation, data: sent, handoffConversationId }));
         const admissionScope = await this.network.messageAdmissionScopeInTransaction(host.publicKey);
         const old = await this.memo<{ content: string; admissionScope?: string }>(key);
         if (old && (old.content !== content || old.admissionScope !== admissionScope)) throw new HubError("bot_message_request_conflict", 409);
@@ -423,7 +465,8 @@ export class BotMessages {
       if (downgraded && result && typeof result === "object") result = { ...result, delivery: { requested: "steer", actual: "fell_back_to_queue", reason: "receiver_update_required" } satisfies BotMessageDeliveryReceipt };
       if (queueRequested && result && typeof result === "object" && !("delivery" in result)) result = { ...result, delivery: { requested: "queue", actual: "queued" } satisfies BotMessageDeliveryReceipt };
       if (input.operation === "send" && sourceConversationId && result && typeof result === "object") {
-        await this.recordOutgoingTrace(sourceConversationId, input.contextMessage, source, host, host.publicKey !== this.auth.publicKey, typeof data.text === "string" ? data.text : undefined, result as Record<string, unknown>).catch(() => undefined);
+        const trace = this.recordOutgoingTrace(sourceConversationId, input.contextMessage, source, host, host.publicKey !== this.auth.publicKey, typeof data.text === "string" ? data.text : undefined, result as Record<string, unknown>);
+        await (handoffConversationId ? trace : trace.catch(() => undefined));
       } else if (input.operation === "wait" && result && typeof result === "object") {
         await this.updateOutgoingTraceFromWait(sourceBot, host.id, result as Record<string, unknown>).catch(() => undefined);
       }
@@ -494,7 +537,7 @@ export class BotMessages {
       const scopeCondition = this.trustedWorkspace
         ? " AND c.type='direct' AND c.hidden=0 AND (c.client_action_id=? OR EXISTS(SELECT 1 FROM meta WHERE key='bot-messages:conversation-owner:'||c.id AND value=?))"
         : "";
-      const scopeArguments = this.trustedWorkspace ? [defaultAction, chatScope] : [];
+      const scopeArguments = this.trustedWorkspace ? [defaultAction, JSON.stringify(chatScope)] : [];
       const conversations = () => this.store.db.serial(async () => {
         await guard(); return this.store.db.all<{ id: string; name: string; lastActivityAt: number }>(`SELECT c.id,c.title AS name,COALESCE(MAX(m.created_at),c.created_at) AS lastActivityAt FROM conversations c
           JOIN conversation_members b ON b.conversation_id=c.id AND b.member_type='bot' AND b.member_id=?
@@ -524,7 +567,7 @@ export class BotMessages {
         const name = z.string().min(1).max(256).optional().parse(data.newConversation);
         const key = passportMemoKey(p, name ? "new-conversation" : "collaboration", p.source.botId, bot.id, name ? p.source.requestId : "default");
         const actionId = `bm_${hashSecret(key)}`;
-        const c = await this.store.createConversation("owner", [bot.id], `来自 ${p.source.botName} 的协作`.slice(0, 256), actionId, {}, async () => {
+        const c = await this.store.createConversation("owner", [bot.id], name ?? `来自 ${p.source.botName} 的协作`.slice(0, 256), actionId, {}, async () => {
           await guard(); await localAdmission?.();
           if (!await this.store.db.get("SELECT 1 FROM conversations WHERE owner_id='owner' AND client_action_id=?", [actionId])) {
             const rateKey = passportMemoKey(passport, "conversation-rate", passport.source.botId);

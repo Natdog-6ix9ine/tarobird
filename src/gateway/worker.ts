@@ -12,6 +12,7 @@ import { CronScheduler } from "../runtime/cron-scheduler.js";
 import { acquireInstanceLock } from "../state/instance-lock.js";
 import { loadInstanceConfig } from "../state/instance-config.js";
 import { attachGateway } from "./service.js";
+import { createConversationEngines } from "./conversation-engines.js";
 import { readGatewaySecret } from "./transport.js";
 import { loadGatewayEnvironment, GATEWAY_LEGACY_IDENTITY_KEYS } from "./environment.js";
 import { createDefaultTranscribeVoice } from "../core/voice.js";
@@ -120,7 +121,7 @@ export async function runGatewayWorker(argv: string[]): Promise<void> {
         workerBridge = bridge;
         const config = await loadInstanceConfig(stateDir), runtime = createCoreServiceRuntime({ transcribeMedia: createDefaultTranscribeVoice({ stateDir, ...(process.env.ASR_MAX_AUDIO_SECONDS ? { maxAudioSeconds: Number(process.env.ASR_MAX_AUDIO_SECONDS) } : {}) }) });
         // Gateway warnings are static codes, never transport payloads or secrets.
-        channel = await attachGateway({ stateDir, botId, recoverDeliveries: !loop.tripped, url: values["hub-url"], secret: await readGatewaySecret(path.join(stateDir, "gateway.key")), bridge, runtime, engine: config.engine, model: config.model, effort: config.effort, requireMentionInGroup: true, getActiveWorkCount: () => gatewayActiveWorkCount(runtime, bus?.activeCount() ?? 0), onWarning: code => console.warn(`[${new Date().toISOString()}] ${code}`) });
+        channel = await attachGateway({ stateDir, botId, recoverDeliveries: !loop.tripped, url: values["hub-url"], secret: await readGatewaySecret(path.join(stateDir, "gateway.key")), bridge, runtime, engine: config.engine, model: config.model, effort: config.effort, conversationEngines: createConversationEngines(stateDir, process.env), requireMentionInGroup: true, getActiveWorkCount: () => gatewayActiveWorkCount(runtime, bus?.activeCount() ?? 0), onWarning: code => console.warn(`[${new Date().toISOString()}] ${code}`) });
         if (stopRequested) break startup;
         const store = new CronStore(stateDir, { defaultTimezone: config.timezone });
         scheduler = new CronScheduler({ store, stateDir, instanceName: botId, executorManagesAdmission: true, executor: (job, signal, lifecycle) => channel!.runCron!(job, signal, lifecycle), onJobFailure: async (job, detail) => { await channel!.inConversation(job.larkChatId ?? "", () => sendCoreCronFailureNotification(channel!, job, detail)); } });

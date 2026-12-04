@@ -1,4 +1,5 @@
 import { CHAT_DRAFT_CAPABILITY } from "../client-protocol/bot-draft.js";
+import { agentHandoffDirectorySchema } from "../client-protocol/agent-handoff.js";
 import { WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY, isSlidesRequest, designOperationCapability, workbenchDesignError } from "../client-protocol/workbench-design.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchReceiptSchema, workbenchPublishedSource, workbenchContextSchema, workbenchContextOmittedSchema, type WorkbenchSource, type WorkbenchRequest, type WorkbenchContext, type WorkbenchContextOmitted } from "../client-protocol/workbench.js";
 import { widgetsEnabled } from "../runtime/widget-policy.js";
@@ -38,7 +39,7 @@ import type { AgentBusDispatch } from "../client-protocol/agent-bus.js";
 import { groupDiscussionPrompt } from "./group-discussion.js";
 import type { CronExecutor } from "../runtime/cron-scheduler.js";
 
-const context = new AsyncLocalStorage<{ conversationId: string; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; admit?: () => void }>();
+const context = new AsyncLocalStorage<{ conversationId: string; execution?: Conversation["execution"]; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; admit?: () => void }>();
 const inputSchema = z.object({ widget: z.unknown().optional(), text: z.string().optional(), markdown: z.string().optional(), card: z.unknown().optional(), post: z.unknown().optional(), image: z.unknown().optional(), file: z.unknown().optional(), audio: z.unknown().optional(), video: z.unknown().optional() });
 /** Upload failed before any publish request. Safe to repair with a new call ID. */
 export class GatewayArtifactUploadError extends Error {
@@ -113,7 +114,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       const resolvedTicketNotice = typeof ticketNotice === "boolean"
         ? ticketNotice
         : message.authorType === "user" && !!message.botSource && /^tn_/.test(message.clientMsgId ?? "") && /^tk_/.test(message.botSource.requestId);
-      const task = withChannelProfile("gateway", () => context.run({ conversationId: conversation.id, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot, canvasConnected, ticket: conversation.ticket, botSource: message.botSource, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), admit }, async () => {
+      const task = withChannelProfile("gateway", () => context.run({ conversationId: conversation.id, execution: conversation.execution, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot, canvasConnected, ticket: conversation.ticket, botSource: message.botSource, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), admit }, async () => {
         try {
           await previous;
           let executed = false;
@@ -196,15 +197,17 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   }
   connect(): Promise<void> { return this.transport.connect(); }
   supportsScopedRunPresentation(): boolean { return !!this.transport.capabilities?.includes(RUN_CAPABILITY) && this.transport.capabilities.includes(RUN_SCOPES_CAPABILITY); }
-  inConversation<T>(conversationId: string, operation: () => T): T { return withChannelProfile("gateway", () => context.run({ conversationId }, operation)); }
+  inConversation<T>(conversationId: string, operation: () => T, execution?: Conversation["execution"]): T { return withChannelProfile("gateway", () => context.run({ conversationId, execution }, operation)); }
   currentConversationId(): string | undefined { return context.getStore()?.conversationId; }
+  currentExecution(): Conversation["execution"] { return context.getStore()?.execution; }
   currentMessageId(): string | undefined { return context.getStore()?.messageId; }
-  async chatDraftCatalog() {
+  async chatDraftCatalog(network: boolean) {
     const turn = context.getStore();
     if (!this.transport.capabilities.includes(CHAT_DRAFT_CAPABILITY) || !turn?.messageId || turn.botSource || turn.groupDiscussion || turn.ticket) return undefined;
-    return z.array(z.object({ botId: z.string(), name: z.string(), engine: z.string() })).parse(await this.transport.requestLive(
-      "chat.draft.catalog", { conversationId: turn.conversationId, messageId: turn.messageId }, AbortSignal.timeout(2_000),
-    ));
+    const params = { conversationId: turn.conversationId, messageId: turn.messageId };
+    const request = (withNetwork: boolean) => this.transport.requestLive("chat.draft.catalog", { ...params, ...(withNetwork ? { network: true } : {}) }, AbortSignal.timeout(withNetwork ? 8_000 : 2_000));
+    const raw = network ? await request(true).catch(() => request(false)) : await request(false);
+    return z.union([agentHandoffDirectorySchema, z.array(z.object({ botId: z.string(), name: z.string(), engine: z.string() }))]).parse(raw);
   }
   currentTicket(): Conversation["ticket"] { return context.getStore()?.ticket; }
   workbenchContextOmitted(): WorkbenchContextOmitted | undefined { return context.getStore()?.workbenchContextOmitted; }

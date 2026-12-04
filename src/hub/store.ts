@@ -24,6 +24,7 @@ import { forwardedBlocks, messageAttachmentIds } from "../client-protocol/forwar
 import { isGeneratedVoiceFilename } from "../client-protocol/voice-presentation.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { conversationExecutionSchema } from "../client-protocol/conversation-engine.js";
 import { MAX_FRAME_BYTES, idSchema, blocksText, conversationSchema, eventSchema, messageSchema, type Block, type CardElement, type ClientFrame, type Conversation, type HubEvent, type Json, type Message } from "../client-protocol/index.js";
 import type { SnapshotFrame } from "../client-protocol/snapshot.js";
 import { enqueueEventPush } from "./push/model.js";
@@ -43,7 +44,8 @@ export type User = { id: string; name: string; role: "owner" | "member" };
 export type Device = { id: string; user_id: string; name: string; platform: string; public_key: string; revoked: number; created_at: number; last_seen: number };
 export type DeviceSummary = Omit<Device, "public_key"> & { nameSource?: "host" };
 export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: BotRole; workspacePath?: string };
-type ConversationRow = { history_origin_json?: string | null; id: string; type: "direct" | "group"; title: string; owner_id: string; parent_id: string | null; session_id: string | null; binding_id: string | null; workspace_path?: string | null; archived: number; created_at: number; hidden: number; ticket_json: string | null };
+type ConversationRow = { execution_json?: string | null; history_origin_json?: string | null; id: string; type: "direct" | "group"; title: string; owner_id: string; parent_id: string | null; session_id: string | null; binding_id: string | null; workspace_path?: string | null; archived: number; created_at: number; hidden: number; ticket_json: string | null };
+type ConversationCreateOptions = { type?: "direct" | "group"; parentId?: string; dispatchWorker?: true; workspacePath?: string; execution?: Conversation["execution"]; bindDefaultEngine?: boolean };
 type MessageRow = { group_recipient_keys_json?: string | null; history_json?: string | null; workbench_receipt_json?: string | null; discussion_json?: string | null; bot_source_json?: string | null; preview_style: string | null; preview_url: string | null; link_preview_json: string | null; forwarded_json: string | null; mentions_json: string; id: string; conversation_id: string; author_id: string; author_type: "user" | "bot" | "system"; blocks_json: string; status: Message["status"]; version: number; client_msg_id: string | null; reply_to: string | null; created_at: number };
 type MessageHeader = Pick<MessageRow, "id" | "conversation_id" | "author_id" | "author_type" | "created_at" | "version" | "client_msg_id">;
 function deletedMessageRow(row: MessageHeader): Message {
@@ -340,7 +342,7 @@ export class HubStore {
     const remoteAvatarMembers = row.type === "group" && !row.parent_id && bots.length < GROUP_AVATAR_LIMIT
       ? await this.remoteGroupAvatarMembers(id, GROUP_AVATAR_LIMIT - bots.length) : undefined;
     return conversationSchema.parse({ ...(remoteAvatarMembers?.length ? { remoteAvatarMembers } : {}), ...(row.history_origin_json ? { historyOrigin: JSON.parse(row.history_origin_json) } : {}), id: row.id, type: row.type, title: row.title, ownerId: row.owner_id, ...(row.parent_id ? { parentId: row.parent_id } : {}), botIds: bots.map((b) => b.member_id), archived: !!row.archived, ...(row.session_id ? { sessionId: row.session_id } : {}), ...(row.binding_id ? { bindingId: row.binding_id } : {}), ...(includeWorkspace && row.workspace_path ? { workspacePath: row.workspace_path } : {}), createdAt: row.created_at,
-      ...(row.hidden ? { hidden: true } : {}), ...(row.ticket_json ? { ticket: conversationTicketSchema.parse(JSON.parse(row.ticket_json)) } : {}) });
+      ...(row.execution_json ? { execution: JSON.parse(row.execution_json) } : {}), ...(row.hidden ? { hidden: true } : {}), ...(row.ticket_json ? { ticket: conversationTicketSchema.parse(JSON.parse(row.ticket_json)) } : {}) });
   }
   conversationWorkspacePath(conversationId: string): Promise<string | undefined> {
     return this.db.serial(async () => {
@@ -381,7 +383,26 @@ export class HubStore {
     });
   }
   conversationForBot(botId: string, conversationId: string): Promise<Conversation> { return this.db.serial(async () => { await this.requireBot(botId, conversationId); return this.conversationRow(conversationId); }); }
-  async createConversation(userId: string, botIds: string[], title: string, clientActionId: string, options: { type?: "direct" | "group"; parentId?: string; dispatchWorker?: true; workspacePath?: string } = {}, validate?: TransactionGuard, recordInTransaction?: (conversation: Conversation) => Promise<void>): Promise<Conversation> {
+  conversationForMember(userId: string, conversationId: string): Promise<Conversation> {
+    return this.db.serial(async () => { await this.requireMember(userId, conversationId); return this.conversationRow(conversationId); });
+  }
+  createdConversation(userId: string, clientActionId: string): Promise<Conversation | undefined> {
+    return this.db.serial(async () => {
+      const existing = await this.db.get<{ id: string }>("SELECT id FROM conversations WHERE owner_id=? AND client_action_id=?", [userId, clientActionId]);
+      return existing ? this.conversationRow(existing.id) : undefined;
+    });
+  }
+  setConversationModel(userId: string, id: string, engine: string, model: string, validate: TransactionGuard): Promise<Conversation> {
+    return this.db.transaction(async () => {
+      await validate(); await this.requireMember(userId, id);
+      const current = await this.conversationRow(id);
+      if (current.ownerId !== userId) throw new HubError("conversation_owner_required", 403);
+      if (!current.execution || current.execution.engine !== engine || current.type !== "direct" || current.archived || current.hidden) throw new HubError("conversation_engine_unavailable", 409);
+      await this.db.run("UPDATE conversations SET execution_json=? WHERE id=?", [JSON.stringify({ engine, ...(model ? { model } : {}) }), id]);
+      return this.conversationRow(id);
+    });
+  }
+  async createConversation(userId: string, botIds: string[], title: string, clientActionId: string, options: ConversationCreateOptions = {}, validate?: TransactionGuard, recordInTransaction?: (conversation: Conversation) => Promise<void>): Promise<Conversation> {
     return this.db.transaction(async () => {
       await validate?.();
       const conversation = await this.createConversationInTransaction(userId, botIds, title, clientActionId, options);
@@ -390,11 +411,11 @@ export class HubStore {
     });
   }
   /** Caller holds db.transaction; Agent Bus creates its dedicated chats atomically with the workspace. */
-  async createConversationInTransaction(userId: string, botIds: string[], title: string, clientActionId: string, options: { type?: "direct" | "group"; parentId?: string; dispatchWorker?: true; workspacePath?: string } = {}): Promise<Conversation> {
+  async createConversationInTransaction(userId: string, botIds: string[], title: string, clientActionId: string, options: ConversationCreateOptions = {}): Promise<Conversation> {
     const existing = await this.db.get<{ id: string }>("SELECT id FROM conversations WHERE owner_id=? AND client_action_id=?", [userId, clientActionId]);
     if (existing) {
       const conversation = await this.conversationRow(existing.id);
-      if (conversation.parentId !== options.parentId) throw new HubError("idempotency_conflict", 409);
+      if (conversation.parentId !== options.parentId || (options.execution && (conversation.type !== "direct" || conversation.botIds[0] !== botIds[0] || conversation.execution?.engine !== options.execution.engine || (conversation.execution?.model || "") !== (options.execution.model || "")))) throw new HubError("idempotency_conflict", 409);
       return conversation;
     }
     let parent: Conversation | undefined;
@@ -419,8 +440,11 @@ export class HubStore {
     const id = newId("gw");
     const type = parent ? "group" : options.type ?? (ids.length === 1 ? "direct" : "group");
     if (type === "direct" && ids.length !== 1) throw new HubError("direct_requires_one_bot");
+    if (options.execution && type !== "direct") throw new HubError("conversation_engine_requires_direct", 400);
     const workspacePath = options.workspacePath?.trim() || parent?.workspacePath || null;
-    await this.db.run("INSERT INTO conversations(id,type,title,owner_id,created_at,client_action_id,parent_id,workspace_path) VALUES(?,?,?,?,?,?,?,?)", [id, type, title, userId, Date.now(), clientActionId, parent?.id ?? null, workspacePath]);
+    const botEngine = options.bindDefaultEngine && type === "direct" ? await this.db.get<{ engine: string }>("SELECT engine FROM bots WHERE id=?", [ids[0]!]) : undefined;
+    const execution = options.execution ? { engine: options.execution.engine, ...(options.execution.model ? { model: options.execution.model } : {}) } : conversationExecutionSchema.safeParse(botEngine).data;
+    await this.db.run("INSERT INTO conversations(id,type,title,owner_id,created_at,client_action_id,parent_id,workspace_path,execution_json) VALUES(?,?,?,?,?,?,?,?,?)", [id, type, title, userId, Date.now(), clientActionId, parent?.id ?? null, workspacePath, execution ? JSON.stringify(execution) : null]);
     if (parent) await this.db.run("INSERT INTO conversation_members SELECT ?,'user',member_id,0 FROM conversation_members WHERE conversation_id=? AND member_type='user'", [id, parent.id]);
     else await this.db.run("INSERT INTO conversation_members VALUES(?,'user',?,0)", [id, userId]);
     for (const bot of ids) await this.db.run("INSERT INTO conversation_members VALUES(?,'bot',?,0)", [id, bot]);

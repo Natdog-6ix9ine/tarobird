@@ -6,9 +6,11 @@ import type { ClientFrame, Conversation } from "../../src/client-protocol/index.
 import { GROUP_MAX_TOTAL_MEMBERS, groupBotDirectorySchema, makeGroupMemberKey, type GroupPeerBot } from "../../src/client-protocol/group-members.js";
 import { workspaceDisplayName } from "../../src/client-protocol/saved-workspaces.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
-import type { Bot, ConnectionState, HubConnection } from "./connection.js";
+import type { Bot, HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
 import { CreationDialog } from "./CreationDialog.js";
+import { conversationEngineName, readConversationEngines } from "./ConversationEngine.js";
+import type { ConversationExecution } from "../../src/client-protocol/conversation-engine.js";
 import { NewBot } from "./NewBot.js";
 import { t, useLocale } from "./i18n.js";
 import { useSavedWorkspaces, WorkspaceAddForm } from "./WorkspacePicker.js";
@@ -16,9 +18,6 @@ import "./conversation-creation.css";
 import "./workspace-picker.css";
 
 export type ConversationCreation = { kind: "direct" | "group"; botId?: string } | { kind: "topic"; group: Conversation };
-export function offersNetworkCollaboration(state: Pick<ConnectionState, "crossHostGroupCreateAvailable" | "trustedBotCollaboration" | "user">): boolean {
-  return !!state.crossHostGroupCreateAvailable && !!state.trustedBotCollaboration && state.user?.role === "owner";
-}
 export function NewConversation({ hostName, connection, bots: directoryBots, request, created, close }: { hostName?: string; connection: HubConnection; bots: Bot[]; request: ConversationCreation; created: (conversation: Conversation) => void; close: () => void }) {
   useLocale(); const labels = useBotLabels();
   const state = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
@@ -34,15 +33,32 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
   const [workspaceOverride, setWorkspaceOverride] = useState<string>("");
   const [addingWorkspace, setAddingWorkspace] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [catalog, setCatalog] = useState<{ botId: string; engines: Awaited<ReturnType<typeof readConversationEngines>> }>();
+  const [choice, setChoice] = useState<{ botId: string; execution: ConversationExecution }>();
+  const [catalogLoading, setCatalogLoading] = useState(false);
   const submitted = useRef<Extract<ClientFrame, { type: "conversation.create" | "topic.create" }>>(undefined);
   const showWorkspacePicker = request.kind !== "topic" && state.user?.role === "owner" && !!state.savedWorkspacesAvailable;
   const savedWorkspaces = useSavedWorkspaces(connection, showWorkspacePicker && state.status === "online");
   const candidateCount = chosen.length + remoteChoices.length;
   const primaryBot = candidateCount === 1 && chosen.length === 1 ? bots.find(bot => bot.id === chosen[0]) : undefined;
+  const engineBotId = request.kind === "direct" ? primaryBot?.id : undefined;
+  const engines = catalog?.botId === engineBotId ? catalog?.engines ?? [] : [];
+  const execution = choice?.botId === engineBotId ? choice?.execution : undefined;
+  const currentEngine = execution?.engine ?? primaryBot?.engine;
+  const currentModels = engines.find(engine => engine.id === currentEngine)?.models ?? [];
+  useEffect(() => {
+    if (!engineBotId || !primaryBot?.online || state.status !== "online") { setCatalogLoading(false); return; }
+    const abort = new AbortController();
+    setCatalogLoading(true);
+    void readConversationEngines(connection, engineBotId, anySignal([abort.signal, timeoutSignal(14_000)]))
+      .then(engines => { if (!abort.signal.aborted) setCatalog({ botId: engineBotId, engines }); })
+      .catch(() => { if (!abort.signal.aborted) setCatalog({ botId: engineBotId, engines: [] }); })
+      .finally(() => { if (!abort.signal.aborted) setCatalogLoading(false); });
+    return () => abort.abort();
+  }, [connection, engineBotId, primaryBot?.online, state.status]);
   const defaultWorkspacePath = primaryBot?.workspacePath;
   const defaultWorkspaceLabel = defaultWorkspacePath ? workspaceDisplayName(defaultWorkspacePath) : t("Bot 默认目录");
-  const collaboration = request.kind === "group" && offersNetworkCollaboration(state);
-  const heading = request.kind === "topic" ? t("新建话题") : collaboration ? t("新建协作") : request.kind === "group" ? t("新建群组") : t("新建对话");
+  const heading = request.kind === "topic" ? t("新建话题") : request.kind === "group" ? t("新建群聊") : t("新建对话");
   const crossDevice = request.kind === "group" && !!state.crossHostGroupCreateAvailable && state.user?.role === "owner";
   useEffect(() => {
     if (!crossDevice || state.status !== "online") return;
@@ -60,7 +76,7 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
   const submit = async () => {
     if (busy || !chosen.length || candidateCount > GROUP_MAX_TOTAL_MEMBERS) return; setBusy(true); setError("");
     submitted.current ??= request.kind === "topic" ? { v: 1, type: "topic.create", groupId: request.group.id, title: title.trim() || t("新话题"), clientActionId: `create_${crypto.randomUUID()}` }
-      : { v: 1, type: "conversation.create", conversationType: request.kind, botIds: chosen, ...(remoteChoices.length ? { remoteBots: remoteChoices.map(({ hostId, botId }) => ({ hostId, botId })) } : {}), title: title.trim() || (request.kind === "group" ? t("新群组") : t("与 {0} 的新对话", labels.get(chosen[0] ?? "") ?? bots.find((bot) => bot.id === chosen[0])?.name ?? "Bot")), ...(workspaceOverride ? { workspacePath: workspaceOverride } : {}), clientActionId: `create_${crypto.randomUUID()}` };
+      : { v: 1, type: "conversation.create", conversationType: request.kind, botIds: chosen, ...(execution ? { execution } : {}), ...(remoteChoices.length ? { remoteBots: remoteChoices.map(({ hostId, botId }) => ({ hostId, botId })) } : {}), title: title.trim() || (request.kind === "group" ? t("新群组") : t("与 {0} 的新对话", labels.get(chosen[0] ?? "") ?? bots.find((bot) => bot.id === chosen[0])?.name ?? "Bot")), ...(workspaceOverride ? { workspacePath: workspaceOverride } : {}), clientActionId: `create_${crypto.randomUUID()}` };
     try { created(await connection.createConversation(submitted.current)); }
     catch (error) {
       if (error instanceof HubHttpError && error.status >= 400 && error.status < 500) {
@@ -89,6 +105,23 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
     {crossDevice && directoryLoading && <p role="status" className="muted">{t("正在查找已共享的 Bot…")}</p>}
     {crossDevice && directoryError && <p role="status" className="muted">{t("暂时无法读取网络 Bot。")}</p>}
     {remoteChoices.length > 0 && !chosen.length && <p role="status" className="muted">{t("跨设备群组目前至少需要一个当前设备的 Bot。")}</p>}
+    {engineBotId && catalogLoading && <p className="muted" role="status">{t("正在读取会话引擎…")}</p>}
+    {engineBotId && engines.length > 0 && <div className="conversation-engine-fields">
+      <label>{t("选择引擎")}<select value={currentEngine ?? ""} disabled={busy || !!submitted.current} onChange={event => {
+        const selected = engines.find(engine => engine.id === event.target.value);
+        setChoice(selected ? { botId: engineBotId, execution: { engine: selected.id, ...(selected.id !== primaryBot?.engine ? { model: "" } : {}) } } : undefined);
+      }}>
+        {!engines.some(engine => engine.id === primaryBot?.engine) && <option value={primaryBot?.engine ?? ""}>{conversationEngineName(primaryBot?.engine ?? "")}</option>}
+        {engines.map(engine => <option key={engine.id} value={engine.id}>{conversationEngineName(engine.id)}</option>)}
+      </select></label>
+      <label>{t("会话模型")}<select value={execution?.model ?? ""} disabled={busy || !!submitted.current || !currentModels.length} onChange={event => {
+        const selected = engines.find(engine => engine.id === currentEngine);
+        if (selected) setChoice({ botId: engineBotId, execution: { engine: selected.id, model: event.target.value } });
+      }}>
+        <option value="">{currentEngine === primaryBot?.engine ? primaryBot?.model || t("跟随 Bot 默认模型") : t("引擎默认模型")}</option>
+        {currentModels.filter(model => model.id).map(model => <option key={model.id} value={model.id}>{model.label ?? model.id}</option>)}
+      </select></label>
+    </div>}
     {showWorkspacePicker && <div className="new-chat-workspace" role="group" aria-label={t("对话工作区")}>
       <div className="new-chat-workspace-head">
         <span>{t("本次对话工作区")}</span>
@@ -118,6 +151,6 @@ export function NewConversation({ hostName, connection, bots: directoryBots, req
     {request.kind !== "topic" && state.user?.role === "owner" && <div className="creation-empty">{!bots.length && <p>{t("先创建一个 Bot，之后就能快速开对话和群组。")}</p>}<button type="button" disabled={busy || !!submitted.current || state.status !== "online"} onClick={() => setCreatingBot(true)}>{t("新建 Bot")}</button></div>}
     {(chosen.some(id => !bots.find(bot => bot.id === id)?.online) || remoteChoices.some(bot => !bot.online)) && <p className="muted">{t("离线 Bot 会在上线后处理消息。")}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
-    <button className="primary full" disabled={busy || !chosen.length || connection.state.status !== "online"}>{busy ? <LoaderCircle className="spin" size={17}/> : <Plus size={17}/>} {busy ? t("正在创建…") : error ? t("重试创建") : collaboration ? t("创建协作") : request.kind === "group" ? t("创建群组") : request.kind === "topic" ? t("创建话题") : t("创建对话")}</button>
+    <button className="primary full" disabled={busy || !chosen.length || connection.state.status !== "online"}>{busy ? <LoaderCircle className="spin" size={17}/> : <Plus size={17}/>} {busy ? t("正在创建…") : error ? t("重试创建") : request.kind === "group" ? t("创建群聊") : request.kind === "topic" ? t("创建话题") : t("创建对话")}</button>
   </form></CreationDialog>;
 }

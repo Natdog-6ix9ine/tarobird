@@ -169,10 +169,10 @@ test('safe areas protect pairing, inbox, chat, sheets and previews and update af
     await page.getByRole('button', {name:'关闭连接状态与线路', exact:true}).click();
     await page.getByRole('button', {name:'打开会话列表', exact:true}).click();
     await mobileHome(page).getByRole('button', {name:'新建', exact:true}).click();
-    await mobileHome(page).getByRole('menuitem', {name:'新建群组', exact:true}).click();
-    const group = page.getByRole('dialog', {name:'新建群组', exact:true});
+    await mobileHome(page).getByRole('menuitem', {name:'新建群聊', exact:true}).click();
+    const group = page.getByRole('dialog', {name:'新建群聊', exact:true});
     await within(group.locator('header'), portrait);
-    const create = group.getByRole('button', {name:'创建群组', exact:true});
+    const create = group.getByRole('button', {name:'创建群聊', exact:true});
     await create.scrollIntoViewIfNeeded(); await within(create, portrait);
     await page.keyboard.press('Escape');
     await selectConversation(page, chat.title);

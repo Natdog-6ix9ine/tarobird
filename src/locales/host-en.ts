@@ -1,5 +1,8 @@
 /** English Host/Gateway/Core message catalog (Chinese source key -> English text). */
 export const HOST_EN = {
+  "请在输入栏的会话模型菜单中查看或切换模型。": "Use the conversation model menu in the composer to view or change the model.",
+  "当前会话引擎：{0}。如需使用其他引擎，请新建对话。": "This chat uses {0}. Start a new chat to use another engine.",
+  "此会话绑定的引擎 {0} 当前不可用。未切换到其他引擎。": "The engine for this chat ({0}) is unavailable. No fallback engine was used.",
   "请先在当前对话发送一条消息，再使用 OMP Fast Mode。": "Send a message in this conversation before using OMP Fast Mode.",
   "当前 OMP 会话未提供 Fast Mode 命令。": "Fast Mode is not available in this OMP session.",
   "当前会话已经压缩，没有新的内容可压缩。": "This session is already compacted. There is nothing new to compact.",

@@ -20,7 +20,7 @@ async function select(page: Page, name: string) { await selectConversation(page,
 
 test("friendly collaboration routes duplicate names by ID and preserves exact source across both devices and offline reload", async ({ page, browser }, info) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "client-delegation-"));
-  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), managedBots: { entrypoint: "unused" } });
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), managedBots: { entrypoint: "unused" }, trustedBotCollaboration: false });
   let stopped = false;
   const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }), phone = await phoneContext.newPage();
   const main = `client_${"c".repeat(24)}`, alpha = `client_${"a".repeat(24)}`, beta = `client_${"b".repeat(24)}`, ids = [main, alpha, beta];
@@ -49,18 +49,24 @@ test("friendly collaboration routes duplicate names by ID and preserves exact so
     }
     await pair(page); await pair(phone);
     await page.getByRole("textbox", { name: "消息", exact: true }).fill("ASK_SOURCE exact routing");
-    await page.getByRole("button", { name: "发起 Bot 协作", exact: true }).click();
-    let dialog = page.getByRole("dialog", { name: "发起 Bot 协作", exact: true });
+    await page.getByRole("button", { name: "发起协作", exact: true }).click();
+    let dialog = page.getByRole("dialog", { name: "发起协作", exact: true });
     await expect(dialog.getByRole("textbox", { name: "协作任务" })).toHaveValue("ASK_SOURCE exact routing");
     await dialog.getByRole("combobox", { name: "发起 Bot", exact: true }).selectOption({ label: "研究助手 · aaaaaa" });
     await dialog.getByRole("combobox", { name: "协作对象", exact: true }).selectOption({ label: "研究助手 · bbbbbb" });
     await expect(dialog.getByRole("combobox", { name: "协作对象", exact: true })).toHaveValue(beta);
     await dialog.getByRole("textbox", { name: "协作任务" }).fill("\u200b\u200d");
-    await expect(dialog.getByRole("button", { name: "发送协作任务", exact: true })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "运行一次", exact: true })).toBeDisabled();
     await expect(dialog).not.toContainText("任务文字过长");
     await dialog.getByRole("textbox", { name: "协作任务" }).fill("ASK_SOURCE exact routing");
     await page.screenshot({ path: info.outputPath("delegation-picker-desktop.png") });
-    await dialog.getByRole("button", { name: "发送协作任务", exact: true }).click();
+    await dialog.getByRole("button", { name: "运行一次", exact: true }).click();
+    await expect(dialog.getByRole("status").getByText("任务已发送", { exact: false })).toBeVisible();
+    await dialog.getByRole("button", { name: "保存为工作流", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "工作流名称", exact: true }).fill("从对话保存的工作流");
+    await dialog.getByRole("button", { name: "保存为工作流", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("button", { name: "打开工作流：从对话保存的工作流", exact: true })).toBeVisible();
     await expect.poll(() => calls.filter((call) => call.type === "bus").length).toBe(1); expect(calls[0]).toMatchObject({ id: beta, text: "ASK_SOURCE exact routing" });
     const snapshot = () => hub.store.snapshot("owner", conversation.id);
     await expect.poll(async () => (await snapshot()).messages.some((m) => blocksText(m.blocks).includes("ANSWER"))).toBe(true);
@@ -103,12 +109,13 @@ test("friendly collaboration routes duplicate names by ID and preserves exact so
     await select(page, conversation.title);
     for (const mode of ["fan", "chain", "verify"] as const) {
       await phone.getByRole("button", { name: "更多聊天操作", exact: true }).click();
-      await phone.getByRole("dialog", { name: "聊天操作", exact: true }).getByRole("button", { name: "发起 Bot 协作", exact: true }).click(); dialog = phone.getByRole("dialog", { name: "发起 Bot 协作", exact: true });
+      await phone.getByRole("dialog", { name: "聊天操作", exact: true }).getByRole("button", { name: "发起协作", exact: true }).click(); dialog = phone.getByRole("dialog", { name: "发起协作", exact: true });
       await dialog.getByRole("combobox", { name: "发起 Bot", exact: true }).selectOption(main); await dialog.getByRole("combobox", { name: "协作方式", exact: true }).selectOption(mode);
       await expect(dialog.locator(".delegation-route")).toContainText("研究助手 · bbbbbb");
       await dialog.getByRole("textbox", { name: "协作任务" }).fill(`TASK_${mode}`);
       if (mode === "chain") await phone.screenshot({ path: info.outputPath("delegation-picker-phone.png") });
-      await dialog.getByRole("button", { name: "发送协作任务", exact: true }).click();
+      await dialog.getByRole("button", { name: "运行一次", exact: true }).click();
+      await dialog.getByRole("button", { name: "返回对话", exact: true }).click();
       await expect.poll(async () => (await snapshot()).messages.some((m) => m.authorType === "user" && blocksText(m.blocks) === `/${mode} --bots=${mode === "verify" ? beta : `${alpha},${beta}`} -- TASK_${mode}`)).toBe(true);
       await expect.poll(async () => (await hub.store.pendingForBot(main)).length).toBe(0);
     }
@@ -124,7 +131,7 @@ test("friendly collaboration routes duplicate names by ID and preserves exact so
     await enterMobileChat(phone, conversation.title);
     expect(calls.filter((call) => call.type === "bus")).toHaveLength(6);
     await phone.getByRole("button", { name: "更多聊天操作", exact: true }).click();
-    await phone.getByRole("dialog", { name: "聊天操作", exact: true }).getByRole("button", { name: "发起 Bot 协作", exact: true }).click(); dialog = phone.getByRole("dialog", { name: "发起 Bot 协作", exact: true });
+    await phone.getByRole("dialog", { name: "聊天操作", exact: true }).getByRole("button", { name: "发起协作", exact: true }).click(); dialog = phone.getByRole("dialog", { name: "发起协作", exact: true });
     // Use an independent context without a service worker for the legacy Hub
     // response fixture; WebKit cannot route requests owned by a service worker.
     const legacyContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
@@ -136,14 +143,14 @@ test("friendly collaboration routes duplicate names by ID and preserves exact so
       });
       await pair(legacyPage);
       await legacyPage.getByRole("button", { name: "更多聊天操作", exact: true }).click();
-      await legacyPage.getByRole("dialog", { name: "聊天操作", exact: true }).getByRole("button", { name: "发起 Bot 协作", exact: true }).click();
-      const legacyDialog = legacyPage.getByRole("dialog", { name: "发起 Bot 协作", exact: true });
+      await legacyPage.getByRole("dialog", { name: "聊天操作", exact: true }).getByRole("button", { name: "发起协作", exact: true }).click();
+      const legacyDialog = legacyPage.getByRole("dialog", { name: "发起协作", exact: true });
       await legacyDialog.getByRole("combobox", { name: "发起 Bot", exact: true }).selectOption(main);
       await legacyDialog.getByRole("combobox", { name: "协作方式", exact: true }).selectOption("chain");
       await expect(legacyDialog).toContainText("当前使用已保存的流程");
       await legacyDialog.getByRole("textbox", { name: "协作任务" }).fill("UNSENT_LEGACY_PLAN");
       await updateInstanceConfig(path.join(root, "bots", main), config => { (config.bus as { chain: string[] }).chain = [beta, alpha]; });
-      await legacyDialog.getByRole("button", { name: "发送协作任务", exact: true }).click();
+      await legacyDialog.getByRole("button", { name: "运行一次", exact: true }).click();
       await expect(legacyDialog.getByRole("alert")).toContainText("协作状态已变化");
       await expect(legacyDialog.getByRole("list", { name: "执行顺序" }).locator("li").first()).toContainText("研究助手 · bbbbbb");
       expect(calls.filter(call => call.type === "bus")).toHaveLength(6);
@@ -153,15 +160,15 @@ test("friendly collaboration routes duplicate names by ID and preserves exact so
     await updateInstanceConfig(path.join(root, "bots", beta), (config) => { (config.bus as { peers: string[] }).peers = [alpha]; });
     // A permission change after the picker opened must be caught by the final
     // preflight, without enqueueing a task or losing the user's text.
-    await dialog.getByRole("button", { name: "发送协作任务", exact: true }).click();
+    await dialog.getByRole("button", { name: "运行一次", exact: true }).click();
     await expect(dialog.getByRole("alert")).toContainText("协作状态已变化");
     await expect(dialog.getByRole("textbox", { name: "协作任务" })).toHaveValue("UNSENT_DRAFT");
     expect(calls.filter((call) => call.type === "bus")).toHaveLength(6);
-    await dialog.getByRole("button", { name: "刷新协作状态", exact: true }).click(); await expect(dialog.getByRole("button", { name: "发送协作任务", exact: true })).toBeDisabled();
+    await dialog.getByRole("button", { name: "刷新协作状态", exact: true }).click(); await expect(dialog.getByRole("button", { name: "运行一次", exact: true })).toBeDisabled();
     await expect(dialog).toContainText("尚未双向授权"); await expect(dialog.getByRole("combobox", { name: "协作对象", exact: true })).toHaveValue(beta);
     await updateInstanceConfig(path.join(root, "bots", beta), (config) => { (config.bus as { peers: string[] }).peers = [main, alpha]; });
     await updateInstanceConfig(path.join(root, "bots", main), (config) => { (config.bus as { peers: string[] }).peers = [alpha]; });
-    await dialog.getByRole("button", { name: "刷新协作状态", exact: true }).click(); await expect(dialog.getByRole("button", { name: "发送协作任务", exact: true })).toBeDisabled();
+    await dialog.getByRole("button", { name: "刷新协作状态", exact: true }).click(); await expect(dialog.getByRole("button", { name: "运行一次", exact: true })).toBeDisabled();
     await expect(dialog.getByRole("combobox", { name: "协作对象", exact: true }).locator(`option[value="${beta}"]`)).toHaveCount(1);
     await updateInstanceConfig(path.join(root, "bots", main), (config) => { (config.bus as { peers: string[] }).peers = [alpha, beta]; });
     await dialog.getByRole("button", { name: "编辑 协调助手 的协作设置", exact: true }).click();

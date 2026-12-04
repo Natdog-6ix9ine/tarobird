@@ -121,7 +121,7 @@ for (const width of [880, 1000]) test(`unfolded iPhone at ${width}px: two tall p
     await expect(page.locator(".adhd-card")).toHaveCount(2);
     await assertPaneContent(page);
     const shell = page.locator(".adhd-shell");
-    await expect(page.getByRole("button", { name: "打开 Agent Bus" })).toHaveCount(0); // desktop-only
+    await expect(page.getByRole("button", { name: "打开工作流" })).toHaveCount(0); // desktop-only
     await expect(shell).toHaveAttribute("data-adhd-device", "phone");
     const columns = page.getByLabel("ADHD 每行窗口数", { exact: true });
     await expect(columns.locator("option")).toHaveText(["自动", "2 列"]);

@@ -66,10 +66,10 @@ child.on('error', () => process.exit(1)); child.on('exit', (code) => process.exi
       await page.getByRole("button", { name: "关闭运行状态", exact: true }).click();
     }
     await expect.poll(async () => Object.keys((await readRegistry(path.join(root, "hub", "bots"))).instances).length, { timeout: 20_000 }).toBe(3);
-    await clickAppAction(page, "新建群组", page.getByRole("button", { name: "新建群组", exact: true }));
-    const dialog = page.getByRole("dialog", { name: "新建群组" });
+    await clickAppAction(page, "新建群聊", page.getByRole("button", { name: "新建群聊", exact: true }));
+    const dialog = page.getByRole("dialog", { name: "新建群聊" });
     for (const bot of bots) await dialog.getByRole("checkbox", { name: new RegExp(bot.name) }).check();
-    await dialog.getByPlaceholder("为这段对话起个名字").fill("多 Bot 协作验收"); await dialog.getByRole("button", { name: "创建群组", exact: true }).click();
+    await dialog.getByPlaceholder("为这段对话起个名字").fill("多 Bot 协作验收"); await dialog.getByRole("button", { name: "创建群聊", exact: true }).click();
     await expect(page.getByRole("heading", { name: "多 Bot 协作验收", exact: true })).toBeVisible();
     await pair(phone);
     const conversation = (await hub.store.conversations("owner"))[0]!;
@@ -78,13 +78,13 @@ child.on('error', () => process.exit(1)); child.on('exit', (code) => process.exi
       const match = text.match(/^\/(ask|fan|chain|verify)\s+([\s\S]+)$/); if (!match) throw new Error("fixture_command_invalid");
       const mode = match[1]!, input = match[2]!, split = input.indexOf(" ");
       const target = mode === "ask" ? input.slice(0, split) : undefined, prompt = mode === "ask" ? input.slice(split + 1) : input;
-      await page.getByRole("button", { name: "发起 Bot 协作", exact: true }).click();
-      const dialog = page.getByRole("dialog", { name: "发起 Bot 协作", exact: true });
+      await page.getByRole("button", { name: "发起协作", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "发起协作", exact: true });
       await dialog.getByRole("combobox", { name: "发起 Bot", exact: true }).selectOption(main!.id);
       await dialog.getByRole("combobox", { name: "协作方式", exact: true }).selectOption(mode);
       if (target) await dialog.getByRole("combobox", { name: "协作对象", exact: true }).selectOption(target);
       await dialog.getByRole("textbox", { name: "协作任务", exact: true }).fill(prompt);
-      await dialog.getByRole("button", { name: "发送协作任务", exact: true }).click();
+      await dialog.getByRole("button", { name: "运行一次", exact: true }).click();
     };
     const idle = async () => { await expect.poll(async () => (await hub.store.pendingForBot(main!.id)).length).toBe(0); };
     const command = async (text: string, marker: string) => {

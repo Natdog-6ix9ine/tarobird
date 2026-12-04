@@ -31,7 +31,7 @@ test('phone collaboration header stays below status bar when keyboard opens', as
     document.querySelector('dialog')?.close();
     const root = document.documentElement; root.style.setProperty('--safe-area-inset-top', '59px'); root.style.setProperty('--safe-area-inset-bottom', '34px');
     const dialog = document.createElement('dialog'); dialog.className = 'creation-dialog delegation-dialog';
-    dialog.innerHTML = '<header><h2>发起 Bot 协作</h2><button>关闭</button></header><div class="delegation-scroll"><label>协作任务<textarea></textarea></label></div><footer class="delegation-footer"><button>发送协作任务</button></footer>';
+    dialog.innerHTML = '<header><h2>发起协作</h2><button>关闭</button></header><div class="delegation-scroll"><label>协作任务<textarea></textarea></label></div><footer class="delegation-footer"><button>运行一次</button></footer>';
     document.body.append(dialog); dialog.showModal();
   });
   const dialog = page.locator('dialog.delegation-dialog');

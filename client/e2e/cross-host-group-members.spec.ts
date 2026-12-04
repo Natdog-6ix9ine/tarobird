@@ -9,7 +9,7 @@ import { selectConversation, showDisconnectedBots } from "./fixtures/mobile.js";
 for (const phone of [false, true]) {
   test.describe(phone ? "phone viewport" : "desktop", () => {
     test.use({ serviceWorkers: "block", ...(phone ? { viewport: { width: 390, height: 740 }, isMobile: true, hasTouch: true } : {}) });
-    test("New collaboration directly selects cross-device Bots and lists the full roster", async ({ page }) => {
+    test("New group chat directly selects cross-device Bots and lists the full roster", async ({ page }) => {
       const root = await mkdtemp(path.join(os.tmpdir(), "group-member-picker-"));
       const hub = await HubServer.start({ stateDir: path.join(root, "group"), clientDir: path.resolve("dist"), trustedBotCollaboration: true });
       const peer = await HubServer.start({ stateDir: path.join(root, "peer") });
@@ -31,18 +31,18 @@ for (const phone of [false, true]) {
         await page.getByRole("button", { name: "新建", exact: true }).click();
         const menu = page.getByRole(phone ? "menu" : "group", { name: /新建/ });
         await expect(menu).toBeVisible();
-        await expect(menu.getByText("新建群组", { exact: true })).toHaveCount(0);
-        const collaboration = menu.getByText("新建协作", { exact: true });
+        await expect(menu.getByText("新建协作", { exact: true })).toHaveCount(0);
+        const collaboration = menu.getByText("新建群聊", { exact: true });
         await expect(collaboration).toHaveCount(1);
         await collaboration.click();
-        const dialog = page.getByRole("dialog", { name: "新建协作", exact: true });
+        const dialog = page.getByRole("dialog", { name: "新建群聊", exact: true });
         await expect(page.getByRole("dialog", { name: "选择运行主机", exact: true })).toHaveCount(0);
         const remoteBot = dialog.getByRole("checkbox", { name: /同名助手.*示例远端/ });
         await expect(remoteBot).toBeVisible();
         await expect(dialog.getByRole("checkbox")).toHaveCount(11);
         for (const checkbox of await dialog.getByRole("checkbox").all()) await checkbox.check();
         await dialog.getByPlaceholder("为这段对话起个名字").fill("成员选择示例群");
-        await dialog.getByRole("button", { name: "创建协作", exact: true }).click();
+        await dialog.getByRole("button", { name: "创建群聊", exact: true }).click();
         await expect(dialog).toHaveCount(0);
         const group = (await hub.store.conversations("owner")).find(conversation => conversation.title === "成员选择示例群")!;
         const member = (await hub.crossHostGroups.getState("owner", group.id, false)).members.find(member => member.kind === "remote")!;

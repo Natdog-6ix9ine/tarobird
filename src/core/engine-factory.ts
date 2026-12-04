@@ -39,6 +39,7 @@ export interface BridgeDependencyOptions {
   transport?: "telegram" | "lark" | "gateway";
   startupInstructions?: (config: Awaited<ReturnType<typeof loadInstanceConfig>>) => string | null;
   runtimeInstructions?: () => string;
+  configFile?: string;
 }
 
 function resolveSharedCodexHome(env: Pick<EnvSource, "HOME" | "USERPROFILE" | "CODEX_HOME">): string | null {
@@ -325,7 +326,7 @@ export function resolveEngineRuntime(
   return codexRuntime ?? "app-server";
 }
 
-function resolveClaudeExecutable(env: EnvSource): string {
+export function resolveClaudeExecutable(env: EnvSource): string {
   if (env.CLAUDE_EXECUTABLE) {
     return env.CLAUDE_EXECUTABLE;
   }
@@ -722,7 +723,7 @@ export async function createBridgeDependenciesForConfig(
   const accessStore = new AccessStore(config.accessStatePath);
   const sessionStore = new SessionStore(config.sessionStatePath);
   const instructionsPath = await prepareBotInstructions(config.stateDir);
-  const configPath = path.join(config.stateDir, "config.json");
+  const configPath = options.configFile ?? path.join(config.stateDir, "config.json");
   const adapter = await createAdapter(env, config, configPath, options);
   const sessionManager = new SessionManager(sessionStore, adapter);
   const maxConcurrentTurns = resolveMaxConcurrentTurns(env);
@@ -735,7 +736,7 @@ export async function createBridgeDependenciesForConfig(
     },
     beforeRetry: async (locale) => {
       // Reload fail-closed: configuration and budget may change during a wait.
-      const latest = await readValidatedConfigFile(configPath, { forExecution: true, requireValidBudget: true });
+      const latest = await readValidatedConfigFile(path.join(config.stateDir, "config.json"), { forExecution: true, requireValidBudget: true });
       const exhausted = await checkBudgetAvailability(config.stateDir, latest.budgetUsd, locale);
       if (exhausted) throw new EngineRecoveryBudgetError(exhausted.message);
     },

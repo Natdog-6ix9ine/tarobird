@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 // Copy on read; the next explicit settings update writes only canonical keys.
 function normalizeConfigNames(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
@@ -551,9 +552,28 @@ export async function readValidatedConfigFile(configPath: string, options: { for
   return sanitizeConfigCompatibility(result.data, configPath);
 }
 
+const instanceConfigScope = new AsyncLocalStorage<{ stateDir: string; file: string }>();
+export function withInstanceConfigPath<T>(stateDir: string, file: string, run: () => T): T {
+  return instanceConfigScope.run({ stateDir, file }, run);
+}
+
+function instanceConfigPath(stateDir: string): string {
+  const scope = instanceConfigScope.getStore();
+  return scope?.stateDir === stateDir ? scope.file : path.join(stateDir, "config.json");
+}
+
 export async function loadInstanceConfig(stateDir: string): Promise<InstanceConfig> {
-  const configPath = path.join(stateDir, "config.json");
-  const config = await readValidatedConfigFile(configPath);
+  const configPath = instanceConfigPath(stateDir);
+  const basePath = path.join(stateDir, "config.json");
+  const config = await readValidatedConfigFile(configPath, { forExecution: configPath !== basePath });
+  if (configPath !== basePath) {
+    const base = await readValidatedConfigFile(basePath, { forExecution: true, requireValidBudget: true });
+    config.locale = base.locale;
+    config.timezone = base.timezone;
+    config.budgetUsd = base.budgetUsd;
+    config.workspacePath = base.workspacePath ?? base.resume?.workspacePath;
+    config.role = base.role;
+  }
 
   const effort = VALID_EFFORT_LEVELS.includes(config.effort as EffortLevel) ? config.effort as EffortLevel : undefined;
   return {
@@ -591,7 +611,7 @@ export async function updateInstanceConfig<T = void>(
   stateDir: string,
   updater: (config: Record<string, unknown>) => T,
 ): Promise<T> {
-  const configPath = path.join(stateDir, "config.json");
+  const configPath = instanceConfigPath(stateDir);
   return await withFileMutex(configPath, async () => {
     let config: Record<string, unknown> = {};
     let needsRecovery = false;

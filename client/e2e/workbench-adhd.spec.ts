@@ -361,10 +361,10 @@ test('narrow ADHD browser keeps composer reachable and recovers after mode chang
     await page.screenshot({path:info.outputPath('adhd-browser-narrow-menu.png')});
     await page.keyboard.press('Escape');
     await page.screenshot({path:info.outputPath('adhd-browser-narrow.png')});
-    await page.getByRole('button',{name:'打开 Agent Bus',exact:true}).click();
+    await page.getByRole('button',{name:'打开工作流',exact:true}).click();
     await expect(page.locator('.agent-bus-dock')).toHaveClass(/is-open/);
     await expect.poll(()=>page.evaluate(()=>(window as any).browserFixture.layouts.at(-1)?.hidden)).toBe(true);
-    await page.getByRole('button',{name:'收起 Agent Bus',exact:true}).click();
+    await page.getByRole('button',{name:'收起工作流',exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>(window as any).browserFixture.layouts.at(-1)?.hidden)).toBe(false);
     await page.setViewportSize({width:700,height:900});
     await expect(page.getByRole('heading',{name:'拉宽窗口，继续多对话',exact:true})).toBeVisible();
@@ -405,7 +405,7 @@ test('ADHD personal browser opens beside the board, keeps pages across conversat
     await card(page,f.a.id).locator('.composer textarea').click();
     expect(await nativeViews(page)).toEqual([first]);
     await expect(dock.getByText('可在主对话中让 Bot 操作此页',{exact:true})).toHaveCount(0);
-    const entry=await toggle.boundingBox(),bus=await page.getByRole('button',{name:'打开 Agent Bus',exact:true}).boundingBox();
+    const entry=await toggle.boundingBox(),bus=await page.getByRole('button',{name:'打开工作流',exact:true}).boundingBox();
     expect(entry!.x-bus!.x-bus!.width).toBeLessThan(15);
     await page.screenshot({path:info.outputPath('adhd-personal-browser.png'),animations:'disabled'});
     await dock.getByRole('button',{name:'新建浏览器标签',exact:true}).click();
@@ -420,7 +420,7 @@ test('ADHD personal browser opens beside the board, keeps pages across conversat
     await expect.poll(()=>nativeViews(page)).toEqual([]);
     await toggle.click();await expect(dock.getByRole('tab')).toHaveCount(2);
     await expect.poll(()=>nativeViews(page)).toEqual([first]);
-    await page.getByRole('button',{name:'打开 Agent Bus',exact:true}).click();
+    await page.getByRole('button',{name:'打开工作流',exact:true}).click();
     await expect(dock).toBeHidden();await expect.poll(()=>nativeViews(page)).toEqual([]);
     await toggle.click();await expect(dock).toBeVisible();
     await expect(page.locator('.agent-bus-dock')).not.toHaveClass(/is-open/);

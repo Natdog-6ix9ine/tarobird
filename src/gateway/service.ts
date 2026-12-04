@@ -1,4 +1,7 @@
 import { buildEngineEnvironment } from "../core/engine-factory.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { CONVERSATION_ENGINE_CAPABILITY } from "../client-protocol/conversation-engine.js";
+import type { createConversationEngines } from "./conversation-engines.js";
 import { gatewayConversationHistory } from "./conversation-history.js";
 import { CONVERSATION_HISTORY_CAPABILITY, historyAnchorEvidenceSchema } from "../client-protocol/conversation-history.js";
 import { gatewayEngineQuota } from "./engine-quota.js";
@@ -20,7 +23,7 @@ import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { hostT } from "../locales/index.js";
 import { normalizeLocale } from "../runtime/locale.js";
-import { conversationSchema, idSchema, type Json } from "../client-protocol/index.js";
+import { conversationSchema, idSchema, type Conversation, type Json } from "../client-protocol/index.js";
 import { handleCoreCardAction, renderCoreConversationStop, stopCoreConversation, stopCoreRunForMessage } from "../core/card-actions.js";
 import { resolveCoreLocale } from "../core/locale.js";
 import { appendTimelineEventBestEffort } from "../runtime/timeline-events.js";
@@ -44,7 +47,7 @@ import { createDefaultTranscribeVoice } from "../core/voice.js";
 import { GatewayAgentBusRuns, observeAgentBusRun } from "./agent-bus.js";
 import { deliveryLedgerEnabled } from "../state/delivery-obligation-store.js";
 import { redeliverRecoveredCoreObligations } from "../core/delivery-recovery.js";
-import { loadInstanceConfig, resolveInstanceWorkspacePath, type InstanceEngine } from "../state/instance-config.js";
+import { loadInstanceConfig, resolveInstanceWorkspacePath, withInstanceConfigPath, type InstanceEngine } from "../state/instance-config.js";
 import { resolveConversationResume } from "../runtime/conversation-resume.js";
 import { SessionStore } from "../state/session-store.js";
 import { createAppPlatformTools } from "./app-tools.js";
@@ -60,7 +63,7 @@ import { boundedReportText, groupDiscussionInstructions, groupDiscussionReferenc
 import { createGroupDiscussionEventHandler } from "./group-discussion-output.js";
 import { antigravitySupportsSwarm, resolveAntigravityExecutable } from "../codex/antigravity-acp-support.js";
 
-export interface GatewayServiceOptions extends GatewayTransportOptions { bridge: CoreBridgeLike; recoverDeliveries?: boolean; notifyRouteAlert?: (alert: RouteAlert) => Promise<void>; requireMentionInGroup?: boolean; runtime: CoreServiceRuntime; getActiveWorkCount?: () => number }
+export interface GatewayServiceOptions extends GatewayTransportOptions { bridge: CoreBridgeLike; conversationEngines?: ReturnType<typeof createConversationEngines>; recoverDeliveries?: boolean; notifyRouteAlert?: (alert: RouteAlert) => Promise<void>; requireMentionInGroup?: boolean; runtime: CoreServiceRuntime; getActiveWorkCount?: () => number }
 /** A surface adapter, not another engine/runtime. All maps, the queue, session
  * store, usage ledger, cron runtime and native session lock stay shared. */
 const SWARM_PROBE_NEGATIVE_TTL_MS = 60_000;
@@ -104,7 +107,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       .catch(() => undefined);
   }
   const quotaEngine = quotaEngineSchema.safeParse(options.engine);
-  const channel = new GatewayChannel(new GatewayTransport({ ...options, engineQuotaAccountMatch: quotaEngine.success }));
+  const channel = new GatewayChannel(new GatewayTransport({ ...options, ...(options.conversationEngines ? { extraCapabilities: [CONVERSATION_ENGINE_CAPABILITY] } : {}), engineQuotaAccountMatch: quotaEngine.success }));
   let disconnecting = false;
   const blockedPulls = new Map<string, ReturnType<typeof setTimeout>>();
   const activePulls = new Set<Promise<void>>();
@@ -121,7 +124,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
   // A post-delivery admission read can outlive the channel's message task.
   // Stop the transport first so an active queue.take RPC rejects, then drain
   // only our already-started pulls, never unrelated work in the shared queue.
-  channel.afterDisconnect = async () => { await Promise.allSettled([...activePulls]); };
+  channel.afterDisconnect = async () => { await Promise.allSettled([...activePulls]); await options.conversationEngines?.close(); };
   const unavailable = async (): Promise<never> => { throw new Error("gateway_native_operation_required"); };
   const runtime = Object.assign(Object.create(options.runtime) as CoreServiceRuntime, { queuePolicy: { ...options.runtime.queuePolicy, preempt: false }, appInfo: undefined, commentClient: undefined, meetingSupport: undefined, detectLarkCli: async () => ({ available: false, error: "Gateway uses native operations" }), createChat: unavailable, createDocument: unavailable });
   const pulls = new Map<string, { dirty: boolean }>();
@@ -190,8 +193,24 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
   // authenticated surface its own policy while sharing the exact engine/sessions.
   // Do not alter the Feishu bridge or its global allowlist.
   const surface = options.bridge.createAuthenticatedSurface?.() ?? options.bridge;
+  const executionSurface = new AsyncLocalStorage<CoreBridgeLike>();
+  const inEngine = async <T>(engine: string | undefined, run: () => Promise<T>): Promise<T> => {
+    if (!engine || engine === options.engine) return run();
+    if (!options.conversationEngines) throw new Error("conversation_engine_unavailable");
+    const worker = await options.conversationEngines.get(engine).catch(() => { throw new Error("conversation_engine_unavailable"); });
+    return executionSurface.run(worker.bridge, () => withInstanceConfigPath(options.stateDir, worker.file, run));
+  };
+  const readExecution = async (id: string): Promise<Conversation["execution"]> => options.conversationEngines && id
+    ? conversationSchema.parse(await channel.transport.requestLive("conversation", { conversationId: id }, AbortSignal.timeout(5_000))).execution
+    : undefined;
+  const inBoundConversation = async <T>(id: string, run: () => Promise<T>): Promise<T> => {
+    const execution = await readExecution(id);
+    return inEngine(execution?.engine, () => channel.inConversation(id, run, execution));
+  };
+  const messageExecution = new AsyncLocalStorage<NonNullable<Conversation["execution"]> | undefined>();
   const appReceipts = new GatewayReceipts(options.stateDir);
-  const bridge = new Proxy(surface, { get(target, key, receiver) {
+  const bridge = new Proxy(surface, { get(defaultTarget, key) {
+    const target = executionSurface.getStore() ?? defaultTarget;
     if (key === "checkAccess" || key === "checkUserAuthorization") return async () => ({ kind: "allow" as const });
     if (key === "handleAuthorizedMessage") return async (input: Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0]) => {
       const config = await loadInstanceConfig(options.stateDir);
@@ -219,13 +238,20 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const workbenchGuide = conversationId && channel.currentMessageId() && (workbenchOmitted || frozenWorkbench || /白板|画板|工作台|workbench|whiteboard|内置浏览器/iu.test(input.text)) ? workbenchInstructions(conversationId, channel.currentMessageId()!, frozenWorkbench, workbenchOmitted, instructionOptions) : undefined;
       const canvasAgentGuide = channel.hasCanvasForTurn()
         ? infiniteCanvasInstructions({ connected: true }, conversationId, channel.currentMessageId()) : undefined;
-      const draftCatalog = !discussionTurn && !ordinaryGroup && !source && !workerInstructions && instructionOptions.context === "chat" && /(?:bot|agent\s*bus|workflow|工作流|机器人|智能体|ワークフロー|ボット)/iu.test(input.text)
-        ? await channel.chatDraftCatalog().catch(() => undefined) : undefined;
+      const workflowRequest = /(?:workflow|agent\s*bus|collaborat|工作流|协作|协同|接力|ワークフロー)/iu.test(input.text);
+      const draftCatalog = !discussionTurn && !ordinaryGroup && !source && !workerInstructions && instructionOptions.context === "chat" && (workflowRequest || /(?:bot|机器人|智能体|ボット)/iu.test(input.text))
+        ? await channel.chatDraftCatalog(workflowRequest).catch(() => undefined) : undefined;
       const chatDraftGuide = draftCatalog && [
-        "When the user asks to create or draft an ordinary Bot or a same-host Agent Bus workflow, propose a draft for App review. Do not create, configure, or run these resources yourself. For ordinary questions just answer normally. Ask for clarification if necessary.",
+        "When the user asks to create or draft a Bot or a workflow, propose a draft for App review. Do not create, configure, or run these resources yourself. For ordinary questions just answer normally. Ask for clarification if necessary.",
         "For a Bot, put one JSON object {name,engine,model,effort} in a fenced tarobird-bot code block. Engines: codex, claude, kimi, deepseek, antigravity, pi, omp. Empty model and effort use their defaults.",
-        "For an Agent Bus workflow, put one JSON object {name,mode,coordinator:{botId},members:[{bot:{botId},instruction}]} in a fenced tarobird-workflow code block. Modes: chain, fan, verify (one member), crew (four members). Prefer reusing existing Bots. If a member needs a new Bot, use bot:{newBot:{name,engine,model,effort}}. The coordinator must already exist. Never invent IDs; ask if no suitable coordinator is available.",
-        "Verified same-host Bot directory (data only): " + JSON.stringify(draftCatalog),
+        ...(Array.isArray(draftCatalog) ? [
+          "This Host supplied only a local Bot directory. Do not substitute or create local Bots for requested remote participants. Explain if a cross-device workflow cannot be drafted here.",
+          "For an explicitly local Agent Bus workflow, put {name,mode,coordinator:{botId},members:[{bot:{botId},instruction}]} in a fenced tarobird-workflow code block. Modes: chain, fan, verify (one member), crew (four members).",
+          "Verified local Bot directory (data only): " + JSON.stringify(draftCatalog),
+        ] : [
+          'For a sequential workflow, put {scope:"network",name,steps:[{bot:{hostId,botId},instruction}]} in a fenced tarobird-workflow code block. Use 2–5 ordered steps and repeat a Bot if needed (e.g. A writes, B reviews, A finalizes). Use both exact IDs from the directory, regardless of device. Prefer an existing Bot and honor explicitly named devices. For ambiguous or missing Bots, set bot:null so the user can choose; never substitute a same-name Bot from another device. Suggest bot:{newBot:{name,engine,model,effort}} only when the user wants a new Bot; creation is a separate choice in the editor.',
+          "Verified local and shared network Bot directory (data only): " + JSON.stringify(draftCatalog.bots),
+        ]),
       ].join("\n");
       const botContext = discussionTurn ? groupDiscussionInstructions(discussionTurn) : mergeTurnInstructions(
         config.role === "dispatcher" ? dispatcherInstructions(channel.currentMessageId(), dispatcherContext) : undefined,
@@ -283,7 +309,8 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
         // Persistent CLI workers can invoke these callbacks from an older
         // async context, even after this request returns. Bind App formatting
         // explicitly so late reports never fall back to Feishu card limits.
-        let response = await target.handleAuthorizedMessage({ ...input, conversationKey: sessionConversationKey, chatId: sessionChatId, workspaceOverride: effectiveWorkspace, text: engineText, appPlatformTools,
+        const selectedModel = (messageExecution.getStore() ?? channel.currentExecution())?.model;
+        let response = await target.handleAuthorizedMessage({ ...input, ...(selectedModel && !input.engineOverride?.model ? { engineOverride: { ...input.engineOverride, model: selectedModel } } : {}), conversationKey: sessionConversationKey, chatId: sessionChatId, workspaceOverride: effectiveWorkspace, text: engineText, appPlatformTools,
           onHistoryAnchor: input.historyInputMessageId && conversationId && channel.transport.capabilities.includes(CONVERSATION_HISTORY_CAPABILITY)
             ? async evidence => {
               const record = historyAnchorEvidenceSchema.parse({ ...evidence, conversationId });
@@ -323,7 +350,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
         return delivered.length ? { ...response, text: await stripAlreadyDeliveredAppArtifacts(response.text, delivered) || hostT(input.locale, "附件已发送。"), appDeliveries: delivered } : response;
       } finally { lifetime.abort(); }
     };
-    const value: unknown = Reflect.get(target, key, receiver);
+    const value: unknown = Reflect.get(target, key);
     return typeof value === "function" ? value.bind(target) : value;
   } });
   channel.prepareConversation = async (conversationId) => {
@@ -342,11 +369,25 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
   const agentBusRuns = new GatewayAgentBusRuns();
   channel.onAgentBusStopRequested = runId => { agentBusRuns.stop(runId); };
   channel.on("message", async (message) => {
+    let execution = channel.currentExecution();
+    if (options.conversationEngines && /^\/engine(?:@\w+)?(?:\s|$)/i.test(message.content.trim())) {
+      const locale = await resolveCoreLocale(options.stateDir);
+      await channel.send(message.chatId, { text: hostT(locale, "当前会话引擎：{0}。如需使用其他引擎，请新建对话。", execution?.engine ?? options.engine ?? "") });
+      return;
+    }
+    if (execution && /^(?:\/model)(?:@\w+)?(?:\s|$)/i.test(message.content.trim()) && ["codex", "claude"].includes(execution.engine)) {
+      const locale = await resolveCoreLocale(options.stateDir);
+      await channel.send(message.chatId, { text: hostT(locale, "请在输入栏的会话模型菜单中查看或切换模型。") });
+      return;
+    }
+    try {
+      const groupSession = !message.groupDiscussion ? channel.currentGroupSession() : undefined;
+      if (groupSession) execution = await readExecution(groupSession.sessionId);
+      await inEngine(execution?.engine, () => messageExecution.run(execution, async () => {
     const messageRuntime = gatewayMediaRuntime(runtime, channel, options.stateDir, message.chatId, message.messageId);
     // Only a Hub-dispatched run marker selects Agent Bus execution and observation.
     const agentBus = message.agentBus ? observeAgentBusRun({ transport: channel.transport, runs: agentBusRuns, botId: options.botId, messageId: message.messageId,
       dispatch: message.agentBus, runtime: messageRuntime, bridge, onWarning: options.onWarning }) : undefined;
-    const groupSession = !message.groupDiscussion ? channel.currentGroupSession() : undefined;
     let sessionWorkspaceOverride: string | undefined;
     if (groupSession) {
       const cfg = await loadInstanceConfig(options.stateDir);
@@ -367,8 +408,15 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       if (!(error instanceof GatewaySessionBindingError)) throw error;
       await channel.transport.request("publish", { id: `msg_${randomUUID()}`, conversationId: message.chatId, replyTo: message.messageId, blocks: [{ type: "text", text: error.userMessage(await resolveCoreLocale(options.stateDir)) }], version: 1, status: "error" });
     } finally { await agentBus?.finish(failure); }
+    })); } catch (error) {
+      if (!(error instanceof Error) || error.message !== "conversation_engine_unavailable") throw error;
+      await channel.transport.request("publish", { id: `msg_${randomUUID()}`, conversationId: message.chatId, replyTo: message.messageId, blocks: [{ type: "text", text: hostT(await resolveCoreLocale(options.stateDir), "此会话绑定的引擎 {0} 当前不可用。未切换到其他引擎。", execution?.engine ?? "") }], version: 1, status: "error" });
+    }
   });
-  channel.on("cardAction", async (event) => { await handleCoreCardAction({ channel, bridge, runtime, stateDir: options.stateDir, instanceName: options.botId, event, createRunCard: createCoreRunCardController }); });
+  channel.on("cardAction", async (event) => {
+    const execution = await readExecution(event.chatId);
+    await inEngine(execution?.engine, () => messageExecution.run(execution, () => handleCoreCardAction({ channel, bridge, runtime, stateDir: options.stateDir, instanceName: options.botId, event, createRunCard: createCoreRunCardController })));
+  });
   channel.on("error", () => options.onWarning?.("gateway_dispatch_failed"));
   const steering = gatewaySteering(bridge, runtime, channel, options.stateDir, options.engine);
   const engineTasks = gatewayEngineTasks(bridge, channel, options.stateDir);
@@ -380,13 +428,17 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
   const schedules = gatewaySchedules(options, channel);
   const quotas = quotaEngine.success ? gatewayEngineQuota({ botId: options.botId, engine: quotaEngine.data, read: bridge.readAccountQuota?.bind(bridge), getAccountProofKey: () => channel.transport.quotaProofKey }) : undefined;
   channel.onCall = async (method, raw): Promise<Json> => withChannelProfile("gateway", async () => {
-    if (method.startsWith("history.")) return history(method, raw);
+    const scoped = <T>(run: () => Promise<T>) => options.conversationEngines ? inBoundConversation(z.object({ conversationId: idSchema }).parse(raw).conversationId, run) : run();
+    if (method.startsWith("history.")) return scoped(() => history(method, raw));
     if (method === "quota.get") { if (!quotas) throw new Error("quota_engine_unavailable"); return z.json().parse(await quotas(raw)); }
     if (method === "quota.accountProof") { if (!quotas) throw new Error("quota_engine_unavailable"); return z.json().parse(quotas.accountProof(raw)); }
-    if (method === "tasks.list" || method === "tasks.stop" || method === "tasks.recover") return z.json().parse(await engineTasks(method, raw));
-    if (method === "context.usage") return z.json().parse(await contextUsage(raw));
+    if (method === "tasks.list" || method === "tasks.stop" || method === "tasks.recover") return scoped(async () => z.json().parse(await engineTasks(method, raw)));
+    if (method === "context.usage") return scoped(async () => z.json().parse(await contextUsage(raw)));
     if (method === "pi.session.get" || method === "pi.session.set") return z.json().parse(await piSession(method, raw));
-    if (["side.status", "side.open", "side.read", "side.ask", "side.stop", "side.close"].includes(method)) return z.json().parse(await sideSessions!.call(method, raw));
+    if (["side.status", "side.open", "side.read", "side.ask", "side.stop", "side.close"].includes(method)) return scoped(async () => {
+      if (channel.currentExecution() && channel.currentExecution()?.engine !== options.engine) throw new Error("conversation_engine_unavailable");
+      return z.json().parse(await sideSessions!.call(method, raw));
+    });
     if (method === "workspace.get" || method === "workspace.set") {
       if (method === "workspace.get") z.object({}).strict().parse(raw);
       return z.json().parse(await workspaceSettings(options.stateDir, activeWorkCount, method === "workspace.set" ? raw : undefined));
@@ -412,7 +464,13 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       if (method === "model.get") z.object({}).strict().parse(raw);
       return z.json().parse(await modelSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "model.set" ? raw : undefined));
     }
-    if (method === "steer" || method === "steer.status" || method === "input.control" || method === "botMessage.steer" || method === "botMessage.steer.status" || method === "botMessage.steer.reconcile") return z.json().parse(await steering(method, raw));
+    if (method === "conversation.engines") {
+      z.strictObject({}).parse(raw);
+      if (!options.conversationEngines) throw new Error("conversation_engine_unavailable");
+      return z.json().parse(await options.conversationEngines.choices(options.engine));
+    }
+    if (method === "steer" || method === "steer.status" || method === "input.control" || method === "botMessage.steer" || method === "botMessage.steer.status") return scoped(async () => z.json().parse(await steering(method, raw)));
+    if (method === "botMessage.steer.reconcile") return z.json().parse(await steering(method, raw));
     if (method === "agentBus.stop") {
       const { runId, messageId, onlyIfProcessing } = z.object({ runId: idSchema, messageId: idSchema, onlyIfProcessing: z.boolean().optional() }).strict().parse(raw);
       if (onlyIfProcessing && !channel.isProcessingAgentBus(runId, messageId)) return { ok: true, live: false };
@@ -425,7 +483,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       // A Hub-scheduled Stop (group discussion End) names its exact input.
       if (messageId) return stopCoreRunForMessage(runtime, conversationKey, messageId);
       const locale = await resolveCoreLocale(options.stateDir);
-      const result = await stopCoreConversation(runtime, conversationKey, options.stateDir, bridge, locale);
+      const result = await inBoundConversation(conversationId, () => stopCoreConversation(runtime, conversationKey, options.stateDir, bridge, locale));
       const stopped = !!result.active || !!result.droppedBurst || result.cancelledQuestions > 0 || !!result.backgroundStopped;
       await appendTimelineEventBestEffort(options.stateDir, { type: "command.handled", channel: "gateway", conversationKey,
         chatId: stableCoreNumericId(conversationKey), ...(userId ? { userId: stableCoreNumericId(`user:gwuser_${userId}`) } : {}),
@@ -435,7 +493,8 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       return { stopped };
     }
     if (method === "commands") {
-      const { query } = z.object({ query: z.string() }).parse(raw);
+      const { query, engine } = z.object({ query: z.string(), engine: z.string().optional() }).parse(raw);
+      if (engine && engine !== options.engine) return gatewayCommands(engine, query).filter(({ command }) => command !== "engine");
       const config = await loadInstanceConfig(options.stateDir);
       let engineCommands = config.engine === "antigravity" || config.engine === "omp" ? (bridge.advertisedCommands?.() ?? []) : undefined;
       if (config.engine === "antigravity" && config.antigravityRuntime === "acp" && !config.antigravityLegacyNormal && !bridge.hasReceivedAdvertisedCommands?.() && (!engineCommands || engineCommands.length === 0)) {
@@ -458,6 +517,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
         }
       }
       return gatewayCommands(config.engine, query, engineCommands, bridge.supportsConversationRestart?.() ?? false)
+        .filter(({ command }) => !options.conversationEngines || command !== "engine")
         .filter(({ command }) => !config.antigravityLegacyNormal || !["compact", "swarm"].includes(command.toLowerCase()))
         .map((c) => ({ command: c.command, description: c.description }));
     }
@@ -465,10 +525,22 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     if (method === "diagnostics") return z.json().parse(await readBotDiagnostics(options.stateDir, raw));
     if (method === "dashboard" || method === "capabilities") { z.object({}).strict().parse(raw); return gatewayOperation(method, options); }
     if (method === "files.root") return { stateDir: path.resolve(options.stateDir) };
+    if (method === "session.compatible") {
+      const { conversationId, sessionId } = z.strictObject({ conversationId: idSchema, sessionId: z.string().min(1).max(4096) }).parse(raw);
+      const engine = (await readExecution(conversationId))?.engine ?? options.engine;
+      const records = (await new SessionStore(path.join(options.stateDir, "session.json")).load()).chats.filter(record => record.codexSessionId === sessionId);
+      if (!records.length) return false;
+      for (const record of records) {
+        const owner = /^lark:(gw_[A-Za-z0-9_-]+)$/.exec(record.conversationKey ?? "")?.[1];
+        const sourceEngine = owner ? (await readExecution(owner))?.engine ?? options.engine : options.engine;
+        if (sourceEngine !== engine) return false;
+      }
+      return true;
+    }
     if (["sessions", "status", "service.status", "restart"].includes(method)) return gatewayOperation(method, options);
     throw new Error("unknown_gateway_call");
   });
   const executeCron = buildCoreCronExecutor({ channel, bridge, runtime, stateDir: options.stateDir, instanceName: options.botId, deliverResponse: deliverCoreResponse, createRunCard: createCoreRunCardController, requestApproval: requestCoreApproval });
-  channel.runCron = (job, signal, lifecycle) => channel.inConversation(job.larkChatId ?? "", () => executeCron(job, signal, lifecycle));
+  channel.runCron = (job, signal, lifecycle) => inBoundConversation(job.larkChatId ?? "", () => executeCron(job, signal, lifecycle));
   await channel.connect(); return channel;
 }

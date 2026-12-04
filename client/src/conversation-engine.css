@@ -1,0 +1,7 @@
+.conversation-engine-badge { display: inline-flex; flex: none; align-items: center; color: inherit; font-size: 10px; opacity: .78; }
+.conversation-engine-badge img { width: 14px; height: 14px; }
+.conversation-engine-badge[data-conversation-engine="codex"] img { filter: grayscale(1); }
+.conversation-engine-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.conversation-engine-fields label { min-width: 0; display: grid; gap: 5px; }
+.conversation-engine-fields select, .conversation-model-control select { min-width: 0; max-width: 100%; color: inherit; background: var(--surface, Canvas); border: 1px solid var(--border, GrayText); border-radius: 6px; padding: 4px 6px; }
+.conversation-model-control { display: inline-flex; align-items: center; gap: 5px; max-width: 240px; }

@@ -2043,7 +2043,7 @@ export class ClientCache {
         const existing = await tx.objectStore("messages").get(messageId);
         alreadyDeleted = existing?.status === "deleted"
           && (!entry || !("conversationId" in entry.frame) || existing.conversationId === entry.frame.conversationId);
-      } else if (messageAccepted && entry && "conversationId" in entry.frame) {
+      } else if (messageAccepted && entry && "conversationId" in entry.frame && entry.frame.conversationId !== undefined) {
         const cached = this.messageCache.inspect(entry.frame.conversationId);
         alreadyDeleted = !!(cached?.hasFullSnapshot
           && cached.epoch === this.messageEpoch(entry.frame.conversationId)

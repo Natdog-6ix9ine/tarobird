@@ -30,7 +30,7 @@ const runIdFor = (userId: string, requestId: string) => `abr_${createHash("sha25
 const createdIdFor = (userId: string, requestId: string) => `ab_${createHash("sha256").update(JSON.stringify([userId, requestId])).digest("hex").slice(0, 32)}`;
 // An external build keeps verification output outside the checkout.
 const clientDir = process.env.TAROBOT_E2E_CLIENT_DIR ?? path.resolve("dist");
-const panel = (page: Page) => page.getByRole("complementary", { name: "Agent Bus 设置与运行", exact: true });
+const panel = (page: Page) => page.getByRole("complementary", { name: "工作流设置与运行", exact: true });
 const node = (page: Page, index: number) => panel(page).locator(`.agent-bus-flow-node[data-node-index="${index}"]`);
 const slot = (page: Page, index: number) => panel(page).locator(`.agent-bus-slot[data-slot-index="${index}"]`);
 
@@ -186,10 +186,10 @@ test("returning from Agent Bus keeps the ADHD viewport free of outer scrollbars"
     for (const width of [1600, 1100, 1360, 1359]) {
       await page.setViewportSize({ width, height: 740 });
       for (let cycle = 0; cycle < 2; cycle++) {
-        await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+        await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
         await expect(panel(page)).toBeVisible();
         await panel(page).getByRole("tab", { name: "配置", exact: true }).click();
-        await panel(page).getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+        await panel(page).getByRole("button", { name: "收起工作流", exact: true }).click();
         await expect(panel(page)).toBeHidden();
         await page.waitForTimeout(350);
         const dimensions = await page.evaluate(() => {
@@ -281,9 +281,9 @@ for (const deviceScaleFactor of [1, 1.25, 1.5]) test.describe(`ADHD viewport at 
         await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBeLessThanOrEqual(8);
         await page.mouse.wheel(0, 10000);
         await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-        await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+        await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
         await panel(page).getByRole("tab", { name: "配置", exact: true }).click();
-        await panel(page).getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+        await panel(page).getByRole("button", { name: "收起工作流", exact: true }).click();
         await expect(page.locator(".agent-bus-dock")).not.toHaveClass(/is-open/);
         await expect.poll(() => page.locator(".agent-bus-dock").evaluate(element => element.getAnimations().filter(animation => animation.playState === "running").length)).toBe(0);
         await expect(draft).toHaveValue("切换布局后仍保留草稿");
@@ -328,14 +328,14 @@ test("Bus is an inline folder group below list modes and shares conversation scr
       const style = (element: Element) => { const s = getComputedStyle(element); return { font: s.fontSize, padding: s.padding, minHeight: s.minHeight }; };
       expect(await heading.evaluate(style)).toEqual(await folderHeading.evaluate(style));
       // Wheel input over Bus rows moves the same scrollport as ordinary groups.
-      await group.getByRole("button", { name: "打开 Bus：协作 1", exact: true }).hover();
+      await group.getByRole("button", { name: "打开工作流：协作 1", exact: true }).hover();
       await page.mouse.wheel(0, 430);
       await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(100);
       expect((await heading.boundingBox())!.y).toBeLessThan(box!.y - 100);
       await folderHeading.scrollIntoViewIfNeeded(); await expect(folderHeading).toBeInViewport();
       await list.evaluate(element => { element.scrollTop = 0; });
       await heading.click();
-      await expect(group.getByRole("button", { name: "打开 Bus：协作 1", exact: true })).toBeHidden();
+      await expect(group.getByRole("button", { name: "打开工作流：协作 1", exact: true })).toBeHidden();
       await expect(folderHeading).toBeInViewport();
       await sidebar.screenshot({ path: info.outputPath(`inline-bus-group-${mode}.png`) });
       await heading.click();
@@ -345,7 +345,7 @@ test("Bus is an inline folder group below list modes and shares conversation scr
     f.fixture.details.clear();
     await page.evaluate(() => window.dispatchEvent(new Event("tarobot:agent-buses-changed")));
     await expect(page.locator(".adhd-shell .agent-bus-list")).toBeHidden();
-    await expect(page.getByRole("button", { name: "打开 Agent Bus", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "打开工作流", exact: true })).toBeVisible();
     expect(f.errors).toEqual([]);
   } finally { await f.close(); }
 });
@@ -360,26 +360,26 @@ test("saved Bus groups collapse across desktop layouts without closing panes or 
     await expect(group().locator(".agent-bus-saved")).toHaveCount(4);
     await expect(group().locator(".agent-bus-list-count")).toHaveText("4");
     const expandedHeight = (await group().boundingBox())!.height;
-    await group().getByRole("button", { name: "收起 Agent Bus 列表", exact: true }).click();
+    await group().getByRole("button", { name: "收起工作流 列表", exact: true }).click();
     await expect(group().getByRole("button", { name: "展开 Agent Bus 列表", exact: true })).toHaveAttribute("aria-expanded", "false");
-    await expect(group().getByRole("button", { name: "打开 Bus：协作 1", exact: true })).toBeHidden();
+    await expect(group().getByRole("button", { name: "打开工作流：协作 1", exact: true })).toBeHidden();
     expect((await group().boundingBox())!.height).toBeLessThan(expandedHeight - 80);
-    await expect(group().getByRole("img", { name: "1 个 Bus 正在运行", exact: true })).toBeVisible();
+    await expect(group().getByRole("img", { name: "1 个工作流正在运行", exact: true })).toBeVisible();
     // A folded list continues observing state, without cancelling or starting work.
     f.fixture.details.get(items[3]!.id)!.workspace.latestRun = { ...active, status: "completed", finishedAt: 2 };
     await page.evaluate(() => window.dispatchEvent(new Event("tarobot:agent-buses-changed")));
-    await expect(group().getByRole("img", { name: "1 个 Bus 正在运行", exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await expect(group().getByRole("img", { name: "1 个工作流正在运行", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect(group().getByRole("button", { name: "展开 Agent Bus 列表", exact: true })).toBeVisible();
     await group().getByRole("button", { name: "展开 Agent Bus 列表", exact: true }).press("Enter");
-    await group().getByRole("button", { name: "打开 Bus：协作 1", exact: true }).click();
+    await group().getByRole("button", { name: "打开工作流：协作 1", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("尚未发送的协作草稿");
     const panes = page.locator(".adhd-card:not([hidden])"), paneCount = await panes.count();
     expect(paneCount).toBeGreaterThan(0);
     const composer = panes.first().locator(".composer textarea");
     await composer.fill("成员窗口的草稿");
-    await group().getByRole("button", { name: "收起 Agent Bus 列表", exact: true }).click();
+    await group().getByRole("button", { name: "收起工作流 列表", exact: true }).click();
     await expect(panes).toHaveCount(paneCount);
     await expect(composer).toHaveValue("成员窗口的草稿");
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toHaveValue("尚未发送的协作草稿");
@@ -399,7 +399,7 @@ test("configuration guidance explains missing names, roles and Crew limits witho
   await page.setViewportSize({ width: 1440, height: 960 });
   const f = await setup(page);
   try {
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page), name = editor.getByLabel("Bus 名称", { exact: true }), footer = editor.locator(".agent-bus-panel-footer small");
     const create = editor.getByRole("button", { name: "创建 Bus", exact: true });
     await expect(name).toHaveAttribute("placeholder", "例如：产品评审、研究小组");
@@ -505,7 +505,7 @@ test("configuration guidance explains missing names, roles and Crew limits witho
 test("leaving Crew repairs only invalid hidden limits while retaining valid preferences", async ({ page }) => {
   const f = await setup(page);
   try {
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page), footer = editor.locator(".agent-bus-panel-footer small"), create = editor.getByRole("button", { name: "创建 Bus", exact: true });
     await editor.getByLabel("Bus 名称", { exact: true }).fill("模式切换");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("main");
@@ -542,7 +542,7 @@ test("Agent Bus creates and names a host-bound ordered workflow; saving never st
   await page.setViewportSize({ width: 1440, height: 960 });
   const f = await setup(page);
   try {
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page); await expect(editor).toBeVisible();
     await editor.getByLabel("Bus 名称", { exact: true }).fill("产品发布评审");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("main");
@@ -596,14 +596,14 @@ test("Agent Bus creates and names a host-bound ordered workflow; saving never st
     for (const id of ["main", "review", "research"]) await expect(page.locator(`.adhd-card[data-pane-conversation="chat_${id}"] .message-scroll`)).toContainText("独立记录");
     await page.locator('.adhd-card[data-pane-conversation="chat_review"]').getByRole("button", { name: "移除此面板", exact: true }).click();
     await expect(page.locator(".adhd-card")).toHaveCount(2);
-    await expect(page.getByRole("button", { name: "打开 Bus：产品发布评审", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "打开工作流：产品发布评审", exact: true })).toBeVisible();
     await editor.getByRole("tab", { name: "运行", exact: true }).click();
     await editor.getByRole("button", { name: "在面板中显示成员对话", exact: true }).click();
     await expect(page.locator(".adhd-card")).toHaveCount(3);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await editor.getByLabel("Bus 名称", { exact: true }).fill("发布前复核");
     await editor.getByRole("button", { name: "保存配置", exact: true }).click();
-    await expect(page.getByRole("button", { name: "打开 Bus：发布前复核", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "打开工作流：发布前复核", exact: true })).toBeVisible();
     expect(f.fixture.starts).toEqual([]);
     for (const id of ids) expect((await f.hub.store.snapshot("owner", `chat_${id}`)).messages).toHaveLength(1);
     await page.screenshot({ path: info.outputPath("saved-ordered-workspace.png") });
@@ -614,7 +614,7 @@ test("Agent Bus creates and names a host-bound ordered workflow; saving never st
 test("polling retains the editor revision and local edits until an explicit stale-edit recovery", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
@@ -653,17 +653,17 @@ test("a collapsed idle Bus polls slowly, resumes immediately and keeps active me
   test.setTimeout(90_000);
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("轮询保留的草稿");
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     const collapsedReads = f.fixture.reads;
     await page.waitForTimeout(7500);
     expect(f.fixture.reads).toBe(collapsedReads);
     await expect.poll(() => f.fixture.reads, { timeout: 10_000 }).toBeGreaterThan(collapsedReads);
     const idleReads = f.fixture.reads;
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect.poll(() => f.fixture.reads, { timeout: 2500 }).toBeGreaterThan(idleReads);
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toHaveValue("轮询保留的草稿");
     const detail = f.fixture.details.get("bus_one")!;
@@ -672,7 +672,7 @@ test("a collapsed idle Bus polls slowly, resumes immediately and keeps active me
     const beforeActive = f.fixture.reads;
     await expect.poll(() => f.fixture.reads, { timeout: 7000 }).toBeGreaterThan(beforeActive);
     await expect(editor.getByRole("button", { name: "停止本次协作", exact: true })).toBeVisible();
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     const activeReads = f.fixture.reads;
     await expect.poll(() => f.fixture.reads, { timeout: 7000 }).toBeGreaterThan(activeReads);
     // A hidden document does not poll; coming back reads immediately even when
@@ -684,7 +684,7 @@ test("a collapsed idle Bus polls slowly, resumes immediately and keeps active me
     run.status = "completed";
     await page.evaluate(() => { delete (document as unknown as { hidden?: boolean }).hidden; document.dispatchEvent(new Event("visibilitychange")); });
     await expect.poll(() => f.fixture.reads, { timeout: 2500 }).toBeGreaterThan(hiddenReads);
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect(editor.getByRole("button", { name: "停止本次协作", exact: true })).not.toBeVisible();
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toHaveValue("轮询保留的草稿");
     expect(f.fixture.starts).toEqual([]); expect(f.fixture.updates).toEqual([]); expect(f.errors).toEqual([]);
@@ -695,20 +695,20 @@ test("collapsing retains configuration and task drafts; switching requires delib
   test.setTimeout(90_000);
   const f = await setup(page, [workspace(), workspace("bus_two", "第二个 Bus")]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await editor.getByLabel("Bus 名称", { exact: true }).fill("未保存名称");
     await editor.getByRole("tab", { name: "运行", exact: true }).click();
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("还没有启动的任务");
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     await expect(editor).not.toBeVisible();
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toHaveValue("还没有启动的任务");
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await expect(editor.getByLabel("Bus 名称", { exact: true })).toHaveValue("未保存名称");
-    await page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "放弃未保存的内容？", exact: true });
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAccessibleDescription("未保存的配置和未发送的任务将丢失。 正在运行的协作会继续。");
@@ -725,7 +725,7 @@ test("collapsing retains configuration and task drafts; switching requires delib
       await closeSettings(page);
       // Safari does not focus buttons on pointer click. Open by keyboard so
       // this assertion checks restoration of an actual focused trigger.
-      const switchBus = page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true });
+      const switchBus = page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true });
       await switchBus.focus(); await switchBus.press("Enter");
       await expect(dialog).toBeVisible();
       await dialog.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
@@ -745,13 +745,13 @@ test("collapsing retains configuration and task drafts; switching requires delib
       if (theme === "light") await page.keyboard.press("Escape");
       else await dialog.getByRole("button", { name: "关闭确认", exact: true }).click();
       await expect(dialog).not.toBeVisible();
-      await expect(page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true })).toBeFocused();
+      await expect(page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true })).toBeFocused();
       await expect(editor.getByLabel("Bus 名称", { exact: true })).toHaveValue("未保存名称");
       await editor.getByRole("tab", { name: "运行", exact: true }).click();
       await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toHaveValue("还没有启动的任务");
       await editor.getByRole("tab", { name: "配置", exact: true }).click();
     }
-    await page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true }).click();
     await dialog.getByRole("button", { name: "放弃并离开", exact: true }).click();
     await expect(editor.getByRole("heading", { name: "第二个 Bus", exact: true })).toBeVisible();
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
@@ -768,7 +768,7 @@ test("collapsing retains configuration and task drafts; switching requires delib
     await page.screenshot({ path: info.outputPath("small-desktop-reduced-motion.png") });
     await editor.getByLabel("Bus 名称", { exact: true }).focus(); await page.keyboard.press("Escape");
     await expect(editor).not.toBeVisible();
-    await expect(page.getByRole("button", { name: "打开 Agent Bus", exact: true })).toBeFocused();
+    await expect(page.getByRole("button", { name: "打开工作流", exact: true })).toBeFocused();
     expect(f.errors).toEqual([]);
   } finally { await f.close(); }
 });
@@ -776,7 +776,7 @@ test("collapsing retains configuration and task drafts; switching requires delib
 test("an uncertain start retries the same request ID, then shows per-member recorded status", async ({ page }, info) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page); await editor.getByRole("tab", { name: "运行", exact: true }).click();
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("评审这次发布");
     f.fixture.loseNextStart(); await editor.getByRole("button", { name: "启动协作", exact: true }).click();
@@ -830,7 +830,7 @@ test("an uncertain start retries the same request ID, then shows per-member reco
 test("audit N2: an archived record error directs recovery without restoring it automatically", async ({ page }, info) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("归档恢复后再运行");
     await f.hub.store.updateConversation("owner", "chat_research", { archived: true });
@@ -853,7 +853,7 @@ test("audit N2: an archived record error directs recovery without restoring it a
 test("audit N4: polling confirms an accepted start and the same text can become a new explicit run", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), task = editor.getByLabel("Bus 共同目标", { exact: true });
     await task.fill("重复检查发布内容");
     f.fixture.loseNextStart(); await editor.getByRole("button", { name: "启动协作", exact: true }).click();
@@ -876,7 +876,7 @@ test("audit N4: polling confirms an accepted start and the same text can become 
 for (const draftCase of ["new draft", "same text edited", "different write error"] as const) test(`audit N4: accepting the original start preserves ${draftCase}`, async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), task = editor.getByLabel("Bus 共同目标", { exact: true });
     await task.fill("已经提交的任务");
     f.fixture.loseNextStart(); await editor.getByRole("button", { name: "启动协作", exact: true }).click();
@@ -903,7 +903,7 @@ for (const draftCase of ["new draft", "same text edited", "different write error
 test("audit N4: another device's same-text run does not confirm this owner's request", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), task = editor.getByLabel("Bus 共同目标", { exact: true });
     await task.fill("相同的任务正文");
     f.fixture.loseNextStart(); await editor.getByRole("button", { name: "启动协作", exact: true }).click();
@@ -942,17 +942,17 @@ test("same Bus and conversation IDs stay bound to their host; the phone has no A
     for (const grouped of [false, true]) {
       await setListOption(page, '按主机分组', grouped);
       await expect(visibleSidebar().locator(".host-directory .agent-bus-list")).toHaveCount(1);
-      await expect(visibleSidebar().getByRole("button", { name: "打开 Bus：A 工作流", exact: true })).toBeVisible();
-      await expect(visibleSidebar().getByRole("button", { name: "打开 Bus：B 工作流", exact: true })).toBeVisible();
+      await expect(visibleSidebar().getByRole("button", { name: "打开工作流：A 工作流", exact: true })).toBeVisible();
+      await expect(visibleSidebar().getByRole("button", { name: "打开工作流：B 工作流", exact: true })).toBeVisible();
     }
     const filter = visibleSidebar().getByRole("combobox", { name: "筛选运行主机", exact: true });
     await filter.selectOption((await filter.getByRole("option", { name: /^主机 A/ }).getAttribute("value"))!);
-    await expect(visibleSidebar().getByRole("button", { name: "打开 Bus：A 工作流", exact: true })).toBeVisible();
-    await expect(visibleSidebar().getByRole("button", { name: "打开 Bus：B 工作流", exact: true })).toHaveCount(0);
+    await expect(visibleSidebar().getByRole("button", { name: "打开工作流：A 工作流", exact: true })).toBeVisible();
+    await expect(visibleSidebar().getByRole("button", { name: "打开工作流：B 工作流", exact: true })).toHaveCount(0);
     await visibleSidebar().getByRole("combobox", { name: "筛选运行主机", exact: true }).selectOption("");
-    await page.getByRole("button", { name: "打开 Bus：A 工作流", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button", { name: "打开工作流：A 工作流", exact: true }).filter({ visible: true }).click();
     await expect(page.locator(".adhd-card")).toHaveCount(3);
-    await page.getByRole("button", { name: "打开 Bus：B 工作流", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：B 工作流", exact: true }).click();
     await expect(page.locator(".adhd-card")).toHaveCount(6);
     const pa = page.getByRole("region", { name: "对话面板：主机 A · 协调助手记录", exact: true }), pb = page.getByRole("region", { name: "对话面板：主机 B · 协调助手记录", exact: true });
     await expect(pa).toContainText("主机 A · 协调助手的独立记录"); await expect(pb).toContainText("主机 B · 协调助手的独立记录");
@@ -964,12 +964,15 @@ test("same Bus and conversation IDs stay bound to their host; the phone has no A
     await editor.getByRole("button", { name: "保存配置", exact: true }).click();
     expect(fa.updates).toEqual([]); expect(fb.updates).toHaveLength(1);
     await expect(pa.locator(".composer textarea")).toHaveValue("A 的草稿"); await expect(pb.locator(".composer textarea")).toHaveValue("B 的草稿");
-    await page.getByRole("button", { name: "新建 Agent Bus", exact: true }).filter({ visible: true }).click();
-    await expect(editor.getByRole("heading", { name: "新建 Agent Bus", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "新建工作流", exact: true }).filter({ visible: true }).click();
+    const quickWorkflow = page.getByRole("dialog", { name: "新建工作流", exact: true });
+    await expect(quickWorkflow.getByRole("combobox", { name: "发起 Bot", exact: true })).toBeVisible();
+    await quickWorkflow.getByRole("button", { name: "关闭协作操作", exact: true }).click();
+    await expect(quickWorkflow).toBeHidden();
     await expect(editor.getByRole("combobox", { name: "Bus 所属主机", exact: true })).toHaveCount(0);
     await expect(editor.getByLabel("Bus 所属主机", { exact: true })).toHaveText("主机 B");
     await phone.goto(a.url); await pair(phone, a, "主机 A");
-    await expect(phone.getByRole("button", { name: "打开 Agent Bus", exact: true })).toHaveCount(0);
+    await expect(phone.getByRole("button", { name: "打开工作流", exact: true })).toHaveCount(0);
     await expect(phone.locator(".agent-bus-list,.agent-bus-panel")).toHaveCount(0);
     await phone.screenshot({ path: info.outputPath("phone-without-agent-bus-entry.png") });
     expect(errors).toEqual([]);
@@ -981,7 +984,7 @@ test("the first successful detail read restores the editor after an initial conn
   const f = await setup(page, [workspace()]);
   try {
     f.fixture.loseNextRead();
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByRole("status").filter({ hasText: "暂时无法刷新协作状态" })).toBeVisible();
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toBeVisible({ timeout: 7000 });
@@ -1001,7 +1004,7 @@ test("the first successful detail read restores the editor after an initial conn
 test("audit F1: a recovered polling read clears only its read error and preserves task intent", async ({ page }, info) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), task = editor.getByLabel("Bus 共同目标", { exact: true });
     const readNotice = editor.getByRole("status").filter({ hasText: "暂时无法刷新协作状态" });
     await task.fill("网络恢复后继续准备的任务");
@@ -1029,7 +1032,7 @@ for (const operation of ["read", "write", "restart"] as const) test(`audit F2: p
   try {
     const coordinator = f.fixture.permissions.get("main")!;
     coordinator.settings = { ...coordinator.settings, enabled: false, peers: [] }; coordinator.listener = "offline";
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("权限准备不会自动发送此任务");
     await editor.getByRole("button", { name: "检查并准备", exact: true }).click();
@@ -1057,7 +1060,7 @@ for (const operation of ["read", "write", "restart"] as const) test(`audit F2: p
 test("audit F3: clean configuration adopts a remote revision while retaining the unsent task", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), task = editor.getByLabel("Bus 共同目标", { exact: true });
     await task.fill("使用其他窗口已保存的新团队执行");
     const detail = f.fixture.details.get("bus_one")!;
@@ -1084,7 +1087,7 @@ test("audit F3: a permission confirmation retains reviewed members until it clos
   try {
     const coordinator = f.fixture.permissions.get("main")!;
     coordinator.settings = { ...coordinator.settings, enabled: false, peers: [] }; coordinator.listener = "offline";
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("确认权限时保留的任务");
     await editor.getByRole("button", { name: "检查并准备", exact: true }).click();
@@ -1116,7 +1119,7 @@ for (const action of ["stop", "delete"] as const) test(`audit F4: ${action} conf
       const detail = f.fixture.details.get("bus_one")!;
       detail.runs = [{ id: "run_active", workspaceId: "bus_one", messageId: "fixture_message", status: "running", text: "运行中的任务", createdAt: 1, snapshot: snapshot(detail.workspace), stages: [] }];
     }
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.locator(".agent-bus-run-state")).toHaveText(action === "stop" ? "协作中" : "待启动");
     if (action === "delete") await editor.getByRole("tab", { name: "配置", exact: true }).click();
@@ -1137,7 +1140,7 @@ test("audit F5: a restart receipt survives pending retries but is renewed after 
   try {
     f.fixture.permissions.get("main")!.listener = "offline";
     f.fixture.holdRestartsOffline(true);
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), start = editor.getByRole("button", { name: "启动协作", exact: true });
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("服务恢复后才会运行的任务");
     const prepare = async () => {
@@ -1188,7 +1191,7 @@ test("a stop confirmation never switches to a different newly polled run", async
     const detail = f.fixture.details.get("bus_one")!;
     const first: AgentBusRun = { id: "run_old", workspaceId: "bus_one", messageId: "old_message", status: "running", text: "原来的任务", createdAt: 1, snapshot: snapshot(detail.workspace), stages: [] };
     detail.runs = [first];
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.locator(".agent-bus-run-state")).toHaveText("协作中");
     await editor.getByRole("button", { name: "停止本次协作", exact: true }).click();
@@ -1225,7 +1228,7 @@ test("a stop confirmation never switches to a different newly polled run", async
 test("manual reload locks inputs and is applied after an already pending background read", async ({ page }) => {
   const f = await setup(page, [workspace()]); let release: (() => void) | undefined;
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
@@ -1263,7 +1266,7 @@ test("editing a completed Bus preserves its run snapshot and badges until the ne
   const detail = f.fixture.details.get(original.id)!;
   detail.runs = [previous];
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), hero = editor.locator(".agent-bus-run-hero"), members = editor.locator(".agent-bus-flow");
     await expect(hero).toContainText("串联步骤");
     await expect(page.locator('.adhd-card[data-pane-conversation="chat_research"] .agent-bus-pane-status')).toHaveText("Bus · 已完成");
@@ -1340,7 +1343,7 @@ for (const mode of ["chain", "fan"] as const) test(`member removal in ${mode} mo
   const f = await setup(page, [original]);
   try {
     const records = await f.hub.store.db.all("SELECT * FROM messages WHERE conversation_id='chat_research'");
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), noun = mode === "chain" ? "步骤" : "成员", field = mode === "chain" ? "本步任务" : "负责内容";
     const remove = (n: number) => editor.getByRole("button", { name: `移除${noun} ${n}`, exact: true });
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("保留这个任务草稿");
@@ -1380,7 +1383,7 @@ for (const mode of ["chain", "fan"] as const) test(`member removal in ${mode} mo
     // The unsent goal makes reload ask first; this journey discards it deliberately.
     page.once("dialog", dialog => void dialog.accept());
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     await panel(page).getByRole("tab", { name: "配置", exact: true }).click();
     await expect(panel(page).getByLabel(`${noun} 1 Bot`, { exact: true })).toHaveValue("analysis");
     await expect(panel(page).getByLabel(`${noun} 1 · ${field}`, { exact: true })).toHaveValue("分析这一部分");
@@ -1394,7 +1397,7 @@ test("slot removal and tasks respect fixed roles and active-run edit locks", asy
   try {
     const detail = f.fixture.details.get("bus_one")!;
     detail.runs = [{ id: "removal_lock", workspaceId: "bus_one", messageId: "fixture_message", status: "running", text: "运行中", createdAt: 1, snapshot: snapshot(detail.workspace), stages: [] }];
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.locator(".agent-bus-division")).toContainText("运行中不可修改");
     await expect(editor.getByRole("button", { name: "编辑分工", exact: true })).toHaveCount(0);
@@ -1424,7 +1427,7 @@ test("repeated Bot slots show both names, bind separate chats and keep per-chat 
     second = (await hub.store.createConversation("owner", ["research"], "资料复核", "repeat_record")).id;
   });
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await editor.getByLabel("步骤 2 · 本步任务", { exact: true }).fill("复核资料来源");
@@ -1467,7 +1470,7 @@ test("repeated Bot slots show both names, bind separate chats and keep per-chat 
 test("the division list edits every slot in place while preserving ordered identities and private record bindings", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await expect(editor.locator(".agent-bus-flow")).toHaveCount(0);
@@ -1499,7 +1502,7 @@ test("the division list edits every slot in place while preserving ordered ident
 test("run graph opens only the chosen member and preserves ADHD drafts and expanded focus", async ({ page }, info) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
     const main = page.locator('.adhd-card[data-pane-conversation="chat_main"]');
@@ -1541,7 +1544,7 @@ test("run graph keeps active motion enabled and stops it while hidden or termina
   ] };
   const detail = f.fixture.details.get(original.id)!; detail.runs = [current];
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     // This graph intentionally remains mounted behind aria-hidden/inert when
     // closed. Use its DOM selector for hidden-state animation observations.
     const editor = panel(page), graph = page.locator(".agent-bus-panel .agent-bus-flow");
@@ -1557,11 +1560,11 @@ test("run graph keeps active motion enabled and stops it while hidden or termina
     const endlessAnimations = () => graph.evaluate(element => element.getAnimations({ subtree: true }).filter(animation => animation.effect?.getTiming().iterations === Infinity && animation.playState === "running").length);
     await expect.poll(endlessAnimations).toBeGreaterThan(0);
     await expect(graph.locator(".agent-bus-flow-edge").last()).toHaveClass(/is-active/);
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     await expect(editor).not.toBeVisible();
     await expect.poll(endlessAnimations).toBe(0);
     await settledDock();
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect.poll(endlessAnimations).toBeGreaterThan(0);
     await settledDock();
     const widths = await page.evaluate(() => { const probe = (window as unknown as { agentBusWidthProbe: { samples: number[]; stop: () => void } }).agentBusWidthProbe; probe.stop(); return probe.samples; });
@@ -1612,7 +1615,7 @@ test("saving and explicitly revealing a Bus brings its appended panes into view 
     const grid = page.locator(".adhd-grid"), cards = page.locator(".adhd-card"), original = oldChats.map(chat => chat.id);
     const order = () => cards.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.paneConversation));
     await grid.evaluate(element => { element.scrollTop = 0; });
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("下方新 Bus");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("main");
@@ -1639,17 +1642,17 @@ test("saving and explicitly revealing a Bus brings its appended panes into view 
     // Re-selecting a Bus after collapsing its dock must still reveal the
     // target after the dock transition changes the automatic column count.
     await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("0");
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     await expect(page.locator(".agent-bus-dock")).toHaveCSS("width", "0px");
     await grid.evaluate(element => { element.scrollTop = 0; });
-    await page.getByRole("button", { name: "打开 Bus：下方新 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：下方新 Bus", exact: true }).click();
     await expect(page.locator(".agent-bus-dock")).toHaveCSS("width", "440px");
     await expect(header).toBeInViewport({ ratio: 0.9 });
     await page.screenshot({ path: info.outputPath("reopened-bus-automatic-columns.png") });
 
     // Scrolling during a second dock opening cancels its pending correction.
     // Use a real wheel gesture on grid padding, not a synthetic scroll event.
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     const dock = page.locator(".agent-bus-dock");
     await expect(dock).toHaveCSS("width", "0px");
     await grid.evaluate(element => { element.scrollTop = 0; });
@@ -1657,7 +1660,7 @@ test("saving and explicitly revealing a Bus brings its appended panes into view 
     // Exercise wheel cancellation during a real transition without requiring
     // several Playwright round trips to fit inside its normal 240 ms duration.
     const slowTransition = await page.addStyleTag({ content: ".agent-bus-dock { transition-duration: 2s !important; }" });
-    await page.getByRole("button", { name: "打开 Bus：下方新 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：下方新 Bus", exact: true }).click();
     await expect.poll(() => grid.evaluate(element => element.scrollTop), { intervals: [0, 5] }).toBeGreaterThan(0);
     await expect.poll(() => dock.evaluate(element => element.getAnimations().some(animation => animation.playState === "running")), { intervals: [0, 5] }).toBe(true);
     await page.mouse.move(frame.x + 3, frame.y + 3); await page.mouse.wheel(0, -4000);
@@ -1668,10 +1671,10 @@ test("saving and explicitly revealing a Bus brings its appended panes into view 
     await slowTransition.evaluate(element => element.remove());
     // Merely toggling the dock does not create a new reveal intent or revive
     // the serial already cancelled by the wheel gesture.
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     await expect(dock).toHaveCSS("width", "0px");
     await grid.evaluate(element => { element.scrollTop = 0; });
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect(dock).toHaveCSS("width", "440px");
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     expect(await grid.evaluate(element => element.scrollTop)).toBe(0);
@@ -1680,10 +1683,10 @@ test("saving and explicitly revealing a Bus brings its appended panes into view 
     // The system preference no longer disables App motion. Wait for the
     // same settled reveal before checking that no transition is left running.
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     await expect(dock).toHaveCSS("width", "0px");
     await grid.evaluate(element => { element.scrollTop = 0; });
-    await page.getByRole("button", { name: "打开 Bus：下方新 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：下方新 Bus", exact: true }).click();
     await expect(header).toBeInViewport({ ratio: 0.9 });
     await expect.poll(() => dock.evaluate(element => element.getAnimations().filter(animation => animation.playState === "running").length)).toBe(0);
     await grid.evaluate(element => { element.scrollTop = 0; });
@@ -1728,7 +1731,7 @@ test("reduced-motion Bus reveal waits for a late column change before correcting
     await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("2");
     const grid = page.locator(".adhd-grid");
     await grid.evaluate(element => { element.scrollTop = 0; });
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByText("正在载入协作…", { exact: true })).toHaveCount(0);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("下方新 Bus");
@@ -1741,13 +1744,13 @@ test("reduced-motion Bus reveal waits for a late column change before correcting
     await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("0");
     await page.emulateMedia({ reducedMotion: "reduce" });
     const dock = page.locator(".agent-bus-dock");
-    await editor.getByRole("button", { name: "收起 Agent Bus", exact: true }).click();
+    await editor.getByRole("button", { name: "收起工作流", exact: true }).click();
     await expect(dock).toHaveCSS("width", "0px");
     const columns = () => grid.evaluate(element => getComputedStyle(element).getPropertyValue("--adhd-columns").trim());
     const collapsed = await columns();
     await grid.evaluate(element => { element.scrollTop = 0; });
     await page.evaluate(() => { (window as any).__resizeDelay = 400; });
-    await page.getByRole("button", { name: "打开 Bus：下方新 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：下方新 Bus", exact: true }).click();
     await expect(dock).toHaveCSS("width", "440px");
     // The late render does change the column count; the reveal must survive it.
     await expect.poll(columns).not.toBe(collapsed);
@@ -1772,14 +1775,14 @@ test("Bus reveal at capacity keeps existing panes and reveals an available membe
     const original = [...oldChats.map(chat => chat.id), "chat_writer"];
     const first = page.locator(`.adhd-card[data-pane-conversation="${oldChats[0]!.id}"]`);
     await first.getByRole("button", { name: "放大此面板", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     await expect(panel(page).getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
     await expect(page.locator(".adhd-notice")).toContainText("有 3 个成员窗口尚未打开");
     await expect(first).toHaveClass(/is-expanded/);
     await expect(page.locator('.adhd-card[data-pane-conversation="chat_main"]')).toHaveCount(0);
     expect(await order()).toEqual(original);
 
-    await page.getByRole("button", { name: "打开 Bus：已有成员的 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：已有成员的 Bus", exact: true }).click();
     await expect(panel(page).getByRole("heading", { name: "已有成员的 Bus", exact: true })).toBeVisible();
     const writer = page.locator('.adhd-card[data-pane-conversation="chat_writer"]');
     await expect(writer.locator(".conversation-header")).toBeInViewport({ ratio: 0.9 });
@@ -1803,7 +1806,7 @@ test("Bus reveal at capacity keeps existing panes and reveals an available membe
 
     // Deleting a Bus must preserve an unrelated board-capacity notice that
     // replaced the Bus-specific notice after an explicit conversation click.
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     await expect(page.locator(".adhd-notice")).toContainText("有 3 个成员窗口尚未打开");
     await panel(page).locator('.agent-bus-flow-node[data-bot-id="main"]').click();
     const capacity = "最多同时打开 12 个对话。请先移除一个面板。";
@@ -1834,7 +1837,7 @@ test("a full Bus fits desktop themes and cannot displace another conversation wh
     const large: AgentBusWorkspace = { ...workspace(), mode: "fan", members: [...ids.slice(1), ...Array.from({ length: 7 }, (_, i) => `extra_${i}`)].map(botId => ({ botId, conversationId: `chat_${botId}` })) };
     const fixture = await api(page, hub, [large]);
     await page.goto(hub.url); await pair(page, hub);
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), graph = editor.locator(".agent-bus-flow");
     await expect(editor.locator(".agent-bus-flow-node")).toHaveCount(12);
     await expect(page.locator(".adhd-card")).toHaveCount(12);
@@ -1953,7 +1956,7 @@ test("ordinary ADHD entry never replays an old or cancelled Bus navigation inten
     await expect(page.getByText("草稿未自动保存", { exact: false })).toBeVisible();
   };
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     await expect(panel(page).getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
     await returnToChat();
     await enterOrdinary(); // A prior successful Bus entry is not a new intent.
@@ -1961,7 +1964,7 @@ test("ordinary ADHD entry never replays an old or cancelled Bus navigation inten
     await page.locator('.sidebar [data-conversation-id="chat_main"]').click();
     await page.evaluate(() => { (window as unknown as { busDraftReceipts: { hold: boolean } }).busDraftReceipts.hold = true; });
     await page.locator(".composer textarea").fill("取消进入后仍然保存的草稿");
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const pending = page.locator(".adhd-entry-notice");
     await expect(pending).toContainText("正在保存草稿");
     await pending.getByRole("button", { name: "取消", exact: true }).click();
@@ -1971,7 +1974,7 @@ test("ordinary ADHD entry never replays an old or cancelled Bus navigation inten
     await enterOrdinary();
     await returnToChat();
     await addUnsavedAttachments();
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const confirm = page.getByRole("dialog", { name: "有草稿尚未保存", exact: true });
     await expect(confirm).toBeVisible();
     await confirm.getByRole("button", { name: "继续编辑", exact: true }).click();
@@ -1985,7 +1988,7 @@ test("ordinary ADHD entry never replays an old or cancelled Bus navigation inten
     await returnToChat();
     // A fresh Bus intent survives deliberate continuation through the guard.
     await addUnsavedAttachments();
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     await confirm.getByRole("button", { name: "放弃未保存的修改", exact: true }).click();
     await expect(panel(page).getByRole("heading", { name: "产品评审", exact: true })).toBeVisible();
     await expect(panel(page).getByLabel("Bus 共同目标", { exact: true })).toBeVisible();
@@ -1999,7 +2002,7 @@ test("real Hub Bus stage records keep streaming without taking over ordinary cha
   const stageCard = (status: "running" | "completed"): Block => ({ type: "card", title: "Agent Bus · 真实记录", template: status === "running" ? "blue" : "green", elements: [{ type: "markdown", text: status === "running" ? "独立成员仍在执行" : "独立成员执行完成" }], extra: { agentBusStage: { runId: "record_run", workspaceId: "bus_one", stageId: "s1", status } } });
   const nativeCard = (phase: "working" | "done"): Block => ({ type: "card", title: "真正的普通前台任务", elements: [], extra: { agentBusStage: { runId: "record_run", workspaceId: "bus_one", stageId: "s2", status: "running" }, nativeRun: { version: 1, id: "native_foreground", revision: phase === "working" ? 1 : 2, phase, startedAt: 1, updatedAt: 2, count: 0, completed: 0, failed: 0, truncated: false } } });
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const chat = page.locator('.adhd-card[data-pane-conversation="chat_research"]');
     await expect(chat.locator(".composer textarea")).toBeVisible();
     const idle = async () => {
@@ -2051,7 +2054,7 @@ test("configuration keeps every slot editable and restores bindings and tasks wh
   const original = { ...workspace(), members: ["research", "analysis", "review"].map(botId => ({ botId, conversationId: `chat_${botId}` })) };
   const f = await setup(page, [original]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await expect(editor.getByLabel("步骤 3 Bot", { exact: true })).toHaveValue("review");
@@ -2094,7 +2097,7 @@ test("configuration keeps every slot editable and restores bindings and tasks wh
 test("run setup explains unavailable actions and keeps task entry before the workflow", async ({ page }, info) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), task = editor.getByLabel("Bus 共同目标", { exact: true });
     const start = editor.getByRole("button", { name: "启动协作", exact: true });
     await expect(start).toHaveAccessibleDescription("填写共同目标后即可启动。");
@@ -2132,7 +2135,7 @@ test("chain tasks belong to steps; the coordinator only starts and reports unles
   let stepRecord = "";
   const f = await setup(page, [original], async hub => { stepRecord = (await hub.store.createConversation("owner", ["main"], "协调助手 · 研究步骤", "main_step_record")).id; });
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), division = editor.locator(".agent-bus-division");
     // The old Bus keeps its behaviour and shows it plainly; nothing runs extra.
     await expect(division.getByRole("heading", { name: "分工", exact: true })).toBeVisible();
@@ -2220,7 +2223,7 @@ test("mode switches keep coordinator and member tasks aside with notice and rest
     members: [{ botId: "research", conversationId: "chat_research", instruction: "行业研究" }, { botId: "review", conversationId: "chat_review", instruction: longTask }] };
   const f = await setup(page, [original]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), roster = editor.locator(".agent-bus-roster"), save = editor.getByRole("button", { name: "保存配置", exact: true });
     // A long task is clamped in the run view and can be expanded in place.
     const division = editor.locator(".agent-bus-division");
@@ -2269,7 +2272,7 @@ test("a step added in another mode stays an unsaved draft after returning to the
   const saved: AgentBusWorkspace = { ...workspace(), mode: "ask", members: [{ botId: "research", conversationId: "chat_research" }] };
   const f = await setup(page, [saved, workspace("bus_two", "第二个 Bus")]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), roster = editor.locator(".agent-bus-roster"), footer = editor.locator(".agent-bus-panel-footer small");
     const configTab = editor.getByRole("tab", { name: "配置", exact: true }), save = editor.getByRole("button", { name: "保存配置", exact: true });
     await configTab.click();
@@ -2291,7 +2294,7 @@ test("a step added in another mode stays an unsaved draft after returning to the
     await expect(editor.getByLabel("Bus 名称", { exact: true })).toHaveValue("产品评审");
     await expect(roster).toContainText("另有 1 位成员已暂存");
     // Leaving asks first; keeping the draft keeps the parked step.
-    await page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true }).click();
     const leave = page.getByRole("dialog", { name: "放弃未保存的内容？", exact: true });
     await expect(leave).toBeVisible();
     await leave.getByRole("button", { name: "继续编辑", exact: true }).click();
@@ -2317,7 +2320,7 @@ test("a coordinator task written in another mode stays an unsaved draft after re
   const saved: AgentBusWorkspace = { ...workspace(), mode: "ask", members: [{ botId: "research", conversationId: "chat_research" }] };
   const f = await setup(page, [saved, workspace("bus_two", "第二个 Bus")]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), save = editor.getByRole("button", { name: "保存配置", exact: true });
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await editor.getByRole("button", { name: "并行询问", exact: true }).click();
@@ -2330,7 +2333,7 @@ test("a coordinator task written in another mode stays an unsaved draft after re
     f.fixture.details.get(saved.id)!.workspace = { ...saved, name: "另一设备的修改", revision: "remote_revision" };
     await expect.poll(() => f.fixture.reads, { timeout: 7000 }).toBeGreaterThan(reads);
     await expect(slot(page, -1)).toContainText("发起者的任务已暂存");
-    await page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true }).click();
     const leave = page.getByRole("dialog", { name: "放弃未保存的内容？", exact: true });
     await expect(leave).toBeVisible();
     await page.keyboard.press("Enter");
@@ -2339,7 +2342,7 @@ test("a coordinator task written in another mode stays an unsaved draft after re
     await expect(editor.getByLabel("发起者 · 负责内容", { exact: true })).toHaveValue("从财务角度回答");
     // Discarding on leave is explicit and drops only the draft.
     await editor.getByRole("button", { name: "单人委托", exact: true }).click();
-    await page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true }).click();
     await leave.getByRole("button", { name: "放弃并离开", exact: true }).click();
     await expect(editor.getByRole("heading", { name: "第二个 Bus", exact: true })).toBeVisible();
     expect(f.fixture.updates).toEqual([]); expect(f.fixture.starts).toEqual([]); expect(f.errors).toEqual([]);
@@ -2350,7 +2353,7 @@ test("a coordinator task written in another mode stays an unsaved draft after re
 test("re-audit: a parked step whose record chat is chosen elsewhere keeps its task and falls back to a dedicated record", async ({ page }, info) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await editor.getByRole("button", { name: "添加步骤", exact: true }).click();
@@ -2380,7 +2383,7 @@ test("re-audit: a parked step whose record chat is chosen elsewhere keeps its ta
 test("re-audit: clicking the selected mode keeps Crew roles in place and keeps blank steps", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await editor.getByRole("button", { name: "添加步骤", exact: true }).click();
@@ -2404,7 +2407,7 @@ test("re-audit: clicking the selected mode keeps Crew roles in place and keeps b
 test("re-audit: Escape that ends IME composition never collapses the Bus panel", async ({ page, browserName }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), dock = page.locator(".agent-bus-dock");
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     const field = editor.getByLabel("步骤 1 · 本步任务", { exact: true });
@@ -2430,7 +2433,7 @@ test("re-audit: Escape that ends IME composition never collapses the Bus panel",
 test("re-audit: pasted text over a limit is kept and blocked with a count instead of being truncated", async ({ page }, info) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), footer = editor.locator(".agent-bus-panel-footer small");
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     const field = editor.getByLabel("步骤 1 · 本步任务", { exact: true }), save = editor.getByRole("button", { name: "保存配置", exact: true });
@@ -2467,7 +2470,7 @@ test("re-audit: pasted text over a limit is kept and blocked with a count instea
 test("re-audit: a Bus deleted elsewhere locks the editor and explains the deletion", async ({ page }, info) => {
   const f = await setup(page, [workspace(), workspace("bus_two", "第二个 Bus")]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     await editor.getByLabel("步骤 1 · 本步任务", { exact: true }).fill("未保存的任务");
@@ -2486,9 +2489,9 @@ test("re-audit: a Bus deleted elsewhere locks the editor and explains the deleti
     await notice.getByRole("button", { name: "关闭", exact: true }).click();
     await expect(page.locator(".agent-bus-dock")).not.toHaveClass(/is-open/);
     await expect(page.locator(".agent-bus-panel")).toHaveCount(1);
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     await expect(editor.getByLabel("步骤 1 · 本步任务", { exact: true })).toHaveValue("未保存的任务");
-    await page.getByRole("button", { name: "打开 Bus：第二个 Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：第二个 Bus", exact: true }).click();
     const leave = page.getByRole("dialog", { name: "放弃未保存的内容？", exact: true });
     await expect(leave).toBeVisible();
     await leave.getByRole("button", { name: "继续编辑", exact: true }).click();
@@ -2500,7 +2503,7 @@ test("re-audit: a Bus deleted elsewhere locks the editor and explains the deleti
 test("re-audit: editing after an uncertain create resolves that request instead of creating a second Bus", async ({ page }) => {
   const f = await setup(page);
   try {
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("周报汇总（错别字");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("writer");
@@ -2515,8 +2518,8 @@ test("re-audit: editing after an uncertain create resolves that request instead 
     expect(f.fixture.createCalls[1]).toEqual(f.fixture.createCalls[0]);
     expect(f.fixture.details.size).toBe(1);
     expect(f.fixture.updates.map(update => update.config.name)).toEqual(["周报汇总"]);
-    await expect(page.getByRole("button", { name: "打开 Bus：周报汇总", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "打开 Bus：周报汇总（错别字", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "打开工作流：周报汇总", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "打开工作流：周报汇总（错别字", exact: true })).toHaveCount(0);
     expect(f.fixture.starts).toEqual([]); expect(f.errors).toEqual([]);
   } finally { await f.close(); }
 });
@@ -2524,7 +2527,7 @@ test("re-audit: editing after an uncertain create resolves that request instead 
 test("re-audit: retrying a save whose response was lost adopts that save instead of reporting a conflict", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), save = editor.getByRole("button", { name: "保存配置", exact: true }), configTab = editor.getByRole("tab", { name: "配置", exact: true });
     await configTab.click();
     await editor.getByLabel("步骤 1 · 本步任务", { exact: true }).fill("审阅周报，指出风险。");
@@ -2552,7 +2555,7 @@ test("re-audit: unsaved Bus edits and goals ask before the page unloads", async 
   const f = await setup(page, [workspace()]);
   try {
     const prevented = () => page.evaluate(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; });
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByRole("heading", { name: "产品评审", exact: true })).toBeVisible();
     expect(await prevented()).toBe(false);
@@ -2582,7 +2585,7 @@ test("re-audit: the run view shows its failure reason in view, distinguishes sam
     const now = Date.now();
     f.fixture.details.get(saved.id)!.runs = [{ id: "abr_failed", workspaceId: saved.id, messageId: "fixture_message", status: "failed", text: "评估估值", createdAt: now, finishedAt: now, error: "[request_too_large] Bus request exceeds 262144 bytes", snapshot: snapshot(saved),
       stages: [{ id: "s1", botId: "research", conversationId: "chat_research", status: "completed", startedAt: now, finishedAt: now }, { id: "s2", botId: "research_twin", conversationId: "chat_research_twin", status: "failed", startedAt: now, finishedAt: now, error: "[request_too_large] x" }] }];
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page), hero = editor.locator(".agent-bus-run-hero"), division = editor.locator(".agent-bus-division");
     await expect(hero).toContainText("未完成");
     await expect.soft(hero.getByText(/超过传输上限/)).toBeInViewport();
@@ -2622,7 +2625,7 @@ test("re-audit: a legacy schema rejection allows a corrected create payload", as
       }
       return route.fallback();
     });
-    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("旧主机配置修正");
     await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("writer");
@@ -2646,7 +2649,7 @@ test("an offline coordinator requires explicit end-wait confirmation and never c
   try {
     const detail = f.fixture.details.get("bus_one")!;
     detail.runs = [{ id: "run_stranded", workspaceId: "bus_one", messageId: "fixture_message", status: "stopping", canAbandon: true, text: "等待离线发起者", createdAt: 1, snapshot: snapshot(detail.workspace), stages: [] }];
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("button", { name: "结束等待", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "结束等待？", exact: true });
@@ -2670,7 +2673,7 @@ for (const [code, expected] of [
 ]) test(`start rejection ${code} retains the goal and explains the current action`, async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 共同目标", { exact: true }).fill("仍需提交的共同目标");
     f.fixture.failNextStart(code);
@@ -2693,7 +2696,7 @@ test("an end-wait rejection explains the changed state without claiming a stop",
       rejected++;
       await route.fulfill({ status: 409, json: { error: "agent_bus_abandon_unavailable" } });
     });
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     await panel(page).getByRole("button", { name: "结束等待", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "结束等待？", exact: true });
     await dialog.getByRole("button", { name: "结束等待", exact: true }).click();
@@ -2708,7 +2711,7 @@ test("an end-wait rejection explains the changed state without claiming a stop",
 test("invisible-only names and goals are blocked without altering meaningful Unicode", async ({ page }) => {
   const f = await setup(page, [workspace()]);
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     const goal = editor.getByLabel("Bus 共同目标", { exact: true });
     await goal.fill("\u200b\u200d\u2060");
@@ -2730,7 +2733,7 @@ test("invisible-only names and goals are blocked without altering meaningful Uni
 test("Bus offline editing keeps focus and drafts while remote actions stay disabled", async ({ page }, info) => {
   const f = await setup(page, [workspace()]); let restored: HubServer | undefined;
   try {
-    await page.getByRole("button", { name: "打开 Bus：产品评审", exact: true }).click();
+    await page.getByRole("button", { name: "打开工作流：产品评审", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
     const field = editor.getByLabel("步骤 1 · 本步任务", { exact: true });

@@ -24,6 +24,7 @@ import { HOST_RESOURCES_CAPABILITY } from "./host-resources.js";
 import { SWARM_TASKS_CAPABILITY } from "./engine-tasks.js";
 import { CROSS_HOST_GROUPS_CAPABILITY, GROUP_AVATAR_LIMIT, remoteGroupAvatarMemberSchema } from "./group-members.js";
 import { GROUP_MAX_REMOTE_MEMBERS, remoteGroupBotRefSchema } from "./group-members.js";
+import { conversationExecutionSchema } from "./conversation-engine.js";
 import { SAVED_WORKSPACES_CAPABILITY } from "./saved-workspaces.js";
 import { WORKSPACE_FILES_CAPABILITY, WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY } from "./workspace-files.js";
 import { HOST_BALANCE_RESOURCES_CAPABILITY } from "./host-balance-resources.js";
@@ -99,7 +100,7 @@ export const groupDiscussionMessageSchema = z.object({
 }).strict();
 export const messageSchema = z.object({ historyContext: historyContextSchema.optional(), groupDiscussion: groupDiscussionMessageSchema.optional(), botSource: botSourceSchema.optional(), id: idSchema, conversationId: idSchema, authorId: idSchema, authorType: z.enum(["user", "bot", "system"]), mentions: z.array(idSchema).max(64).optional(), groupRecipientKeys: groupRecipientKeysSchema.optional(), blocks: z.array(blockSchema), status: z.enum(["pending", "streaming", "complete", "error", "deleted"]), version: z.number().int().nonnegative(), clientMsgId: idSchema.optional(), replyTo: idSchema.optional(), forwardedFrom: forwardingSchema.optional(), previewUrl: linkUrlSchema.nullable().optional(), previewStyle: linkPreviewStyleSchema.optional(), linkPreview: linkPreviewSchema.optional(), createdAt: z.number().int() });
 export type Message = z.infer<typeof messageSchema>;
-export const conversationSchema = z.object({ historyOrigin: historyOriginSchema.optional(), id: idSchema, type: z.enum(["direct", "group"]), title: z.string().max(256), ownerId: idSchema, parentId: idSchema.optional(), botIds: z.array(idSchema), archived: z.boolean(), sessionId: z.string().optional(), bindingId: idSchema.optional(), workspacePath: z.string().max(4096).optional(), createdAt: z.number().int(),
+export const conversationSchema = z.object({ execution: conversationExecutionSchema.optional(), historyOrigin: historyOriginSchema.optional(), id: idSchema, type: z.enum(["direct", "group"]), title: z.string().max(256), ownerId: idSchema, parentId: idSchema.optional(), botIds: z.array(idSchema), archived: z.boolean(), sessionId: z.string().optional(), bindingId: idSchema.optional(), workspacePath: z.string().max(4096).optional(), createdAt: z.number().int(),
   /** Display-only snapshots for the remaining slots in a root group's portrait. */
   remoteAvatarMembers: z.array(remoteGroupAvatarMemberSchema).max(GROUP_AVATAR_LIMIT).optional(),
   /** dispatch.v1: a dispatcher ticket's worker conversation, kept out of lists. */
@@ -124,12 +125,12 @@ export const clientFrameSchema = z.discriminatedUnion("type", [
   z.object({ ...envelope, type: z.literal("turn.stop"), conversationId: idSchema, botId: idSchema.optional() }),
   z.object({ ...envelope, type: z.literal("read.mark"), conversationId: idSchema, seq: z.number().int().nonnegative() }),
   z.object({ ...envelope, type: z.literal("typing"), conversationId: idSchema }),
-  z.object({ ...envelope, type: z.literal("conversation.create"), clientActionId: idSchema, botIds: z.array(idSchema).min(1).max(32), title: z.string().min(1).max(256), conversationType: z.enum(["direct", "group"]).optional(), workspacePath: z.string().trim().min(1).max(4096).optional(), remoteBots: z.array(remoteGroupBotRefSchema).min(1).max(GROUP_MAX_REMOTE_MEMBERS).optional() }),
+  z.object({ ...envelope, type: z.literal("conversation.create"), clientActionId: idSchema, botIds: z.array(idSchema).min(1).max(32), title: z.string().min(1).max(256), conversationType: z.enum(["direct", "group"]).optional(), execution: conversationExecutionSchema.optional(), workspacePath: z.string().trim().min(1).max(4096).optional(), remoteBots: z.array(remoteGroupBotRefSchema).min(1).max(GROUP_MAX_REMOTE_MEMBERS).optional() }),
   z.object({ ...envelope, type: z.literal("topic.create"), clientActionId: idSchema, groupId: idSchema, title: z.string().trim().min(1).max(256) }),
   z.object({ ...envelope, type: z.literal("conversation.rename"), conversationId: idSchema, title: z.string().min(1).max(256) }),
   z.object({ ...envelope, type: z.literal("conversation.archive"), conversationId: idSchema, archived: z.boolean() }),
   z.object({ ...envelope, type: z.literal("conversation.bind"), conversationId: idSchema, sessionId: z.string().min(1).max(256).nullable(), expectedBindingId: idSchema.nullable().optional() }),
-  z.object({ ...envelope, type: z.literal("command.complete"), botId: idSchema, query: z.string().max(256) }),
+  z.object({ ...envelope, type: z.literal("command.complete"), botId: idSchema, conversationId: idSchema.optional(), query: z.string().max(256) }),
   z.object({ ...envelope, type: z.literal("presence"), foreground: z.boolean() }),
   z.object({ ...envelope, type: z.literal("ping") }),
 ]);

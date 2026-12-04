@@ -1184,10 +1184,13 @@ export class HubCrossHostGroups {
       return { isOwner: owner, localEntries: entries };
     });
 
-    const directory: GroupPeerBot[] = [...localEntries];
-    if (!isOwner) return directory;
+    return isOwner ? [...localEntries, ...await this.listRemoteDirectory()] : localEntries;
+  }
 
+  async listRemoteDirectory(allow?: (peer: GroupPeerEndpoint) => Promise<boolean>): Promise<GroupPeerBot[]> {
+    const directory: GroupPeerBot[] = [];
     for (const peer of await this.allPeers()) {
+      if (allow && !await allow(peer)) continue;
       try {
         const res = await this.callPeer(peer, "GET", "/api/group-mail/directory");
         if (res.status === 200 && res.json && typeof res.json === "object") {

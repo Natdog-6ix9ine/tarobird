@@ -2,6 +2,9 @@ import type { HOST_EN } from "./host-en.js";
 
 /** Japanese Host/Gateway/Core message catalog (Chinese source key -> Japanese text). */
 export const HOST_JA: Record<keyof typeof HOST_EN, string> = {
+  "请在输入栏的会话模型菜单中查看或切换模型。": "入力欄の会話モデルメニューでモデルを確認・変更できます。",
+  "当前会话引擎：{0}。如需使用其他引擎，请新建对话。": "現在の会話エンジン: {0}。別のエンジンを使うには新しい会話を開始してください。",
+  "此会话绑定的引擎 {0} 当前不可用。未切换到其他引擎。": "この会話のエンジン {0} は利用できません。他のエンジンには切り替えていません。",
   "请先在当前对话发送一条消息，再使用 OMP Fast Mode。": "OMP Fast Mode を使う前に、この会話でメッセージを送信してください。",
   "当前 OMP 会话未提供 Fast Mode 命令。": "この OMP セッションでは Fast Mode コマンドを利用できません。",
   "当前会话已经压缩，没有新的内容可压缩。": "このセッションはすでに圧縮されています。新たに圧縮できる内容はありません。",

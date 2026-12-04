@@ -3,11 +3,19 @@
 .delegation-dialog>header,.delegation-dialog>.runtime-host-label{flex:none}
 .delegation-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 2px 2px}
 .delegation-basics{display:grid;grid-template-columns:1fr 1fr;gap:12px}.delegation-basics label{min-width:0}
-.delegation-footer{flex:none;border-top:1px solid var(--border);padding-top:12px;margin-top:12px;background:var(--bg)}
+.delegation-footer{display:flex;align-items:center;gap:8px;flex:none;border-top:1px solid var(--border);padding-top:12px;margin-top:12px;background:var(--bg)}
+.delegation-footer button:not(.primary){flex-shrink:0}
+.delegation-plan-fields{display:contents}
+.delegation-result{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .delegation-form .delegation-intro{margin:4px 0 18px;color:var(--muted);font-size:13px}
 .delegation-form .delegation-description{margin:-8px 0 16px;color:var(--muted)}
 .delegation-members{margin:18px 0;padding:0;border:0;min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .delegation-members legend{font-weight:600;margin-bottom:8px}
+.agent-workflow-step{margin:12px 0;padding:8px 12px 10px;min-width:0;border:1px solid var(--border);border-radius:10px}
+.agent-workflow-step legend{padding:0 6px;font-weight:600}
+.agent-workflow-participant{display:flex;align-items:end;flex-wrap:wrap;gap:8px}
+.agent-workflow-participant label{flex:1 1 180px;min-width:0;margin:0}
+.agent-workflow-form textarea{min-height:48px}
 .delegation-form label.delegation-member{flex-direction:row;align-items:center;gap:10px;margin:0;padding:10px;border:1px solid var(--border);border-radius:10px;min-width:0}
 .delegation-member:has(input:checked){background:var(--surface);border-color:var(--accent)}
 .delegation-member input{flex:none}.delegation-member>span{min-width:0}.delegation-member strong{display:block;overflow-wrap:anywhere;font-size:13px}.delegation-member small{display:block;color:var(--muted);font-size:11px}

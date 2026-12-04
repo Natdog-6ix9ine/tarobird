@@ -40,6 +40,34 @@ const call = (request: BotLocalRequest) => source.local(request, "source", guard
 const target = async () => call(input("resolve"));
 const send = async (conversation: string, text = "Task", requestId = randomUUID(), attachments: string[] = []) => call(input("send", { text, attachments }, conversation, requestId));
 
+it("hands off a text task across Hosts, recovers a lost receipt, and polls only the original reply", async () => {
+  const receiver = new BotMessages(b.store, b.auth, b.network, b.attachments, undefined, undefined, undefined, undefined, true);
+  let dropReceipt = true;
+  source = new BotMessages(a.store, a.auth, a.network, a.attachments, async (_peer, signed, body) => {
+    const result = await receiver.receive(signed, signed.passport.method, signed.passport.path, body);
+    if (dropReceipt && signed.passport.path === "/api/bot-messages/send") { dropReceipt = false; throw new Error("lost receipt"); }
+    return result;
+  }, undefined, undefined, undefined, true);
+  await a.store.db.run("INSERT INTO managed_bots VALUES('source','owner','handoff-source','{}')");
+  const origin = await a.store.createConversation("owner", ["source"], "Origin", "handoff-origin");
+  const other = await a.store.createConversation("owner", ["source"], "Other", "handoff-other");
+  const task = { sourceBotId: "source", targetHostId: messageHostId(b.auth.publicKey), targetBotId: "target", requestId: "handoff_case", text: "Review this draft" };
+  await expect(source.handoff("owner", origin.id, { ...task, sourceBotId: "target" }, guard)).rejects.toThrow("bot_forbidden");
+  await expect(source.handoff("owner", origin.id, task, guard)).rejects.toThrow("lost receipt");
+  expect(await b.store.pendingForBot("target")).toHaveLength(1);
+  const receipt = await source.handoff("owner", origin.id, task, guard);
+  expect(receipt).toMatchObject({ status: "queued", duplicate: true, botId: "target" });
+  expect(await b.store.pendingForBot("target")).toHaveLength(1);
+  await expect(source.handoff("owner", origin.id, { ...task, text: "Changed task" }, guard)).rejects.toThrow("bot_message_request_conflict");
+  await expect(source.handoff("owner", other.id, task, guard)).rejects.toThrow("bot_message_request_conflict");
+  await expect(source.waitHandoff("owner", other.id, task, guard)).rejects.toThrow("agent_handoff_not_found");
+  expect(await source.waitHandoff("owner", origin.id, task, guard)).toMatchObject({ status: "pending" });
+  await b.store.publishBotMessage("target", { conversationId: receipt.conversationId, blocks: [{ type: "text", text: "Unrelated" }] });
+  await b.store.publishBotMessage("target", { conversationId: receipt.conversationId, replyTo: receipt.messageId, blocks: [{ type: "text", text: "Review complete" }] });
+  await b.store.db.run("UPDATE deliveries SET status='accepted' WHERE message_id=? AND bot_id='target'", [receipt.messageId]);
+  expect(await source.waitHandoff("owner", origin.id, task, guard)).toEqual({ status: "completed", text: "Review complete" });
+});
+
 it("admits ordinary collaboration without a grant but preserves network and private-chat isolation", async () => {
   const trusted = new BotMessages(b.store, b.auth, b.network, b.attachments, undefined, undefined, undefined, undefined, true);
   source = new BotMessages(a.store, a.auth, a.network, a.attachments, async (_peer, signed, body) => trusted.receive(signed, signed.passport.method, signed.passport.path, body), undefined, undefined, undefined, true);

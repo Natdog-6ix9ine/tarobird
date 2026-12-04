@@ -11,7 +11,7 @@ import {
   type NetworkCandidateMeta,
   type WindowsFirewallStatus,
 } from "../../src/client-protocol/network-candidates.js";
-import { routesSchema } from "../../src/client-protocol/routes.js";
+import { routeSchema } from "../../src/client-protocol/routes.js";
 import { loadPreferredPairingAddress, savePreferredPairingAddress } from "./network-address-label.js";
 import { t } from "./i18n.js";
 
@@ -59,7 +59,7 @@ export async function prepareLocalNetworkSharing(connection: HubConnection, sign
   if (!hubKey) throw new Error("not_local_host");
   const result = await detectDesktopListener(hubKey, "network", true, true, () => !signal.aborted);
   if (!result) return false;
-  const routes = routesSchema.parse(result.routes);
+  const routes = result.routes.map(route => routeSchema.parse(route));
   const candidates = (result.candidates ?? []).flatMap(candidate => {
     const parsed = networkCandidateMetaSchema.safeParse(candidate);
     return parsed.success ? [parsed.data] : [];
@@ -175,7 +175,7 @@ export function useDesktopHostAccess({
     try {
       const result = await detectDesktopListener(hubKey, method, confirmRestart, automatic, () => current === operation.current);
       if (!result || current !== operation.current) return;
-      const readyRoutes = result.routes.map((route) => routesSchema.parse([route])[0]!);
+      const readyRoutes = result.routes.map(route => routeSchema.parse(route));
       if (onPrepared) {
         // Workspace invitations read the bound listeners from the coordinator.
         // Preparing them does not select or replace a shared LAN address.

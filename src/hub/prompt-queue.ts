@@ -2,9 +2,16 @@ import { createHash } from "node:crypto";
 import { blocksText, type Block, type HubEvent, type Message } from "../client-protocol/index.js";
 import { PROMPT_QUEUE_ENGINES, promptQueueMutationSchema, type PromptQueueMutation, type PromptQueueSnapshot } from "../client-protocol/prompt-queue.js";
 import { deletedMessage } from "../client-protocol/message-deletion.js";
+import { conversationExecutionSchema } from "../client-protocol/conversation-engine.js";
 import { HubError, type HubStore, type TransactionGuard } from "./store.js";
 
 type Delivery = { message_id: string; bot_id: string; conversation_id: string; queue_position: number; dispatched: number; queue_paused: number; targets: number };
+type QueueConversation = { type: string; parent_id: string | null; execution_json: string | null };
+function canClaimConversationEngine(conversation: QueueConversation | undefined, legacyEngine: string | undefined) {
+  if (legacyEngine === undefined || !conversation?.execution_json) return true;
+  const parsed = conversationExecutionSchema.safeParse(JSON.parse(conversation.execution_json));
+  return parsed.success && parsed.data.engine === legacyEngine && !parsed.data.model;
+}
 // Match the worker's slash-token grammar, not Unix paths such as /tmp/log.
 // Unknown slash tokens stay barriers too: an engine may add its own commands.
 const commandText = (text: string) => /^\/[a-z][\w.-]*(?:@[a-z0-9_][\w.-]*)?(?=\s|$)/i.test(text.trim());
@@ -172,7 +179,7 @@ export class HubPromptQueue {
    * caller's function settles those inputs in this transaction; without one
    * they are only withheld. Either way they are never dispatched as chat. */
   async claim(botId: string, queueCapable: boolean, replay: boolean, active: () => boolean = () => true, botMessages = true, agentBus: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true,
-    groupDiscussion: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true, pull?: { ready: Set<string> }): Promise<Message[]> {
+    groupDiscussion: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true, pull?: { ready: Set<string> }, legacyEngine?: string): Promise<Message[]> {
     const result = await this.store.db.transaction(async () => {
       if (!active()) return { messages: [], events: [] };
       await this.settleInaccessibleInTransaction(botId);
@@ -235,7 +242,8 @@ export class HubPromptQueue {
         if (await this.store.historyFencedInTransaction(conversationId)) continue;
         const entries = all.filter(row => !busInputs.has(row.message_id));
         if (!entries.length) continue;
-        const conversation = await this.store.db.get<{ type: string; parent_id: string | null }>("SELECT type,parent_id FROM conversations WHERE id=?", [conversationId]);
+        const conversation = await this.store.db.get<QueueConversation>("SELECT type,parent_id,execution_json FROM conversations WHERE id=?", [conversationId]);
+        if (!canClaimConversationEngine(conversation, legacyEngine)) continue;
         const members = await this.store.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM conversation_members WHERE conversation_id=? AND member_type='bot'", [conversationId]);
         const managed = queueCapable && conversation?.type === "direct" && !conversation.parent_id && members?.count === 1 && entries.every(row => row.targets === 1);
         const pending: { row: Delivery; message: Message }[] = [];
@@ -261,11 +269,12 @@ export class HubPromptQueue {
   /** Called only from a live worker holding the shared conversation execution
    * slot. Choosing the head and fencing it share the edit/reorder transaction.
    * A lost response stays fenced and is recovered by ordinary delivery replay. */
-  async take(botId: string, conversationId: string, active: () => boolean, botMessages = true): Promise<Message | undefined> {
+  async take(botId: string, conversationId: string, active: () => boolean, botMessages = true, legacyEngine?: string): Promise<Message | undefined> {
     const result = await this.store.db.transaction(async () => {
       if (!active() || await this.store.historyFencedInTransaction(conversationId)) return;
       await this.store.requireBot(botId, conversationId);
-      const conversation = await this.store.db.get<{ type: string; parent_id: string | null }>("SELECT type,parent_id FROM conversations WHERE id=?", [conversationId]);
+      const conversation = await this.store.db.get<QueueConversation>("SELECT type,parent_id,execution_json FROM conversations WHERE id=?", [conversationId]);
+      if (!canClaimConversationEngine(conversation, legacyEngine)) return;
       const members = await this.store.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM conversation_members WHERE conversation_id=? AND member_type='bot'", [conversationId]);
       if (conversation?.type !== "direct" || conversation.parent_id || members?.count !== 1) return;
       const rows = await this.rows(botId, conversationId);
