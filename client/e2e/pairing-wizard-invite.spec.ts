@@ -311,6 +311,56 @@ test("a replacement direct invitation joins without a pairing code", async ({ pa
   } finally { await page.close(); await fixture.close(); }
 });
 
+test("a fresh network invite replaces an expired desktop connection from a former coordinator", async ({ page }) => {
+  const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭网络" });
+  const [coordinator, local] = fixture.hubs;
+  try {
+    await page.goto(fixture.origin + "__novice");
+    await page.getByRole("button", { name: "开始连接", exact: true }).click();
+    const invitation = await fixture.workspaceInvite(0, true);
+    const previous = await page.evaluate(async ({ key, formerKey, routes }) => {
+      const registryPath = "/src/host-registry.ts", identityPath = "/src/identity.ts";
+      const { HostRegistry } = await import(registryPath);
+      const { createIdentity } = await import(identityPath);
+      const registry = new HostRegistry();
+      try {
+        const identity = await createIdentity("Previous device", routes);
+        const host = await registry.add({ ...identity, hubPublicKey: key }, "Old connection");
+        await registry.networkMetadata(host.id, "former-network", formerKey);
+        await registry.blockNetworkHost(host.id, "former-network", host.registrationId);
+        const { cache } = await registry.open(host.id);
+        try { await cache.saveDraft("fixture-chat", "Unsent draft"); }
+        finally { cache.close(); }
+        return { registrationId: host.registrationId, deviceId: host.deviceId };
+      } finally { registry.close(); }
+    }, { key: coordinator!.auth.publicKey, formerKey: local!.auth.publicKey, routes: parsePairingLink(invitation)!.routes });
+
+    await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
+    await page.getByLabel("配对信息", { exact: true }).fill(invitation);
+    await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
+    await page.getByRole("checkbox", { name: "共享本机 Agent", exact: true }).check();
+    await page.getByRole("button", { name: "加入网络", exact: true }).click();
+    await expect.poll(async () => {
+      if (await page.getByText(/请先在「此设备的连接」移除此旧连接/).isVisible()) return "old connection blocked re-pairing";
+      return (await local!.network.view()).sync;
+    }, { timeout: 16_000 }).toBe("current");
+    const preserved = await page.evaluate(async ({ registrationId, key }) => {
+      const registryPath = "/src/host-registry.ts";
+      const { HostRegistry } = await import(registryPath);
+      const registry = new HostRegistry();
+      try {
+        const active = (await registry.list()).find(host => host.publicKey === key);
+        const { cache } = await registry.openRetired(registrationId, { readOnly: true });
+        try { return { deviceId: active?.deviceId, draft: await cache.draft("fixture-chat") }; }
+        finally { cache.close(); }
+      } finally { registry.close(); }
+    }, { registrationId: previous.registrationId, key: coordinator!.auth.publicKey });
+    expect(preserved.deviceId).toBeTruthy();
+    expect(preserved.deviceId).not.toBe(previous.deviceId);
+    expect(preserved.draft).toBe("Unsent draft");
+  } finally { await page.close(); await fixture.close(); }
+});
+
 for (const scenario of ["no restart needed", "restart declined", "multiple local routes"] as const) test(`one-click network join can share a desktop (${scenario})`, async ({ page }) => {
   const restartRequired = scenario === "restart declined";
   const fixture = await noviceNetworkFixture(undefined, { workspace: "家庭网络", restartRequired, multipleLocalRoutes: scenario === "multiple local routes" });

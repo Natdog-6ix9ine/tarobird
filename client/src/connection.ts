@@ -1677,14 +1677,21 @@ export class HubConnection {
       this.httpRequest<NetworkView>(networkRoute).then(value => { if (value.membership) verifyNetworkMembership(value.membership, this.identity.hubPublicKey); return networkViewSchema.parse(value); }),
       this.state.workspaceControl ? undefined : this.http("/api/host-profile"),
     ]);
-    if (this.closed || epoch !== this.httpEpoch || generation !== this.generation || networkRevision !== this.networkRevision) return;
+    const current = () => !this.closed && epoch === this.httpEpoch && generation === this.generation && networkRevision === this.networkRevision;
+    if (!current()) return;
     if (view.host.publicKey !== this.identity.hubPublicKey) throw new Error("network_host_mismatch");
     this.networkRemote = view.membership;
-    if (this.networkPin && (!view.membership || view.membership.manifest.id !== this.networkPin.id || view.membership.manifest.authorityKey !== this.networkPin.authorityKey)) {
-      this.update({networkChange:view}); throw new Error("network_membership_changed");
+    try {
+      if (this.networkPin && (!view.membership || view.membership.manifest.id !== this.networkPin.id || view.membership.manifest.authorityKey !== this.networkPin.authorityKey)) {
+        throw new Error("network_membership_changed");
+      }
+      await this.acceptNetworkView(view, false, current);
+    } catch (error) {
+      if (!current()) return;
+      if (error instanceof Error && error.message === "network_membership_changed") this.update({ networkChange: view });
+      throw error;
     }
-    await this.acceptNetworkView(view, false, () => !this.closed && epoch === this.httpEpoch && generation === this.generation && networkRevision === this.networkRevision);
-    if (this.closed || epoch !== this.httpEpoch || generation !== this.generation || networkRevision !== this.networkRevision) return;
+    if (!current()) return;
     // Periodic discovery usually returns the same verified view. Publishing an
     // identical copy re-rendered every subscriber every few seconds.
     if (JSON.stringify(view) !== JSON.stringify(this.state.network)) this.update({ network: view });

@@ -43,6 +43,45 @@ test("verified directory survives reload with its exact revision and signature",
   expect(await page.evaluate(() => (window as unknown as { networkCacheFixture: Fixture }).networkCacheFixture.cache.networkMembership())).toEqual(value);
 });
 
+test("a desktop that explicitly left can review and accept its host's new membership", async ({ page }) => {
+  const initial = directory(), rejoined = directory(4), newer = directory(5);
+  const result = await page.evaluate(async ({ initial, rejoined, newer }) => {
+    const { cache, identity, HubConnection } = (window as unknown as { networkCacheFixture: Fixture }).networkCacheFixture;
+    await cache.saveNetworkMembership(identity, initial);
+    await cache.saveDraft("fixture-chat", "Unsent draft");
+    await cache.saveNetworkMembership(identity, undefined, true);
+    const connection = new HubConnection(identity, cache);
+    const standalone = { host: initial.manifest.hosts[0]!, sync: "standalone" as const, lastSyncedAt: 0 };
+    connection.state = { ...connection.state, status: "online", networkAvailable: true,
+      user: { id: "owner", name: "Owner", role: "owner" }, network: standalone };
+    let membership = rejoined;
+    const internals = connection as unknown as { httpRequest(path: string): Promise<unknown> };
+    internals.httpRequest = async path => {
+      if (path === "/api/network") return { host: standalone.host, membership, sync: "current", lastSyncedAt: 1 };
+      if (path === "/api/host-profile") return { name: "Root", revision: 1 };
+      throw new Error(`unexpected_request:${path}`);
+    };
+    const outcome = async (operation: () => Promise<unknown>) => {
+      try { await operation(); return "ok"; } catch (error) { return (error as Error).message; }
+    };
+    try {
+      const refresh = await outcome(() => connection.refreshNetwork());
+      const review = connection.state.networkChange;
+      const before = { sync: connection.state.network?.sync, cached: (await cache.networkMembership())?.manifest.revision };
+      if (!review) return { refresh, before };
+      membership = newer;
+      const staleReview = await outcome(() => connection.confirmNetworkChange(review));
+      await outcome(() => connection.refreshNetwork());
+      const accepted = await outcome(() => connection.confirmNetworkChange(connection.state.networkChange!));
+      return { refresh, before, review: review.membership?.manifest.revision, staleReview, accepted,
+        confirmed: (await cache.networkMembership())?.manifest.revision, unresolved: !!connection.state.networkChange,
+        draft: await cache.draft("fixture-chat") };
+    } finally { connection.close(); cache.close(); }
+  }, { initial, rejoined, newer });
+  expect(result).toEqual({ refresh: "network_membership_changed", before: { sync: "standalone", cached: undefined },
+    review: 4, staleReview: "network_review_changed", accepted: "ok", confirmed: 5, unresolved: false, draft: "Unsent draft" });
+});
+
 test("implicit refresh rejects root changes, network changes, clearing, rollback and equal-revision conflicts", async ({ page }) => {
   const initial = directory(), newer = directory(4), older = directory(2), conflict = directory(3, { name: "Conflicting directory" });
   const result = await page.evaluate(async ({ initial, newer, older, conflict }) => {

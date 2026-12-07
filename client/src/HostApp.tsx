@@ -858,6 +858,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const canReplaceWorkspacePairing = (existing: RuntimeHost, workspace?: WorkspacePairingScope, verifiedNetworkId?: string) => {
     if (!workspace || existing.state !== "ready" || existing.publicKey !== workspace.authorityKey || existing.publicKey === pool.localHostKey) return false;
     if (existing.networkLeft) return true;
+    if (existing.networkBlocked && verifiedNetworkId === workspace.networkId) return true;
     const previous = pool.connection(existing.id);
     const previousManifest = previous?.networkKnown?.manifest;
     const priorWorkspaceId = existing.networkAuthority === workspace.authorityKey ? existing.networkId
