@@ -294,8 +294,8 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   devices list --workspace-from INVITATION
   devices rename DEVICE_ID --name N --workspace-from INVITATION
   devices revoke DEVICE_ID --yes --workspace-from INVITATION
-  network status | create --name N | routes --from FILE --yes
-  network create-workspace --name N [--no-share-host]  建立工作室，可只运行协调主机
+  network status | routes --from FILE --yes | create --name N (旧版 v2 兼容，新建请用 create-workspace)
+  network create-workspace --name N [--no-share-host]  建立网络（v3），可不共享本机 Agent 只运行协调服务
   network connect-workspace --from INVITATION --yes [--share-host] 加入网络，可同时准备共享本机 Agent
   network share-workspace --from INVITATION --yes     已入网设备自行共享本机，无需新配对码
   network activate-workspace --from INVITATION --yes  完成首次配对时一并申请的主机共享
@@ -1227,8 +1227,9 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
         const admission = z.object({ membership: z.unknown(), nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(raw);
         action = { operation: "join", membership: verifyCliNetworkMembership(admission.membership, management.client.publicKey), nonce: admission.nonce };
       } else if (sub === "reinstate") {
-        if (!management.client.supports(PRIVATE_NETWORK_RECOVERY_CAPABILITY)) throw new Error(recoveryUpgradeMessage);
         const manifest = view.membership?.manifest;
+        if (manifest?.v === 3) throw new Error("工作室网络无需单独允许恢复；请在目标主机使用新的工作室邀请重新加入。");
+        if (!management.client.supports(PRIVATE_NETWORK_RECOVERY_CAPABILITY)) throw new Error(recoveryUpgradeMessage);
         const target = manifest?.hosts.find(host => host.publicKey === argument && host.revoked);
         if (!manifest || !target) throw new Error("没有找到此网络中已退出或被移出的目标主机公钥。");
         if (manifest.authorityKey === management.client.publicKey && (manifest.v !== 2 || unreadyRecoveryHosts(manifest, view.hostCapabilities).length > 0)) {

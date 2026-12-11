@@ -313,7 +313,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   const [networkDeviceHostKey, setNetworkDeviceHostKey] = useState<string>();
   const [networkDeviceMode, setNetworkDeviceMode] = useState<"invite" | "workspace" | "approve" | "manage">("invite");
   const openNetwork: OpenNetwork = (beforeLeave, hostKey, options) => {
-    const key = hostKey ?? state.hosts.find(entry => entry.host.id === activeId)?.host.publicKey;
+    const key = hostKey ?? state.hosts.find(entry => entry.host.id === activeId)?.host.publicKey ?? state.hosts.find(entry => entry.connection)?.host.publicKey;
     if (options?.entry === "shortcut" && key && state.hosts.some(entry => entry.host.publicKey === key && entry.connection)) {
       setNetworkShortcutKey(key);
       return;
@@ -1044,7 +1044,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     {(pairingVisible || !state.hosts.length) && <Pairing localConnection={isDesktop() ? state.hosts.find(entry => entry.host.publicKey === localHostKey)?.connection : undefined} localHostReady={!!localHostKey && state.hosts.some(entry => entry.host.publicKey === localHostKey && !entry.connection?.identity.pendingPairing)} key={pairingEpoch} manage={() => setManaging(true)} manageConnections={() => setConnections(true)} existingHostStatus={existingHostStatus} existingWorkspaceDeviceName={existingWorkspaceDeviceName} browserImport={deliveredBrowserImport} consumeBrowserImport={consumeBrowserImport} pendingConnection={pendingConnection} save={savePairing} beforePair={beforePair} discard={discardPairing} connected={onConnected} cancel={state.hosts.some((entry) => entry.connection && !entry.connection.identity.pendingPairing) ? () => { const ready = state.hosts.find((entry) => entry.connection && !entry.connection.identity.pendingPairing); if (ready) selectHost(ready.host.id); setPairing(false); } : undefined}/>}
     {!pairingVisible && !!state.hosts.length && !hosts.some((entry) => entry.connection) && !historyHostId && <main className="pairing-page"><BrandMark/><p>{t("主机连接尚未就绪。其他主机的配对和数据会保留。")}</p>{leaveAccessNetwork && <button className="primary" onClick={() => setPairing(true)}>{t("加入网络")}</button>}<button onClick={() => { void registry.recoverPreparations().then(() => pool.refresh()); }}>{t("重试")}</button><button onClick={() => openNetwork(undefined, undefined, { entry: "shortcut" })}>{t("网络与连接")}</button></main>}
     </div>
-    {shortcutHost && !managing && <NetworkShortcuts connection={shortcutHost.connection!} requireNetworkMembership={!!leaveAccessNetwork} hostName={shortcutHost.host.name} blocked={networkHostBlocked(shortcutHost, localHostKey)} canCreate={shortcutHost.host.publicKey === localHostKey} close={() => setNetworkShortcutKey(undefined)} open={openNetwork} join={() => { setNetworkShortcutKey(undefined); setPairing(true); }}/>}
+    {shortcutHost && !managing && <NetworkShortcuts connection={shortcutHost.connection!} entries={state.hosts} localHostKey={localHostKey} requireNetworkMembership={!!leaveAccessNetwork} hostName={shortcutHost.host.name} blocked={networkHostBlocked(shortcutHost, localHostKey)} canCreate={shortcutHost.host.publicKey === localHostKey} close={() => setNetworkShortcutKey(undefined)} open={openNetwork} join={() => { setNetworkShortcutKey(undefined); setPairing(true); }}/>}
     {networkSettingsHost && <RuntimeHostContext.Provider value={networkSettingsHost.host.name}><Suspense fallback={null}>
       <PreferencesPanel key={networkSettingsHost.host.registrationId} connection={networkSettingsHost.connection!} preferences={preferences} update={setPreferences}
         initialSection="network" close={() => setNetworkSettingsKey(undefined)} forget={async () => { setNetworkSettingsKey(undefined); openConnections(); }}
@@ -1078,7 +1078,16 @@ function RetiredConnectionHistory({ entries, registry, Workspace, close }: {
 }) {
   const [selected, setSelected] = useState<RuntimeHost>();
   const [connection, setConnection] = useState<HubConnection>();
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const removeEntry = async (target: RuntimeHost) => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      await registry.removeRetired(target.registrationId, { shared: clearHostShares, key: deleteNativeIdentity });
+      if (selected?.registrationId === target.registrationId) { setSelected(undefined); setConnection(undefined); setFailed(false); }
+      if (entries.length <= 1) close();
+    } catch (e) { setError(e instanceof Error ? e.message : t("操作失败")); } finally { setBusy(false); }
+  };
   useEffect(() => {
     if (!selected) return;
     let current = true, cleanup: (() => void) | undefined;
@@ -1096,9 +1105,11 @@ function RetiredConnectionHistory({ entries, registry, Workspace, close }: {
   }, [registry, selected]);
   const back = () => { setSelected(undefined); setConnection(undefined); setFailed(false); };
   return <CreationDialog mobilePage title={selected ? selected.name : t("旧连接历史")} close={selected ? back : close}
-    closeLabel={selected ? t("返回") : t("关闭")} back={!!selected} showHost={false} className={connection ? "retired-host-history" : ""}>
+    closeLabel={selected ? t("返回") : t("关闭")} back={!!selected} busy={busy} showHost={false} className={connection ? "retired-host-history" : ""}>
+    {error && <p role="alert" className="error-text">{error}</p>}
     {!selected && <ul>{entries.map(entry => <li key={entry.registrationId}>
-      <button type="button" onClick={() => setSelected(entry)}>{entry.name} · {new Date(entry.createdAt).toLocaleDateString()}</button>
+      <button type="button" disabled={busy} onClick={() => setSelected(entry)}>{entry.name} · {new Date(entry.createdAt).toLocaleDateString()}</button>
+      <button type="button" className="text-danger" disabled={busy} onClick={() => { void removeEntry(entry); }}>{t("移除历史")}</button>
     </li>)}</ul>}
     {selected && !connection && <p role={failed ? "alert" : "status"}>{failed ? t("无法读取此连接的本机历史。") : t("正在读取…")}</p>}
     {connection && <Workspace connection={connection} viewingRetiredHistory forget={async () => back()}/>}

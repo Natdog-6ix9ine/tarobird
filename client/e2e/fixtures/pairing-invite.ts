@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import type { HubServer } from "../../../src/hub/server.js";
-import { enrollTrusted, issueInvite, sessionFor, pairingRequestId, testDevice, type TestDevice } from "../../../tests/helpers/pairing-invite.js";
+import { deviceFields, issueInvite, sessionFor, pairingRequestId, testDevice, type TestDevice } from "../../../tests/helpers/pairing-invite.js";
 import { pairingLink, type PairingPayload } from "../../src/pairing-link.js";
 
 const issuers = new WeakMap<HubServer, Promise<{ device: TestDevice; requestId: string }>>();
@@ -8,7 +8,7 @@ const issuers = new WeakMap<HubServer, Promise<{ device: TestDevice; requestId: 
  * as production. Test setup does not weaken public /api/pair or mutate requests. */
 export async function fixtureInvitation(hub: HubServer) {
   let owner = issuers.get(hub);
-  if (!owner) { const device = testDevice("pairing_fixture_owner", "Fixture invitation issuer"); owner = enrollTrusted(hub.auth, device).then(() => ({ device, requestId: pairingRequestId() })); issuers.set(hub, owner); }
+  if (!owner) { const device = testDevice("pairing_fixture_owner", "Fixture invitation issuer"); owner = hub.enrollLocalController(deviceFields(device)).then(() => ({ device, requestId: pairingRequestId() })); issuers.set(hub, owner); }
   const issuer = await owner;
   return issueInvite(hub.auth, await sessionFor(hub.auth, issuer.device), { requestId: issuer.requestId });
 }
@@ -19,7 +19,8 @@ export async function preparePairing(page: Page, hub: HubServer, routes?: Extrac
   const address = page.getByLabel("Hub 地址", { exact: true });
   const url = await address.isVisible() ? (await address.inputValue()) || hub.url : hub.url;
   const certificate = Array.isArray(hub.options.tls?.cert) ? hub.options.tls.cert[0] : hub.options.tls?.cert;
-  const certificateAuthority = typeof certificate === "string" || Buffer.isBuffer(certificate) ? Buffer.from(certificate).toString("utf8").replace(/-----[^-]+-----/g, "").replace(/\s/g, "") : undefined;
+  const pemBlocks = typeof certificate === "string" || Buffer.isBuffer(certificate) ? Buffer.from(certificate).toString("utf8").match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) : undefined;
+  const certificateAuthority = pemBlocks?.at(-1)?.replace(/-----[^-]+-----/g, "").replace(/\s/g, "");
   const payload: Extract<PairingPayload, { kind: "connect" }> = { v: 1, kind: "connect", hubPublicKey: hub.auth.publicKey, invite: invitation.invite,
     routes: routes ?? [{ name: "Direct", url, ...(certificateAuthority ? { certificateAuthority } : {}) }] };
   await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();

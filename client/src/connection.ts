@@ -87,7 +87,7 @@ import { RUN_SCOPES_CAPABILITY, RUN_TAIL_CAPABILITY } from "../../src/client-pro
 import { desktopNotice, desktopNotificationLocale } from "./message-notification.js";
 import { desktopNotification, type NotificationState } from "./notifications.js";
 import { isNativeAppActive, NATIVE_ACTIVE_EVENT, nativePlatform, verifyEd25519 } from "./native.js";
-import { PRIVATE_NETWORK_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, workspaceDissolutionProof, type NetworkCommandResult, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
+import { NETWORK_SYNC_DIAGNOSTICS_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, workspaceDissolutionProof, type NetworkCommandResult, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
 import { hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
 import { verifyNetworkMembership } from "./network-identity.js";
 import { z } from "zod";
@@ -253,8 +253,9 @@ export class HubConnection {
   private deviceRevoked = false;
   private pairingRequired = false;
   private networkRevision = 0;
+  private lastHostProfileRefreshAt = 0;
   pinNetwork(id:string, authorityKey:string): void { this.networkPin = {id, authorityKey}; }
-  suspendNetwork(): void { this.networkBlocked = true; this.close(true); this.update({error:t("网络授权已失效"), routeDiagnosis: undefined}); }
+  suspendNetwork(): void { if (this.deviceRevoked) return; this.networkBlocked = true; this.close(true); this.update({error:t("网络授权已失效"), routeDiagnosis: undefined}); }
   get isNetworkBlocked(): boolean { return this.networkBlocked; }
   get isRevoked(): boolean { return this.deviceRevoked; }
   get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired || !!this.workspaceDepartureComplete; }
@@ -263,6 +264,7 @@ export class HubConnection {
   workspaceSelfShareAvailable = false;
   workspaceRejoinAvailable = false;
   workspaceDirectJoinAvailable = false;
+  networkSyncDiagnosticsAvailable = false;
   beginFileTransfer(): () => void { this.fileTransfers++; let released = false; return () => { if (!released) { released = true; this.fileTransfers--; this.lastTraffic = Date.now(); } }; }
   private readonly presence = (event?: Event) => {
     const active = isNativeAppActive();
@@ -427,13 +429,13 @@ export class HubConnection {
         cachedNetwork = { host, membership, sync: host.revoked ? "removed" : "waiting", lastSyncedAt: 0 };
       }
       this.activeMessages = new Set(active); this.update({ ...profiles, conversationFolders, conversationPins, crossHostFolderOrder, outbox: outbox.length, ...(cachedNetwork ? { network: cachedNetwork } : {}) }, true);
-      if (this.networkBlocked) { this.suspendNetwork(); return; }
       if (revoked) {
         this.deviceRevoked = true; if (this.networkPin) this.networkBlocked = true; this.close();
         this.update({ error: t("此设备已被吊销，请重新配对"), routeDiagnosis: undefined });
         await this.workspaceDepartureComplete?.();
         return;
       }
+      if (this.networkBlocked) { this.suspendNetwork(); return; }
       void this.downloadCheckpoints.sweep().catch(() => undefined);
       void sweepTemporaryDownloads().catch(() => undefined);
       await this.connect();
@@ -753,6 +755,7 @@ export class HubConnection {
           this.workspaceSelfShareAvailable = ready.serverCapabilities.includes(WORKSPACE_SELF_SHARE_CAPABILITY);
           this.workspaceRejoinAvailable = ready.serverCapabilities.includes(WORKSPACE_REJOIN_CAPABILITY);
           this.workspaceDirectJoinAvailable = ready.serverCapabilities.includes(WORKSPACE_DIRECT_JOIN_CAPABILITY);
+          this.networkSyncDiagnosticsAvailable = ready.serverCapabilities.includes(NETWORK_SYNC_DIAGNOSTICS_CAPABILITY);
           this.update({ routeSelection: { reason, changedAt: Date.now() } });
           this.update({ requestLocalesAvailable: ready.serverCapabilities.includes(REQUEST_LOCALES_CAPABILITY), hostResourcesAvailable: ready.serverCapabilities.includes(HOST_RESOURCES_CAPABILITY),hostTerminalAvailable: ready.serverCapabilities.includes(HOST_TERMINAL_CAPABILITY), audioRecordingMarkerAvailable: ready.serverCapabilities.includes(AUDIO_RECORDING_CAPABILITY), chatCreateBotAvailable: ready.serverCapabilities.includes(CHAT_CREATE_BOT), trustedBotCollaboration: ready.serverCapabilities.includes(TRUSTED_BOT_COLLABORATION), dispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CAPABILITY), crossHostDispatchAvailable: ready.serverCapabilities.includes(DISPATCH_CROSS_HOST_CAPABILITY), screenAvailable: ready.serverCapabilities.includes("desktop.screen.v1"), pairingInvitesAvailable: ready.serverCapabilities.includes(PAIRING_INVITES_CAPABILITY), workspaceInvitationsAvailable: ready.serverCapabilities.includes(WORKSPACE_INVITATIONS_CAPABILITY), workspaceSharingAvailable: ready.serverCapabilities.includes(WORKSPACE_SHARING_CAPABILITY), workspaceControl: ready.workspaceControl, workspaceRoutesAvailable: ready.serverCapabilities.includes(WORKSPACE_ROUTES_CAPABILITY), conversationBatchAvailable: ready.serverCapabilities.includes(CONVERSATION_BATCH_CAPABILITY), groupReplyGuardAvailable: ready.serverCapabilities.includes("groups.reply-guard.v1"), groupDiscussionAvailable: ready.serverCapabilities.includes("groups.discussion.v1"), groupDiscussionComposerAvailable: ready.serverCapabilities.includes("groups.discussion.composer.v1"), groupDiscussionRecoveryAvailable: ready.serverCapabilities.includes("groups.discussion.recovery.v1"), groupParallelAvailable: ready.serverCapabilities.includes("groups.parallel.v1"), crossHostGroupsAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUPS_CAPABILITY), groupRecipientKeysAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_KEYS_CAPABILITY), groupRecipientRetryAvailable: ready.serverCapabilities.includes(GROUP_RECIPIENT_RETRY_CAPABILITY), voiceSettingsAvailable: ready.serverCapabilities.includes("integrations.voice.v2"), widgetSettingsAvailable: ready.serverCapabilities.includes("widgets.settings.v1"), engineSettingsAvailable: ready.serverCapabilities.includes("engines.settings.v1"), engineQuotaAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CAPABILITY), engineQuotaCurrencyAvailable: ready.serverCapabilities.includes(ENGINE_QUOTA_CURRENCY_CAPABILITY), contextUsageAvailable: ready.serverCapabilities.includes(CONTEXT_USAGE_CAPABILITY), backupSettingsAvailable: ready.serverCapabilities.includes("backups.settings.v1"), hostRoutesAvailable: ready.serverCapabilities.includes("host-routes.v1"), hostBalanceResourcesAvailable: ready.serverCapabilities.includes(HOST_BALANCE_RESOURCES_CAPABILITY), hostLanSelectionAvailable: ready.serverCapabilities.includes("host-routes.select-lan.v1"), cloudflareRoutesAvailable: ready.serverCapabilities.includes(HOST_CLOUDFLARE_CAPABILITY), attachmentAdminAvailable: ready.serverCapabilities.includes("attachments.admin.v1"), asrSetupAvailable: ready.serverCapabilities.includes("integrations.asr.v1"), workspaceDiffAvailable: ready.serverCapabilities.includes("workspace.diff.v1"), workspaceFilesAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_CAPABILITY), workspaceFilesDisplayPathAvailable: ready.serverCapabilities.includes(WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY), runChangesAvailable: ready.serverCapabilities.includes("runs.changes.v1"), runScopesAvailable: ready.serverCapabilities.includes(RUN_SCOPES_CAPABILITY), runGroupsAvailable: ready.serverCapabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY), runTailAvailable: ready.serverCapabilities.includes(RUN_TAIL_CAPABILITY), serverTimeOffset, networkAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_CAPABILITY), networkRecoveryAvailable: ready.serverCapabilities.includes(PRIVATE_NETWORK_RECOVERY_CAPABILITY), folderReorderAvailable: ready.serverCapabilities.includes("conversation-folders.reorder.v1"), folderPinAvailable: ready.serverCapabilities.includes("conversation-folders.pin.v1"), conversationAvatarsAvailable: ready.serverCapabilities.includes("conversation-avatars.v1"), foldersAvailable: !!ready.conversationFolders, pinsAvailable: ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY) && !!ready.conversationPins, crossHostFolderOrderAvailable: ready.serverCapabilities.includes(CROSS_HOST_FOLDER_ORDER_CAPABILITY) && !!ready.crossHostFolderOrder, user: ready.user, avatars: ready.avatars, status: "online", bots: ready.bots.filter(bot => !bot.deletedAt && bot.role !== "worker"), deletedBots: ready.bots.filter(bot => !!bot.deletedAt && bot.role !== "worker"), dispatchWorkers: ready.bots.filter(bot => !bot.deletedAt && bot.role === "worker"), botDeletionAvailable: ready.serverCapabilities.includes("bots.delete.v1"), promptQueueAvailable: ready.serverCapabilities.includes("prompt-queue.v1"), messageDeletionAvailable: ready.serverCapabilities.includes(MESSAGE_DELETE_CAPABILITY), messageClearAvailable: ready.serverCapabilities.includes(MESSAGE_CLEAR_CAPABILITY), maxFileBytes: ready.uploadLimits?.maxFileBytes ?? MAX_FILE_BYTES, error: undefined, routeDiagnosis: undefined }, true); void rememberGroupReplyCapabilities(this).catch(() => undefined); void syncShareUploadLimit(this.state.maxFileBytes ?? MAX_FILE_BYTES).catch(() => console.warn("share_limit_cache_failed")); this.lastPong = performance.now(); this.presence(); void this.refreshNotificationPreferences().catch(() => undefined); if (canvasAgentAvailable && this.canvasAgentSessions.size > 0) void this.reattachCanvasAgentSessions();
           if (ready.conversationPins && ready.serverCapabilities.includes(CONVERSATION_PINS_CAPABILITY)) void this.syncPinsWithHost(generation);
@@ -777,8 +780,11 @@ export class HubConnection {
         // publish presence. Only the separately signed, nonce-bound denial
         // above can persist a pre-ready revocation. Unknown frames stay ignorable.
         if (handshakeState !== "ready") {
-          if (frame.type === "error" && frame.code === "untrusted_device" && this.identity.pendingPairing) { this.update({ awaitingApproval: true }); ws.close(); return; }
-          if (frame.type === "error") throw new Error(frame.code === "rate_limited" ? t("连接尝试过于频繁，稍后会自动重连。配对信息仍保留。") : t("Hub 未能确认设备身份，请检查配对授权。"));
+          if (frame.type === "error" && frame.code === "untrusted_device" && this.identity.pendingPairing) { localFailure = true; this.update({ awaitingApproval: true }); ws.close(1000, "awaiting_approval"); return; }
+          if (frame.type === "error") {
+            if (handshakeState === "auth-sent" || frame.code === "rate_limited" || frame.code === "untrusted_device") localFailure = true;
+            throw new Error(frame.code === "rate_limited" ? t("连接尝试过于频繁，稍后会自动重连。配对信息仍保留。") : t("Hub 未能确认设备身份，请检查配对授权。"));
+          }
           return;
         }
         if (frame.type === "design.share.result") { this.emitDesignShareFrame(designShareResultFrameSchema.parse(frame)); return; }
@@ -945,7 +951,7 @@ export class HubConnection {
           }
           if (this.cache.isClosed) { this.cacheUnavailable(); return; }
           this.cacheFull = error instanceof Error && error.name === "QuotaExceededError";
-          localFailure = this.cacheFull || error instanceof Error && ["local_reset_in_progress", "sync_lineage_mismatch", "snapshot_lineage_mismatch"].includes(error.message)
+          localFailure = localFailure || this.cacheFull || error instanceof Error && ["local_reset_in_progress", "sync_lineage_mismatch", "snapshot_lineage_mismatch"].includes(error.message)
             || preparation === "signature";
           this.update({ error: connectionErrorMessage(error), routeDiagnosis: undefined });
         }
@@ -985,6 +991,7 @@ export class HubConnection {
     if (failed) this.failRoute(); ++this.generation; this.probeAbort?.abort(); ws.close(); this.offline();
   }
   private offline(scheduleReconnect = true, preserveHttp = false): void {
+    this.lastHostProfileRefreshAt = 0;
     this.awaitingForegroundProbe = false;
     this.clearForegroundProbe();
     this.livePinChanges.clear();
@@ -1666,16 +1673,20 @@ export class HubConnection {
   }
   /** Network metadata is optional: an old Hub or a failed directory must not
    * block chat. Every completion stays bound to the original authenticated epoch. */
-  async refreshNetwork(): Promise<NetworkView | undefined> {
+  async refreshNetwork(options?: { background?: boolean }): Promise<NetworkView | undefined> {
     if (!this.state.networkAvailable || this.state.status !== "online" || this.state.user?.role !== "owner") return;
     const epoch = this.httpEpoch, generation = this.generation, networkRevision = this.networkRevision;
     const networkOptions = new URLSearchParams();
     if (this.state.networkRecoveryAvailable) networkOptions.set("capabilities", "1");
     if (this.state.workspaceInvitationsAvailable) networkOptions.set("pendingHostApproval", "1");
+    if (this.networkSyncDiagnosticsAvailable) networkOptions.set("syncError", "1");
     const networkRoute = networkOptions.size ? "/api/network?" + networkOptions : "/api/network";
+    const now = Date.now();
+    const skipProfile = this.state.workspaceControl || (!!options?.background && !!this.state.hostProfile && now - this.lastHostProfileRefreshAt < 12_000);
+    if (!skipProfile) this.lastHostProfileRefreshAt = now;
     const [view] = await Promise.all([
       this.httpRequest<NetworkView>(networkRoute).then(value => { if (value.membership) verifyNetworkMembership(value.membership, this.identity.hubPublicKey); return networkViewSchema.parse(value); }),
-      this.state.workspaceControl ? undefined : this.http("/api/host-profile"),
+      skipProfile ? undefined : this.http("/api/host-profile"),
     ]);
     const current = () => !this.closed && epoch === this.httpEpoch && generation === this.generation && networkRevision === this.networkRevision;
     if (!current()) return;
@@ -1699,7 +1710,10 @@ export class HubConnection {
   }
   async confirmNetworkChange(review: NetworkView): Promise<void> {
     const epoch = this.httpEpoch, revision = ++this.networkRevision;
-    const networkRoute = this.state.networkRecoveryAvailable ? "/api/network?capabilities=1" : "/api/network";
+    const networkOptions = new URLSearchParams();
+    if (this.state.networkRecoveryAvailable) networkOptions.set("capabilities", "1");
+    if (this.networkSyncDiagnosticsAvailable) networkOptions.set("syncError", "1");
+    const networkRoute = networkOptions.size ? "/api/network?" + networkOptions : "/api/network";
     const value = await this.httpRequest<NetworkView>(networkRoute);
     if (value.membership) verifyNetworkMembership(value.membership, this.identity.hubPublicKey);
     const fresh = networkViewSchema.parse(value);

@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { blocksText, type Block, type HubEvent, type Message } from "../client-protocol/index.js";
 import { PROMPT_QUEUE_ENGINES, promptQueueMutationSchema, type PromptQueueMutation, type PromptQueueSnapshot } from "../client-protocol/prompt-queue.js";
 import { deletedMessage } from "../client-protocol/message-deletion.js";
+import { workbenchContextSchema, workbenchOpenerOnly } from "../client-protocol/workbench.js";
 import { conversationExecutionSchema } from "../client-protocol/conversation-engine.js";
 import { HubError, type HubStore, type TransactionGuard } from "./store.js";
 
-type Delivery = { message_id: string; bot_id: string; conversation_id: string; queue_position: number; dispatched: number; queue_paused: number; targets: number };
+type Delivery = { message_id: string; bot_id: string; conversation_id: string; queue_position: number; dispatched: number; queue_paused: number; targets: number; has_workbench?: number };
 type QueueConversation = { type: string; parent_id: string | null; execution_json: string | null };
 function canClaimConversationEngine(conversation: QueueConversation | undefined, legacyEngine: string | undefined) {
   if (legacyEngine === undefined || !conversation?.execution_json) return true;
@@ -37,7 +38,7 @@ export class HubPromptQueue {
     });
   }
   private rows(botId: string, conversationId?: string): Promise<Delivery[]> {
-    return this.store.db.all<Delivery>(`SELECT d.*,m.conversation_id,(SELECT COUNT(*) FROM deliveries x WHERE x.message_id=d.message_id) AS targets
+    return this.store.db.all<Delivery>(`SELECT d.*,m.conversation_id,CASE WHEN m.workbench_receipt_json IS NOT NULL THEN 1 ELSE 0 END AS has_workbench,(SELECT COUNT(*) FROM deliveries x WHERE x.message_id=d.message_id) AS targets
       FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE d.bot_id=? AND d.status='pending' AND m.status!='deleted'
       ${conversationId ? "AND m.conversation_id=?" : ""} ORDER BY d.queue_position,m.created_at,m.rowid`, conversationId ? [botId, conversationId] : [botId]);
   }
@@ -67,11 +68,24 @@ export class HubPromptQueue {
       // Bot-origin inputs have an owning ticket/task lifecycle. Holding only
       // its delivery leaves that owner working forever. Keep recovery controls
       // for inputs an older Host already paused, but never create a new hold.
-      items.push({ message: hidden ? deletedMessage(message) : message, state: row.dispatched ? "dispatched" : "queued", paused: !!row.queue_paused, canPause: editable && !message.botSource && !row.queue_paused, canResume: editable && !!row.queue_paused, canCancel: editable, canMove: editable, reorderBarrier: control && !bus,
+      let hasBlockingWorkbench = false;
+      if (row.has_workbench && !hidden && editable) {
+        const meta = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [`workbench-context:${message.id}`]);
+        if (!meta) hasBlockingWorkbench = true;
+        else {
+          try {
+            const parsed = workbenchContextSchema.safeParse(JSON.parse(meta.value));
+            hasBlockingWorkbench = !(parsed.success && workbenchOpenerOnly(parsed.data) && Object.keys(parsed.data).length === 2);
+          } catch { hasBlockingWorkbench = true; }
+        }
+      }
+      const canSteer = !hidden && editable && !hasBlockingWorkbench && !message.botSource && !message.forwardedFrom && !message.replyTo
+        && message.blocks.length > 0 && message.blocks.every(block => block.type === "text") && blocksText(message.blocks).trim().length > 0;
+      items.push({ message: hidden ? deletedMessage(message) : message, state: row.dispatched ? "dispatched" : "queued", paused: !!row.queue_paused, canPause: editable && !message.botSource && !row.queue_paused, canResume: editable && !!row.queue_paused, canCancel: editable, canMove: editable, canSteer, reorderBarrier: control && !bus,
         canEdit: !hidden && editable && !message.botSource && !message.forwardedFrom && message.blocks.every(block => ["text", "file", "image", "audio"].includes(block.type)) });
     }
     const revision = createHash("sha256").update(JSON.stringify({ reason, items: items.map(item => [item.message.id, item.message.version, item.message.status, item.state, item.paused]), positions: rows.map(row => row.queue_position) })).digest("hex");
-    return { supported, ...(reason ? { reason } : {}), revision, botId, conversationId, items, capabilities: { reorder: supported, edit: supported, cancel: supported, pause: supported } };
+    return { supported, ...(reason ? { reason } : {}), revision, botId, conversationId, items, capabilities: { reorder: supported, edit: supported, cancel: supported, pause: supported, steer: supported } };
   }
   read(userId: string, botId: string, conversationId: string, validate?: TransactionGuard): Promise<PromptQueueSnapshot> {
     return this.store.db.serial(async () => { await validate?.(); return this.snapshotInTransaction(userId, botId, conversationId); });
@@ -104,7 +118,7 @@ export class HubPromptQueue {
       if (item.message.authorId !== userId) return reject("message_forbidden", 403);
       if (item.state === "dispatched") return reject("queue_already_dispatched");
       if (input.revision !== snapshot.revision) return reject("queue_changed");
-      const allowed = action.type === "move" ? item.canMove : action.type === "edit" ? item.canEdit : action.type === "pause" ? item.canPause : action.type === "resume" ? item.canResume : item.canCancel;
+      const allowed = action.type === "move" ? item.canMove : action.type === "edit" ? item.canEdit : action.type === "pause" ? item.canPause : action.type === "resume" ? item.canResume : action.type === "steer" ? false : item.canCancel;
       if (!allowed) return reject("queue_item_unsupported");
       const events: HubEvent[] = [];
       if (action.type === "move") {
@@ -149,6 +163,103 @@ export class HubPromptQueue {
     });
     if ("error" in result) throw result.error;
     this.store.emitQueueEvents(result.events); return result.snapshot;
+  }
+  async beginSteer(
+    userId: string,
+    conversationId: string,
+    raw: PromptQueueMutation,
+    checkWorker: () => "ok" | "offline" | "native_unsupported",
+    validate?: TransactionGuard,
+  ): Promise<{ kind: "replayed"; snapshot: PromptQueueSnapshot } | { kind: "started"; payload: string; messageId: string; steerRequestId: string; text: string; delivery: { queue_position: number; queue_paused: number } }> {
+    const input = promptQueueMutationSchema.parse(raw), { botId, action } = input;
+    if (action.type !== "steer") throw new HubError("queue_item_unsupported", 409);
+    const payload = createHash("sha256").update(JSON.stringify({ conversationId, ...input })).digest("hex");
+    const result = await this.store.db.transaction(async () => {
+      await validate?.();
+      const snapshot = await this.snapshotInTransaction(userId, botId, conversationId);
+      const prior = await this.store.db.get<{ payload_hash: string }>("SELECT payload_hash FROM prompt_queue_mutations WHERE user_id=? AND request_id=?", [userId, input.requestId]);
+      if (prior) {
+        const rejected = /^rejected:([a-f0-9]{64}):(4\d\d):([a-z0-9_]+)$/.exec(prior.payload_hash);
+        if (rejected?.[1] === payload) throw new HubError(rejected[3]!, Number(rejected[2]));
+        if (prior.payload_hash !== payload) throw new HubError("idempotency_conflict", 409);
+        return { kind: "replayed" as const, snapshot, events: [] as HubEvent[] };
+      }
+      const reject = async (code: string, status = 409) => {
+        await this.store.db.run("INSERT INTO prompt_queue_mutations VALUES(?,?,?)", [userId, input.requestId, `rejected:${payload}:${status}:${code}`]);
+        return { kind: "rejected" as const, error: new HubError(code, status), events: [] as HubEvent[] };
+      };
+      if (!snapshot.supported) return reject(snapshot.reason ?? "queue_unsupported");
+      const item = snapshot.items.find(entry => entry.message.id === action.messageId);
+      if (!item) return reject("queue_changed");
+      if (item.message.authorId !== userId) return reject("message_forbidden", 403);
+      if (item.state === "dispatched") return reject("queue_already_dispatched");
+      if (input.revision !== snapshot.revision) return reject("queue_changed");
+      if (!item.canSteer) return reject("queue_item_unsupported");
+      const workerState = checkWorker();
+      if (workerState === "offline") throw new HubError("bot_offline", 409);
+      if (workerState === "native_unsupported") return reject("queue_steer_unsupported");
+      const delivery = await this.store.db.get<{ queue_position: number; queue_paused: number }>(
+        "SELECT queue_position,queue_paused FROM deliveries WHERE message_id=? AND bot_id=? AND status='pending' AND dispatched=0",
+        [action.messageId, botId],
+      );
+      if (!delivery) return reject("queue_already_dispatched");
+      await this.store.db.run("DELETE FROM deliveries WHERE message_id=? AND bot_id=? AND status='pending' AND dispatched=0", [action.messageId, botId]);
+      const original = await this.store.queuedMessageInTransaction(action.messageId);
+      const steerRequestId = original.clientMsgId ?? input.requestId;
+      if (!original.clientMsgId) await this.store.db.run("UPDATE messages SET client_msg_id=? WHERE id=?", [steerRequestId, original.id]);
+      const steeringMessage: Message = {
+        ...original,
+        clientMsgId: steerRequestId,
+        version: original.version + 1,
+        blocks: [...original.blocks, { type: "steering", botId, targetId: action.targetId, outcome: "pending", ...(action.mode ? { mode: action.mode } : {}) }],
+      };
+      const events: HubEvent[] = [
+        await this.store.updateQueuedMessageInTransaction(steeringMessage),
+        await this.store.queueEventInTransaction(conversationId, botId),
+      ];
+      return { kind: "started" as const, payload, messageId: original.id, steerRequestId, text: blocksText(original.blocks), delivery, events };
+    });
+    if (result.kind === "rejected") throw result.error;
+    if (result.kind === "replayed") return { kind: "replayed", snapshot: result.snapshot };
+    this.store.emitQueueEvents(result.events);
+    return { kind: "started", payload: result.payload, messageId: result.messageId, steerRequestId: result.steerRequestId, text: result.text, delivery: result.delivery };
+  }
+  async rollbackSteer(
+    userId: string,
+    conversationId: string,
+    input: PromptQueueMutation,
+    payload: string,
+    started: { messageId: string; delivery: { queue_position: number; queue_paused: number } },
+    reason?: string,
+  ): Promise<{ admitted: true } | { admitted: false; code: string }> {
+    const safeReason = (reason ?? "rejected").replace(/[^a-z0-9_]/gi, "_").toLowerCase() || "rejected";
+    const code = `queue_steer_${safeReason}`;
+    const outcome = await this.store.db.transaction(async () => {
+      const current = await this.store.queuedMessageInTransaction(started.messageId);
+      const control = current.blocks.find(block => block.type === "steering");
+      if (control?.outcome === "accepted") return { admitted: true as const, events: [] as HubEvent[] };
+      const restored: Message = { ...current, version: current.version + 1, blocks: current.blocks.filter(block => block.type !== "steering") };
+      await this.store.db.run(
+        "INSERT OR IGNORE INTO deliveries(message_id,bot_id,status,queue_position,dispatched,queue_paused) VALUES(?,?,'pending',?,0,?)",
+        [started.messageId, input.botId, started.delivery.queue_position, started.delivery.queue_paused],
+      );
+      await this.store.db.run("INSERT OR IGNORE INTO prompt_queue_mutations VALUES(?,?,?)", [userId, input.requestId, `rejected:${payload}:409:${code}`]);
+      const events: HubEvent[] = [
+        await this.store.updateQueuedMessageInTransaction(restored),
+        await this.store.queueEventInTransaction(conversationId, input.botId),
+      ];
+      return { admitted: false as const, events };
+    });
+    if (outcome.events.length) this.store.emitQueueEvents(outcome.events);
+    return outcome.admitted ? { admitted: true } : { admitted: false, code };
+  }
+  async commitSteer(userId: string, conversationId: string, input: PromptQueueMutation, payload: string, validate?: TransactionGuard): Promise<PromptQueueSnapshot> {
+    return this.store.db.transaction(async () => {
+      await validate?.();
+      await this.store.db.run("INSERT OR IGNORE INTO prompt_queue_mutations VALUES(?,?,?)", [userId, input.requestId, payload]);
+      await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)", [Date.now(), userId, "prompt_queue.changed", JSON.stringify({ botId: input.botId, conversationId, messageId: input.action.messageId, action: "steer" })]);
+      return this.snapshotInTransaction(userId, input.botId, conversationId);
+    });
   }
   private async settleInaccessibleInTransaction(botId: string, messageId?: string): Promise<number> {
     // Normal membership changes reject busy Bots. Defensive cleanup also handles

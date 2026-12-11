@@ -526,8 +526,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
     </section> : <>
       {/* New users look for the QR code here; say where it comes from in the eye line, not only in the side guide. */}
       {!reviewing && !fromBrowserLink && <div className="pairing-qr-source" role="note"><Smartphone size={20} aria-hidden="true"/><div>
-        <strong>{t("先在已连接的手机或电脑上打开「设备与网络 → 添加设备」")}</strong>
-        <p>{t("那里会显示连接二维码，用下方「扫描连接二维码」扫它；也可以复制那里的连接信息，点「粘贴连接信息」。")}</p>
+        <strong>{t("先在已连接的手机或电脑上打开「网络与连接 → 邀请设备」")}</strong>
+        <p>{t("那里会显示连接二维码（未组网主机可在「设置 → 设备与安全 → 添加设备」打开），用下方「扫描连接二维码」扫它，或点「粘贴连接信息」。")}</p>
       </div></div>}
       {/* A repeated identical refusal leaves `error` unchanged, so the effect
           above stays quiet: reveal the message after every attempt as well. */}
@@ -550,7 +550,7 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
         </div>}
         {workspace && shareAvailable && <div className="workspace-sharing-option">
           <label><input type="checkbox" checked={shareHost} disabled={busy || preparingSharing} onChange={event => setShareHost(event.target.checked)}/>{t("共享本机 Agent")}</label>
-          <p className="muted">{t("网络中的设备可以使用本机的 Bot。")}</p>
+          <p className="muted">{shareHost ? t("网络中的设备可以使用本机的 Bot。") : t("可选。不勾选时仅作为设备加入网络，加入后仍可随时开启。")}</p>
           {!directJoin && shareHost && localConnection?.identity.hubPublicKey && !localState?.network?.host.routes.length &&
             <DesktopHostInvite hubKey={localConnection.identity.hubPublicKey} connection={localConnection} purpose="network" compact confirmRestart automatic busyChange={setPreparingSharing}/>}
         </div>}

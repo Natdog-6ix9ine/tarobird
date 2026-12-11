@@ -1,5 +1,5 @@
 import { createHash, verify } from "node:crypto";
-import { workspaceRouteProbeCandidates, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_REJOIN_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, workspaceDissolutionProof, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
+import { hasValidManifestDeviceProvenance, NETWORK_SYNC_DIAGNOSTICS_CAPABILITY, workspaceRouteProbeCandidates, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_REJOIN_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, networkViewSchema, signedNetworkManifestSchema, signedNetworkProposalSchema, workspaceDissolutionProof, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, type NetworkCommand, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../client-protocol/private-network.js";
 import { HOST_ROUTES_CAPABILITY, HOST_ROUTES_PATH, HOST_LAN_SELECTION_CAPABILITY, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema, hostRoutesViewSchema, type HostRoutesView } from "../client-protocol/host-routes.js";
 import { hashSecret, parsePublicKey } from "../hub/auth.js";
 import { HostCliError, LocalHostClient } from "./client.js";
@@ -11,24 +11,18 @@ const CLI_OPERATIONS = new Set(["create", "create-workspace", "routes", "propose
 
 /** Signed public transfer documents are verified before being displayed or
  * used. No device or host private key belongs in an offer/proposal/receipt. */
+const cliMemberId = (host: string, deviceId: string, generation = 1): string =>
+  `pm_${createHash("sha256").update(networkMemberText(host, deviceId, generation)).digest("base64url")}`;
+
 export function verifyCliNetworkMembership(raw: unknown, expectedHostKey?: string, pin?: { id: string; authorityKey: string }): SignedNetworkManifest {
   const signed = signedNetworkManifestSchema.parse(raw), manifest = signed.manifest;
-  const blocked = new Set(manifest.blockedKeys ?? []);
-  const origins = new Map(manifest.devices.filter(device => device.memberId === `pm_${createHash("sha256").update(networkMemberText(device.host, device.id, device.originGeneration ?? 1)).digest("base64url")}`
-    && device.originHost === device.host && device.attestedBy === device.host
-    && (device.originGeneration ?? 1) === (device.generation ?? 1) && (device.attestedGeneration ?? 1) === (device.generation ?? 1))
-    .map(device => [device.memberId, { host: device.host, generation: device.originGeneration ?? 1 }]));
   for (const host of manifest.hosts) parsePublicKey(host.publicKey);
   for (const device of manifest.devices) parsePublicKey(device.publicKey);
   if (networkCanonical(raw) !== networkCanonical(signed)
     || manifest.id !== `net_${hashSecret(networkGenesisText(manifest.authorityKey, manifest.genesisNonce))}`
     || pin && (manifest.id !== pin.id || manifest.authorityKey !== pin.authorityKey)
     || !verify(null, Buffer.from(networkManifestProof(manifest)), parsePublicKey(manifest.authorityKey), Buffer.from(signed.signature, "base64"))
-    || manifest.devices.some(device => {
-      if (device.revoked) return false;
-      const origin = origins.get(device.memberId);
-      return !origin || origin.host !== device.originHost || origin.generation !== (device.originGeneration ?? 1) || blocked.has(hashSecret(device.publicKey));
-    })
+    || !hasValidManifestDeviceProvenance(manifest, cliMemberId, hashSecret)
     || expectedHostKey && !manifest.hosts.some(host => host.publicKey === expectedHostKey)) throw new HostCliError("network_membership_invalid");
   return signed;
 }
@@ -50,7 +44,10 @@ export class HostNetwork {
     return view;
   }
   async view(): Promise<NetworkView> {
-    const route = this.client.supports(PRIVATE_NETWORK_RECOVERY_CAPABILITY) ? "/api/network?capabilities=1" : "/api/network";
+    const query = new URLSearchParams();
+    if (this.client.supports(PRIVATE_NETWORK_RECOVERY_CAPABILITY)) query.set("capabilities", "1");
+    if (this.client.supports(NETWORK_SYNC_DIAGNOSTICS_CAPABILITY)) query.set("syncError", "1");
+    const route = query.size ? `/api/network?${query}` : "/api/network";
     return this.verifyView(await this.client.request(route));
   }
   /** Read-only: the same owner-scoped endpoint the App uses for self-route sync. */
@@ -71,7 +68,7 @@ export class HostNetwork {
   membershipCommand(view: NetworkView, operation: "remove" | "dissolve-workspace", hostKey?: string): CliNetworkCommand {
     const manifest = view.membership?.manifest;
     if (operation === "dissolve-workspace") {
-      if (manifest?.v !== 3) throw new Error("没有可解散的工作室网络。");
+      if (manifest?.v !== 3) throw new Error(manifest ? "旧版 v1/v2 网络请在最后一台协调主机执行 tarobird network leave --yes 解散。" : "没有可解散的工作室网络。");
       return { operation, networkId: manifest.id };
     }
     const target = manifest?.hosts.find(host => host.publicKey === hostKey && !host.revoked);

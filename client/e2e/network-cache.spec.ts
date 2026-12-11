@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import type { ViteDevServer } from "vite";
 import { createServer } from "./fixtures/vite.js";
-import { networkGenesisText, networkManifestProof, networkProposalProof, type NetworkManifest, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
+import { networkGenesisText, networkManifestProof, networkMemberText, networkProposalProof, type NetworkManifest, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
 import type { ClientCache, Identity } from "../src/storage.js";
 import type { HostRegistry } from "../src/host-registry.js";
 import type { HubConnection } from "../src/connection.js";
@@ -15,6 +15,7 @@ const key = (pair: typeof root) => pair.publicKey.export({ type: "spki", format:
 const rootKey = key(root), peerKey = key(peer), deviceKey = key(device), genesisNonce = randomBytes(32).toString("base64url");
 const id = `net_${createHash("sha256").update(networkGenesisText(rootKey, genesisNonce)).digest("hex")}`;
 const identity: Identity = { deviceId: "source_device", publicKey: deviceKey, hubPublicKey: rootKey, name: "Fixture", routes: [] };
+const fixtureMemberId = `pm_${createHash("sha256").update(networkMemberText(rootKey, identity.deviceId)).digest("base64url")}`;
 function directory(revision = 3, changes: Partial<NetworkManifest> = {}): SignedNetworkManifest {
   const manifest: NetworkManifest = { v: 1, id, name: "Home", authorityKey: rootKey, genesisNonce, revision,
     hosts: [{ publicKey: rootKey, name: "Root", routes: [], state: "active", revoked: false }], devices: [], revokedMembers: [], blockedBindings: [], ...changes };
@@ -111,11 +112,11 @@ test("a higher revision cannot downgrade the accepted network protocol even afte
 });
 
 test("legacy device scope can be classified but an explicit scope cannot change or disappear without member revocation", async ({ page }) => {
-  const legacy=directory(4,{v:2,hosts:[{publicKey:rootKey,name:"Root",routes:[],state:"active",revoked:false,protocol:2}],devices:[{id:identity.deviceId,publicKey:deviceKey,host:rootKey,name:identity.name,platform:"web",memberId:"member_fixture",originHost:rootKey,attestedBy:rootKey,revoked:false}]}),
+  const legacy=directory(4,{v:2,hosts:[{publicKey:rootKey,name:"Root",routes:[],state:"active",revoked:false,protocol:2}],devices:[{id:identity.deviceId,publicKey:deviceKey,host:rootKey,name:identity.name,platform:"web",memberId:fixtureMemberId,originHost:rootKey,attestedBy:rootKey,revoked:false}]}),
     current=directory(5,{...legacy.manifest,revision:5,devices:legacy.manifest.devices.map(device=>({...device,scope:"network" as const}))}),
     changed=directory(6,{...current.manifest,revision:6,devices:current.manifest.devices.map(device=>({...device,scope:"host" as const}))}),
     missing=directory(6,{...legacy.manifest,revision:6}),
-    revoked=directory(6,{...current.manifest,revision:6,devices:[],revokedMembers:["member_fixture"]});
+    revoked=directory(6,{...current.manifest,revision:6,devices:[],revokedMembers:[fixtureMemberId]});
   const result=await page.evaluate(async({legacy,current,changed,missing,revoked})=>{
     const {cache,identity}=(window as unknown as {networkCacheFixture:Fixture}).networkCacheFixture;
     await cache.saveNetworkMembership(identity,legacy);await cache.saveNetworkMembership(identity,current);
@@ -211,7 +212,7 @@ function syncDirectory(revision: number, revoked: boolean): SignedNetworkManifes
       { publicKey: rootKey, name: "Root", routes: [], state: "active", revoked: false },
       { publicKey: peerKey, name: "Peer", routes: [{ name: "Direct", url: "https://peer.example" }], state: "active", revoked },
     ],
-    devices: [{ id: identity.deviceId, publicKey: deviceKey, host: rootKey, name: identity.name, platform: "web", memberId: "member_fixture", originHost: rootKey, attestedBy: rootKey, revoked: false }],
+    devices: [{ id: identity.deviceId, publicKey: deviceKey, host: rootKey, name: identity.name, platform: "web", memberId: fixtureMemberId, originHost: rootKey, attestedBy: rootKey, revoked: false }],
   });
 }
 async function prepareSync(page: import("@playwright/test").Page, latest: SignedNetworkManifest, remote: SignedNetworkManifest, blockedRequest: boolean, paired = false, localDestination = false) {
@@ -441,7 +442,7 @@ test("a delayed cache acknowledgment from an old refresh cannot restore the in-m
 test("a discovered host stays pending until enrollment succeeds and retry keeps the same device key", async ({ page }) => {
   const enrollmentKey = key(generateKeyPairSync("ed25519"));
   const base = syncDirectory(7, false), authorization = directory(7, { hosts: base.manifest.hosts, devices: [...base.manifest.devices,
-    { id: "candidate_device", publicKey: enrollmentKey, host: peerKey, name: "Fixture", platform: "web", memberId: "member_fixture", originHost: rootKey, attestedBy: rootKey, revoked: false },
+    { id: "candidate_device", publicKey: enrollmentKey, host: peerKey, name: "Fixture", platform: "web", memberId: fixtureMemberId, originHost: rootKey, attestedBy: rootKey, revoked: false },
   ] });
   await page.evaluate(async ({ authorization, enrollmentKey, peerKey }) => {
     const f = (window as unknown as { networkCacheFixture: Fixture }).networkCacheFixture;

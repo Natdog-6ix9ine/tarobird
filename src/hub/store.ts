@@ -42,7 +42,7 @@ import { HubError } from "./errors.js";
 export { HubError } from "./errors.js";
 export type User = { id: string; name: string; role: "owner" | "member" };
 export type Device = { id: string; user_id: string; name: string; platform: string; public_key: string; revoked: number; created_at: number; last_seen: number };
-export type DeviceSummary = Omit<Device, "public_key"> & { nameSource?: "host" };
+export type DeviceSummary = Omit<Device, "public_key"> & { nameSource?: "host"; scope?: "host" };
 export type Bot = { id: string; name: string; engine: string; model: string; effort: string; online: number; managed?: number; deletedAt?: number; defaultAvatar?: string; role?: BotRole; workspacePath?: string };
 type ConversationRow = { execution_json?: string | null; history_origin_json?: string | null; id: string; type: "direct" | "group"; title: string; owner_id: string; parent_id: string | null; session_id: string | null; binding_id: string | null; workspace_path?: string | null; archived: number; created_at: number; hidden: number; ticket_json: string | null };
 type ConversationCreateOptions = { type?: "direct" | "group"; parentId?: string; dispatchWorker?: true; workspacePath?: string; execution?: Conversation["execution"]; bindDefaultEngine?: boolean };
@@ -204,9 +204,9 @@ export class HubStore {
   devices(userId: string): Promise<DeviceSummary[]> {
     return this.db.serial(async () => {
       await this.requireOwner(userId);
-      const linked = await localDesktopControllersInTransaction(this.db, true);
+      const controllers = await localDesktopControllersInTransaction(this.db), linked = await localDesktopControllersInTransaction(this.db, true);
       const devices = await this.db.all<DeviceSummary>("SELECT id,user_id,name,platform,revoked,created_at,last_seen FROM devices ORDER BY created_at");
-      return devices.map(device => linked.has(device.id) ? { ...device, nameSource: "host" } : device);
+      return devices.map(device => ({ ...device, ...(controllers.has(device.id) ? { scope: "host" as const } : {}), ...(linked.has(device.id) ? { nameSource: "host" as const } : {}) }));
     });
   }
   bots(userId: string, includeDeleted = false): Promise<Bot[]> {

@@ -1,7 +1,7 @@
 import { writeClipboardText } from "./clipboard-write.js";
 import type { NativeInputCapability } from "../../src/client-protocol/native-input.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronRight, ArrowRight, GripVertical, ListOrdered, Pause, Play, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronRight, ArrowRight, CornerDownLeft, GripVertical, ListOrdered, Pause, Play, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { blocksText, type Message } from "../../src/client-protocol/index.js";
 import { promptQueueSnapshotSchema, type PromptQueueSnapshot, type PromptQueueAction } from "../../src/client-protocol/prompt-queue.js";
 import { steerStatusSchema } from "../../src/client-protocol/steering.js";
@@ -28,8 +28,21 @@ const receiptCheckedErrors = new Set([
   "group_unsupported", "conversation_archived", "unsupported_engine", "worker_update_required", "queue_unsupported",
 ]);
 
+function isReceiptCheckedQueueError(code: string): boolean {
+  return receiptCheckedErrors.has(code) || code.startsWith("queue_steer_");
+}
+
 function queueMutationError(cause: HubHttpError, editing: boolean): string {
+  if (cause.code.startsWith("queue_steer_")) {
+    switch (cause.code) {
+      case "queue_steer_idle": case "queue_steer_stale": return t("当前回答已结束，消息已保留在待执行队列中。");
+      case "queue_steer_not_ready": case "queue_steer_queued": return t("当前回答暂不能接收插入，消息已保留在待执行队列中。");
+      case "queue_steer_unsupported": case "queue_steer_binding_changed": return t("当前引擎或会话暂不支持插入，消息已保留在待执行队列中。");
+      default: return t("未能转为插入，消息已保留在待执行队列中。");
+    }
+  }
   switch (cause.code || cause.message) {
+    case "bot_offline": return t("Bot 当前离线，消息已保留在待执行队列中。");
     case "queue_command_edit_forbidden": return t("待执行消息不能改成控制命令。请在聊天输入框单独发送命令。");
     case "queue_control_barrier": return t("不能跨过控制命令调整顺序，请在同一段待执行消息中移动。");
     case "conversation_archived": return t("对话已归档，不能调整待执行消息。恢复对话后再操作。");
@@ -114,11 +127,13 @@ export function useSteeringCapability(connection: HubConnection, conversationId:
   return status === "online" && active && supported?.scope === scope ? { supported: supported.value, sendBehavior: supported.sendBehavior, nativeInput: supported.nativeInput, targetId: supported.targetId, idle: supported.idle } : { supported: false };
 }
 
-export function PromptQueue({ connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate }: {
+export function PromptQueue({ connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate, steering, onSteerError }: {
   connection: HubConnection; conversationId: string; botId: string; phone: boolean; active: boolean; available: boolean; online: boolean; cacheRevision: number;
   /** How many messages the conversation shows: it changes when one arrives or leaves, which is when the queue changes. */
   messageCount: number;
   locate: (conversationId: string, messageId: string) => void;
+  steering?: { supported: boolean; targetId?: string; nativeInput?: NativeInputCapability; idle?: boolean };
+  onSteerError?: (text: string) => void;
 }) {
   useLocale();
   const local = localState(connection, `${conversationId}:${botId}`);
@@ -216,6 +231,7 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
       else if (operation.action.type === "cancel") setNotice({ text: t("已取消这条待执行消息，当前任务不受影响。") });
       else if (operation.action.type === "pause") setNotice({ text: t("已暂停这条消息，后面的消息会继续执行。") });
       else if (operation.action.type === "resume") setNotice({ text: t("已恢复排队，将按顺序执行。") });
+      else if (operation.action.type === "steer") setNotice({ text: t("已转为插入当前回答。") });
       else {
         const movedIndex = next.items.filter(item => item.state === "queued").findIndex(item => item.message.id === operation.action.messageId);
         setNotice({ text: movedIndex >= 0 ? t("消息已移到第 {0} 条", movedIndex + 1) : t("执行顺序已更新"), quiet: true });
@@ -226,9 +242,11 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
       if (lifetime.signal.aborted) return;
       beforeQueueSnapshot.current?.();
       if (cause instanceof HubHttpError && cause.status >= 400 && cause.status < 500 && ![408, 429].includes(cause.status)
-        && (!checkingReceipt || receiptCheckedErrors.has(cause.code))) {
+        && (!checkingReceipt || isReceiptCheckedQueueError(cause.code))) {
         setPending(undefined); setCancellation(undefined);
-        setError(queueMutationError(cause, operation.action.type === "edit"));
+        const message = queueMutationError(cause, operation.action.type === "edit");
+        setError(message);
+        if (!open && operation.action.type === "steer") onSteerError?.(message);
         busyRef.current = false; const refreshed = await load();
         if (!lifetime.signal.aborted && refreshed && cause.code === "queue_changed" && operation.action.type === "edit" && local.edit?.id === operation.action.messageId) {
           const editable = refreshed.items.some(item => item.message.id === operation.action.messageId && item.canEdit);
@@ -267,6 +285,17 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
     const state = pauseState(id);
     if (state?.enabled) return mutate({ type: state.paused ? "resume" : "pause", messageId: id });
   };
+  const liveSteer = steering?.supported && !steering.idle && steering.targetId
+    ? { targetId: steering.targetId, ...(steering.nativeInput ? { mode: "message" as const } : {}) }
+    : undefined;
+  const steerState = (id: string) => {
+    const item = waiting.find(entry => entry.message.id === id);
+    return liveSteer && snapshot?.capabilities.steer && item?.canSteer ? { enabled: canAct && !edit } : undefined;
+  };
+  const steerQueued = (id: string) => {
+    if (!liveSteer || !steerState(id)?.enabled) return;
+    return mutate({ type: "steer", messageId: id, ...liveSteer });
+  };
   const dropPosition = (sourceId: string | undefined, targetId: string, after: boolean): { beforeId: string | null; after: boolean } | undefined => {
     if (!sourceId || !canAct || !snapshot?.capabilities.reorder) return;
     return promptQueueMove(waiting, sourceId, targetId, after);
@@ -280,6 +309,7 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
     commit: (messageId, beforeId, revision) => mutate({ type: "move", messageId, beforeId }, revision),
   });
   const nextReady = waiting.find(item => !item.paused);
+  const quickSteerItem = !phone && nextReady && steerState(nextReady.message.id) ? nextReady : undefined;
   const preview = (item: typeof items[number]) => textOnly(item.message) || blocksText(item.message.blocks) || t("附件消息");
   // Unsupported/old hosts expose no dead controls. An open view may remain long
   // enough to explain a live capability change or retain the user's edit.
@@ -287,6 +317,7 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
   const refreshButton = <button type="button" className="icon-button prompt-queue-refresh" disabled={!online || busy || loading} aria-label={t("刷新待执行消息")} onClick={() => void load(true)}><RefreshCw size={16}/></button>;
   return <div className="prompt-queue" data-state={!online ? "offline" : waiting.length > 0 && !nextReady ? "paused" : undefined} ref={root}>
     <button ref={trigger} type="button" className="prompt-queue-trigger" aria-label={t("管理待执行消息，共 {0} 条", waiting.length)} aria-haspopup="dialog" onClick={() => { setOpen(true); void load(true); }}><ListOrdered size={15}/><span className="prompt-queue-total">{t("待执行 {0}", waiting.length)}</span><span className="prompt-queue-compact-total" aria-hidden="true">{t("待执行")}<b className="prompt-queue-count">{waiting.length}</b></span>{waiting[0] && <small className="prompt-queue-next"><span className="prompt-queue-preview-full">{nextReady ? t("下一条：{0}", preview(nextReady).replace(/\s+/g, " ")) : t("全部已暂停")}</span><span className="prompt-queue-preview-compact" aria-hidden="true">{nextReady ? preview(nextReady).replace(/\s+/g, " ") : t("全部已暂停")}</span></small>}{!online && <small>{t("离线")}</small>}<ChevronRight size={14}/></button>
+    {quickSteerItem && <button type="button" className="prompt-queue-quick-steer" disabled={!canAct} title={t("将下一条待执行消息直接转为插入当前回答")} aria-label={t("将下一条待执行消息转为插入")} onClick={() => void steerQueued(quickSteerItem.message.id)}><CornerDownLeft size={13} aria-hidden="true"/><span>{t("转为插入")}</span></button>}
     {open && <CreationDialog title={t("待执行消息")} closeLabel={t("关闭待执行消息")} className="prompt-queue-panel" headerActions={phone ? refreshButton : undefined} back={phone} showHost={false} returnFocus={trigger} close={() => { setOpen(false); setCancellation(undefined); }}>
       <div className="prompt-queue-intro">
         {!phone && <p className="prompt-queue-help">{t("尚未开始执行的消息，可调整执行顺序。")}</p>}
@@ -307,6 +338,7 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
             <QueueMessageText text={preview(item)} disabled={busy}/>
             {(attachments > 0 || item.message.replyTo) && <small className="prompt-queue-context">{attachments > 0 && t("{0} 个附件", attachments)}{attachments > 0 && item.message.replyTo && " · "}{item.message.replyTo && t("包含引用")}</small>}
             <div className="prompt-queue-actions">
+              {steerState(item.message.id) && <button type="button" className="prompt-queue-steer" aria-label={t("将第 {0} 条消息转为插入", index + 1)} disabled={!canAct || !!edit} onClick={() => void steerQueued(item.message.id)}><CornerDownLeft size={15}/><span>{t("转为插入")}</span></button>}
               {pauseState(item.message.id) && <button type="button" className="prompt-queue-toggle" aria-label={item.paused ? t("开始第 {0} 条消息", index + 1) : t("暂停第 {0} 条消息", index + 1)} disabled={!canAct} onClick={() => void togglePause(item.message.id)}>{item.paused ? <Play size={15}/> : <Pause size={15}/>}<span>{item.paused ? t("开始") : t("暂停")}</span></button>}
               {item.canMove && snapshot?.capabilities.reorder && <><button type="button" className="prompt-queue-step" aria-label={t("上移第 {0} 条消息", index + 1)} disabled={!up} onClick={() => up && move(item.message.id, up.beforeId)}><ArrowUp size={16}/><span>{t("上移")}</span></button><button type="button" className="prompt-queue-step" aria-label={t("下移第 {0} 条消息", index + 1)} disabled={!down} onClick={() => down && move(item.message.id, down.beforeId)}><ArrowDown size={16}/><span>{t("下移")}</span></button></>}
               {item.canEdit && snapshot?.capabilities.edit && <button type="button" aria-label={t("编辑第 {0} 条消息", index + 1)} disabled={!canAct || !!edit} onClick={() => { setEdit({ id: item.message.id, text: textOnly(item.message), revision: snapshot!.revision }); setCancellation(undefined); setError(""); }}><Pencil size={15}/><span>{t("编辑")}</span></button>}
@@ -324,7 +356,7 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
         })}
         {!waiting.length && <p className="prompt-queue-empty">{t("没有待执行的消息")}</p>}
       </div>
-      <PromptQueueContextMenu phone={phone} pauseState={pauseState} togglePause={id => void togglePause(id)} root={list} conversationId={conversationId} messages={waiting.map(item => item.message)} locate={message => locateSource(message.id)} copy={async text => {
+      <PromptQueueContextMenu phone={phone} pauseState={pauseState} togglePause={id => void togglePause(id)} steerState={steerState} steerMessage={id => void steerQueued(id)} root={list} conversationId={conversationId} messages={waiting.map(item => item.message)} locate={message => locateSource(message.id)} copy={async text => {
         try { await writeClipboardText(text); setNotice({ text: t("已复制") }); }
         catch { setError(t("复制失败，请选择文字后复制。")); }
       }}/>

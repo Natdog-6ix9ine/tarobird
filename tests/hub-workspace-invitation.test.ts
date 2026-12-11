@@ -733,5 +733,27 @@ it("retires a removed desktop's grants and accepts one reviewed rejoin while a p
     await expect(fromMember("complete", "finish_old_upload", { uploadId: oldUpload.id })).rejects.toThrow("bot_message_upload_forbidden");
     const fresh = await fromMember("send", "new_generation", { text: "Current generation", attachments: [] }) as { messageId: string };
     await expect(fromMember("wait", "wait_new_generation", { messageId: fresh.messageId })).resolves.toMatchObject({ messageId: fresh.messageId });
+    const removedAgain = await removal(secondNonce);
+    expect(removedAgain.status, JSON.stringify(removedAgain.body)).toBe(200);
+    await member.network.tick();
+    const accessOnlyDesktop = testDevice("access_only_rejoined_desktop");
+    accessOnlyDesktop.platform = "windows";
+    await approve(await http("/api/pair", { ...deviceFields(accessOnlyDesktop), requestId: pairingRequestId(), workspace, invite: await issue(phoneToken) }), phone, phoneToken);
+    const { token: accessOnlyToken } = await loginFor(hub.auth, accessOnlyDesktop);
+    const selfShareClaim = await propose(accessOnlyDesktop, await issue(phoneToken));
+    expect((await http("/api/network/workspace/sharing-admit", { workspace, sharing: selfShareClaim.sharing }, recoveredToken)).status).toBe(401);
+    const selfAdmitted = await http("/api/network/workspace/sharing-admit", { workspace, sharing: selfShareClaim.sharing }, accessOnlyToken);
+    expect(selfAdmitted.status, JSON.stringify(selfAdmitted.body)).toBe(200);
+    const pendingThird = (await getDirectory(accessOnlyToken)).body.membership;
+    const thirdNonce = selfShareClaim.sharing.proposal.nonce;
+    const thirdJoin = await accept(pendingThird, thirdNonce);
+    expect(thirdJoin.status, JSON.stringify(thirdJoin.body)).toBe(200);
+    expect(thirdJoin.body.view.host).toMatchObject({
+      publicKey: memberKey,
+      state: "active",
+      revoked: false,
+      workspaceSharing: true,
+      workspaceAdmission: { nonce: thirdNonce, deviceId: accessOnlyDesktop.deviceId, deviceKey: accessOnlyDesktop.publicKey },
+    });
   } finally { await member.close(); }
 });

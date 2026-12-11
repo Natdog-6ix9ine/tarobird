@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign, v
 import { z } from "zod";
 import { isLocalDesktopControllerInTransaction } from "./local-controller.js";
 import {
-  PRIVATE_NETWORK_RECOVERY_CAPABILITY, manifestUsesGenerations, unreadyRecoveryHosts,
+  PRIVATE_NETWORK_RECOVERY_CAPABILITY, manifestUsesGenerations, unreadyRecoveryHosts, hasValidManifestDeviceProvenance,
   networkCanonical, networkCommandSchema, networkPublishedEnrollmentSchema, networkManifestProof, networkManifestSchema, networkGenesisText, networkMemberText, networkBindingKey, networkDeviceRetiredByHosts,
   networkPeerProof, networkProposalProof, workspaceAdmissionProof, workspaceRouteChallengeProof, workspaceRouteProof, workspaceRouteChallengeInputSchema, signedWorkspaceRouteChallengeSchema, sharedRoutesSchema, signedNetworkManifestSchema, signedNetworkPeerRequestSchema,
   signedNetworkProposalSchema, type NetworkCommand, type NetworkCommandResult, type NetworkDevice, type NetworkEnrollment, type NetworkPublishedEnrollment, type NetworkHost, type NetworkHostCapabilities, type NetworkPeerCapability,
@@ -32,6 +32,7 @@ const stateSchema = z.object({
   imported: z.record(z.string(), z.object({ publicKey: z.string(), memberId: z.string(), networkId: z.string() }).strict()),
   revokedMembers: z.array(z.string()), revokedHosts: z.array(z.string()), retiredNetworks: z.array(z.string()), retiredAccessNetworks: z.array(z.string()).default([]), upgradedHosts: z.array(z.string()).default([]), generationAwareHosts: z.array(z.string()).default([]),
   admissions: z.array(memoSchema), peers: z.array(memoSchema), proofs: z.array(memoSchema), lastSyncedAt: z.number(), waiting: z.boolean(),
+  lastSyncError: z.object({ code: z.string(), status: z.number().int(), at: z.number(), nonce: z.string().optional() }).strict().optional(),
   intents: z.record(z.string(), z.object({ networkId: z.string(), authorityKey: z.string(), deviceId: z.string(), devicePublicKey: z.string(), memberId: z.string(), commandHash: z.string(), expiresAt: z.number() }).strict()),
 }).strict();
 type NetworkState = z.infer<typeof stateSchema>;
@@ -290,7 +291,9 @@ export class PrivateNetwork {
     const intent = this.sharingIntent(state, own);
     return intent && (own?.workspaceSharingRevision !== intent.revision || own.workspaceSharing !== intent.enabled) ? intent : undefined;
   }
-  private asView(state: NetworkState, name: string, includeCapabilities = false): NetworkView {
+  private asView(state: NetworkState, name: string, includeCapabilities = false, includeSyncError = false): NetworkView {
+    const syncError = (own?: NetworkHost, removed = false) => !state.membership || removed ? undefined
+      : state.lastSyncError?.code ?? (own?.state === "pending" && (own.expiresAt ?? 0) <= this.now() ? "network_request_expired" : undefined);
     const own = state.membership?.manifest.hosts.find(host => host.publicKey === this.auth.publicKey);
     const removed = !!own && (own.revoked || !ownsAdmission(state, own));
     const pending = removed ? undefined : this.pendingSharing(state, own);
@@ -300,6 +303,7 @@ export class PrivateNetwork {
       ...(pending ? { workspaceSharingPending: pending.enabled ? "resume" : "pause" } : {}),
       ...(revocationPending?.length ? { workspaceRevocationPending: revocationPending } : {}),
       sync: !state.membership ? "standalone" : removed ? "removed" : state.waiting || pending || own?.state === "pending" ? "waiting" : "current", lastSyncedAt: state.lastSyncedAt,
+      ...(includeSyncError && syncError(own, removed) ? { syncError: syncError(own, removed) } : {}),
       ...(includeCapabilities ? { hostCapabilities: this.hostCapabilities(state) } : {}) };
   }
   currentWorkspaceId(): Promise<string | undefined> {
@@ -309,12 +313,12 @@ export class PrivateNetwork {
       return manifest?.v === 3 && manifest.authorityKey === this.auth.publicKey ? manifest.id : undefined;
     });
   }
-  async view(validate?: () => Promise<unknown>, options: { includeCapabilities?: boolean; includePendingHostApproval?: boolean } = {}): Promise<NetworkView> {
+  async view(validate?: () => Promise<unknown>, options: { includeCapabilities?: boolean; includePendingHostApproval?: boolean; includeSyncError?: boolean } = {}): Promise<NetworkView> {
     this.checkOpen();
     const { name } = await this.profile.read();
     return this.store.db.serial(async () => {
       this.checkOpen(); await validate?.();
-      const state = await this.load(), view = this.asView(state, name, options.includeCapabilities);
+      const state = await this.load(), view = this.asView(state, name, options.includeCapabilities, options.includeSyncError);
       const manifest = state.membership?.manifest;
       if (options.includePendingHostApproval && manifest?.authorityKey === this.auth.publicKey && await this.hasPendingHostApproval(manifest)) {
         view.workspacePendingHostApproval = true;
@@ -449,7 +453,7 @@ export class PrivateNetwork {
     const binding = this.requireWorkspaceDeviceBinding(manifest, review, !!review.existingDevice, proposal?.host.publicKey);
     binding.workspaceInvite = true;
     if (proposal?.v === 2) {
-      await this.verifyWorkspaceSharingInTransaction(review.workspace, review, proposal.workspaceSharing.requestId, review.sharing!, inviteRevision);
+      await this.verifyWorkspaceSharingInTransaction(review.workspace, review, proposal.workspaceSharing.requestId, review.sharing!, inviteRevision, !!review.existingDevice);
       if (manifest.hosts.filter(host => host.state === "pending" && !host.revoked && host.expiresAt! > this.now()).length >= 16) throw new HubError("network_pending_limit", 409);
       const host: NetworkHost = { ...proposal.host, state: "pending", revoked: false, proposalNonce: proposal.nonce, expiresAt: proposal.expiresAt, workspaceSharing: false,
         workspaceAdmission: { deviceId: review.deviceId, deviceKey: review.publicKey, nonce: proposal.nonce, admissionKey: proposal.admissionKey } };
@@ -506,14 +510,27 @@ export class PrivateNetwork {
     this.auth.notifyRevokedDevices(revoked);
     return changed;
   }
+  private isEligiblePeerInState(state: NetworkState, manifest: NetworkManifest, own: NetworkHost | undefined, peer: NetworkHost | undefined): peer is NetworkHost {
+    return !!own && !!peer && peer.publicKey !== this.auth.publicKey && !state.retiredNetworks.includes(manifest.id)
+      && own.state === "active" && !own.revoked && own.workspaceSharing !== false && !this.pendingSharing(state, own) && ownsAdmission(state, own)
+      && peer.state === "active" && !peer.revoked && peer.workspaceSharing !== false
+      && (!!peer.workspaceAdmission || hostGeneration(peer) > maxRevokedHostGeneration(state.revokedHosts, manifest.id, peer.publicKey));
+  }
+  eligiblePeers(): Promise<NetworkHost[]> {
+    return this.store.db.serial(async () => {
+      this.checkOpen();
+      const state = await this.load(), manifest = state.membership?.manifest;
+      if (!manifest) return [];
+      const own = manifest.hosts.find(h => h.publicKey === this.auth.publicKey);
+      return manifest.hosts.filter(peer => this.isEligiblePeerInState(state, manifest, own, peer));
+    });
+  }
   /** Caller holds the database writer/serial guard; never nests db.serial. */
   async requireMessagePeerInTransaction(publicKey: string, expectedEpoch?: string): Promise<string> {
     if (publicKey === this.auth.publicKey) return "local";
     const state = await this.load(), manifest = this.active(state);
     const own = manifest.hosts.find(h => h.publicKey === this.auth.publicKey)!, peer = manifest.hosts.find(h => h.publicKey === publicKey);
-    if (state.retiredNetworks.includes(manifest.id) || peer?.state !== "active" || peer.revoked || peer.workspaceSharing === false
-      || own.workspaceSharing === false || this.pendingSharing(state, own)
-      || !peer.workspaceAdmission && hostGeneration(peer) <= maxRevokedHostGeneration(state.revokedHosts, manifest.id, publicKey)) throw new HubError("bot_message_peer_revoked", 403);
+    if (!this.isEligiblePeerInState(state, manifest, own, peer)) throw new HubError("bot_message_peer_revoked", 403);
     const epoch = `${manifest.id}:${hostGeneration(own)}:${hostGeneration(peer)}:${own.workspaceAdmission?.nonce ?? ""}:${own.workspaceSharingRevision ?? 0}:${peer.workspaceAdmission?.nonce ?? ""}:${peer.workspaceSharingRevision ?? 0}`;
     if (expectedEpoch !== undefined && expectedEpoch !== epoch) throw new HubError("bot_message_peer_revoked", 403);
     return epoch;
@@ -575,17 +592,9 @@ export class PrivateNetwork {
     if (!same(signed, raw)) throw new HubError("network_noncanonical", 400);
     if (manifest.id !== networkId(manifest.authorityKey, manifest.genesisNonce)) throw new HubError("network_identity_mismatch", 403);
     if (!verify(null, Buffer.from(networkManifestProof(manifest)), parsePublicKey(manifest.authorityKey), Buffer.from(signed.signature, "base64"))) throw new HubError("network_signature_invalid", 403);
-    const blockedKeys = new Set(manifest.blockedKeys ?? []);
-    const origins = new Map(manifest.devices.filter(device => device.memberId === networkMemberId(device.host, device.id, deviceOriginGeneration(device))
-      && device.originHost === device.host && device.attestedBy === device.host
-      && deviceOriginGeneration(device) === deviceGeneration(device) && deviceAttestedGeneration(device) === deviceGeneration(device))
-      .map(device => [device.memberId, { host: device.host, generation: deviceOriginGeneration(device) }]));
     for (const host of manifest.hosts) parsePublicKey(host.publicKey);
-    for (const device of manifest.devices) {
-      parsePublicKey(device.publicKey);
-      const origin = origins.get(device.memberId);
-      if (!device.revoked && (!origin || origin.host !== device.originHost || origin.generation !== deviceOriginGeneration(device) || blockedKeys.has(hashSecret(device.publicKey)))) throw new HubError("network_membership_invalid", 403);
-    }
+    for (const device of manifest.devices) parsePublicKey(device.publicKey);
+    if (!hasValidManifestDeviceProvenance(manifest, networkMemberId, hashSecret)) throw new HubError("network_membership_invalid", 403);
     return signed;
   }
   private sign(manifest: NetworkManifest): SignedNetworkManifest {
@@ -609,7 +618,7 @@ export class PrivateNetwork {
       state.workspaceRevocation = { revision: revision + 1, pending: manifest.hosts
         .filter(host => host.publicKey !== manifest.authorityKey && host.state === "active" && !host.revoked).map(host => host.publicKey) };
     }
-    state.lastSyncedAt = this.now(); state.waiting = false;
+    state.lastSyncedAt = this.now(); state.waiting = false; delete state.lastSyncError;
   }
   /** Recovery still unions additions and irreversible tombstones. Mutable
    * descriptors follow the newer signed directory, with the authority's
@@ -859,7 +868,7 @@ export class PrivateNetwork {
     state.membership = signed;
     this.rememberTombstones(state, manifest);
     await this.materialize(state, revoked);
-    state.lastSyncedAt = this.now(); state.waiting = false;
+    state.lastSyncedAt = this.now(); state.waiting = false; delete state.lastSyncError;
   }
   private upgradeProtocol(state: NetworkState, manifest: NetworkManifest, peer?: NetworkHostDescriptor): void {
     state.upgradedHosts = [...new Set([...state.upgradedHosts, `${manifest.id}:${this.auth.publicKey}`, ...(peer?.protocol === 2 ? [`${manifest.id}:${peer.publicKey}`] : [])])];
@@ -991,6 +1000,7 @@ export class PrivateNetwork {
         const revision = Math.max(prior?.revision ?? 0, own.workspaceSharingRevision ?? 0) + 1;
         if (!Number.isSafeInteger(revision)) throw new HubError("network_revision_exhausted", 409);
         state.workspaceSharing = { networkId: manifest.id, admissionNonce: own.workspaceAdmission?.nonce, enabled: command.enabled, revision };
+        delete state.lastSyncError;
         affected = await this.fenceWorkspacePush();
         if (manifest.authorityKey === this.auth.publicKey) {
           own.workspaceSharing = command.enabled;
@@ -1027,7 +1037,7 @@ export class PrivateNetwork {
         const originals = (await this.originals(state)).filter(device => !workspace || device.scope === "host");
         const manifest: NetworkManifest = { v: workspace ? 3 : 2, id: networkId(this.auth.publicKey, genesisNonce), name: command.name, authorityKey: this.auth.publicKey, genesisNonce, revision: 0,
           hosts: [{ ...this.host(state, name), ...(workspace ? { workspaceRoutes: this.workspaceRoutes(state), workspaceSharing: command.shareHost ?? true } : {}) }], devices: originals.map(device => ({ ...device, memberId: networkMemberId(this.auth.publicKey, device.id), originHost: this.auth.publicKey, attestedBy: this.auth.publicKey, revoked: false })), revokedMembers: [], blockedBindings: [], blockedKeys: [], pendingProposals: [], cancelledProposals: [] };
-        state.membership = this.sign(manifest); state.lastSyncedAt = this.now(); state.waiting = false;
+        state.membership = this.sign(manifest); state.lastSyncedAt = this.now(); state.waiting = false; delete state.lastSyncError;
         this.recordPeerCapabilities(state, manifest);
         delete state.proposal; delete state.accepted;
       } else if (command.operation === "routes") {
@@ -1154,7 +1164,7 @@ export class PrivateNetwork {
           }
           state.accepted = { nonce: command.nonce, networkId: manifest.id, authorityKey: manifest.authorityKey,
             ...(actor ? { controller: { id: actor.id, publicKey: actor.public_key } } : {}) };
-          delete state.proposal; delete state.workspaceProposalKey; state.lastSyncedAt = this.now(); state.waiting = true;
+          delete state.proposal; delete state.workspaceProposalKey; delete state.lastSyncError; state.lastSyncedAt = this.now(); state.waiting = true;
         }
         if (state.membership!.manifest.hosts.find(host => host.publicKey === this.auth.publicKey)?.state === "pending") outgoing = { state: structuredClone(state), request: await this.request(state, name) };
       } else if (command.operation === "attest") {
@@ -1344,7 +1354,7 @@ export class PrivateNetwork {
     delete state.membership; delete state.proposal; delete state.accepted; delete state.workspaceSharing;
     delete state.workspaceRevocation;
     delete state.workspaceProposalKey; delete state.workspaceAdmissionKey;
-    state.revokedMembers = []; state.admissions = []; state.peers = []; state.proofs = []; state.intents = {}; state.lastSyncedAt = 0; state.waiting = false;
+    state.revokedMembers = []; state.admissions = []; state.peers = []; state.proofs = []; state.intents = {}; state.lastSyncedAt = 0; state.waiting = false; delete state.lastSyncError;
   }
   private rememberRetiredAdmission(manifest: NetworkManifest, host: NetworkHost, revision: number): void {
     const grant = host.workspaceAdmission;
@@ -1600,6 +1610,7 @@ export class PrivateNetwork {
         this.checkOpen(); const state = await this.load();
         const own = state.membership?.manifest.hosts.find(host => host.publicKey === this.auth.publicKey);
         if (!state.membership || !own || own.revoked || !ownsAdmission(state, own)) return;
+        if (own.state === "pending" && own.proposalNonce && state.lastSyncError?.nonce === own.proposalNonce && state.lastSyncError.status === 403) return;
         if (state.membership.manifest.authorityKey === this.auth.publicKey) await this.refreshAuthority(state, name, revoked);
         else outgoing = { state: structuredClone(state), request: await this.request(state, name) };
         await this.save(state);
@@ -1620,7 +1631,14 @@ export class PrivateNetwork {
       if (this.closed) return;
       await this.store.db.transaction(async () => {
         const state = await this.load();
-        if (state.membership && (!outgoing || state.membership.manifest.id === outgoing.state.membership!.manifest.id)) { state.waiting = true; await this.save(state); }
+        if (state.membership && (!outgoing || state.membership.manifest.id === outgoing.state.membership!.manifest.id)) {
+          const own = state.membership.manifest.hosts.find(host => host.publicKey === this.auth.publicKey);
+          const rawCode = error instanceof HubError ? error.code : error instanceof Error ? error.message : "network_sync_failed";
+          const code = /^[A-Za-z0-9_-]{1,128}$/.test(rawCode) ? rawCode : "network_sync_failed";
+          state.waiting = true;
+          state.lastSyncError = { code, status: error instanceof HubError ? error.status : 503, at: this.now(), ...(own?.state === "pending" && own.proposalNonce ? { nonce: own.proposalNonce } : {}) };
+          await this.save(state);
+        }
       });
     }
   }

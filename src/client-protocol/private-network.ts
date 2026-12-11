@@ -10,6 +10,7 @@ export const WORKSPACE_SHARING_CAPABILITY = "workspace-sharing.v1";
 export const WORKSPACE_REJOIN_CAPABILITY = "workspace-rejoin.v1";
 export const WORKSPACE_SHARING_CONTROL_CAPABILITY = "workspace-sharing-control.v1";
 export const WORKSPACE_SELF_SHARE_CAPABILITY = "workspace-self-share.v1";
+export const NETWORK_SYNC_DIAGNOSTICS_CAPABILITY = "private-network.sync-diagnostics.v1";
 export const MAX_NETWORK_BYTES = 2 * 1024 * 1024;
 const key = z.string().length(60).regex(/^[A-Za-z0-9+/]{59}=$/);
 const id = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).refine(value => !/[\r\n]/.test(value));
@@ -177,6 +178,7 @@ export type NetworkCommand = z.infer<typeof networkCommandSchema>;
 export type NetworkCommandInput = NetworkCommand extends infer C ? C extends NetworkCommand ? C["operation"] extends "routes" | "attest" | "reinstate" | "remove" | "leave" ? Omit<C, "networkId" | "expectedState"> & { networkId?: string } & (C extends { expectedState: infer S } ? { expectedState?: S } : {}) : C : never : never;
 export const networkViewSchema = z.object({ host: networkHostSchema, membership: signedNetworkManifestSchema.optional(),
   sync: z.enum(["standalone", "current", "waiting", "removed"]), lastSyncedAt: z.number().int().nonnegative(),
+  syncError: id.optional(),
   hostCapabilities: networkHostCapabilitiesSchema.optional(),
   workspaceSharingPending: z.enum(["pause", "resume"]).optional(),
   workspaceRevocationPending: z.array(key).max(32).optional(),
@@ -233,6 +235,34 @@ export const workspaceRouteProof = (value: WorkspaceRouteAttestation) =>
 export const networkMemberText = (hostKey: string, deviceId: string, generation = 1) => generation > 1
   ? networkCanonical(["tarocub/network-member/v1", hostKey, deviceId, generation])
   : networkCanonical(["tarocub/network-member/v1", hostKey, deviceId]);
+/** Shared across Hub, CLI and App: every active device binding must trace to a
+ * canonical original enrollment on its originHost at its originGeneration and
+ * must not reuse a blocked device public key. */
+export function hasValidManifestDeviceProvenance(
+  manifest: NetworkManifest,
+  computeMemberId: (hostKey: string, deviceId: string, generation: number) => string,
+  hashPublicKey: (publicKey: string) => string,
+): boolean {
+  const blockedKeys = new Set(manifest.blockedKeys ?? []);
+  const origins = new Map(
+    manifest.devices
+      .filter(device => {
+        const gen = device.generation ?? 1, originGen = device.originGeneration ?? 1, attestedGen = device.attestedGeneration ?? 1;
+        return device.memberId === computeMemberId(device.host, device.id, originGen)
+          && device.originHost === device.host && device.attestedBy === device.host
+          && originGen === gen && attestedGen === gen;
+      })
+      .map(device => [device.memberId, { host: device.host, generation: device.originGeneration ?? 1 }]),
+  );
+  for (const device of manifest.devices) {
+    if (device.revoked) continue;
+    const origin = origins.get(device.memberId);
+    if (!origin || origin.host !== device.originHost || origin.generation !== (device.originGeneration ?? 1) || blockedKeys.has(hashPublicKey(device.publicKey))) {
+      return false;
+    }
+  }
+  return true;
+}
 export const networkManifestProof = (m: NetworkManifest) => `${m.v >= 3 ? "tarocub/network-manifest/v3" : "tarocub/network-manifest/v1"}\0${networkCanonical(networkManifestSchema.parse(m))}`;
 export const networkProposalProof = (p: NetworkProposal) => `tarocub/network-proposal/v${p.v}\0${networkCanonical(networkProposalSchema.parse(p))}`;
 export const workspaceAdmissionProof = (purpose: "peer" | "bot-passport" | "bot-challenge" | "bot-reply", payload: unknown) => `tarobird/workspace-admission/${purpose}/v1\0${networkCanonical(payload)}`;

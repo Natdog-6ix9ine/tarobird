@@ -20,10 +20,10 @@ function snapshot(config: ConfigFile, runtimeEngine: InstanceEngine, activeTurns
 }
 /** Same Bot-level config and file mutex as other settings. Never touches session bindings
  * or live workers: each native adapter reads this at its next safe boundary. */
-export async function permissionSettings(stateDir: string, engine: InstanceEngine, activeTurns: number | (() => number), patch?: unknown) {
+export async function permissionSettings(stateDir: string, engine: InstanceEngine, activeTurns: number | (() => number), patch?: unknown, configFile?: string) {
   try {
     const countActive = typeof activeTurns === "function" ? activeTurns : () => activeTurns;
-    const file = path.join(stateDir, "config.json");
+    const file = configFile ?? path.join(stateDir, "config.json");
     const settings = await withFileMutex(file, async () => {
       const config = await readConfig(file), before = snapshot(config, engine, countActive());
       if (patch === undefined) return before;

@@ -4,4 +4,7 @@
 .conversation-engine-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .conversation-engine-fields label { min-width: 0; display: grid; gap: 5px; }
 .conversation-engine-fields select, .conversation-model-control select { min-width: 0; max-width: 100%; color: inherit; background: var(--surface, Canvas); border: 1px solid var(--border, GrayText); border-radius: 6px; padding: 4px 6px; }
-.conversation-model-control { display: inline-flex; align-items: center; gap: 5px; max-width: 240px; }
+.conversation-engine-fields > .permission-select { grid-column: 1 / -1; }
+.conversation-model-control { display: inline-flex; align-items: center; gap: 5px; max-width: 310px; min-width: 0; }
+.conversation-permission-trigger { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 3px 7px; border: 1px solid var(--border, GrayText); border-radius: 6px; background: var(--surface, Canvas); color: inherit; font-size: 12px; line-height: 1.3; white-space: nowrap; }
+.conversation-permission-trigger > span { display: inline-flex; align-items: center; gap: 3px; }

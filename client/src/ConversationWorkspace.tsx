@@ -496,14 +496,16 @@ export function ConversationWorkspace({
   // The permission mode is a Bot setting, owner-only on the Host: read when the rail opens for a Bot and on a
   // manual refresh, not with every message.
   const mayReadPermissions = online && connState.user?.role === "owner" && !!directBot?.online;
+  const directEngine = conversation.execution?.engine ?? directBot?.engine;
   useEffect(() => {
     if (!directBot || !mayReadPermissions) return;
     const abort = new AbortController();
-    void connection.http(`/api/bots/${encodeURIComponent(directBot.id)}/permissions`, { signal: abort.signal })
+    const query = directEngine && directEngine !== directBot.engine ? `?${new URLSearchParams({ engine: directEngine })}` : "";
+    void connection.http(`/api/bots/${encodeURIComponent(directBot.id)}/permissions${query}`, { signal: abort.signal })
       .then(raw => { if (!abort.signal.aborted) setPermissions(permissionSettingsSchema.parse(raw)); })
       .catch(() => undefined);
     return () => abort.abort();
-  }, [connection, directBot?.id, mayReadPermissions, refreshTick]);
+  }, [connection, directBot?.id, directBot?.engine, directEngine, mayReadPermissions, refreshTick]);
 
   const diffMessages = useMemo(() => {
     if (connState.user?.role !== "owner") return [];
@@ -974,8 +976,9 @@ export function ConversationWorkspace({
     returnFocus?.current?.focus({ preventScroll: true });
   };
 
-  const readableModel = directBot ? formatModelDisplayName(directBot.model, directBot.engine) : undefined;
-  const rawModelTitle = directBot ? [directBot.engine, directBot.model, directBot.effort].filter(Boolean).join(" · ") : undefined;
+  const effectiveModel = directBot ? (conversation.execution ? (conversation.execution.model || (directBot.engine === directEngine ? directBot.model : "")) : directBot.model) : undefined;
+  const readableModel = directBot && directEngine ? formatModelDisplayName(effectiveModel ?? "", directEngine) : undefined;
+  const rawModelTitle = directBot && directEngine ? [directEngine, effectiveModel, directBot.engine === directEngine ? directBot.effort : undefined].filter(Boolean).join(" · ") : undefined;
   const overviewFileSlice = diffMessages.length > 0 ? 2 : 3;
 
   const content = (

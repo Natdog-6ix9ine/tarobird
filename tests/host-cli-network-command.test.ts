@@ -132,7 +132,11 @@ it("reserves transfer output before sending a command and retains confirmed data
   await runHostCli(["network", "recover", "--from", receiptPath, "--out", recovered, "--state-dir", path.join(b.directory, "absent")]);
   expect(JSON.parse(await readFile(recovered, "utf8"))).toEqual(receipt.document);
   await expect(exportNetworkTransfer(receiptPath, recovered)).rejects.toMatchObject({ code: "EEXIST" });
-  const linked = path.join(b.directory, "linked-receipt.json"); await symlink(receiptPath, linked);
+  const linked = path.join(b.directory, "linked-receipt.json");
+  await symlink(receiptPath, linked).catch(async (error: NodeJS.ErrnoException) => {
+    if (process.platform === "win32" && error.code === "EPERM") await symlink(path.dirname(receiptPath), linked, "junction");
+    else throw error;
+  });
   await expect(exportNetworkTransfer(linked, path.join(b.directory, "untrusted.json"))).rejects.toThrow("network_transfer_receipt_not_regular");
   const large = path.join(b.directory, "large-receipt.json"), oversized = await open(large, "wx"); await oversized.truncate(64 * 1024 * 1024 + 1); await oversized.close();
   await expect(exportNetworkTransfer(large, path.join(b.directory, "too-large.json"))).rejects.toThrow("network_transfer_receipt_too_large");

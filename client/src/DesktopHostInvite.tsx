@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { LoaderCircle, Smartphone } from "lucide-react";
+import { networkHostRoutes } from "../../src/client-protocol/private-network.js";
+import { isRelayRoute } from "../../src/client-protocol/routes.js";
 import { selectPairingInviteRoutes } from "../../src/client-protocol/network-candidates.js";
 import type { HubConnection } from "./connection.js";
 import type { Route } from "./storage.js";
@@ -57,8 +59,17 @@ export function DesktopHostInvite({
   const selectedRoute = routes[selected];
   const candidateByUrl = new Map(candidates.map(item => [item.url, item]));
   const recommendedUrl = candidates.find(item => !item.demoted && !item.virtualBridge)?.url;
-  const relays = (connection?.state.network?.host.routes ?? connection?.identity.routes ?? [])
-    .filter(route => route.name === "VPS");
+  const configuredRoutes = [
+    ...(connection?.state.network ? networkHostRoutes(connection.state.network.host) : []),
+    ...(connection?.identity.routes ?? []),
+  ];
+  const seenRelayUrls = new Set<string>();
+  const allRelays = configuredRoutes.filter(route => {
+    if (!isRelayRoute(route) || seenRelayUrls.has(route.url)) return false;
+    seenRelayUrls.add(route.url);
+    return true;
+  });
+  const relays = allRelays.filter(route => route.name === "VPS");
   const inviteRoutes = selectedRoute
     ? selectPairingInviteRoutes(routes, relays, {
         primaryUrl: selectedRoute.url,
@@ -66,10 +77,10 @@ export function DesktopHostInvite({
         version: multiAddress ? 2 : 1,
       })
     : [];
-  const directInviteCount = inviteRoutes.filter(route => route.name !== "VPS").length;
+  const directInviteCount = inviteRoutes.filter(route => !isRelayRoute(route)).length;
   const canOfferMultiAddress = selectedRoute
     ? selectPairingInviteRoutes(routes, relays, { primaryUrl: selectedRoute.url, candidates, version: 2 })
-        .filter(route => route.name !== "VPS").length > 1
+        .filter(route => !isRelayRoute(route)).length > 1
     : false;
   // The parent replaces this preparation view after publication. Minting a
   // code here would revoke it on that automatic handoff, even after a scan.
@@ -113,7 +124,7 @@ export function DesktopHostInvite({
       {!automatic && (compact ? <details><summary>{t("连接地址")}</summary><input aria-label={t("连接地址")} readOnly value={selectedRoute.url}/></details> : <label>{t("连接地址")}<input readOnly value={selectedRoute.url} onFocus={event => event.currentTarget.select()}/></label>)}
       {showInvitation ? <p>{t("在新设备打开 TaroBird，扫描此二维码。再回到这里，输入新设备上的 8 位配对码确认。")}</p> : !error && <p role="status">{!handsOffInvitation && publishedRoute === selectedRoute.url ? t("本机线路已共享，可以继续确认加入。") : t("正在等待本机重新连接并共享线路…")}</p>}
       </>}
-      {method === "network" && <WindowsFirewallNotice status={windowsFirewall} hasFallback={relays.length > 0}/>}
+      {method === "network" && <WindowsFirewallNotice status={windowsFirewall} hasFallback={allRelays.length > 0}/>}
       <button type="button" disabled={busy || publishingRoute || disabled} onClick={() => void prepare()}>{purpose === "network" ? t("重新准备线路") : t("网络变了？重新准备线路")}</button>
     </>}
     {!compact && purpose === "pairing" && (method === "tailscale" ? <p className="settings-note">{t("手机已经配对过？在手机「连接状态与线路」中点击「扫描二维码更新连接」，若尚未自动同步地址，可扫描这里的码添加线路，无需重新配对。")}</p> : <p className="muted">{t("局域网二维码不支持手机流量直连。外出使用请选择「Tailscale 异地连接」，或在「连接状态与线路」中配置 VPS 中转。")}</p>)}

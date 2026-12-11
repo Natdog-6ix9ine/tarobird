@@ -1,6 +1,8 @@
-.prompt-queue{flex:none;min-width:0;height:32px;margin:0 2px 4px}
+.prompt-queue{display:flex;align-items:center;gap:6px;flex:none;min-width:0;height:32px;margin:0 2px 4px}
 .prompt-queue-compact-total,.prompt-queue-preview-compact{display:none}
-.prompt-queue-trigger{display:flex;align-items:center;gap:6px;min-height:30px;height:30px;max-width:100%;padding:4px 8px;color:var(--grey);background:transparent;font-size:12px}
+.prompt-queue-trigger{display:flex;align-items:center;gap:6px;min-width:0;flex:0 1 auto;min-height:30px;height:30px;max-width:100%;padding:4px 8px;color:var(--grey);background:transparent;font-size:12px}
+.prompt-queue-quick-steer{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:28px;height:28px;padding:0 9px;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--border));border-radius:999px;background:color-mix(in srgb,var(--accent) 10%,var(--surface));color:var(--accent);font-size:12px;font-weight:550;white-space:nowrap}
+.prompt-queue-quick-steer:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 16%,var(--surface))}
 .prompt-queue-trigger>span{font-weight:550;white-space:nowrap;flex:none}.prompt-queue-trigger>svg{flex:none}.prompt-queue-next{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}.prompt-queue-trigger>small{font-size:11px;color:var(--muted)}
 /* Keep the selected phone surface stable before and after sticky touch hover. */
 @media(hover:none){.prompt-queue-trigger,.prompt-queue-trigger:hover:not(:disabled){background:var(--hover)}}
@@ -72,7 +74,7 @@
 
 /* Paused prompts retain their position and remain editable; status is text, not just colour. */
 .prompt-queue-paused{display:inline-flex;align-items:center;gap:4px;margin:5px 0 0;padding:2px 6px;border-radius:5px;font-size:11px;line-height:1.5;color:var(--text);background:color-mix(in srgb,var(--accent) 12%,var(--bg))}
-.prompt-queue-actions .prompt-queue-toggle{color:var(--accent)}
+.prompt-queue-actions .prompt-queue-toggle,.prompt-queue-actions .prompt-queue-steer{color:var(--accent)}
 @media(pointer:coarse){.prompt-queue-item{-webkit-touch-callout:none}}
 
 /* Leave room for Pause / Start without expanding every phone card. */

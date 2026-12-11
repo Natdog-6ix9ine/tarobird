@@ -12,6 +12,8 @@ import { forgetPeerPin, observePeerCertificate, peerPin, peerTlsOptions, TlsPinM
 export { MAX_NETWORK_BYTES } from "../client-protocol/private-network.js";
 const REQUEST_TIMEOUT_MS = 8_000;
 const ROUTE_TIMEOUT_MS = 3_000;
+const MAX_PEER_ERROR_BYTES = 4_096;
+const PEER_REJECTION_CODE = /^(?:network|workspace|device)_[a-z0-9_]{1,63}$/;
 
 export { loopback };
 
@@ -56,7 +58,29 @@ function send(route: Route, path: string, body: Buffer | undefined, signal: Abor
       lookup: lookupRemoteRoute,
       headers: { ...(body ? { "Content-Type": "application/json", "Content-Length": body.length } : {}), Accept: "application/json" },
     }, res => {
-      if (res.statusCode !== 200) { res.destroy(); finish(new HubError("network_peer_rejected", body && res.statusCode === 400 ? 400 : 502)); return; }
+      if (res.statusCode !== 200) {
+        const status = res.statusCode ?? 502;
+        if (!body || (status !== 400 && status !== 403 && status !== 409) || observePeerCertificate(res, tls)) {
+          res.destroy(); finish(new HubError("network_peer_rejected", 502)); return;
+        }
+        const errChunks: Buffer[] = []; let errSize = 0;
+        res.on("data", (chunk: Buffer) => {
+          errSize += chunk.length;
+          if (errSize > MAX_PEER_ERROR_BYTES) { res.destroy(); finish(new HubError("network_peer_rejected", status === 400 ? 400 : 502)); return; }
+          errChunks.push(chunk);
+        });
+        res.on("error", () => finish(new HubError("network_peer_rejected", status === 400 ? 400 : 502)));
+        res.on("aborted", () => finish(new HubError("network_peer_rejected", status === 400 ? 400 : 502)));
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(errChunks).toString("utf8")) as { error?: unknown } | null;
+            const code = typeof parsed?.error === "string" ? parsed.error : "";
+            if (PEER_REJECTION_CODE.test(code)) { finish(new HubError(code, status)); return; }
+          } catch { /* Fall back to generic peer rejection status below. */ }
+          finish(new HubError("network_peer_rejected", status === 400 ? 400 : 502));
+        });
+        return;
+      }
       const unobserved = observePeerCertificate(res, tls);
       if (unobserved) { res.destroy(); finish(unobserved); return; }
       const declared = Number(res.headers["content-length"]);
@@ -118,7 +142,7 @@ export async function exchangeNetworkPeer(rawHost: NetworkHost, rawRequest: Sign
         || !verify(null, Buffer.from(networkManifestProof(result.manifest)), parsePublicKey(host.publicKey), Buffer.from(result.signature, "base64"))) throw new HubError("network_peer_identity_mismatch", 403);
       return result;
     } catch (error) {
-      if (error instanceof HubError && error.code === "network_peer_rejected" && error.status === 400) throw error;
+      if (error instanceof HubError && (error.status === 400 || error.status === 403 || error.status === 409)) throw error;
       lastError = error;
     }
   }

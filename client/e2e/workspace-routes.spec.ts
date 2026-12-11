@@ -121,7 +121,7 @@ test("an HTTPS browser invitation opens the network request and supports another
     const invitation = browserWorkspaceInviteLink({ v: 2, kind: "connect", routes, workspace, hubPublicKey: authorityKey }, invite)!;
     await page.goto(invitation);
     await expect(page.getByText("网络「Browser workspace」", { exact: true })).toBeVisible();
-    await expect(page.getByRole("checkbox", { name: "共享本机", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("checkbox", { name: "共享本机 Agent", exact: true })).toHaveCount(0);
     expect(new URL(page.url()).hash).toBe("");
     await page.getByLabel("设备名称", { exact: true }).fill("Browser client");
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();

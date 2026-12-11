@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { existsSync } from "node:fs";
 import { lstat, open, opendir, readFile, realpath, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -27,9 +28,17 @@ function inside(root: string, file: string) { const a = windowsPathKey(root), b 
 
 /** Probe the actual Node PID. A helper's own context alone cannot establish the
  * caller's view. Missing/old helpers fail closed; no shell or PATH fallback. */
+export function windowsHostLauncherPath(moduleUrl = new URL(import.meta.url)): string {
+  const sourceRoot = new URL("../../", moduleUrl);
+  const compiled = moduleUrl.pathname.endsWith("/dist/src/host-cli/windows-state-admission.js")
+    && !existsSync(new URL("package.json", sourceRoot));
+  const root = compiled ? new URL("../", sourceRoot) : sourceRoot;
+  return fileURLToPath(new URL("bin/tarobot-host-launcher.exe", root));
+}
+
 export async function probeWindowsState(directory?: string): Promise<WindowsStateProbe> {
   try {
-    const helper = fileURLToPath(new URL("../../../bin/tarobot-host-launcher.exe", import.meta.url));
+    const helper = windowsHostLauncherPath();
     const env = { ...process.env };
     for (const key of Object.keys(env)) if (["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH"].includes(key.toUpperCase()) || key.toUpperCase().startsWith("DYLD_")) delete env[key];
     const { stdout } = await exec(helper, ["--inspect-host-directory", String(process.pid), ...(directory ? [path.resolve(directory)] : [])], { shell: false, windowsHide: true, timeout: 5000, maxBuffer: 512 * 1024, env });

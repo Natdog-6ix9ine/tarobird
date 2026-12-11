@@ -80,7 +80,7 @@ import { HOST_ROUTES_PATH, HOST_LAN_SELECTION_PATH, managedLanSelectionSchema } 
 import { HOST_CLOUDFLARE_PATH, HOST_CLOUDFLARE_QUICK_PATH, cloudflareQuickActionProofText, cloudflareQuickActionSchema, cloudflareUpdateProofText, cloudflareUpdateSchema } from "../client-protocol/cloudflare.js";
 import { HubCloudflareTunnel } from "./cloudflare-tunnel.js";
 import { markDeviceNameAlias } from "./network-device-name.js";
-import { networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SELF_SHARE_PATH, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, signedWorkspaceRouteChallengeSchema, workspaceRouteProofInputSchema } from "../client-protocol/private-network.js";
+import { NETWORK_SYNC_DIAGNOSTICS_CAPABILITY, networkCommandSchema, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_ROUTE_PROOF_PATH, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SELF_SHARE_PATH, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SHARING_REQUEST_PATH, signedWorkspaceRouteChallengeSchema, workspaceRouteProofInputSchema } from "../client-protocol/private-network.js";
 import { exchangeNetworkPeer, MAX_NETWORK_BYTES } from "./network-peer.js";
 import { permissionPatchSchema, permissionResultSchema } from "../client-protocol/permissions.js";
 import { personaPatchSchema, personaResultSchema } from "../client-protocol/persona.js";
@@ -536,8 +536,8 @@ export class HubServer {
     this.dispatch.remote = {
       ownHost: () => this.botMessages.ownSource(),
       networkPeers: async () => {
-        const view = await this.network.view();
-        return (view.membership?.manifest.hosts ?? []).filter(h => h.publicKey !== auth.publicKey && h.state === "active" && !h.revoked);
+        /* eligiblePeers centralizes own+peer active and workspaceSharing checks */
+        return this.network.eligiblePeers();
       },
       localLoad: health => readLocalHostLoad(remoteDispatchCtx, health),
       callPeer: async (peer, sourceBot, routePath, data, requestId) => {
@@ -613,10 +613,10 @@ export class HubServer {
       localHostName: async () => (await this.profile.read()).name,
       stopping: () => this.stopping,
       networkPeers: async () => {
-        const view = await this.network.view().catch(() => undefined);
-        const hosts = view?.membership?.manifest?.hosts ?? [];
+        const hosts = await this.network.eligiblePeers().catch(() => []);
+        /* eligiblePeers already filters active, unrevoked, workspaceSharing !== false */
         return hosts
-          .filter(host => !host.revoked && host.state === "active" && host.publicKey !== this.auth.publicKey)
+          .filter(host => host.publicKey !== this.auth.publicKey)
           .flatMap(host => {
             const routes = networkHostRoutes(host), primary = routes[0];
             return primary ? [{ hostId: `host_${createHash("sha256").update(host.publicKey).digest("hex").slice(0, 12)}`,
@@ -1379,7 +1379,7 @@ export class HubServer {
             if (!client.capabilities.includes(WORKSPACE_SHARING_CAPABILITY)) throw new HubError("workspace_sharing_upgrade_required", 409);
             client.workspaceControl = true; client.session = session; client.readySent = true; client.syncing = false;
             await this.send(ws, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(),
-              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_DIRECT_JOIN_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
+              serverCapabilities: [WORKSPACE_SHARING_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, NETWORK_SYNC_DIAGNOSTICS_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, WORKSPACE_INVITATIONS_CAPABILITY, WORKSPACE_DIRECT_JOIN_CAPABILITY, WORKSPACE_ROUTES_CAPABILITY, PAIRING_INVITES_CAPABILITY],
               workspaceControl: true, user: await this.store.user(session.userId), bots: [], conversations: [], avatars: [] });
             await this.send(ws, { v: 1, type: "sync.complete" });
             return;
@@ -2829,7 +2829,7 @@ export class HubServer {
         await requireOwner();
         const includeCapabilities = url.searchParams.get("capabilities") === "1";
         const includePendingHostApproval = url.searchParams.get("pendingHostApproval") === "1";
-        await reply(200, await this.network.view(validateInQueue, { includeCapabilities, includePendingHostApproval })); return;
+        await reply(200, await this.network.view(validateInQueue, { includeCapabilities, includePendingHostApproval, includeSyncError: url.searchParams.get("syncError") === "1" })); return;
       }
       if (route === WORKSPACE_ACCESS_PATH && req.method === "GET") {
         await requireOwner();
@@ -2990,6 +2990,49 @@ export class HubServer {
         if (req.method === "GET") await reply(200, await queue.read(userId, idSchema.parse(url.searchParams.get("botId")), conversationId, validateInQueue));
         else {
           const input = promptQueueMutationSchema.parse(await this.jsonBody(req));
+          if (input.action.type === "steer") {
+            const action = input.action, botId = input.botId;
+            const begun = await queue.beginSteer(userId, conversationId, input, () => {
+              const worker = this.bots.get(botId);
+              if (!worker || this.stopping || !worker.ready || worker.ws.readyState !== WebSocket.OPEN) return "offline";
+              if (action.mode && !worker.nativeInput) return "native_unsupported";
+              return "ok";
+            }, validateInQueue);
+            if (begun.kind === "replayed") { await reply(200, begun.snapshot); return; }
+            const connection = this.bots.get(botId), current = this.steersInFlight.get(begun.messageId);
+            const flight = current && current.connection === connection ? current : { botId, conversationId, connection: connection!, calls: 0, begun: false, ended: false };
+            if (connection) { flight.calls++; this.steersInFlight.set(begun.messageId, flight); }
+            try {
+              let result;
+              const exact = action.mode && connection?.nativeReviewInput ? { messageId: begun.messageId } : {};
+              try {
+                result = steerResultSchema.parse(await this.callBot(botId, "steer", { conversationId, userId, requestId: begun.steerRequestId, targetId: action.targetId, text: begun.text, ...(action.mode ? { mode: action.mode } : {}), ...exact }));
+              } catch {
+                result = { outcome: "unknown", reason: "uncertain" } as const;
+              }
+              const { sourceMessageId: runSource, ...outcome } = result;
+              if (outcome.outcome === "rejected") {
+                const rolledBack = await queue.rollbackSteer(userId, conversationId, input, begun.payload, begun, outcome.reason);
+                if (!rolledBack.admitted) {
+                  this.trackTask(this.dispatchPending(botId).catch(() => this.options.onWarning?.("queue_dispatch_failed")));
+                  throw new HubError(rolledBack.code, 409);
+                }
+              } else {
+                if (connection?.designOpen) {
+                  for (const parent of runSource ? [runSource] : await this.liveRunSources(botId, conversationId)) {
+                    if (parent !== begun.messageId && await this.liveRunSource(botId, conversationId, parent, connection)) await this.store.bindRunInput(parent, begun.messageId);
+                  }
+                }
+                await this.store.finishSteering(begun.messageId, outcome);
+              }
+              const snapshot = await queue.commitSteer(userId, conversationId, input, begun.payload, validateInQueue);
+              await reply(200, snapshot);
+              this.trackTask(this.dispatchPending(botId).catch(() => this.options.onWarning?.("queue_dispatch_failed")));
+            } finally {
+              if (connection && --flight.calls <= 0 && this.steersInFlight.get(begun.messageId) === flight) this.steersInFlight.delete(begun.messageId);
+            }
+            return;
+          }
           const result = await queue.mutate(userId, conversationId, input, validateInQueue);
           await reply(200, result);
           this.trackTask(this.dispatchPending(input.botId).catch(() => this.options.onWarning?.("queue_dispatch_failed")));
@@ -3636,14 +3679,23 @@ export class HubServer {
       if (permissions && (req.method === "GET" || req.method === "PUT")) {
         await requireOwner();
         const botId = permissions[1]!;
-        if (!(await this.store.bots(userId)).some((bot) => bot.id === botId)) throw new HubError("bot_forbidden", 403);
+        const targetBot = (await this.store.bots(userId)).find((bot) => bot.id === botId);
+        if (!targetBot) throw new HubError("bot_forbidden", 403);
+        const requestedEngine = url.searchParams.get("engine") ? conversationEngineSchema.parse(url.searchParams.get("engine")) : undefined;
         const input = req.method === "PUT" ? permissionPatchSchema.parse(await this.jsonBody(req)) : {};
         const operation = (this.permissionOperations.get(botId) ?? Promise.resolve()).catch(() => undefined).then(async () => {
           await this.auth.validateSession(session);
           await requireOwner();
-          const result = permissionResultSchema.parse(await this.callBot(botId, req.method === "PUT" ? "permissions.set" : "permissions.get", input));
+          const worker = this.bots.get(botId);
+          const forwardEngine = requestedEngine && (worker?.conversationEngines || requestedEngine !== (worker?.engine ?? targetBot.engine));
+          if (forwardEngine && !worker?.conversationEngines) {
+            if (!worker) throw new HubError("bot_offline", 409);
+            throw new HubError("conversation_engine_unavailable", 409);
+          }
+          const payload = forwardEngine ? { ...input, engine: requestedEngine } : input;
+          const result = permissionResultSchema.parse(await this.callBot(botId, req.method === "PUT" ? "permissions.set" : "permissions.get", payload));
           if (!result.ok) throw new HubError(result.error, 409);
-          if (req.method === "PUT") await this.store.audit("bot.permissions_updated", session.deviceId, { botId, choice: result.settings.choice });
+          if (req.method === "PUT") await this.store.audit("bot.permissions_updated", session.deviceId, { botId, ...(requestedEngine ? { engine: requestedEngine } : {}), choice: result.settings.choice });
           await reply(200, result.settings);
         });
         this.permissionOperations.set(botId, operation);

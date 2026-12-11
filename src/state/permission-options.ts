@@ -65,3 +65,9 @@ export function applyPermission(config: Record<string, unknown>, engine: Permiss
   if (engine === "claude") config.claudePermissionMode = choice === "claude-auto" ? "auto" : choice === "claude-accept-edits" ? "acceptEdits" : "manual";
   if (engine === "kimi" && choice === "bypass") config.kimiAutoNeverAskAcknowledged = true;
 }
+export function inheritedPermission(primaryEngine: PermissionEngine, primaryConfig: Record<string, unknown>, targetEngine: PermissionEngine, targetRuntime?: unknown): PermissionChoice {
+  const primaryChoice = currentPermission(primaryEngine, primaryConfig);
+  if (primaryChoice === defaultPermission(primaryEngine)) return defaultPermission(targetEngine);
+  if (permissionOptions(targetEngine, targetRuntime).some(option => option.id === primaryChoice)) return primaryChoice;
+  return "normal";
+}

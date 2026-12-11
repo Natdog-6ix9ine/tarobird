@@ -1,7 +1,7 @@
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 import { MAX_NETWORK_BYTES, networkCanonical, networkHostRoutes, networkViewSchema, type NetworkHost, type NetworkManifest, type SignedNetworkManifest } from "../../src/client-protocol/private-network.js";
 import type { HostConnections } from "./host-connections.js";
-import { HostRegistry, runtimeHostId } from "./host-registry.js";
+import { canReplaceBlockedNetworkHost, HostRegistry, runtimeHostId } from "./host-registry.js";
 import { createIdentity } from "./identity.js";
 import { verifyNetworkMembership } from "./network-identity.js";
 import { hubFetch } from "./transport.js";
@@ -16,6 +16,16 @@ import { mergeHostRoutes } from "./host-route-sync.js";
  * visibility, then at most every 10 minutes per registration. */
 const HOST_ROUTES_REFRESH_MS = 10 * 60_000;
 const HOST_ROUTES_MIN_INTERVAL_MS = 30_000;
+const DISCOVERY_BASE_BACKOFF_MS = 4_000;
+const DISCOVERY_MAX_BACKOFF_MS = 60_000;
+
+export type DiscoveryDiagnostic = {
+  revision: number;
+  routeStamp: string;
+  failures: number;
+  nextAttemptAt: number;
+  lastError: string;
+};
 
 function canDiscoverHost(host: NetworkHost, manifest: NetworkManifest): boolean {
   return host.state === "active" && !host.revoked
@@ -52,8 +62,10 @@ export class NetworkSync {
   private unsubscribe?: () => void;
   private availability = "";
   private wake = false;
+  private forceDiscovery = false;
   private readonly selfRoutes = new Map<string, { connection: HubConnection; at: number; online: boolean; routes: string }>();
-  private readonly visible = () => { if (document.visibilityState !== "hidden") void this.refresh(); };
+  private readonly discoveryIssues = new Map<string, DiscoveryDiagnostic>();
+  private readonly visible = () => { if (document.visibilityState !== "hidden") void this.refresh(true); };
   private readonly shown = () => { if (document.visibilityState !== "hidden") { this.wake = true; void this.refresh(); } };
   private readonly controller = new AbortController();
   private readonly pushed = new Map<string,string>();
@@ -68,8 +80,10 @@ export class NetworkSync {
     document.addEventListener("visibilitychange", this.shown);
     this.timer = setInterval(this.visible, 4000); changed();
   }
-  refresh(): Promise<void> {
+  discoveryDiagnostics(): ReadonlyMap<string, DiscoveryDiagnostic> { return this.discoveryIssues; }
+  refresh(passive = false): Promise<void> {
     if (this.stopped) return Promise.resolve();
+    if (!passive) this.forceDiscovery = true;
     return this.running ??= this.sync().catch(() => undefined).finally(() => { this.running = undefined; });
   }
   private current(connection: HubConnection): boolean {
@@ -80,20 +94,21 @@ export class NetworkSync {
     const registrations = new Set(entries.map(entry => entry.host.registrationId));
     for (const id of this.selfRoutes.keys()) if (!registrations.has(id)) this.selfRoutes.delete(id);
     const wake = this.wake; this.wake = false;
+    const forceDiscovery = wake || this.forceDiscovery; this.forceDiscovery = false;
     // A successful leave can revoke its own controller before HTTP settles.
     // Its authority-signed receipt remains valid even when that connection is
     // now standalone/closed; apply it before any ordinary discovery requests.
     for (const entry of entries) if (entry.connection?.networkDeparture) await this.fence(entry.connection.networkDeparture);
     const hostRoutes = Promise.allSettled(entries.map(entry => this.syncHostRoutes(entry, wake)));
-    try { await this.discoverNetworks(entries); } finally { await hostRoutes; }
+    try { await this.discoverNetworks(entries, forceDiscovery); } finally { await hostRoutes; }
   }
-  private async discoverNetworks(entries: ConnectedHost[]): Promise<void> {
+  private async discoverNetworks(entries: ConnectedHost[], wake = false): Promise<void> {
     const available: { connection: HubConnection; membership: SignedNetworkManifest }[] = [];
     await Promise.allSettled(entries.map(async entry => {
       const connection = entry.connection;
-      if (!connection || !this.current(connection) || connection.state.status !== "online" || !connection.state.networkAvailable || connection.state.user?.role !== "owner") return;
+      if (!connection || entry.host.networkBlocked || connection.isReadOnly || !this.current(connection) || connection.state.status !== "online" || !connection.state.networkAvailable || connection.state.user?.role !== "owner") return;
       let view = connection.state.network;
-      try { view = await connection.refreshNetwork(); } catch { /* Retain the last verified directory to repair a restored peer. */ }
+      try { view = await connection.refreshNetwork({ background: !wake }); } catch { /* Retain the last verified directory to repair a restored peer. */ }
       if (!this.current(connection)) return;
       if (!view && connection.networkKnown) view = {host:connection.networkKnown.manifest.hosts.find(h => h.publicKey === entry.host.publicKey)!,membership:connection.networkKnown,sync:"waiting",lastSyncedAt:0};
       if (!view || connection.state.networkChange) return;
@@ -137,8 +152,25 @@ export class NetworkSync {
             await this.deliver(existing.connection, membership).catch(() => undefined);
           }
         }
-        if (!canDiscoverHost(host, membership.manifest) || membership.manifest.v < 3 && !networkHostRoutes(host).length || host.publicKey === connection.identity.hubPublicKey) continue;
-        try { await this.discover(connection, membership, host); } catch { /* Pending identity is durable; retry when the host/authority recovers. */ }
+        if (!canDiscoverHost(host, membership.manifest) || membership.manifest.v < 3 && !networkHostRoutes(host).length || host.publicKey === connection.identity.hubPublicKey) {
+          this.discoveryIssues.delete(host.publicKey);
+          continue;
+        }
+        const routeStamp = networkCanonical(networkHostRoutes(host));
+        const priorIssue = this.discoveryIssues.get(host.publicKey);
+        if (!wake && priorIssue && priorIssue.revision === membership.manifest.revision && priorIssue.routeStamp === routeStamp && Date.now() < priorIssue.nextAttemptAt) continue;
+        try { await this.discover(connection, membership, host); }
+        catch (error) {
+          const failures = (priorIssue && priorIssue.revision === membership.manifest.revision && priorIssue.routeStamp === routeStamp ? priorIssue.failures : 0) + 1;
+          const delay = Math.min(DISCOVERY_MAX_BACKOFF_MS, DISCOVERY_BASE_BACKOFF_MS * 2 ** Math.min(failures - 1, 4));
+          this.discoveryIssues.set(host.publicKey, {
+            revision: membership.manifest.revision,
+            routeStamp,
+            failures,
+            nextAttemptAt: Date.now() + delay,
+            lastError: error instanceof Error ? error.message : "network_discovery_failed",
+          });
+        }
       } };
       await Promise.allSettled(Array.from({length:Math.min(4, queue.length)}, () => work()));
     }
@@ -168,7 +200,7 @@ export class NetworkSync {
       if (!theirs.length) return;
       const host = (await this.registry.list()).find(item => item.id === entry.host.id && item.registrationId === registrationId);
       if (!host || host.state !== "ready" || !current()) return;
-      const applied = await this.applyRoutes(connection, "host", host.hostRoutes?.base, theirs, current, (base, manual) => this.registry.saveHostRoutes(host.id, registrationId, base, Date.now(), manual), host.hostRoutes?.manual);
+      const applied = await this.applyRoutes(connection, "host", host.hostRoutes?.base, theirs, current, (base, manual) => this.registry.saveHostRoutes(host.id, registrationId, base, Date.now(), manual), host.hostRoutes?.manual, host.networkRoutes);
       if (applied && current()) record.routes = networkCanonical(applied);
     } catch (error) {
       // A concurrent route edit retries on the next eligible cycle; other
@@ -178,10 +210,10 @@ export class NetworkSync {
   }
   /** Identity first (compare-and-swap against the exact array merged from),
    * then provenance. A concurrent edit wins; the next cycle merges again. */
-  private async applyRoutes(connection: HubConnection, source: RouteSyncSource, base: Route[] | undefined, theirs: Route[], current: () => boolean, remember: (base: Route[], manual: string[]) => Promise<unknown>, manual?: string[]): Promise<Route[] | undefined> {
+  private async applyRoutes(connection: HubConnection, source: RouteSyncSource, base: Route[] | undefined, theirs: Route[], current: () => boolean, remember: (base: Route[], manual: string[]) => Promise<unknown>, manual?: string[], peerBase?: Route[]): Promise<Route[] | undefined> {
     const ours = connection.identity.routes;
     const identity = { hubPublicKey: connection.identity.hubPublicKey, deviceId: connection.identity.deviceId, publicKey: connection.identity.publicKey };
-    const merge = mergeHostRoutes({ ours, base, manual, theirs, active: connection.state.route?.url, deployment: connection.identity.deployment });
+    const merge = mergeHostRoutes({ ours, base, peerBase, manual, theirs, active: connection.state.route?.url, deployment: connection.identity.deployment });
     if (!current()) return;
     if (merge.changed) await connection.updateRoutes(merge.routes, { expected: ours, deployment: merge.deployment, reason: "host-sync" });
     if (!current()) return;
@@ -223,8 +255,14 @@ export class NetworkSync {
     const m = membership.manifest, existing = this.pool.state.hosts.find(entry => entry.host.publicKey === host.publicKey);
     const admissionNonce = host.workspaceAdmission?.nonce;
     const sameAdmission = (member: NetworkHost) => member.publicKey === host.publicKey && member.workspaceAdmission?.nonce === admissionNonce;
-    const replaceRegistration = existing?.host.networkBlocked && admissionNonce && existing.host.networkId === m.id && existing.host.networkAuthority === m.authorityKey
-      && m.retiredAdmissions?.some(item => item.host === host.publicKey && item.nonce === existing.host.networkAdmissionNonce)
+    const replacementTarget = {
+      networkId: m.id,
+      authorityKey: m.authorityKey,
+      hostKey: host.publicKey,
+      admissionNonce,
+      retiredAdmissions: m.retiredAdmissions,
+    };
+    const replaceRegistration = existing && canReplaceBlockedNetworkHost(existing.host, replacementTarget, this.pool.localHostKey)
       ? existing.host.registrationId : undefined;
     const routes = networkHostRoutes(host);
     const routeStamp = networkCanonical(routes);
@@ -246,7 +284,9 @@ export class NetworkSync {
         && this.pool.state.hosts.some(entry => entry.connection === target && entry.host.registrationId === registrationId
           && entry.host.networkId === m.id && entry.host.networkAuthority === m.authorityKey && !entry.host.networkBlocked);
       await this.applyRoutes(target, "network", existing.host.networkRoutes, routes, targetCurrent,
-        (base, manual) => this.registry.networkMetadata(existing.host.id, m.id, m.authorityKey, base, manual, existing.host.registrationId), existing.host.networkManualRoutes).catch(() => undefined);
+        (base, manual) => this.registry.networkMetadata(existing.host.id, m.id, m.authorityKey, base, manual, existing.host.registrationId), existing.host.networkManualRoutes, existing.host.hostRoutes?.base).catch(() => undefined);
+      this.discoveryIssues.delete(host.publicKey);
+      return;
     }
     if (!routes.length) return;
     const confirmReplacement = async () => {
@@ -271,12 +311,18 @@ export class NetworkSync {
     };
     const candidate = await this.registry.networkCandidate(m.id, m.authorityKey, host, async () => ({
       ...await createIdentity(source.identity.name, routes), hubPublicKey: host.publicKey,
-    }), confirmReplacement, replaceRegistration);
+    }), confirmReplacement, replaceRegistration, m.retiredAdmissions);
     if (!candidate || !current()) return;
     let authorization = membership;
     const bound = m.devices.find(device => device.host === host.publicKey && device.id === candidate.identity.deviceId);
-    if (bound && (bound.publicKey !== candidate.identity.publicKey || bound.revoked)) throw new Error("network_enrollment_conflict");
+    if (bound && (bound.publicKey !== candidate.identity.publicKey || bound.revoked)
+      || m.blockedBindings.some(slot => slot.host === host.publicKey && slot.id === candidate.identity.deviceId)) {
+      await this.registry.retireConflictedCandidate(candidate);
+      throw new Error("network_enrollment_conflict");
+    }
     if (!bound) {
+      const latest = this.pool.state.hosts.find(entry => entry.host.publicKey === host.publicKey);
+      if (latest && latest.host.registrationId !== replaceRegistration) return;
       const result = await source.networkCommand({ operation: "attest", ...(admissionNonce && source.workspaceRejoinAvailable ? { expectedAdmissionNonce: admissionNonce } : {}), device: {
         id: candidate.identity.deviceId, host: host.publicKey, publicKey: candidate.identity.publicKey,
         name: candidate.identity.name, platform: candidate.identity.platform ?? "web",
@@ -309,13 +355,15 @@ export class NetworkSync {
         admitted = true; break;
       } catch { /* Try the next pinned route. */ }
     }
-    if (!admitted || !current()) return;
+    if (!current()) return;
+    if (!admitted) throw new Error("network_enroll_unreachable");
     const registered = (await this.registry.list()).find(entry => entry.id === candidate.id);
     if (!registered || registered.registrationId === replaceRegistration) {
-      try { await this.registry.add(candidate.identity, host.name, { networkId: m.id, networkAuthority: m.authorityKey, networkRoutes: routes, networkAdmissionNonce: admissionNonce }, replaceRegistration); }
+      try { await this.registry.add(candidate.identity, host.name, { networkId: m.id, networkAuthority: m.authorityKey, networkRoutes: routes, networkAdmissionNonce: admissionNonce, retiredAdmissions: m.retiredAdmissions }, replaceRegistration); }
       catch (error) { if (!(await this.registry.list()).some(entry => entry.id === candidate.id && entry.deviceId === candidate.identity.deviceId)) throw error; }
     }
     await this.registry.finishNetworkCandidate(candidate);
+    this.discoveryIssues.delete(host.publicKey);
     this.pool.connection(runtimeHostId(host.publicKey))?.resume(true);
   }
   close(): void { this.stopped = true; this.controller.abort(); document.removeEventListener("visibilitychange", this.shown); if (this.timer) clearInterval(this.timer); this.unsubscribe?.(); }

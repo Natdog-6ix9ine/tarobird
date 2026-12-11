@@ -6,6 +6,8 @@ export type HostRouteMergeInput = {
   ours: readonly Route[];
   /** Last host-published set already applied. Absent: add-only, never delete. */
   base?: readonly Route[];
+  /** Routes currently owned by another authenticated automated sync source (e.g. network vs host). */
+  peerBase?: readonly Route[];
   /** Origins predating discovery or edited by the user. Never withdraw them. */
   manual?: readonly string[];
   /** Fresh host-published set, from an authenticated, key-bound source. */
@@ -24,13 +26,14 @@ const direct = (route: Route) => isDirectRoute(route);
  * the user left exactly as published; anything only the user has is manual.
  * A user-deleted published route stays deleted. A missing CA is filled for the
  * same origin, but a different user CA is never replaced. */
-export function mergeHostRoutes({ ours, base, manual, theirs, active, deployment }: HostRouteMergeInput): HostRouteMerge {
+export function mergeHostRoutes({ ours, base, peerBase, manual, theirs, active, deployment }: HostRouteMergeInput): HostRouteMerge {
   const previous = new Map((base ?? []).map(route => [route.url, route])), published = new Map(theirs.map(route => [route.url, route]));
+  const peerPrevious = new Map((peerBase ?? []).map(route => [route.url, route]));
   const manualOrigins = new Set(manual ?? []);
   // Remember coincident manual routes separately from the published base.
   // Keeping the base also remembers deletions, so a later sync cannot re-add
   // a route the user removed while the host is still publishing it.
-  for (const route of ours) if (published.has(route.url) && !same(route, previous.get(route.url))) manualOrigins.add(route.url);
+  for (const route of ours) if (published.has(route.url) && !same(route, previous.get(route.url)) && !same(route, peerPrevious.get(route.url))) manualOrigins.add(route.url);
   const routes: Route[] = [], deferred: string[] = [], skipped = new Set<string>();
   for (const route of ours) {
     const was = previous.get(route.url), now = published.get(route.url);

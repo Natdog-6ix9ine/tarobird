@@ -3,9 +3,26 @@ import type { ConnectedHost } from "./host-connections.js";
 import { comparableDeviceName, deviceDisplayName, deviceSystem, duplicateDeviceNames } from "./device-presentation.js";
 
 /** `created_at`/`last_seen` come from the host; 0 or missing means never recorded. */
-export type Device = { id: string; name: string; nameSource?: "host"; platform: string; revoked: number; created_at?: number | string | null; last_seen?: number | string | null };
+export type Device = { id: string; name: string; nameSource?: "host"; scope?: "host" | "network"; platform: string; revoked: number; created_at?: number | string | null; last_seen?: number | string | null };
 export type ManagedNetworkDevice = { hostKey: string; device: Device; linkedHost?: boolean; networkMember?: boolean };
 export type NetworkDeviceRow = ManagedNetworkDevice & { key: string; hostPublicKey?: string; current: boolean; hostController?: boolean };
+
+export const isHostControllerDevice = (device: Pick<Device, "nameSource" | "scope">): boolean =>
+  device.scope === "host" || device.nameSource === "host";
+
+export function standaloneDeviceDirectory(hostKey: string, currentDeviceId: string | undefined, devices: readonly Device[]): NetworkDeviceRow[] {
+  return devices.map(device => {
+    const hostController = isHostControllerDevice(device);
+    return {
+      key: device.id,
+      device,
+      hostKey,
+      hostPublicKey: hostController ? hostKey : undefined,
+      current: currentDeviceId === device.id,
+      hostController,
+    };
+  });
+}
 
 export const networkDeviceReceiptKey = (networkId: string | undefined, hostKey: string, deviceId: string) => `${networkId}:${hostKey}:${deviceId}`;
 

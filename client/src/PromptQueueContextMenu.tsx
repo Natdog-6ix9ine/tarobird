@@ -1,16 +1,18 @@
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
-import { Copy, ArrowRight, TextSelect, Pause, Play } from "lucide-react";
+import { Copy, ArrowRight, CornerDownLeft, TextSelect, Pause, Play } from "lucide-react";
 import { blocksText, type Message } from "../../src/client-protocol/index.js";
 import { DesktopMenu } from "./DesktopMenu.js";
 import { t, useLocale } from "./i18n.js";
 
 /** Queue positions change while this menu is open. Resolve the original ID
  * against the latest snapshot, and keep the menu inside the modal's top layer. */
-export function PromptQueueContextMenu({ root, conversationId, messages, locate, copy, phone, pauseState, togglePause }: {
+export function PromptQueueContextMenu({ root, conversationId, messages, locate, copy, phone, pauseState, togglePause, steerState, steerMessage }: {
   root: RefObject<HTMLElement | null>; conversationId: string; messages: Message[];
   locate: (message: Message) => void; copy: (text: string) => void;
   phone: boolean; pauseState: (id: string) => { paused: boolean; enabled: boolean } | undefined;
   togglePause: (id: string) => void;
+  steerState?: (id: string) => { enabled: boolean } | undefined;
+  steerMessage?: (id: string) => void;
 }) {
   useLocale();
   const id = useId(), trigger = useRef<HTMLElement | null>(null);
@@ -79,8 +81,10 @@ export function PromptQueueContextMenu({ root, conversationId, messages, locate,
   }, [root, conversationId, phone]);
   if (!target || !message) return null;
   const pause = pauseState(message.id);
+  const steer = steerState?.(message.id);
   return <DesktopMenu id={id} label={t("待执行消息操作")} open point={target.point} placement="down-start" trigger={trigger} portalTarget={trigger.current?.closest("dialog")} close={() => setTarget(undefined)} restoreFocusOnSelect={false}>
     <button type="button" role="menuitem" onClick={() => locate(message)}><ArrowRight size={16} strokeWidth={1.8} aria-hidden="true"/>{t("定位到对话气泡")}</button>
+    {steer && steerMessage && <button type="button" role="menuitem" disabled={!steer.enabled} onClick={() => steerMessage(message.id)}><CornerDownLeft size={16}/> {t("转为插入")}</button>}
     {pause && <button type="button" role="menuitem" disabled={!pause.enabled} onClick={() => togglePause(message.id)}>{pause.paused ? <Play size={16}/> : <Pause size={16}/>} {pause.paused ? t("开始") : t("暂停")}</button>}
     <hr/>
     <button type="button" role="menuitem" onClick={() => { trigger.current?.focus({ preventScroll: true }); copy(blocksText(message.blocks)); }}><Copy size={16}/>{t("复制消息")}</button>

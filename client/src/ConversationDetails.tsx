@@ -77,7 +77,7 @@ export function ConversationDetails({ connection, conversation, group, groupMemb
       </div>
     </section>
     {groupSettings && group && <GroupSettings connection={connection} group={group} bots={bots} returnFocus={groupTrigger} close={() => setGroupSettings(false)}/>}
-    {botSettings && bot && <BotSettings connection={connection} bot={bot} name={bot.name} choices={[bot, ...members.filter(value => value.id !== bot.id)]} returnFocus={botTrigger} close={() => setBotSettings(false)}/>}
+    {botSettings && bot && <BotSettings connection={connection} bot={bot} name={bot.name} choices={[bot, ...members.filter(value => value.id !== bot.id)]} conversationEngine={conversation.type === "direct" ? conversation.execution?.engine : undefined} returnFocus={botTrigger} close={() => setBotSettings(false)}/>}
     {avatarOpen && <ConversationAvatarDialog conversation={conversation} returnFocus={avatarTrigger} close={() => setAvatarOpen(false)}/>}
   </ConversationDetailsFrame>;
 }

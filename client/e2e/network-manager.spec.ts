@@ -12,10 +12,38 @@ test("uses the local profile name and identical system and status formatting for
     await expect(devices.getByRole("button")).toHaveCount(3);
     await expect(devices.getByText("DESKA", { exact: true })).toHaveCount(0);
     await expect(devices.getByRole("button", { name: /Desk-A.*Windows.*已连接/ })).toBeVisible();
-    await expect(devices.getByRole("button", { name: /Desk-B.*Windows.*已连接/ })).toBeVisible();
-    await expect(devices.getByRole("button", { name: /My phone.*Android.*已连接/ })).toBeVisible();
-    await expect(devices.locator(".network-member-status > i")).toHaveCount(3);
+    await expect(devices.getByRole("button", { name: /Desk-B.*Windows.*已共享/ })).toBeVisible();
+    const phoneRow = devices.getByRole("button", { name: /My phone.*Android/ });
+    await expect(phoneRow).toBeVisible();
+    await expect(phoneRow.locator(".network-member-status")).toHaveCount(0);
+    await expect(devices.locator(".network-member-status > i")).toHaveCount(2);
+    await expect(devices.locator(".network-member-status.is-online")).toHaveCount(2);
     await expect(devices).not.toContainText("电脑");
+    await page.evaluate(() => (window as any).networkFixture.offlineAuthority());
+    await expect(devices.getByRole("button", { name: /Desk-B.*Windows.*未连接/ })).toBeVisible();
+    await expect(devices.getByRole("button", { name: /Desk-A.*Windows.*未连接/ })).toBeVisible();
+    await expect(devices.locator(".network-member-status.is-online")).toHaveCount(0);
+  } finally { await vite.close(); }
+});
+
+test("bottom-left network shortcut syncs with the joined network status even when opened from a standalone local host", async ({ page }) => {
+  const vite = await fixture(page);
+  try {
+    await page.evaluate(() => {
+      (window as any).networkFixture.workspaceDevices();
+      (window as any).networkFixture.openShortcutsOnLocal();
+    });
+    const shortcuts = page.getByRole("dialog", { name: "网络与连接", exact: true });
+    await expect(shortcuts.getByRole("heading", { name: "工作网络", exact: true })).toBeVisible();
+    await expect(shortcuts.locator(".network-state")).toHaveText("正常");
+    await expect(shortcuts).toContainText("协调 Desk-B");
+    await expect(shortcuts.getByRole("button", { name: "邀请设备", exact: true })).toBeVisible();
+
+    await page.evaluate(() => (window as any).networkFixture.offlineAuthority());
+    await expect(shortcuts.locator(".network-state")).toHaveText("协调主机离线");
+
+    await shortcuts.getByRole("button", { name: "邀请设备", exact: true }).click();
+    await expect(page.getByText("快捷跳转：0:invite", { exact: true })).toBeVisible();
   } finally { await vite.close(); }
 });
 const overview = (page: Page) => page.getByRole("dialog", { name: "设备与网络", exact: true });

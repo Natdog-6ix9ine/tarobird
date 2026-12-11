@@ -63,7 +63,7 @@ import { boundedReportText, groupDiscussionInstructions, groupDiscussionReferenc
 import { createGroupDiscussionEventHandler } from "./group-discussion-output.js";
 import { antigravitySupportsSwarm, resolveAntigravityExecutable } from "../codex/antigravity-acp-support.js";
 
-export interface GatewayServiceOptions extends GatewayTransportOptions { bridge: CoreBridgeLike; conversationEngines?: ReturnType<typeof createConversationEngines>; recoverDeliveries?: boolean; notifyRouteAlert?: (alert: RouteAlert) => Promise<void>; requireMentionInGroup?: boolean; runtime: CoreServiceRuntime; getActiveWorkCount?: () => number }
+export interface GatewayServiceOptions extends GatewayTransportOptions { bridge: CoreBridgeLike; conversationEngines?: Omit<ReturnType<typeof createConversationEngines>, "ensureConfig"> & { ensureConfig?: (engine: string) => Promise<string> }; recoverDeliveries?: boolean; notifyRouteAlert?: (alert: RouteAlert) => Promise<void>; requireMentionInGroup?: boolean; runtime: CoreServiceRuntime; getActiveWorkCount?: () => number }
 /** A surface adapter, not another engine/runtime. All maps, the queue, session
  * store, usage ledger, cron runtime and native session lock stay shared. */
 const SWARM_PROBE_NEGATIVE_TTL_MS = 60_000;
@@ -449,8 +449,8 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     }
     if (method === "schedules.list" || method === "schedules.mutate") return z.json().parse(await schedules(method, raw));
     if (method === "permissions.get" || method === "permissions.set") {
-      if (method === "permissions.get") z.object({}).strict().parse(raw);
-      return z.json().parse(await permissionSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "permissions.set" ? raw : undefined));
+      const parsed = z.object({ engine: z.enum(["codex", "claude", "kimi", "deepseek", "antigravity", "pi", "omp"]).optional() }).passthrough().parse(raw ?? {}); const targetEngine = parsed.engine ?? (options.engine as InstanceEngine); const { engine: _engine, ...rest } = parsed; if (method === "permissions.get") z.object({}).strict().parse(rest); let configFile: string | undefined; if (targetEngine !== options.engine) { if (!options.conversationEngines) throw new Error("conversation_engine_unavailable"); configFile = options.conversationEngines.ensureConfig ? await options.conversationEngines.ensureConfig(targetEngine) : (await options.conversationEngines.get(targetEngine).catch(() => { throw new Error("conversation_engine_unavailable"); })).file; }
+      return z.json().parse(await permissionSettings(options.stateDir, targetEngine, activeWorkCount, method === "permissions.set" ? rest : undefined, configFile));
     }
     if (method === "effort.get" || method === "effort.set") {
       if (method === "effort.get") z.object({}).strict().parse(raw);

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { ShieldCheck } from "lucide-react";
 import { conversationSchema, type Conversation } from "../../src/client-protocol/index.js";
 import { conversationEngineChoicesSchema } from "../../src/client-protocol/conversation-engine.js";
 import type { Bot, HubConnection } from "./connection.js";
+import { PermissionControl } from "./PermissionControl.js";
 import { t, useLocale } from "./i18n.js";
 import { engineName } from "./EnginePicker.js";
 import codexIcon from "./assets/model-brands/openai.svg";
@@ -29,7 +31,7 @@ export function ConversationEngineBadge({ conversation, bot }: { conversation: C
   return <span className="conversation-engine-badge" data-conversation-engine={engine} title={label} aria-label={label} role="img">{icon ? <img src={icon} alt=""/> : engineName(engine)}</span>;
 }
 
-export function ConversationModelControl({ connection, conversation, bot, editable, onChange }: { connection: HubConnection; conversation: Conversation; bot: Bot; editable: boolean; onChange: (conversation: Conversation) => void }) {
+export function ConversationModelControl({ connection, conversation, bot, editable, online = false, owner = false, onChange }: { connection: HubConnection; conversation: Conversation; bot: Bot; editable: boolean; online?: boolean; owner?: boolean; onChange: (conversation: Conversation) => void }) {
   useLocale();
   const engine = conversation.execution?.engine;
   const model = conversation.execution?.model ?? "";
@@ -61,6 +63,7 @@ export function ConversationModelControl({ connection, conversation, bot, editab
       {model && !choices.some(choice => choice.id === model) && <option value={model}>{model}</option>}
       {choices.filter(choice => choice.id).map(choice => <option key={choice.id} value={choice.id}>{choice.label ?? choice.id}</option>)}
     </select>
+    {owner && engine && <PermissionControl connection={connection} bots={[bot]} engine={engine} lockEngine online={online} owner={owner} className="conversation-permission-trigger" label={t("调整权限")} summary={<><ShieldCheck size={13} aria-hidden="true"/><span>{t("权限")}</span></>}/>}
     {error && <span role="status" className="error-text">{t("会话模型不可用。")}</span>}
   </span>;
 }

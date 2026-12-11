@@ -117,7 +117,7 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await quick.getByRole("button", { name: "创建网络", exact: true }).click();
     const creation = page.getByRole("dialog", { name: "创建网络", exact: true });
     await creation.getByLabel("网络名称", { exact: true }).fill("家庭工作室");
-    const share = creation.getByRole("checkbox", { name: "共享本机", exact: true });
+    const share = creation.getByRole("checkbox", { name: "共享本机 Agent", exact: true });
     await expect(share).toBeChecked();
     await share.uncheck();
     await creation.getByRole("button", { name: "创建网络", exact: true }).click();
@@ -133,7 +133,8 @@ test("the desktop and first phone can both invite after the phone joins a worksp
         value: { writeText: async (text: string) => { Object.assign(window, { wizardCopiedInvitation: text }); } } }));
       await wizard.getByRole("button", { name: "复制连接信息", exact: true }).click();
       const link = await owner.evaluate(() => (window as unknown as { wizardCopiedInvitation: string }).wizardCopiedInvitation);
-      expect(parsePairingLink(link)).toMatchObject({
+      const parsed = parsePairingLink(link);
+      expect(parsed).toMatchObject({
         v: 2, workspace: { authorityKey: coordinator.auth.publicKey, networkName: "家庭工作室" },
         routes: expect.arrayContaining([
           expect.objectContaining({ name: "Direct", url: coordinator.url }),
@@ -147,10 +148,16 @@ test("the desktop and first phone can both invite after the phone joins a worksp
       await phone.getByLabel("配对信息", { exact: true }).fill(link);
       await phone.getByRole("button", { name: "使用配对信息", exact: true }).click();
       await expect(phone.getByText("网络「家庭工作室」", { exact: true })).toBeVisible();
-      await expect(phone.getByRole("checkbox", { name: "共享本机", exact: true })).toHaveCount(0);
+      await expect(phone.getByRole("checkbox", { name: "共享本机 Agent", exact: true })).toHaveCount(0);
       const deviceName = phone.getByLabel("设备名称", { exact: true });
       if (rejoining) await expect(deviceName).toHaveValue(name);
       else await deviceName.fill(name);
+      if ("directJoin" in parsed && parsed.directJoin) {
+        await phone.getByRole("button", { name: "加入网络", exact: true }).click();
+        await expect(phone.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeAttached({ timeout: 20_000 });
+        await waitForClientOnline(phone);
+        return;
+      }
       await phone.getByRole("button", { name: "配对此设备", exact: true }).click();
       const code = await phone.getByLabel("配对码", { exact: true }).innerText();
       expect(code).toMatch(/^\d{8}$/);
@@ -209,12 +216,12 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await expect(network.getByRole("button", { name: /^(访问设备|此设备的连接)$/ })).toHaveCount(0);
     const devices = network.getByRole("region", { name: "设备", exact: true });
     const firstDevice = devices.getByRole("button", { name: /第一台手机/ });
-    await expect(firstDevice.getByText("已授权", { exact: true })).toHaveAttribute("data-tone", "ok");
+    await expect(firstDevice.getByText("已连接", { exact: true })).toHaveAttribute("data-tone", "ok");
     await firstDevice.click();
     const firstDetail = first!.getByRole("dialog", { name: "第一台手机", exact: true });
-    const shareHost = firstDetail.getByRole("checkbox", { name: "作为主机加入网络", exact: true });
-    await expect(shareHost).toBeDisabled();
-    await expect(shareHost).not.toBeChecked();
+    await expect(firstDetail.getByRole("checkbox", { name: /共享本机|作为主机加入网络/ })).toHaveCount(0);
+    // Phone access devices do not expose a local Agent sharing toggle (GLOSSARY).
+    await expect(firstDetail.getByRole("heading", { name: "第一台手机", exact: true })).toBeVisible();
     await firstDetail.getByRole("button", { name: "返回设备列表", exact: true }).click();
 
     const hostName = (await coordinator.profile.read()).name;
@@ -243,16 +250,19 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await expect(phoneInvite.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
     await phoneInvite.getByRole("button", { name: "返回网络与连接", exact: true }).click();
 
-    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: "完成", exact: true }).click();
+    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: /^(完成|返回网络与连接)$/ }).click();
     await clickAppAction(page, "网络与连接");
     await quick.getByRole("button", { name: "邀请设备", exact: true }).click();
     await enroll(page, second!, "第二台手机");
+    const secondPhoneRow = devices.getByRole("button", { name: /第二台手机/ });
+    await expect(secondPhoneRow).toBeVisible();
+    await expect(secondPhoneRow.locator(".network-member-status")).toHaveCount(0);
     await devices.getByRole("button", { name: /第二台手机/ }).click();
     const pausedDetail = first!.getByRole("dialog", { name: "第二台手机", exact: true });
-    const revoke = pausedDetail.getByRole("button", { name: "撤销授权", exact: true });
+    const revoke = pausedDetail.getByRole("button", { name: "踢出网络", exact: true });
     await expect(revoke).toBeEnabled();
     await revoke.click();
-    await first!.getByRole("dialog", { name: "撤销设备授权？", exact: true }).getByRole("button", { name: "撤销授权", exact: true }).click();
+    await first!.getByRole("dialog", { name: "踢出此设备？", exact: true }).getByRole("button", { name: "踢出网络", exact: true }).click();
     await expect(pausedDetail).toHaveCount(0);
     await expect(devices.getByRole("button", { name: /第二台手机/ })).toHaveCount(0);
     await expect(devices.getByText("已撤销记录", { exact: true })).toHaveCount(0);
@@ -264,7 +274,7 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     expect(records.find(device => device.name === "第二台手机")?.revoked).toBe(1);
     expect(records.find(device => device.name === "第一台手机")?.revoked).toBe(0);
     await expect(network.getByRole("button", { name: "解散网络", exact: true })).toHaveCount(0);
-    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: "完成", exact: true }).click();
+    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: /^(完成|返回网络与连接)$/ }).click();
     await clickAppAction(page, "网络与连接");
     await quick.getByRole("button", { name: "邀请设备", exact: true }).click();
     await enroll(page, second!, "第二台手机", true);
@@ -279,7 +289,7 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await expect(leave).toHaveCount(0);
     await expect(devices.getByRole("button", { name: /第二台手机/ })).toHaveCount(0, { timeout: 20_000 });
 
-    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: "完成", exact: true }).click();
+    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: /^(完成|返回网络与连接)$/ }).click();
     await clickAppAction(page, "网络与连接");
     await quick.getByRole("button", { name: "全部网络设置", exact: true }).click();
     await desktopNetwork.getByRole("button", { name: "解散网络", exact: true }).click();
@@ -418,7 +428,7 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
     await page.getByRole("button", { name: "粘贴连接信息", exact: true }).click();
     await page.getByLabel("配对信息", { exact: true }).fill(link);
     await page.getByRole("button", { name: "使用配对信息", exact: true }).click();
-    const share = page.getByRole("checkbox", { name: "共享本机", exact: true });
+    const share = page.getByRole("checkbox", { name: "共享本机 Agent", exact: true });
     await expect(share).toBeEnabled();
     await expect(share).not.toBeChecked();
     await share.check();
@@ -453,7 +463,7 @@ for (const mode of ["share", "cancel"] as const) test(`a new desktop can ${mode 
       await expect(newcomerRow).toHaveCount(1);
       await newcomerRow.click();
       const host = page.getByRole("dialog", { name: hostName, exact: true });
-      const setting = host.getByRole("checkbox", { name: "作为主机加入网络", exact: true });
+      const setting = host.getByRole("checkbox", { name: "共享本机 Agent", exact: true });
       await expect(setting).toBeChecked();
       await setting.uncheck();
       await expect.poll(async () => (await coordinator!.network.view()).membership!.manifest.hosts.find(host => host.publicKey === newcomer!.auth.publicKey)?.workspaceSharing).toBe(false);

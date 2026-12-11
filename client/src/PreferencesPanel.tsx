@@ -54,7 +54,7 @@ import { AboutSettings, type AboutNavigationState } from "./AboutSettings.js";
 import { LoadBalancingSettings } from "./LoadBalancingSettings.js";
 import { CloudMembershipSettings, useCloudAccountSurface } from "./CloudMembershipSettings.js";
 import { WORKSPACE_PAIRING_REVIEW_PATH, workspacePairingReviewSchema, type WorkspacePairingReview } from "../../src/client-protocol/pairing-invites.js";
-import type { Device, ManagedNetworkDevice } from "./network-device-directory.js";
+import { isHostControllerDevice, type Device, type ManagedNetworkDevice } from "./network-device-directory.js";
 
 type Section = "appleWatch" | "workbench" | "plugins" | "backups" | "general" | "network" | "notifications" | "devices" | "botMessages" | "voice" | "engines" | "quota" | "about" | "cloudAccount";
 /** Messages appear beside the control that produced them, not at the page end. */
@@ -690,7 +690,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           const saved = await act({ area: "devices", operation: { kind: "rename" }, action: () => connection.http("/api/devices/rename", { method: "PATCH", signal: timeoutSignal(20_000), body: JSON.stringify({ deviceId, name }) }), success: () => t("设备名称已更新"), accepted: () => { setDevices(previous => previous.map(device => device.id === deviceId ? { ...device, name } : device)); deviceChanged?.({ ...detailDevice, name }); }, inlineError: true });
           if (!saved) throw new Error(t("重命名失败"));
         }}/></>}
-        {detailDevice.id === current ? <p className="settings-note muted">{deviceTarget ? t("这是当前使用的设备。可在网络与设备中退出网络。") : hostName ? t("这是当前使用的设备。可以在对应的主机详情里移除本机连接。") : t("这是当前使用的设备。如需断开，请返回设备列表底部操作。")}</p> : <div className="device-revoke-action"><p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, detailDevice.id)}</p><p className="muted">{t("主机共享和设备访问由各自的设置管理。")}</p><button type="button" className="text-danger" disabled={busy || !online || !editableTarget || !!deviceDrafts[detailDevice.id]} onClick={() => { if (!busyRef.current) setConfirmation({ kind: "revoke", device: detailDevice }); }}>{pending?.operation.kind === "revoke" ? t("处理中…") : deviceTarget?.networkMember ? t("踢出网络") : t("撤销授权")}</button></div>}
+        {detailDevice.id === current ? <p className="settings-note muted">{deviceTarget ? t("这是当前使用的设备。可在网络与设备中退出网络。") : hostName ? t("这是当前使用的设备。可以在对应的主机详情里移除本机连接。") : t("这是当前使用的设备。如需断开，请返回设备列表底部操作。")}</p> : isHostControllerDevice(detailDevice) ? <p className="settings-note muted">{t("这是本机控制器，无法通过设备列表撤销授权。")}</p> : <div className="device-revoke-action"><p>{deviceRevokeScope(state.network, connection.identity.hubPublicKey, detailDevice.id)}</p><p className="muted">{t("主机共享和设备访问由各自的设置管理。")}</p><button type="button" className="text-danger" disabled={busy || !online || !editableTarget || !!deviceDrafts[detailDevice.id]} onClick={() => { if (!busyRef.current) setConfirmation({ kind: "revoke", device: detailDevice }); }}>{pending?.operation.kind === "revoke" ? t("处理中…") : deviceTarget?.networkMember ? t("踢出网络") : t("撤销授权")}</button></div>}
       </>}
       {message("devices")}
     </CreationDialog>}

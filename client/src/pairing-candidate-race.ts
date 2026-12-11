@@ -1,4 +1,4 @@
-import type { ConnectionVerificationFailure, Route } from "../../src/client-protocol/routes.js";
+import { isRelayRoute, type ConnectionVerificationFailure, type Route } from "../../src/client-protocol/routes.js";
 import { connectionVerificationFailure, preferredVerificationFailure } from "./connection-verification.js";
 
 export type PairingProbeSuccess = {
@@ -49,14 +49,14 @@ export function racePairingCandidates(
 
   const directTieGraceMs = options.directTieGraceMs ?? 50;
   const controller = new AbortController();
-  const hasDirect = routes.some(route => route.name !== "VPS");
-  const hasRelay = routes.some(route => route.name === "VPS");
+  const hasDirect = routes.some(route => !isRelayRoute(route));
+  const hasRelay = routes.some(isRelayRoute);
 
   return new Promise((resolve, reject) => {
     let settled = false;
     let selectionQueued = false;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
-    let directPending = routes.filter(route => route.name !== "VPS").length;
+    let directPending = routes.filter(route => !isRelayRoute(route)).length;
     let totalFinished = 0;
 
     const successes = new Map<number, PairingProbeSuccess>();
@@ -69,7 +69,7 @@ export function racePairingCandidates(
       if (graceTimer !== undefined) clearTimeout(graceTimer);
       controller.abort();
       const ordered = [...successes.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]);
-      const winner = ordered.find(item => item.route.name !== "VPS") ?? ordered[0]!;
+      const winner = ordered.find(item => !isRelayRoute(item.route)) ?? ordered[0]!;
       resolve(winner);
     };
 
@@ -104,7 +104,7 @@ export function racePairingCandidates(
     };
 
     routes.forEach((route, index) => {
-      const isDirect = route.name !== "VPS";
+      const isDirect = !isRelayRoute(route);
       void options.probe(route, controller.signal).then(
         (result) => {
           totalFinished++;

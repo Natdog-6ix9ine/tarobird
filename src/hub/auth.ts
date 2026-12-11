@@ -245,7 +245,8 @@ export class HubAuth {
       const device = { deviceId: row.id, publicKey: row.public_key, name: row.name, platform: pairRequestSchema.shape.platform.parse(row.platform) };
       await this.requireWorkspaceApprover(device, workspace);
       this.rate(`workspace-self-share:${row.id}`, 5, "trusted");
-      const revoked = await this.workspacePairing!.approve({ ...device, workspace, sharing, existingDevice: true });
+      const inviteRevision = await this.workspacePairing!.revision();
+      const revoked = await this.workspacePairing!.approve({ ...device, workspace, sharing, existingDevice: true }, inviteRevision);
       return { deviceId: row.id, revoked };
     });
     this.notifyRevokedDevices(revoked);
@@ -260,7 +261,8 @@ export class HubAuth {
         const device = { deviceId: row.id, publicKey: row.public_key, name: row.name, platform: row.platform };
         await this.requireWorkspaceApprover(device, workspace);
         const requestId = sharing.proposal.v === 2 ? sharing.proposal.workspaceSharing.requestId : "";
-        await this.workspacePairing!.verifySharing(workspace, device, requestId, sharing, undefined, true);
+        const inviteRevision = await this.workspacePairing!.revision();
+        await this.workspacePairing!.verifySharing(workspace, device, requestId, sharing, inviteRevision, true);
         const fingerprint = pairingFingerprint({ ...device, requestId, workspace, sharing });
         const now = this.now();
         for (const [id, earlier] of this.workspaceSharingCodes) if (earlier.expiresAt <= now) this.workspaceSharingCodes.delete(id);
@@ -269,7 +271,7 @@ export class HubAuth {
         this.rate(`workspace-sharing-request:${row.id}`, 5, "trusted");
         if (this.workspaceSharingCodes.size >= 256) throw new HubError("network_request_limit", 429);
         const code = randomInt(10_000_000, 100_000_000).toString();
-        const expiresAt = await this.insertPendingInTransaction(device, code, { workspace, requestId, creator: { deviceId: row.id, publicKey: row.public_key }, sharing, existingDevice: true });
+        const expiresAt = await this.insertPendingInTransaction(device, code, { workspace, requestId, creator: { deviceId: row.id, publicKey: row.public_key }, sharing, inviteRevision, existingDevice: true });
         return { code, expiresAt, fingerprint };
       });
       // Publish the receipt after commit, before the next sharing request can
@@ -787,6 +789,7 @@ export class HubAuth {
       if (session || approver !== "local-owner") {
         await this.store.requireOwner(approver);
         await this.consumeDeviceAction(session, { operation: "revoke", target: deviceId }, proof);
+        if ((await this.localDesktopControllersInTransaction()).has(deviceId)) throw new HubError("local_controller_protected", 403);
       }
       const result = await this.store.db.run("UPDATE devices SET revoked=1,push_json=NULL WHERE id=?", [deviceId]);
       if (!result.changes) throw new HubError("device_not_found", 404);

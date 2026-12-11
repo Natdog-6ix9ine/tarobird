@@ -9,10 +9,12 @@ export function rememberRouteTrust(routes: readonly Route[], hubKey: string | un
     const key = `${new URL(route.url).origin}\0${hubKey}`;
     if (route.name === "Cloudflare") {
       authorities.delete(key);
+      edgeRoutes.delete(key);
       edgeRoutes.add(key);
     } else {
       edgeRoutes.delete(key);
-      if (route.certificateAuthority) authorities.set(key, route.certificateAuthority); else authorities.delete(key);
+      authorities.delete(key);
+      if (route.certificateAuthority) authorities.set(key, route.certificateAuthority);
     }
   }
   while (authorities.size > 128) authorities.delete(authorities.keys().next().value!);
@@ -21,7 +23,8 @@ export function rememberRouteTrust(routes: readonly Route[], hubKey: string | un
 export function routeTrust(origin: string, key: string | undefined): { certificateAuthority?: string; edgeTls?: boolean } {
   if (!key) return {};
   const entry = `${new URL(origin).origin}\0${key}`;
-  if (edgeRoutes.has(entry)) return { edgeTls: true };
+  if (edgeRoutes.has(entry)) { edgeRoutes.delete(entry); edgeRoutes.add(entry); return { edgeTls: true }; }
   const ca = authorities.get(entry);
-  return ca ? { certificateAuthority: ca } : {};
+  if (ca) { authorities.delete(entry); authorities.set(entry, ca); return { certificateAuthority: ca }; }
+  return {};
 }

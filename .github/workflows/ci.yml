@@ -1,7 +1,7 @@
 name: Source checks
 on:
   push:
-    branches: [main]
+    branches: [main, natdog]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -101,3 +101,84 @@ jobs:
         env:
           TAROBOT_UPDATER_LAB_BIN: ${{ runner.temp }}/updater-lab-target.noindex/debug/tarobot-desktop-updater
           TAROBOT_UPDATER_LAB_ROOT: /tmp/tarobot-desktop-ci.noindex/updater-lab.noindex
+  network-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix client
+      - run: npm run build
+      - run: npm run build --prefix client
+      - run: mkdir -p /tmp/t
+      - run: npx --prefix client playwright install --with-deps chromium
+      - name: Private network and workspace Playwright journeys (Chromium)
+        run: |
+          npm run test:e2e --prefix client -- --config playwright.config.ts --reporter=list \
+            network-cache.spec.ts \
+            network-manager.spec.ts \
+            network-manager-target.spec.ts \
+            network-device-name.spec.ts \
+            network-offline-android.spec.ts \
+            pairing-wizard-invite.spec.ts \
+            private-network.spec.ts \
+            workspace-routes.spec.ts
+        env:
+          TMPDIR: /tmp/t
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: network-e2e-chromium-results
+          path: client/test-results
+          if-no-files-found: ignore
+  windows-network:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+      - run: npm ci
+      - run: npm ci --prefix client
+      - run: npm run build
+      - name: Windows natdog Electron and launcher contracts
+        run: node --import tsx --test client/electron/tests/natdog.test.mjs
+      - name: Windows private network, workspace, CLI and client registry regressions
+        shell: pwsh
+        run: |
+          npx vitest run --maxWorkers=2 --testTimeout=20000 `
+            tests/network-review-regressions.test.ts `
+            tests/hub-private-network.test.ts `
+            tests/hub-network-http.test.ts `
+            tests/hub-network-lifecycle-http.test.ts `
+            tests/hub-workspace-invitation.test.ts `
+            tests/hub-host-routes.test.ts `
+            tests/host-cli-network-command.test.ts `
+            tests/host-cli-workspace.test.ts `
+            tests/desktop-controller-migration.test.ts `
+            client/tests/host-registry-network.test.ts `
+            client/tests/host-route-sync.test.ts `
+            client/tests/pairing-candidate-race.test.ts `
+            client/tests/route-diagnostics.test.ts
