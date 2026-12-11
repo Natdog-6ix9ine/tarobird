@@ -66,3 +66,17 @@ commits. Use synthetic fixtures and placeholder hosts. Before pushing, run the
 repository secret/privacy checks on the intended changes; never display secret
 values in logs or reports. Do not treat a filename denylist as a content DLP
 system or claim that an unrun scan passed.
+
+## Agent skills
+
+### Issue tracker
+
+Track specs and tickets in `.scratch/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use the five default triage statuses. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Use a single-context layout. See `docs/agents/domain.md`.
