@@ -1,6 +1,6 @@
 import { writeClipboardText } from "./clipboard-write.js";
 import type { NativeInputCapability } from "../../src/client-protocol/native-input.js";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronRight, ArrowRight, CornerDownLeft, GripVertical, ListOrdered, Pause, Play, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { blocksText, type Message } from "../../src/client-protocol/index.js";
 import { promptQueueSnapshotSchema, type PromptQueueSnapshot, type PromptQueueAction } from "../../src/client-protocol/prompt-queue.js";
@@ -127,13 +127,15 @@ export function useSteeringCapability(connection: HubConnection, conversationId:
   return status === "online" && active && supported?.scope === scope ? { supported: supported.value, sendBehavior: supported.sendBehavior, nativeInput: supported.nativeInput, targetId: supported.targetId, idle: supported.idle } : { supported: false };
 }
 
-export function PromptQueue({ connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate, steering, onSteerError }: {
+export function PromptQueue({ connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate, steering, onSteerError, quickSteerRef }: {
   connection: HubConnection; conversationId: string; botId: string; phone: boolean; active: boolean; available: boolean; online: boolean; cacheRevision: number;
   /** How many messages the conversation shows: it changes when one arrives or leaves, which is when the queue changes. */
   messageCount: number;
   locate: (conversationId: string, messageId: string) => void;
   steering?: { supported: boolean; targetId?: string; nativeInput?: NativeInputCapability; idle?: boolean };
   onSteerError?: (text: string) => void;
+  /** Set while the next queued message can be inserted now; returns true once it starts. */
+  quickSteerRef?: MutableRefObject<(() => boolean) | undefined>;
 }) {
   useLocale();
   const local = localState(connection, `${conversationId}:${botId}`);
@@ -310,6 +312,15 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
   });
   const nextReady = waiting.find(item => !item.paused);
   const quickSteerItem = !phone && nextReady && steerState(nextReady.message.id) ? nextReady : undefined;
+  // Enter on an empty composer inserts the next queued message into the live answer.
+  const quickSteerId = active && available && nextReady && steerState(nextReady.message.id)?.enabled ? nextReady.message.id : undefined;
+  const steerQueuedRef = useRef(steerQueued); steerQueuedRef.current = steerQueued;
+  useLayoutEffect(() => {
+    if (!quickSteerRef) return;
+    const run = quickSteerId ? () => { void steerQueuedRef.current(quickSteerId); return true; } : undefined;
+    quickSteerRef.current = run;
+    return () => { if (quickSteerRef.current === run) quickSteerRef.current = undefined; };
+  }, [quickSteerRef, quickSteerId]);
   const preview = (item: typeof items[number]) => textOnly(item.message) || blocksText(item.message.blocks) || t("附件消息");
   // Unsupported/old hosts expose no dead controls. An open view may remain long
   // enough to explain a live capability change or retain the user's edit.

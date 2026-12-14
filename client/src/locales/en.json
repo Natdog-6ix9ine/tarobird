@@ -7682,5 +7682,8 @@
   "将下一条待执行消息直接转为插入当前回答": "Insert the next pending message directly into the current reply",
   "将下一条待执行消息转为插入": "Insert next pending message into current reply",
   "转为插入": "Insert now",
-  "将第 {0} 条消息转为插入": "Insert message {0} into current reply"
+  "将第 {0} 条消息转为插入": "Insert message {0} into current reply",
+  "放弃并重新编辑": "Discard and edit again",
+  "这一步超过 12 小时没有回复，工作流已暂停。继续后会接着等待原任务，不会重新派发。": "This step has not replied for over 12 hours, so the workflow is paused. Continuing keeps waiting for the same task without sending it again.",
+  "配对已批准，正在完成本机记录；如果持续失败，请重新打开 App。": "Pairing approved. Finishing the local record; if this keeps failing, reopen the app."
 }

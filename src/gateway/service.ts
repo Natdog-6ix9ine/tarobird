@@ -470,7 +470,14 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const catalog = await options.conversationEngines.choices(options.engine, !!includeAll);
       return z.json().parse(includeAll ? catalog : { engines: catalog.engines.filter(({ id }) => id === "codex" || id === "claude") });
     }
-    if (method === "steer" || method === "steer.status" || method === "input.control" || method === "botMessage.steer" || method === "botMessage.steer.status") return scoped(async () => z.json().parse(await steering(method, raw)));
+    if (method === "steer") {
+      // Failing to bind the conversation's engine happens before any input reaches
+      // the engine: report a definite refusal so the Hub restores a queued message.
+      let started = false;
+      try { return await scoped(async () => { started = true; return z.json().parse(await steering(method, raw)); }); }
+      catch (error) { if (!started) return { outcome: "rejected", reason: "binding_changed" }; throw error; }
+    }
+    if (method === "steer.status" || method === "input.control" || method === "botMessage.steer" || method === "botMessage.steer.status") return scoped(async () => z.json().parse(await steering(method, raw)));
     if (method === "botMessage.steer.reconcile") return z.json().parse(await steering(method, raw));
     if (method === "agentBus.stop") {
       const { runId, messageId, onlyIfProcessing } = z.object({ runId: idSchema, messageId: idSchema, onlyIfProcessing: z.boolean().optional() }).strict().parse(raw);

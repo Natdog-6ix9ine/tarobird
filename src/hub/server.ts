@@ -3005,7 +3005,10 @@ export class HubServer {
             try {
               let result;
               const exact = action.mode && connection?.nativeReviewInput ? { messageId: begun.messageId } : {};
-              try {
+              // Only a call that was actually sent can be uncertain. A worker that
+              // is gone before the call is a definite refusal: restore the queue item.
+              if (!this.bots.get(botId)?.ready) result = { outcome: "rejected", reason: "not_ready" } as const;
+              else try {
                 result = steerResultSchema.parse(await this.callBot(botId, "steer", { conversationId, userId, requestId: begun.steerRequestId, targetId: action.targetId, text: begun.text, ...(action.mode ? { mode: action.mode } : {}), ...exact }));
               } catch {
                 result = { outcome: "unknown", reason: "uncertain" } as const;

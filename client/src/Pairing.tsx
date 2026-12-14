@@ -25,6 +25,7 @@ import { PairingCandidateRaceError, racePairingCandidates, type PairingProbeSucc
 import { CloudAccountEntry } from "./CloudMembershipSettings.js";
 import { raceWorkspaceRoutes, sealWorkspacePairingRequest, tryWorkspaceRoutes } from "./workspace-pairing.js";
 import { proposeWorkspaceSharing, workspaceDeviceReceipt } from "./workspace-sharing.js";
+import { BackoffGate } from "./retry-backoff.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
 import { prepareLocalNetworkSharing } from "./useDesktopHostAccess.js";
 
@@ -129,6 +130,8 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
   const status = useSyncExternalStore(connection ? (notify) => connection.subscribe(notify) : noopSubscribe, () => connection?.state ?? idle);
   const statusError = routeDiagnosisMessage(status.routeDiagnosis) ?? status.error;
   const [now, setNow] = useState(Date.now), completing = useRef(false), admission = useRef(false);
+  // A failed completion while still online retries with backoff.
+  const completionBackoff = useRef(new BackoffGate(3_000, 60_000)), [completionRetry, setCompletionRetry] = useState(0);
   const activeAttempt = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => activeAttempt.current?.abort(), []);
   const remaining = pending ? pairingRemaining(pending.expiresAt, now, pending.serverTimeOffset) : 0;
@@ -234,8 +237,13 @@ export function Pairing({ connected, save, beforePair, discard, cancel, pendingC
       const scope = pending.request?.workspace;
       if (scope && connection) await workspaceDeviceReceipt(connection, scope).catch(() => { throw new Error(t("无法验证此设备已加入网络，请检查连接后重试。")); });
       await connected(identity);
-    })().catch((e: unknown) => { showError(e instanceof Error ? e.message : t("连接失败")); });
-  }, [identity, pending, connection, status.status, connected, desktop, remote]);
+      completionBackoff.current.succeeded("completion");
+    })().catch((e: unknown) => {
+      showError(e instanceof Error ? e.message : t("连接失败"));
+      const delay = completionBackoff.current.failed("completion");
+      setTimeout(() => { completing.current = false; setCompletionRetry(value => value + 1); }, delay);
+    });
+  }, [identity, pending, connection, status.status, connected, desktop, remote, completionRetry]);
 
   const requestPair = async (device: Identity, route: Route, key: string, request: NonNullable<PendingPairing["request"]>, signal: AbortSignal, encryptionKey?: CryptoKey): Promise<PendingPairing> => {
     const payload = { deviceId: device.deviceId, name: device.name, platform: device.platform ?? "web", publicKey: device.publicKey, ...request };

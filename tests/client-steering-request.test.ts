@@ -10,7 +10,7 @@ afterEach(() => {
   setLocale("zh");
   vi.unstubAllGlobals();
 });
-import { codexSupplementTarget } from "../client/src/use-codex-send-choice.js";
+import { codexDefaultTarget, codexSupplementTarget } from "../client/src/use-codex-send-choice.js";
 import type { HubConnection } from "../client/src/connection.js";
 import type { Message } from "../src/client-protocol/index.js";
 
@@ -35,7 +35,14 @@ function persistedFixture() {
   return { ...f, records, cache, reload: () => ({ http: f.http, cache }) as unknown as HubConnection };
 }
 describe("in-flight input delivery receipts", () => {
-  it("Codex defaults to queue, retains an explicit choice on unknown status, and expires it for idle or a new task", () => {
+  it("Codex supplements a live task by default until the user queues for that same task", () => {
+    expect(codexDefaultTarget({ targetId: "turn" }, undefined)).toBe("turn");
+    expect(codexDefaultTarget({ targetId: "turn" }, "turn")).toBeUndefined();
+    expect(codexDefaultTarget({ targetId: "next" }, "turn")).toBe("next");
+    expect(codexDefaultTarget({ idle: true }, undefined)).toBeUndefined();
+    expect(codexDefaultTarget({}, undefined)).toBeUndefined();
+  });
+  it("Codex retains an explicit choice on unknown status, and expires it for idle or a new task", () => {
     expect(codexSupplementTarget(undefined, { targetId: "turn" })).toBeUndefined();
     expect(codexSupplementTarget("turn", {})).toBe("turn");
     expect(codexSupplementTarget("turn", { targetId: "turn" })).toBe("turn");

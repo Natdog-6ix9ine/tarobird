@@ -4,6 +4,7 @@ import { CreationDialog } from "./CreationDialog.js";
 import { AgentWorkflowForm } from "./AgentWorkflowForm.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { t, useLocale } from "./i18n.js";
+import { HubHttpError, transientUploadError } from "./http-error.js";
 
 const peerKey = (peer: Pick<AgentHandoffPeer, "hostId" | "botId">) => `${peer.hostId}:${peer.botId}`;
 type Receipt = ReturnType<typeof agentHandoffReceiptSchema.parse>;
@@ -15,6 +16,13 @@ const recoverHandoff = (key: string) => {
     return { input, receipt: receipt.success && receipt.data.requestId === input.requestId ? receipt.data : undefined };
   } catch { return undefined; }
 };
+
+/** A refusal the Host gave before accepting the task: nothing was queued, so
+ * the user may change the target or text and send it as a new task. */
+function definiteRefusal(cause: unknown): boolean {
+  if (!(cause instanceof HubHttpError) || transientUploadError(cause)) return false;
+  return cause.status >= 400 && cause.status < 500;
+}
 
 function failure(cause: unknown, sending: boolean): string {
   const code = cause instanceof Error ? cause.message : "";
@@ -46,6 +54,13 @@ export function AgentHandoffDialog({ connection, conversationId, bots, initialBo
     pending.current = undefined;
     try { sessionStorage.removeItem(storageKey); } catch {}
     setQueued(undefined); setResult(undefined); setTarget(""); setError("");
+  };
+  // Keep the chosen target and text so the user can adjust and send again.
+  const discardPending = () => {
+    const text = pending.current?.text;
+    pending.current = undefined;
+    try { sessionStorage.removeItem(storageKey); } catch {}
+    if (text !== undefined && text !== prompt) changePrompt(text);
   };
 
   useEffect(() => {
@@ -80,7 +95,10 @@ export function AgentHandoffDialog({ connection, conversationId, bots, initialBo
         const response = await connection.http(route, { method: "POST", body: JSON.stringify({ sourceBotId: operation.sourceBotId, requestId: operation.requestId }) });
         setResult(agentHandoffResultSchema.parse(response));
       }
-    } catch (cause) { setError(failure(cause, sending)); }
+    } catch (cause) {
+      if (sending && definiteRefusal(cause)) discardPending();
+      setError(failure(cause, sending));
+    }
     finally { inFlight.current = false; setBusy(false); }
   };
 
@@ -100,6 +118,6 @@ export function AgentHandoffDialog({ connection, conversationId, bots, initialBo
       {result && <><p role="status">{result.status === "completed" ? t("已收到回复") : result.status === "failed" ? t("任务失败") : result.status === "cancelled" ? t("任务已取消") : t("任务尚未结束")}</p>{result.text && <div className="delegation-result">{result.text}</div>}</>}
       {error && <p className="error-text" role="alert">{error}</p>}
     </form></div>
-    <div className="delegation-footer"><button form={form} className="primary full" type="submit" disabled={busy || !queued && !valid}>{queued ? t("查看任务结果") : pending.current ? t("重试原任务") : t("派发任务")}</button>{queued && <button type="button" disabled={busy} onClick={reset}>{t("派发另一项任务")}</button>}{back && !pending.current && <button type="button" onClick={back}>{t("本机协作")}</button>}</div></>}
+    <div className="delegation-footer"><button form={form} className="primary full" type="submit" disabled={busy || !queued && !valid}>{queued ? t("查看任务结果") : pending.current ? t("重试原任务") : t("派发任务")}</button>{queued && <button type="button" disabled={busy} onClick={reset}>{t("派发另一项任务")}</button>}{!queued && pending.current && <button type="button" disabled={busy} onClick={() => { discardPending(); setError(""); setRefresh(value => value + 1); }}>{t("放弃并重新编辑")}</button>}{back && !pending.current && <button type="button" onClick={back}>{t("本机协作")}</button>}</div></>}
   </CreationDialog>;
 }

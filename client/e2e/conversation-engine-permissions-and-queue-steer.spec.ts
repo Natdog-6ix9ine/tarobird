@@ -36,7 +36,7 @@ async function createFakeCli(dir: string, name: string): Promise<string> {
   return file;
 }
 
-test("selecting a new engine/model on an existing Bot defaults to bypass and allows permission selection at creation and in chat", async ({ page }) => {
+test("selecting a new engine/model on an existing Bot defaults to bypass; permission is changed in chat, not at creation", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "e2e-conv-engine-perm-"));
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve(process.env.TAROBOT_E2E_CLIENT_DIR ?? "dist") });
   const stateDir = path.join(root, "bot"), binDir = path.join(root, "bin");
@@ -73,33 +73,26 @@ test("selecting a new engine/model on an existing Bot defaults to bypass and all
     await engineSelect.selectOption("claude");
     await dialog.getByRole("combobox", { name: "会话模型", exact: true }).selectOption("claude-opus-5-5");
 
-    // Permission combobox defaults to bypass instead of requiring approval ("normal").
-    const permSelect = dialog.getByRole("combobox", { name: "权限与批准", exact: true });
-    await expect(permSelect).toHaveValue("bypass");
-    await permSelect.selectOption("claude-auto");
+    // Creating a conversation never changes the Bot's shared permission settings.
+    await expect(dialog.getByRole("combobox", { name: "权限与批准", exact: true })).toHaveCount(0);
 
     await dialog.getByPlaceholder("为这段对话起个名字").fill("Claude 独立权限对话");
     await dialog.getByRole("button", { name: "创建对话", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Claude 独立权限对话", exact: true })).toBeVisible();
 
     const claudeConfigPath = path.join(stateDir, "conversation-engines", "claude", "config.json");
-    expect(JSON.parse(await readFile(claudeConfigPath, "utf8"))).toMatchObject({
-      engine: "claude",
-      approvalMode: "normal",
-      claudePermissionMode: "auto",
-    });
 
     // Inside the conversation composer bar, the inline permission button opens Claude's permission settings directly.
     await page.getByRole("button", { name: "调整权限", exact: true }).click();
     const permDialog = page.getByRole("dialog", { name: "权限与批准", exact: true });
     const inChatPerm = permDialog.getByRole("combobox", { name: "权限与批准", exact: true });
-    await expect(inChatPerm).toHaveValue("claude-auto");
-    await inChatPerm.selectOption("bypass");
+    await expect(inChatPerm).toHaveValue("bypass");
+    await inChatPerm.selectOption("claude-auto");
     await permDialog.getByRole("button", { name: "保存到此 Bot", exact: true }).click();
-    await expect(permDialog.getByRole("status")).toContainText("完全访问");
-    expect(JSON.parse(await readFile(claudeConfigPath, "utf8"))).toMatchObject({
+    await expect.poll(async () => JSON.parse(await readFile(claudeConfigPath, "utf8"))).toMatchObject({
       engine: "claude",
-      approvalMode: "bypass",
+      approvalMode: "normal",
+      claudePermissionMode: "auto",
     });
   } finally {
     await engines.close();
@@ -121,15 +114,18 @@ test("queued messages while the LLM is answering can be converted directly into 
     await send.click();
     await expect.poll(() => f.turns).toEqual(["第一轮长回答任务"]);
 
-    // Send two queued prompts while turn 1 is answering.
+    // Send two queued prompts while turn 1 is answering (supplement is the default).
+    await page.getByRole("radio", { name: /^(排到下一轮|排队)$/ }).check();
     await input.fill("排队消息一：立刻转为插入");
     await send.click();
     await input.fill("排队消息二：在队列面板里转为插入");
     await send.click();
     await expect(page.getByRole("button", { name: "管理待执行消息，共 2 条", exact: true })).toBeVisible();
 
-    // 1. Convert the next queued prompt directly from the composer queue bar.
-    await page.getByRole("button", { name: "将下一条待执行消息转为插入", exact: true }).click();
+    // 1. Enter on the empty composer inserts the next queued prompt into the live answer.
+    await expect(page.getByRole("button", { name: "将下一条待执行消息转为插入", exact: true })).toBeVisible();
+    await expect(input).toHaveValue("");
+    await input.press("Enter");
     await expect.poll(() => f.inputs).toEqual(["排队消息一：立刻转为插入"]);
     await expect(page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true })).toBeVisible();
 

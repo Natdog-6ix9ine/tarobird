@@ -114,7 +114,7 @@ export function AgentWorkflowForm({ connection, conversationId, draft, bots, sou
       {!reading && directoryError && <p>{t("暂时无法读取网络 Bot。")} <button type="button" onClick={refresh}>{t("刷新 Bot 列表")}</button></p>}
       {config.steps.length < 5 && <button type="button" disabled={locked} onClick={() => setConfig(prev => ({ ...prev, steps: [...prev.steps, emptyStep()] }))}>{t("添加步骤")}</button>}
       <label>{t("共同任务")}<textarea rows={3} maxLength={16000} value={startRequest.current?.text ?? text} disabled={locked || !!startRequest.current} onChange={event => setText(event.target.value)}/></label>
-      {run && <><p role="status">{run.state === "completed" ? t("工作流已完成") : run.state === "failed" ? run.issue === "stopped" ? t("已停止后续派发，已发送的任务不会撤回。") : t("没有收到可传递的正文，工作流已停止。") : run.state === "paused" ? t("工作流已暂停。检查设备连接和共享后，可继续原任务。") : t("正在运行第 {0} 步，共 {1} 步。", run.step + 1, run.config.steps.length)}</p>
+      {run && <><p role="status">{run.state === "completed" ? t("工作流已完成") : run.state === "failed" ? run.issue === "stopped" ? t("已停止后续派发，已发送的任务不会撤回。") : t("没有收到可传递的正文，工作流已停止。") : run.state === "paused" ? run.issue === "step_timeout" ? t("这一步超过 12 小时没有回复，工作流已暂停。继续后会接着等待原任务，不会重新派发。") : t("工作流已暂停。检查设备连接和共享后，可继续原任务。") : t("正在运行第 {0} 步，共 {1} 步。", run.step + 1, run.config.steps.length)}</p>
         {run.result && <div className="delegation-result">{run.result}</div>}</>}
       {error && <p role="alert">{error} {!state && <button type="button" onClick={() => { setError(""); setReload(value => value + 1); }}>{t("重试")}</button>}</p>}
     </form></div>

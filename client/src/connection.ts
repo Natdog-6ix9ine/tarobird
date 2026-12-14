@@ -1,4 +1,5 @@
 import { CHAT_CREATE_BOT, TRUSTED_BOT_COLLABORATION } from "../../src/client-protocol/chat-create-bot.js";
+import { permanentHttpFailure } from "./retry-backoff.js";
 import { AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY, AGENT_WORKFLOW_DIRECTORY_CAPABILITY } from "../../src/client-protocol/agent-handoff.js";
 import canvasArtifact from "./infinite-canvas-artifact.json";
 import { HOST_BALANCE_RESOURCES_CAPABILITY } from "../../src/client-protocol/host-balance-resources.js";
@@ -1972,7 +1973,11 @@ export class HubConnection {
       }));
     } catch (error) {
       // The committed revocation may reach the authenticated socket first.
-      if (!this.isRevoked && !this.isNetworkBlocked) throw error;
+      // A definite refusal (the Host no longer knows or accepts this device)
+      // will not change on reconnect: finish leaving on this device instead
+      // of reconnecting forever.
+      const refused = permanentHttpFailure(error) && !(error instanceof HubHttpError && error.code === "device_action_cancelled");
+      if (!this.isRevoked && !this.isNetworkBlocked && !refused) throw error;
     }
     if (!this.isRevoked) await this.acceptRevocation();
   }

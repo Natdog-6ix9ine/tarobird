@@ -72,7 +72,9 @@ export class NetworkSync {
   constructor(private readonly pool: HostConnections, private readonly registry: HostRegistry) {}
   start(): void {
     const changed = () => {
-      const signature = this.pool.state.hosts.map(entry => `${entry.host.registrationId}:${entry.connection?.state.status}:${entry.connection?.state.networkAvailable}`).join("|");
+      // Only reaching or losing "online" matters: a host cycling between
+      // connecting and offline must not force discovery on every reconnect attempt.
+      const signature = this.pool.state.hosts.map(entry => `${entry.host.registrationId}:${entry.connection?.state.status === "online"}:${entry.connection?.state.networkAvailable}`).join("|");
       if (signature === this.availability) return;
       this.availability = signature; void this.refresh();
     };

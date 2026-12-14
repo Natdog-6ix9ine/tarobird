@@ -68,6 +68,7 @@ import type { MobileHost, MobileInboxState, MobileScrollPositions } from "./Mobi
 import { hostNameSchema, hostProfileSchema } from "../../src/client-protocol/host-profile.js";
 import { HubHttpError } from "./http-error.js";
 import { inspectBrowserPairingHash, stripBrowserPairingHash, type ConnectPayload } from "./web-browser.js";
+import { BackoffGate } from "./retry-backoff.js";
 
 const AdhdBoard = lazy(() => import("./AdhdBoard.js").then(module => ({ default: module.AdhdBoard })));
 const ConnectionPanel = lazy(() => import("./ConnectionPanel.js").then(module => ({ default: module.ConnectionPanel })));
@@ -622,6 +623,10 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     if (filter && !state.hosts.some((entry) => entry.host.id === filter && !networkHostBlocked(entry, localHostKey))) setFilter("");
   }, [state.hosts, activeId, filter, loading, selectHost, historyHostId, localHostKey]);
   const hiddenPairCompletions = useRef(new Set<string>());
+  // A failed background completion retries with backoff instead of on every
+  // connection-state change, and reports the failure once per registration.
+  const pairCompletionBackoff = useRef(new BackoffGate(5_000, 5 * 60_000));
+  const [pairCompletionRetry, setPairCompletionRetry] = useState(0);
   const completeWorkspaceHostSharing = async (connection: HubConnection, sharing: NonNullable<Identity["pendingPairing"]>["request"]) => {
     if (!sharing?.workspace || !sharing.sharing || !isDesktop()) return;
     const local = pool.state.hosts.find(entry => entry.host.publicKey === pool.localHostKey)?.connection;
@@ -635,16 +640,22 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     // durable pairing without stealing focus; the join-intent banner remains.
     for (const entry of state.hosts) {
       const connection = entry.connection;
-      if (!connection?.identity.pendingPairing || connection.state.status !== "online" || pairingVisible && entry === pendingEntry || hiddenPairCompletions.current.has(entry.host.registrationId)) continue;
-      hiddenPairCompletions.current.add(entry.host.registrationId);
+      const registrationId = entry.host.registrationId;
+      if (!connection?.identity.pendingPairing || connection.state.status !== "online" || pairingVisible && entry === pendingEntry || hiddenPairCompletions.current.has(registrationId) || !pairCompletionBackoff.current.ready(registrationId)) continue;
+      hiddenPairCompletions.current.add(registrationId);
       const request = connection.identity.pendingPairing.request;
       void (request?.workspace ? workspaceDeviceReceipt(connection, request.workspace) : Promise.resolve()).then(() =>
         connection.cache.savePendingPairing(connection.identity)).then(() => {
         delete connection.identity.pendingPairing; connection.refreshCache();
+        pairCompletionBackoff.current.succeeded(registrationId);
         void completeWorkspaceHostSharing(connection, request);
-      }).catch(() => setError(t("配对已批准，但本地进度尚未保存，请重新打开 App 重试。"))).finally(() => hiddenPairCompletions.current.delete(entry.host.registrationId));
+      }).catch(() => {
+        const delay = pairCompletionBackoff.current.failed(registrationId);
+        if (pairCompletionBackoff.current.attempts(registrationId) === 1) setError(t("配对已批准，正在完成本机记录；如果持续失败，请重新打开 App。"));
+        setTimeout(() => setPairCompletionRetry(value => value + 1), delay);
+      }).finally(() => hiddenPairCompletions.current.delete(registrationId));
     }
-  }, [state.hosts, pairingVisible, pendingEntry]);
+  }, [state.hosts, pairingVisible, pendingEntry, pairCompletionRetry]);
   useTicketConversationsVisible(); // Re-render badges and lists when the device shows ticket conversations.
   const unreadCount = state.hosts.filter(entry => !networkHostBlocked(entry, localHostKey)).reduce((sum, entry) => {
       const value = directories[entry.host.id];

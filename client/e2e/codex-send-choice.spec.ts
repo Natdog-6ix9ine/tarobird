@@ -17,15 +17,15 @@ async function open(page: Page, f: Awaited<ReturnType<typeof codexSendChoiceFixt
   return input;
 }
 
-for (const phone of [false, true]) test(`${phone ? 'phone' : 'desktop'}: Codex defaults to queue and only an explicit supplement steers`, async ({ page }, info) => {
+for (const phone of [false, true]) test(`${phone ? 'phone' : 'desktop'}: Codex supplements by default and only an explicit next-turn choice queues`, async ({ page }, info) => {
   await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1360, height: 900 });
   const f = await codexSendChoiceFixture();
   try {
     const input = await open(page, f), send = page.getByRole('button', { name: '发送消息', exact: true });
     const next = page.getByRole('radio', { name: /^(排到下一轮|排队)$/ });
     const current = page.getByRole('radio', { name: /^(补充当前|补充)$/ });
-    await expect(next).toBeChecked();
-    await input.fill('这一轮结束后再整理摘要'); await send.click();
+    await expect(current).toBeChecked();
+    await next.click(); await input.fill('这一轮结束后再整理摘要'); await send.click();
     await expect(page.getByRole('button', { name: '管理待执行消息，共 1 条', exact: true })).toBeVisible();
     expect(f.inputs).toEqual([]); expect(f.turns).toHaveLength(1);
     await current.click(); await input.fill('先只看手机布局');
@@ -36,7 +36,8 @@ for (const phone of [false, true]) test(`${phone ? 'phone' : 'desktop'}: Codex d
     await input.fill('保留未发送的草稿');
     await page.screenshot({ path: info.outputPath('send-choice.png'), animations: 'disabled' });
     f.finish(); await expect.poll(() => f.turns.length).toBe(2);
-    await expect(next).toBeChecked({ timeout: 10_000 });
+    // The next task supplements by default again.
+    await expect(current).toBeChecked({ timeout: 10_000 });
     await expect(input).toHaveValue('保留未发送的草稿');
   } finally { await page.close(); await f.close(); }
 });
@@ -70,6 +71,7 @@ test('uncertain supplement cannot become a duplicate queue message, including af
     await expect(page.locator('.error-banner')).toContainText('本次未重复排队');
     await page.reload(); await expect(input).toHaveValue('这条补充只发送一次');
     f.finish(); await expect(page.getByText('本轮已完成。', { exact: true })).toBeVisible();
+    await expect(page.locator('.claude-send-choice')).toHaveCount(0, { timeout: 10_000 });
     await send.click(); await expect(page.locator('.error-banner')).toContainText('本次未重复排队');
     expect(f.inputs).toEqual(['这条补充只发送一次']); expect(f.turns).toHaveLength(1);
     await expect(page.getByRole('button', { name: /管理待执行消息/ })).toHaveCount(0);
@@ -82,7 +84,7 @@ test('a task transition during preflight never steers the next task or silently 
   let release = () => {};
   try {
     const input = await open(page, f), send = page.getByRole('button', { name: '发送消息', exact: true });
-    await input.fill('预先排队的第二个任务'); await send.click(); await expect(input).toHaveValue('');
+    await page.getByRole('radio', { name: /^(排到下一轮|排队)$/ }).check(); await input.fill('预先排队的第二个任务'); await send.click(); await expect(input).toHaveValue('');
     await page.getByRole('radio', { name: /^(补充当前|补充)$/ }).check(); await input.fill('只补充第一个任务');
     let entered = false; const gate = new Promise<void>(resolve => { release = resolve; });
     await page.route('**/steer?botId=bot', async route => { entered = true; await gate; await route.continue(); });
@@ -171,13 +173,13 @@ test('an accepted old receipt never silently clears a supplement intended for th
   const f = await codexSendChoiceFixture();
   try {
     const input = await open(page, f), send = page.getByRole('button', { name: '发送消息', exact: true });
-    await input.fill('第二个任务'); await send.click(); await expect(input).toHaveValue('');
+    await page.getByRole('radio', { name: /^(排到下一轮|排队)$/ }).check(); await input.fill('第二个任务'); await send.click(); await expect(input).toHaveValue('');
     await page.getByRole('radio', { name: /^(补充当前|补充)$/ }).check(); await input.fill('任务中的补充');
     await page.route('**/steer', async route => { await route.fetch(); await route.abort(); }); await send.click();
     await expect(page.locator('.error-banner')).toBeVisible(); await expect(send).toBeEnabled();
     await expect.poll(() => f.inputs).toEqual(['任务中的补充']); await page.unroute('**/steer');
     f.finish(); await expect.poll(() => f.turns.length).toBe(2);
-    await expect(page.getByRole('radio', { name: /^(排到下一轮|排队)$/ })).toBeChecked({ timeout: 10_000 });
+    await expect(page.getByRole('radio', { name: /^(补充当前|补充)$/ })).toBeChecked({ timeout: 10_000 });
     await page.getByRole('radio', { name: /^(补充当前|补充)$/ }).check(); await send.click();
     await expect(page.locator('.error-banner')).toContainText('已补充到之前的任务');
     await expect(input).toHaveValue('任务中的补充'); expect(f.inputs).toHaveLength(1);

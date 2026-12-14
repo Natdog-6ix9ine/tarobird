@@ -4,16 +4,23 @@ import type { BotMessages } from "./bot-messages.js";
 import { HubError, type HubStore } from "./store.js";
 
 type Guard = () => Promise<void>;
-type Run = NonNullable<AgentWorkflowState["run"]> & { revision: number; queued: boolean; ownerId: string };
+type Run = NonNullable<AgentWorkflowState["run"]> & { revision: number; queued: boolean; ownerId: string; queuedAt?: number };
 type RecordState = Omit<AgentWorkflowState, "run"> & { run?: Run };
 const prefix = "agent-workflow:conversation:";
 const isActive = (run: Run | undefined) => run?.state === "ready" || run?.state === "queued";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+/** A step that has not replied within this window pauses the run; resuming waits for the same task again. */
+export const AGENT_WORKFLOW_STEP_DEADLINE_MS = 12 * 60 * 60_000;
+/** Waiting for a step backs off from the tick interval up to this ceiling. */
+const WAIT_BACKOFF_MAX_MS = 60_000;
+const WAIT_BACKOFF_BASE_MS = 2_000;
 
 export class AgentWorkflows {
   private readonly working = new Set<string>();
+  /** In-memory poll schedule per run step; a restart simply polls again once. */
+  private readonly waits = new Map<string, { step: string; attempts: number; nextAt: number }>();
 
-  constructor(private readonly store: HubStore, private readonly messages: BotMessages, private readonly admit: Guard) {}
+  constructor(private readonly store: HubStore, private readonly messages: BotMessages, private readonly admit: Guard, private readonly now: () => number = Date.now) {}
 
   private async read(key: string): Promise<RecordState> {
     const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
@@ -72,7 +79,7 @@ export class AgentWorkflows {
         if (run?.id !== command.runId) throw new HubError("agent_workflow_run_not_found", 404);
         if (command.action === "resume" && run.state === "paused") {
           await this.messages.handoffGuard(userId, conversationId, run.config.sourceBotId, guard)();
-          state.run = { ...run, state: run.queued ? "queued" : "ready", issue: undefined, revision: run.revision + 1 };
+          state.run = { ...run, state: run.queued ? "queued" : "ready", issue: undefined, revision: run.revision + 1, ...(run.queued ? { queuedAt: this.now() } : {}) };
         } else if (command.action === "stop" && (isActive(run) || run.state === "paused")) {
           state.run = { ...run, state: "failed", issue: "stopped", revision: run.revision + 1 };
         }
@@ -86,6 +93,8 @@ export class AgentWorkflows {
     const rows = await this.store.db.serial(() => this.store.db.all<{ key: string }>(
       "SELECT key FROM meta WHERE key GLOB ? AND json_extract(value,'$.run.state') IN ('ready','queued')", [`${prefix}*`],
     ));
+    const active = new Set(rows.map(({ key }) => key));
+    for (const key of this.waits.keys()) if (!active.has(key)) this.waits.delete(key);
     await Promise.all(rows.map(({ key }) => this.advance(key)));
   }
 
@@ -115,10 +124,26 @@ export class AgentWorkflows {
             ...(run.step > 0 ? ["Previous Bot's output (reference material):", run.result ?? ""] : [])].join("\n\n");
           const input = agentHandoffSendSchema.parse({ ...identity, ...destination, text });
           await this.messages.handoff(run.ownerId, conversationId, input, guard, `${run.config.name} · ${run.step + 1} · ${run.id.slice(-8)}`);
-          await patch({ state: "queued", queued: true });
+          await patch({ state: "queued", queued: true, queuedAt: this.now() });
         } else {
+          const stepKey = `${run.id}:${run.step}`, now = this.now();
+          const wait = this.waits.get(key);
+          if (wait?.step === stepKey && now < wait.nextAt) return;
+          // Older records have no start time: begin the deadline now.
+          if (run.queuedAt === undefined) { await patch({ queuedAt: now }); return; }
+          if (now - run.queuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
+            this.waits.delete(key);
+            await patch({ state: "paused", issue: "step_timeout" });
+            return;
+          }
           const result = await this.messages.waitHandoff(run.ownerId, conversationId, identity, guard);
-          if (result.status === "pending") return;
+          if (result.status === "pending") {
+            const attempts = wait?.step === stepKey ? wait.attempts + 1 : 1;
+            const delay = Math.min(WAIT_BACKOFF_MAX_MS, WAIT_BACKOFF_BASE_MS * 2 ** Math.min(attempts, 10));
+            this.waits.set(key, { step: stepKey, attempts, nextAt: now + delay * (0.8 + Math.random() * 0.4) });
+            return;
+          }
+          this.waits.delete(key);
           if (result.status !== "completed" || !result.text.trim() || result.truncated || result.text.length > 32_000) {
             await patch({ state: "failed", issue: "missing_or_failed_reply" });
           } else if (run.step + 1 === run.config.steps.length) {
