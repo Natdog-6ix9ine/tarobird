@@ -2,9 +2,10 @@ import { memo, type ReactNode } from "react";
 import { Check, Copy, Forward, LoaderCircle, MessageSquare, RotateCcw } from "lucide-react";
 import type { Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
-import { Avatar } from "./Avatar.js";
-import { BackgroundTaskGroup } from "./BackgroundTaskGroup.js";
-import type { BackgroundTaskGroup as BackgroundTaskGroupModel } from "./background-task-groups.js";
+import { BackgroundTaskGroup, taskGroupOpenedOutsideTurn } from "./BackgroundTaskGroup.js";
+import { taskGroupDisplay, type BackgroundTaskGroup as BackgroundTaskGroupModel } from "./background-task-groups.js";
+import { nativeRun } from "../../src/client-protocol/run.js";
+import { TurnProcessContext } from "./run-reader-state.js";
 import { ConversationMessageContent } from "./ConversationMessageContent.js";
 import { HistoryExclusion } from "./ConversationHistoryDialog.js";
 import { DispatchNotice } from "./DispatchTickets.js";
@@ -17,6 +18,7 @@ import { messageExcerpt } from "./MessageReference.js";
 import { isAgentBusRecord } from "./agent-bus-record.js";
 import { isTranscriptionMessage } from "../../src/client-protocol/voice-presentation.js";
 import { t, type Locale } from "./i18n.js";
+import "./workspace-message-row.css";
 
 // Host audio transcription is not a Bot reply, so it never shows Bot typing dots.
 const presence = (message: Message) =>
@@ -51,7 +53,7 @@ export type WorkspaceMessageRowProps = {
   isTicketNoticeRow: boolean;
   copiedHere: boolean;
   focusedHere: boolean;
-  focusRequest?: { conversationId: string; messageId?: string; searchQuery?: string };
+  focusRequest?: { conversationId: string; messageId?: string; searchQuery?: string; taskId?: string };
   sheetExpanded?: boolean;
   deletionActive: boolean;
   deletionSelected: boolean;
@@ -65,12 +67,14 @@ export type WorkspaceMessageRowProps = {
   draftActions?: ReactNode;
   referenceAvailable: boolean;
   backgroundGroup?: BackgroundTaskGroupModel;
+  turnGroups?: BackgroundTaskGroupModel[];
+  taskTarget?: { messageId: string; taskId: string };
   userReplies?: UserReply[];
   labels: ReadonlyMap<string, string>;
   widgetOwner: string;
   widgetActive: boolean;
   widgetScope: string;
-  onLocate: (conversationId: string, messageId: string) => void;
+  onLocate: (conversationId: string, messageId: string, taskId?: string) => void;
   onWidgetCompose: (message: Message, text: string) => boolean;
   onPreparePlainText: (message: Message) => void;
   onCopy: (message: Message) => void;
@@ -121,6 +125,8 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
   draftActions,
   referenceAvailable,
   backgroundGroup,
+  turnGroups,
+  taskTarget,
   userReplies,
   labels,
   widgetOwner,
@@ -156,6 +162,14 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
 
   const scheduled = message.groupDiscussion?.role === "input";
   const hasBackgroundGroup = !!backgroundGroup;
+  const completed = turnGroups && message.status === "complete" && message.blocks.some(block => block.type === "card" && nativeRun(block)?.phase === "done");
+  const target = focusRequest?.taskId ?? focusRequest?.messageId;
+  const folded: ReactNode[] = [], visible: ReactNode[] = [];
+  for (const group of turnGroups ?? []) {
+    const embedded = !!completed && taskGroupDisplay(group) === "done" && !taskGroupOpenedOutsideTurn(connection, group)
+      && !group.tasks.some(task => task.message.id === target);
+    (embedded ? folded : visible).push(<BackgroundTaskGroup key={group.key} embedded={embedded} group={group} connection={connection} original={original} locate={onLocate} focusRequest={focusRequest}/>);
+  }
   // An outbox bubble is not a stored message yet: no selection, sheet, or actions.
   const selecting = !pending && deletionActive;
 
@@ -215,10 +229,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
     >
       {selecting && renderDeletionCheck?.(message.id)}
       <div className="message-selection-content" inert={selecting || undefined}>
-        <div className={`message-avatar ${message.authorType}${live ? presence(message) : ""}`}>
-          <Avatar kind={message.authorType === "bot" ? "bot" : "user"} id={message.authorId} name={authorLabel} size={32} />
-        </div>
-        <div className="message-body">
+        <div className={`message-body${live ? presence(message) : ""}`}>
           <div className="message-meta">
             <strong>{message.botSource?.botName ?? botLabel ?? botName ?? authorLabel}</strong>
             <time>{formatMessageTime(message.createdAt, locale, compactTime)}</time>
@@ -295,7 +306,9 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
                 focusRequest={focusRequest}
               />
             ) : (
+              <TurnProcessContext.Provider value={folded.length ? folded : null}>
               <ConversationMessageContent
+                taskTarget={taskTarget}
                 focusRequest={focusRequest}
                 message={message}
                 original={original}
@@ -305,7 +318,9 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
                 connection={connection}
                 locate={onLocate}
               />
+              </TurnProcessContext.Provider>
             )}
+            {visible}
           </WidgetComposeProvider>
           {draftActions}
         </div>

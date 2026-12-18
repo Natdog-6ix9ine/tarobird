@@ -4,7 +4,7 @@
 .engine-tasks-trigger>svg{flex:none}.engine-tasks-trigger>small{font-size:inherit}
 .conversation-task-bar{display:flex;align-items:center;min-width:0;gap:4px}
 .conversation-task-bar.is-compact{justify-content:flex-end}
-.conversation-task-bar.has-dock{border:1px solid var(--border);border-radius:8px;background:var(--raised);margin:0 -4px 4px;gap:0}
+.conversation-task-bar.has-dock{border:1px solid var(--border);border-radius:12px;background:var(--surface);margin:0 -4px 4px;gap:0}
 .conversation-task-bar>.background-task-dock{flex:1;min-width:0;margin:0;border:0;background:none}
 .conversation-task-bar .engine-tasks-trigger.is-compact{flex:none;gap:6px;min-width:32px;min-height:32px;padding:4px 8px;border-radius:7px;max-width:55%;font-size:11px}
 .conversation-task-bar.has-dock .engine-tasks-trigger.is-compact{border-inline-start:1px solid var(--border);border-start-start-radius:0;border-end-start-radius:0}
@@ -20,10 +20,10 @@
 .engine-tasks-toolbar{display:flex;align-items:center;gap:12px;padding:4px 20px 12px}.engine-tasks-toolbar>p{flex:1;margin:0;color:var(--muted);font-size:12px;line-height:1.6}
 .engine-tasks-toolbar>button{display:grid;place-items:center;flex:none;width:32px;height:32px;border:0;background:none;color:var(--muted);border-radius:8px}
 .engine-tasks-list{padding:0 16px 16px}
-.engine-task{padding:14px 4px;border-bottom:1px solid var(--border)}.engine-task:last-child{border-bottom:0}
+.engine-task{padding:12px 6px;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent)}.engine-task:last-child{border-bottom:0}
 .engine-task-title{display:flex;align-items:flex-start;gap:8px;min-width:0}.engine-task-title>svg{margin-top:2px;flex:none;color:var(--muted)}
 .engine-task-title>strong{flex:1;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere;font-weight:550}
-.engine-task-status{display:flex;align-items:center;gap:3px;font-size:11px;color:var(--muted);white-space:nowrap;line-height:20px}
+.engine-task-status{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);white-space:nowrap;line-height:20px}
 .engine-task.is-running .engine-task-status{color:var(--accent)}.engine-task.is-error .engine-task-status{color:var(--red)}
 .engine-task-meta{display:flex;gap:8px;margin:4px 0 0 24px;color:var(--muted);font-size:11px}
 .engine-task-progress{margin:8px 0 0 24px;font-size:12px;color:var(--muted)}.engine-task-progress>summary{cursor:pointer}.engine-task-progress>p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin:8px 0;max-height:180px;overflow:auto}

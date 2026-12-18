@@ -176,13 +176,13 @@ export function fileKindInfo(name: string, mime?: string): { kind: WorkspaceFile
 }
 
 export type PendingCardResolution =
-  | { kind: "approval"; actionId: string }
+  | { kind: "approval"; actionId: string; messageVersion: number }
   | { kind: "question" }
   | { kind: "open_only" }
   | { kind: "excluded" };
 
 /** Extract the direct "allow once" button actionId from an approval card message, if present. */
-export function findApprovalAllowAction(message: Message | undefined): string | undefined {
+export function findApprovalAllowAction(message: Message | undefined, decision: "allow_once" | "deny" = "allow_once"): string | undefined {
   if (!message || message.authorType !== "bot" || message.forwardedFrom || message.historyContext || message.status === "deleted" || message.status === "error") return undefined;
   type CardEl = Extract<Message["blocks"][number], { type: "card" }>["elements"][number];
   const visit = (elements: CardEl[]): string | undefined => {
@@ -190,7 +190,7 @@ export function findApprovalAllowAction(message: Message | undefined): string | 
       if (element.disabled) continue;
       if (element.type === "button" && element.actionId && !element.url) {
         const value = element.value;
-        if (value && typeof value === "object" && !Array.isArray(value) && value.cctb_lark === "approval" && value.decision === "allow_once") {
+        if (value && typeof value === "object" && !Array.isArray(value) && value.cctb_lark === "approval" && value.decision === decision) {
           return element.actionId;
         }
       }
@@ -217,7 +217,7 @@ export function inspectPendingCardMessage(message: Message | undefined): Pending
   const attention = messageAttention(message);
   if (attention?.kind === "question") return { kind: "question" };
   const actionId = findApprovalAllowAction(message);
-  if (actionId) return { kind: "approval", actionId };
+  if (actionId) return { kind: "approval", actionId, messageVersion: message.version };
   return { kind: "open_only" };
 }
 

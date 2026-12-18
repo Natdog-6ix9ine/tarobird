@@ -99,8 +99,8 @@ final class DeviceIdentity {
               spki.prefix(12) == Data([0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0]) else { throw DeviceIdentityError("invalid_device_action") }
         let device = try field(s, "deviceId", "[A-Za-z0-9_-]{1,128}"), hash = try field(s, "sessionHash", "[a-f0-9]{64}")
         guard let action = s["action"] as? [String: Any], Set(action.keys) == Set(["operation", "target"]) else { throw DeviceIdentityError("invalid_device_action") }
-        let operation = try field(action, "operation", "approve|revoke|network|bot-message-grant")
-        let target = try field(action, "target", operation == "approve" ? "[0-9]{8}" : (operation == "network" || operation == "bot-message-grant") ? "[a-f0-9]{64}" : "[A-Za-z0-9_-]{1,128}")
+        let operation = try field(action, "operation", "approve|decision-pairing|revoke|network|bot-message-grant")
+        let target = try field(action, "target", (operation == "approve" || operation == "decision-pairing") ? "[0-9]{8}" : (operation == "network" || operation == "bot-message-grant") ? "[a-f0-9]{64}" : "[A-Za-z0-9_-]{1,128}")
         let digest = try field(s, "targetDigest", "[a-f0-9]{64}"), nonce = try field(s, "nonce", "[A-Za-z0-9_-]{43}")
         guard let expiry = s["expiresAt"] as? NSNumber, CFGetTypeID(expiry) != CFBooleanGetTypeID() else { throw DeviceIdentityError("invalid_device_action") }
         let n = expiry.doubleValue

@@ -9,7 +9,7 @@ import { DraftPreviewText, useDraftPreviewText } from "./DraftPreview.js";
 import { FolderSections } from "./ConversationFolders.js";
 import { resolveCrossHostFolderOrder, visibleCrossHostFolders } from "./cross-host-folder-order.js";
 import { buildCrossHostFolderSources, buildHostFolderRowCounts, useCrossHostFolderOrder, useHostFolderUpdates } from "./use-cross-host-folder-order.js";
-import { DisconnectedBotsSwitch } from "./SidebarLayoutSwitch.js";
+import { DisconnectedBotsSwitch } from "./SidebarControls.js";
 import { botAgentSignal, buildConversationRows as buildMobileRows, folderSectionHosts, navigationItems, retainsOfflineNavigation, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
 export { buildConversationRows as buildMobileRows, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
 import { MobileListOptions } from "./MobileListOptions.js";
@@ -80,6 +80,7 @@ export type MobileHomeProps = {
   newChat: (hostId: string, botId: string) => void;
   settingsBot: (hostId: string, botId: string) => void;
   create: (kind: MobileCreateKind) => void;
+  openProjects?: () => void;
   selectHost: (hostId: string) => void;
   open: (kind: MobileOpenTarget) => void;
   openPluginContribution?: (pluginId: string, contributionId: string, kind: "workbench-item" | "side-panel", title: string) => void;
@@ -278,9 +279,10 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
             else { focusSearch.current = true; setSearchTab(tab); }
           }}>{searching ? <CloseIcon size={22}/> : <SearchIcon size={22}/>}</button>}
           {tab === 'messages' && scopeHost && scopeBot ? (
-            <button type="button" className="mh-icon-button" aria-label={t('与 {0} 新建对话', scopeBot.name)} onClick={() => props.newChat(scopeHost.id, scopeBot.id)}><PlusIcon size={22}/></button>
+            !props.openProjects && <button type="button" className="mh-icon-button" aria-label={t('与 {0} 新建对话', scopeBot.name)} onClick={() => props.newChat(scopeHost.id, scopeBot.id)}><PlusIcon size={22}/></button>
           ) : tab !== 'me' && (
-            <CreateMenu hostName={hosts.length === 1 ? activeHost?.name : undefined} disabled={hosts.length === 0} onCreate={create} />
+            <>{props.openProjects && <button className="prj-status" type="button" onClick={props.openProjects}>{t('工程')}</button>}
+            <CreateMenu projectMode={!!props.openProjects} hostName={hosts.length === 1 ? activeHost?.name : undefined} disabled={hosts.length === 0} onCreate={create} /></>
           )}
         </div>
         {searching && <SearchField key={tab} inputRef={searchInput} value={query} onChange={setQuery} close={closeSearch} scoped={tab === 'messages' && !!botScope} />}
@@ -371,7 +373,7 @@ type PaneProps = MobileHomeProps & {
 };
 
 function MessagesPane({
-  hosts, registeredHostCount, rows, hiddenConversations, activeHost, needle, query, filter, locale, select, newChat, settingsBot, create, open, searchHistory, botScope, botCounts, browseBot, openActions, groupByHost = false, showDisconnectedBots = false, visible: paneVisible = true,
+  hosts, registeredHostCount, rows, hiddenConversations, activeHost, needle, query, filter, locale, select, newChat, settingsBot, create, open, searchHistory, botScope, botCounts, browseBot, openActions, groupByHost = false, showDisconnectedBots = false, visible: paneVisible = true, openProjects,
 }: PaneProps) {
   useHostFolderUpdates(hosts);
   const crossHostOrder = useCrossHostFolderOrder();
@@ -451,7 +453,7 @@ function MessagesPane({
             {bots.map(({ host, bot }) => (
               <li key={`${host.id}\u0000${bot.id}`}>
                 <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}>
-                  <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={multiHost} onBrowse={browseBot} onNew={newChat} onSettings={settingsBot} />
+                  <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={multiHost} onBrowse={browseBot} onNew={openProjects ? undefined : newChat} onSettings={settingsBot} />
                 </AvatarProvider>
               </li>
             ))}
@@ -491,7 +493,7 @@ function MessagesPane({
       {visible.length === 0 && bots.length === 0 && (
         <EmptyState
           text={emptyText}
-          action={rows.length === 0 && scopeAvailable && (!hiddenConversations || connectedBotAvailable) ? { label: t('新建对话'), onClick: () => botScope ? newChat(botScope.hostId, botScope.botId) : create('direct') } : undefined}
+          action={!openProjects && rows.length === 0 && scopeAvailable && (!hiddenConversations || connectedBotAvailable) ? { label: t('新建对话'), onClick: () => botScope ? newChat(botScope.hostId, botScope.botId) : create('direct') } : undefined}
         />
       )}
     </>
@@ -581,7 +583,7 @@ function BotRow({ host, bot, count, showHost, onBrowse, onNew, onSettings }: {
   count: number;
   showHost: boolean;
   onBrowse: (hostId: string, botId: string) => void;
-  onNew: (hostId: string, botId: string) => void;
+  onNew?: (hostId: string, botId: string) => void;
   onSettings: (hostId: string, botId: string) => void;
 }) {
   const avatarSize = useContext(ListAvatarSize);
@@ -611,7 +613,7 @@ function BotRow({ host, bot, count, showHost, onBrowse, onNew, onSettings }: {
   return (
     <div className="mh-bot-row">
       <button type="button" className="mh-bot-main" aria-label={t('查看 {0} 的全部对话', bot.name)} onClick={() => onBrowse(host.id, bot.id)}>{body}</button>
-      <button
+      {onNew && <button
         type="button"
         className="mh-new-chat"
         aria-label={t('与 {0} 新建对话', bot.name)}
@@ -619,13 +621,13 @@ function BotRow({ host, bot, count, showHost, onBrowse, onNew, onSettings }: {
       >
         <PlusIcon size={16} />
         <span>{t('新对话')}</span>
-      </button>
+      </button>}
       <button type="button" className="mh-bot-settings" data-bot-settings={bot.id} data-settings-host={host.id} aria-label={t('{0} 的 Bot 设置', bot.name)} title={t('Bot 设置')} onClick={event => { event.currentTarget.focus(); onSettings(host.id, bot.id); }}><Settings size={20} /></button>
     </div>
   );
 }
 
-function BotsPane({ hosts, activeHostId, needle, browseBot, botCounts, newChat, settingsBot, open, showDisconnectedBots = false, changeShowDisconnectedBots }: PaneProps) {
+function BotsPane({ hosts, activeHostId, needle, browseBot, botCounts, newChat, settingsBot, open, showDisconnectedBots = false, changeShowDisconnectedBots, openProjects }: PaneProps) {
   if (hosts.length === 0) {
     return <EmptyState text={t('还没有可用的主机')} action={{ label: t('主机管理'), onClick: () => open('hosts') }} />;
   }
@@ -654,7 +656,7 @@ function BotsPane({ hosts, activeHostId, needle, browseBot, botCounts, newChat, 
                 {bots.map((bot) => (
                   <li key={bot.id}>
                     <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}>
-                      <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={hosts.length > 1} onBrowse={browseBot} onNew={newChat} onSettings={settingsBot} />
+                      <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={hosts.length > 1} onBrowse={browseBot} onNew={openProjects ? undefined : newChat} onSettings={settingsBot} />
                     </AvatarProvider>
                   </li>
                 ))}
@@ -875,7 +877,8 @@ function FilterBar({ value, onChange, unread, attention }: { value: MobileFilter
 
 const CREATE_MENU_ID = 'mh-create-menu';
 
-function CreateMenu({ hostName, disabled, onCreate }: {
+function CreateMenu({ hostName, disabled, onCreate, projectMode }: {
+  projectMode?: boolean;
   hostName?: string;
   disabled: boolean;
   onCreate: (kind: MobileCreateKind) => void;
@@ -923,9 +926,9 @@ function CreateMenu({ hostName, disabled, onCreate }: {
   };
 
   const items: Array<{ kind: MobileCreateKind; label: string; icon: ReactNode }> = [
-    { kind: 'direct', label: t('新建对话'), icon: <MessageIcon size={18} /> },
+    ...projectMode ? [] : [{ kind: 'direct' as const, label: t('新建对话'), icon: <MessageIcon size={18} /> }],
     { kind: 'group', label: t('新建群聊'), icon: <UsersIcon size={18} /> },
-    { kind: 'bot', label: t('新建 Bot'), icon: <BotIcon size={18} /> },
+    { kind: 'bot', label: projectMode ? t('新建工程 Bot') : t('新建 Bot'), icon: <BotIcon size={18} /> },
     { kind: 'schedule', label: t('新建定时任务'), icon: <CalendarClock size={18} /> },
   ];
   const scope = hostName ? t('在 {0} 上新建', hostName) : '';

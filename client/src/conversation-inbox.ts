@@ -51,24 +51,6 @@ export function folderSectionHosts(hosts: InboxHost[], rows: InboxRow[]): InboxH
   return hosts.filter(host => hasFolders(host) || populated.has(host.id));
 }
 
-/** Use the same host-scoped Bot order in combined and per-host sidebars.
- * Presence, directory order and explicit conversation pins do not rank Bots. */
-export function buildBotRows(hosts: Pick<InboxHost, 'id' | 'bots' | 'conversations' | 'activity'>[]) {
-  return hosts.flatMap(host => {
-    const archived = new Set(host.conversations.filter(c => c.archived).map(c => c.id));
-    const times = new Map<string, number>();
-    const names = new Map(host.bots.map(bot => [bot.id, bot.name]));
-    for (const chat of listedConversations(host.conversations)) {
-      const id = chat.botIds[0];
-      if (!id || isTicketConversation(chat) || chat.type !== 'direct' || chat.archived || chat.parentId && archived.has(chat.parentId)) continue;
-      times.set(id, Math.max(times.get(id) ?? 0, host.activity[chat.id]?.at ?? 0, chat.createdAt));
-    }
-    return [...new Set([...names.keys(), ...times.keys()])].map(id => ({
-      hostId: host.id, id, key: `${host.id}\0${id}`, name: names.get(id) ?? id, at: times.get(id) ?? 0,
-    }));
-  }).sort((a, b) => b.at - a.at || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
-}
-
 /** A Bot row reflects that Bot's own direct conversations (groups have rows). */
 export function botAgentSignal(host: Pick<InboxHost, 'conversations' | 'activity'>, botId: string): AgentSignal {
   return agentSignal(listedConversations(host.conversations).filter(chat => chat.type === 'direct' && !chat.archived && chat.botIds[0] === botId).map(chat => host.activity[chat.id]));

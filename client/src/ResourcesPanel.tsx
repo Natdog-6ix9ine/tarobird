@@ -412,7 +412,7 @@ function ResourceTreeBody({
                             })}
                             {hasSharedMultiTurn && (
                               <p className="resources-shared-note">
-                                {t("多个并发对话共享此 Bot 的引擎进程，进程占用汇总列在下方；仍可按对话分别停止。")}
+                                {t("多个并发对话共享此 Bot 的引擎进程，进程占用汇总列在下方；仍可逐个对话停止。")}
                               </p>
                             )}
                           </>

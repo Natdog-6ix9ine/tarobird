@@ -22,7 +22,6 @@
 /* Inbox rows end the preview line with the host; the preview keeps at least 60%. */
 .conversation-row .inbox-row-detail > .host-source-badge { flex: none; max-width: min(7em, 40%); }
 :root[data-palette=cli] .conversation-row.selected .host-source-badge { color: var(--cli-rev-fg); }
-.bot-tree-heading > .host-source-badge { flex-shrink: 1; max-width: 34%; }
 .conversation-header > .host-source-badge.header-host-source { display: inline-flex; flex: 0 1 auto; max-width: min(22%, 14em); margin: 0 2px 0 auto; font-size: 11px; }
 .mobile-home .mh-row-bottom > .host-source-badge { flex-shrink: 0; max-width: 42%; margin-left: auto; }
 @media (max-width: 760px) {

@@ -154,7 +154,7 @@
 }
 
 /* Neutral reply cards use the same grey as the settings preview. */
-:root:is(:not([data-palette]),[data-palette=mono]) :is(.rich-card:is(.template-default,.template-grey),.native-run){background:var(--bot-message-bg)}
+:root:is(:not([data-palette]),[data-palette=mono]) .rich-card:is(.template-default,.template-grey){background:var(--bot-message-bg)}
 
 
 

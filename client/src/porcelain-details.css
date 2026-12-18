@@ -52,19 +52,17 @@
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar :is(.host-heading-row,.host-heading,.host-heading:hover:not(:disabled)){background:var(--sidebar-plane)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .avatar i{border-color:var(--sidebar-plane)}
 /* A folded current Bot sits on the selected row, not the sidebar plane. */
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .bot-identity.is-collapsed-current .avatar i{border-color:var(--selected-row)}
 /* Search is an input: a quiet fill at rest, a white field with a ring on focus. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .search-box{height:36px;border-radius:10px;background:var(--surface);box-shadow:none}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .search-box:focus-within{background:var(--raised);box-shadow:0 0 0 1px var(--border-strong),0 0 0 4px color-mix(in srgb,var(--focus) 12%,transparent)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .search-box:not(:focus-within) kbd{opacity:0}
 /* The view switch: a filled track with a raised white chip. */
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar-layout-switch{background:var(--surface)}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar-layout-switch>button[aria-pressed=true]{background:var(--raised);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(31,30,38,.08),0 0 0 .5px rgba(31,30,38,.06)}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar-layout-switch>button[aria-pressed=true]>svg{color:var(--accent)}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .view-tabs{background:var(--surface)}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .view-tabs>button[aria-pressed=true]{background:var(--raised);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(31,30,38,.08),0 0 0 .5px rgba(31,30,38,.06)}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .view-tabs>button[aria-pressed=true]>svg{color:var(--accent)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.sidebar-label,.sidebar .folder-heading){font-size:11.5px;font-weight:600;color:var(--label,var(--muted))}
 /* Rows: one selection signal in every list view. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .conversation-row.selected{border-radius:8px}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.bot-tree-conversations,.group-tree-topics) .conversation-row.selected::before{display:none}
 /* The workspace switch blends into the footer; hover still identifies the action. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar>.sidebar-footer{margin:6px -10px 0;padding:0 12px;background:var(--dock,var(--canvas));border-top-color:var(--border)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono])[data-theme=dark] .sidebar>.sidebar-footer{background:var(--dock,color-mix(in srgb,var(--canvas) 80%,#000))}
@@ -432,14 +430,12 @@
 @media(prefers-color-scheme:dark){:root[data-theme=system][data-palette=white-violet]{--rule-soft:#26252b;--label:#8f8d9a}}
 /* Three line tiers: the column divider keeps --border; inner rules are softer. */
 :root[data-palette=white-violet] .conversation-header{border-bottom-color:var(--rule-soft)}
-:root[data-palette=white-violet] :is(.bot-tree-conversations,.group-tree-topics){border-left-color:var(--rule-soft)}
 :root[data-palette=white-violet] .message .markdown :is(th,td){border-color:var(--rule-soft)}
 /* Secondary unread surfaces retain neutral violet styling. */
 :root[data-palette=white-violet] .unread-badge{background:#efeef4;color:#4d4b58;font-weight:600;font-variant-numeric:tabular-nums}
 :root[data-theme=dark][data-palette=white-violet] .unread-badge{background:#2a2930;color:#cfcdd8}
 @media(prefers-color-scheme:dark){:root[data-theme=system][data-palette=white-violet] .unread-badge{background:#2a2930;color:#cfcdd8}}
 /* CJK weights: PingFang renders only real steps, so use 400/500/600 deliberately. */
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .bot-identity strong{font-size:14px;font-weight:500}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .conversation-row strong{font-size:13px;font-weight:500}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .conversation-row.has-unread strong{font-weight:600}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .sidebar .conversation-row small{font-size:12px}
@@ -528,9 +524,9 @@
 /* Engine marks recede: a small grey glyph, not a near-black logo after every name. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .bot-brand-icon{flex-basis:12px;width:12px;height:12px;color:var(--label,var(--muted))}
 /* Keyboard focus and pressed states share one language. */
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.conversation-row,.bot-identity,.details-link):focus-visible{outline:none;box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--focus) 55%,transparent)}
-:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) :is(.conversation-row,.bot-identity,.details-link):focus-visible{box-shadow:inset 0 0 0 2px var(--focus)}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.conversation-row,.bot-identity):active:not(:disabled,.selected){background:var(--canvas-hover)}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.conversation-row,.details-link):focus-visible{outline:none;box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--focus) 55%,transparent)}
+:root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]) :is(.conversation-row,.details-link):focus-visible{box-shadow:inset 0 0 0 2px var(--focus)}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.conversation-row):active:not(:disabled,.selected){background:var(--canvas-hover)}
 /* Keep timeline edges opaque: fading the scrollport also fades readable text
    and delivery receipts when a bubble reaches the composer. */
 /* Monochrome Bot replies are white cards on white; the palette preview keeps an outline so the bar stays visible. */
@@ -553,5 +549,5 @@
 /* Let the system's high-contrast focus colour win over optional accents. */
 @media(forced-colors:active){
   :root[data-palette=mono][data-mono-accent]:not([data-mono-accent=none]){--focus:Highlight;--self-message-focus:Highlight}
-  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.conversation-row,.bot-identity,.details-link):focus-visible{outline:2px solid Highlight;outline-offset:-2px;box-shadow:none}
+  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(.conversation-row,.details-link):focus-visible{outline:2px solid Highlight;outline-offset:-2px;box-shadow:none}
 }

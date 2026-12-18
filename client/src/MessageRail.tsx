@@ -87,12 +87,11 @@ export function MessageRail({ items, scrollRef, anchorIndex, atBottom, onJump, o
       const height = viewport.clientHeight;
       setBounds((prev) => prev && prev.top === top && prev.height === height ? prev : { top, height });
     };
-    measure();
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
     observer.observe(parent);
     return () => observer.disconnect();
-  }, [scrollRef, items.length]);
+  }, [scrollRef]);
 
   // Wake the rail whenever the message viewport scrolls.
   useEffect(() => {

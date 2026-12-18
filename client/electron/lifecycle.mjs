@@ -24,9 +24,13 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
       if (!creating) creating = createWindow({ launchLinks: () => links.splice(0), badgeChanged: count => tray?.setToolTip(count ? `TaroBird · ${count} unread` : 'TaroBird'), reveal: () => show() })
         .then(value => {
           window = value;
-          window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
+          // Quit and restart hide the window too: 'close' precedes beforeunload,
+          // unload and pagehide, so the retiring renderer never paints a frame.
+          window.on('close', event => { if (!quitting) event.preventDefault(); window.hide(); });
           window.webContents.on('will-prevent-unload', event => {
             const loc = resolveElectronLocale({ app });
+            // The unsaved-work question needs a visible parent; "Keep open" leaves it shown.
+            if (!window.isVisible()) window.show();
             const result = dialog.showMessageBoxSync(window, { type: 'question', title: 'TaroBird',
               message: pickElectronCopy(loc, {
                 zh: '仍有内容尚未保存完成。确定退出吗？',
@@ -38,7 +42,7 @@ export function installDesktopLifecycle(electron, { createWindow, addon, icon, p
                 en: ['Keep open', 'Quit'],
                 ja: ['開いたままにする', '終了'],
               }), defaultId: 0, cancelId: 0 });
-            if (result === 1) event.preventDefault(); else { quitting = false; restarting = false; prepared = false; quitCancelled(); }
+            if (result === 1) { window.hide(); event.preventDefault(); } else { quitting = false; restarting = false; prepared = false; quitCancelled(); }
           });
           return value;
         }).finally(() => { creating = undefined; });

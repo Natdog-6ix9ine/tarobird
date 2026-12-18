@@ -31,7 +31,6 @@
 @media(min-width:761px){
   :root[data-density]:not([data-density=standard]) .sidebar .conversation-row strong{font-size:var(--density-desktop-title)}
   :root[data-density]:not([data-density=standard]) .sidebar .conversation-row small{font-size:var(--density-desktop-preview)}
-  :root[data-density]:not([data-density=standard]) .sidebar :is(.bot-tree-conversations,.group-tree-topics) .conversation-row{padding-block:var(--density-desktop-row-padding)}
   :root[data-density]:not([data-density=standard]) .sidebar .conversation-inbox .conversation-row{min-height:var(--density-desktop-inbox);padding-block:var(--density-desktop-inbox-padding)}
 }
 @media(max-width:760px){

@@ -3,6 +3,7 @@ import { defaultNetworkName } from "./network-name.js";
 import { PlatformIcon, platformName } from "./SettingsParts.js";
 import { DesktopHostInvite } from "./DesktopHostInvite.js";
 import { WorkspaceSharingSettings } from "./WorkspaceSharingSettings.js";
+import { DecisionPairing } from "./DecisionPairing.js";
 import { NetworkDeviceAddresses } from "./NetworkDeviceAddresses.js";
 import { networkDeviceDirectory, networkDeviceInventory, networkDeviceReceiptKey, standaloneDeviceDirectory, type Device, type ManagedNetworkDevice, type NetworkDeviceRow } from "./network-device-directory.js";
 import { comparableDeviceName, deviceDisplayName, deviceSystem, duplicateDeviceNames } from "./device-presentation.js";
@@ -585,12 +586,12 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
       {visibleHosts.map(host => row(host, entryOf(host.publicKey), "", true))}
       {otherDevices.map(item => row(hostFallback(item), item, "", true))}
       {deviceInventory.access.map(({ row, local, name, disambiguation }) => {
-        const desktopDevice = local || isDesktopDevicePlatform(row.device.platform);
+        const showConnection = row.current || local || isDesktopDevicePlatform(row.device.platform);
         return <DeviceRow key={row.key} name={name} platform={row.device.platform}
           badges={local ? tags(localHostKey) : undefined} suffix={!local && row.current ? t("你正在使用") : undefined}
           disambiguation={disambiguation}
-          status={desktopDevice ? (networkOnline ? t("已连接") : t("未连接")) : undefined}
-          tone={desktopDevice && networkOnline ? "ok" : "muted"}
+          status={showConnection ? (networkOnline ? t("已连接") : t("未连接")) : undefined}
+          tone={showConnection && networkOnline ? "ok" : "muted"}
           disabled={busy} onOpen={() => local ? openDetails(localHostKey) : openAccessDevice(row)}/>;
       })}
     </div>
@@ -826,6 +827,14 @@ export function NetworkManager({ entries, close, addHost, leaveAccessNetwork, ma
       </section>
       {!embedded && !!standalone.length && <section className="network-members" aria-label={t("已配对主机")}><header><h3>{t("已配对主机")}</h3></header><div className="network-member-list">{standalone.map(entry => row(connectionOf(entry)?.state.network?.host ?? { publicKey: entry.host.publicKey, name: hostName(entry), routes: [], state: "active", revoked: false }, entry))}</div></section>}
     </>}
+    {embedded && entries.map(item => {
+      const connection = item.connection;
+      if (!connection?.state.user || connection.state.status !== "online" || item.host.networkBlocked) return null;
+      return <section key={item.host.registrationId} className="network-device-entry" aria-label={t("审批权限 · {0}", hostName(item))}>
+        <h3>{t("审批权限 · {0}", hostName(item))}</h3>
+        <DecisionPairing connection={connection} disabled={busy || preparingLocal}/>
+      </section>;
+    })}
     {(embedded || network?.v === 3) && unifiedDevices}
     <footer className="network-overview-footer">
       {openRetiredHistory && <button type="button" className="network-option" onClick={openRetiredHistory}>{t("旧连接历史")}</button>}

@@ -47,9 +47,11 @@ function needsMath(node: Nodes): boolean {
     && node.properties.className.some(value => value === "language-math" || value === "math-display" || value === "math-inline")) return true;
   return "children" in node && node.children.some(needsMath);
 }
-function needsHighlight(node: Nodes): boolean {
-  if (node.type === "element" && node.tagName === "pre" && node.children.some(child => {
-    if (child.type !== "element" || child.tagName !== "code" || !Array.isArray(child.properties.className)) return false;
+function prepareHighlight(node: Nodes): boolean {
+  let needed = false;
+  if (node.type === "element" && node.tagName === "pre") {
+    const child = node.children[0];
+    if (child?.type !== "element" || child.tagName !== "code" || !Array.isArray(child.properties.className)) return false;
     // rehype-highlight's default detect=false skips untyped/indented code.
     // Preserve its explicit skip classes, language aliases and unknown-language
     // behavior; language-no-highlight is a language, not a skip class.
@@ -60,9 +62,17 @@ function needsHighlight(node: Nodes): boolean {
       if (!language && value.startsWith("lang-")) language = value.slice(5);
       if (!language && value.startsWith("language-")) language = value.slice(9);
     }
-    return !!language;
-  })) return true;
-  return "children" in node && node.children.some(needsHighlight);
+    if (!language) return false;
+    const source = child.children[0];
+    if (child.children.length === 1 && source?.type === "text" && source.value.length >= 4096) {
+      child.properties.className.push("no-highlight");
+      if (!/^(?:text|txt|plaintext)$/i.test(language)) child.properties.className.push("deferred-highlight");
+      return false;
+    }
+    return true;
+  }
+  if ("children" in node) for (const child of node.children) if (prepareHighlight(child)) needed = true;
+  return needed;
 }
 function safeUrl(value: string): string {
   const colon = value.indexOf(":");
@@ -95,7 +105,7 @@ export async function parseMarkdownChunks(text: string, options: Options = {}): 
   if (needsMath(tree)) tree = (await dependency("math", options, () => import("./markdown-math.js"))).renderMath(tree);
   // Math fences become formula spans first, preserving the previous transform
   // order and avoiding a highlighter import for a formula-only document.
-  if (needsHighlight(tree)) tree = (await dependency("highlight", options, () => import("./markdown-highlight.js"))).highlightCode(tree);
+  if (prepareHighlight(tree)) tree = (await dependency("highlight", options, () => import("./markdown-highlight.js"))).highlightCode(tree);
   clean(tree);
   const chunks: string[] = [];
   // Ten formula/table roots can contain far more DOM than 100 plain roots.

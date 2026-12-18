@@ -1,22 +1,25 @@
-import { Bot, Check, LayoutGrid, MessagesSquare, PanelsTopLeft } from "lucide-react";
+import { Check } from "lucide-react";
 import { createContext, useContext } from "react";
 import { t } from "./i18n.js";
-import type { SidebarLayout } from "./storage.js";
 import type { InboxFilter } from "./conversation-unread.js";
 import "./sidebar-layout.css";
 
 /** 全览 for the Host shell's sidebar; ADHD offers it too and leaves the board through its guarded exit. */
 export const SidebarOverviewContext = createContext<{ active: boolean; open: () => void; close: () => void } | undefined>(undefined);
 
-export function SidebarLayoutSwitch({ value, change, adhd }: { value: SidebarLayout; change: (value: SidebarLayout) => void; adhd?: { active?: boolean; disabled?: boolean; reason?: string; open: () => void } }) {
+export function InboxActions({ adhd, leave, blocked, reason }: {
+  adhd?: () => void;
+  leave?: (overview: boolean) => void;
+  blocked?: boolean;
+  reason?: string;
+}) {
   const overview = useContext(SidebarOverviewContext);
-  // The layout is set first: its owner may replace the whole preferences object, and leaving 全览 then updates that.
-  const choose = (layout: SidebarLayout) => { change(layout); overview?.close(); };
-  return <div className={`sidebar-layout-switch${overview ? " has-overview" : ""}`} role="group" aria-label={t("列表排列方式")}>
-    <button type="button" disabled={!!adhd?.active && adhd.disabled} title={adhd?.active ? adhd.reason : undefined} aria-pressed={!adhd?.active && !overview?.active && value !== "conversations"} onClick={() => choose("bots")}><Bot size={14} aria-hidden="true"/>{t("按 Bot")}</button>
-    <button type="button" disabled={!!adhd?.active && adhd.disabled} title={adhd?.active ? adhd.reason : undefined} aria-pressed={!adhd?.active && !overview?.active && value === "conversations"} onClick={() => choose("conversations")}><MessagesSquare size={14} aria-hidden="true"/>{t("按对话")}</button>
-    {adhd && <button type="button" aria-label={t("打开 ADHD 模式")} aria-pressed={!!adhd.active} disabled={!adhd.active && adhd.disabled} title={adhd.reason} onClick={adhd.open}><PanelsTopLeft size={14} aria-hidden="true"/>ADHD</button>}
-    {overview && <button type="button" aria-pressed={overview.active} disabled={!!adhd?.active && adhd.disabled} title={adhd?.active && adhd.disabled ? adhd.reason : t("对话全览")} onClick={overview.open}><LayoutGrid size={14} aria-hidden="true"/>{t("全览")}</button>}
+  if (!adhd && !leave && !overview) return null;
+  return <div className="inbox-actions" role="group" aria-label={t("切换视图")}>
+    {(adhd || leave) && <button type="button" aria-pressed={!!leave} disabled={blocked} title={blocked ? reason : undefined}
+      onClick={leave ? () => leave(false) : adhd}>ADHD</button>}
+    {(overview || leave) && <button type="button" aria-pressed={!!overview?.active} disabled={!!leave && blocked} title={leave && blocked ? reason : undefined}
+      onClick={leave ? () => leave(true) : overview?.active ? overview.close : overview?.open}>{t("全览")}</button>}
   </div>;
 }
 

@@ -73,8 +73,8 @@
   animation: details-enter var(--t-med, 180ms) var(--ease-out, ease-out) both;
 }
 
-@media (max-width: 960px) {
-  .conversation-workspace-rail {
+@media (min-width: 761px) and (max-width: 960px) {
+  .app-shell[data-workspace-rail] > .conversation-workspace-rail {
     flex: 0 0 284px;
     width: 284px;
   }
@@ -87,18 +87,15 @@
 }
 
 @media (min-width: 761px) and (max-width: 1100px) {
-  .app-shell:has(> .conversation-workspace-rail) > .sidebar { display: none; }
-  .workspace-rail-trigger { padding: 0 8px; }
-  .workspace-rail-trigger > .workspace-rail-trigger-label { display: none; }
+  .app-shell[data-workspace-rail] > .sidebar { display: none; }
+  .conversation-header .workspace-rail-trigger { padding: 0 8px; }
+  .conversation-header .workspace-rail-trigger > .workspace-rail-trigger-label { display: none; }
+  .app-shell[data-side-chat] > .conversation-main > .conversation-header .workspace-rail-trigger { display: none; }
 }
 
 @media (min-width: 1101px) and (max-width: 1359px) {
-  .app-shell:has(> .conversation-workspace-rail) .workspace-rail-trigger { padding: 0 8px; }
-  .app-shell:has(> .conversation-workspace-rail) .workspace-rail-trigger > .workspace-rail-trigger-label { display: none; }
-}
-
-@media (min-width: 761px) and (max-width: 1100px) {
-  .app-shell:has(.side-conversation) .workspace-rail-trigger { display: none; }
+  .app-shell[data-workspace-rail] > .conversation-main > .conversation-header .workspace-rail-trigger { padding: 0 8px; }
+  .app-shell[data-workspace-rail] > .conversation-main > .conversation-header .workspace-rail-trigger > .workspace-rail-trigger-label { display: none; }
 }
 
 .workspace-rail-header {

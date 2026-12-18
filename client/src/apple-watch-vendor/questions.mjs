@@ -16,12 +16,13 @@ export async function projectWatchQuestions(messages, allowedConversationIds, { 
       const data = element.type === 'form' && element.extra?.tarocub_questions;
       const submit = element.children?.find(e => e.name === 'askq_submit' && e.extra?.form_action_type === 'submit' && !e.disabled);
       if (data?.version === 1 && typeof data.requestId === 'string' && Array.isArray(data.questions) && submit?.actionId) {
-        const schema = JSON.stringify([message.id, submit.actionId, data.requestId, data.questions]);
+        const messageVersion = Number.isSafeInteger(message.version) && message.version >= 0 ? message.version : undefined;
+        const schema = JSON.stringify([message.id, messageVersion, submit.actionId, data.requestId, data.questions]);
         const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(schema));
         const form = { id: 'question_' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''),
-          conversationId: message.conversationId, messageId: message.id, actionId: submit.actionId, questions: [] };
+          conversationId: message.conversationId, messageId: message.id, messageVersion, actionId: submit.actionId, questions: [] };
         if (pendingActions.some(frame => frame.type === 'interaction.submit' && frame.conversationId === message.conversationId
-          && frame.messageId === message.id && frame.actionId === submit.actionId)) continue;
+          && frame.messageId === message.id && frame.messageVersion === messageVersion && frame.actionId === submit.actionId)) continue;
         let supported = data.questions.length >= 1 && data.questions.length <= 3 && !data.notice;
         for (const q of data.questions.slice(0, 3)) {
           supported &&= bounded(q.header, 80) && bounded(q.question, 500) && q.question.trim().length > 0
@@ -35,7 +36,9 @@ export async function projectWatchQuestions(messages, allowedConversationIds, { 
             allowsText: q.allowFreeText, minimum: q.minSelections, maximum: q.maxSelections,
             options: q.options.map(o => ({ label: o.label, detail: o.description })) });
         }
-        if (!supported || new TextEncoder().encode(JSON.stringify(form)).length > 9000) {
+        if (messageVersion === undefined) {
+          form.questions = []; form.phoneOnlyReason = '问题版本不可用，请在手机上刷新并回答。';
+        } else if (!supported || new TextEncoder().encode(JSON.stringify(form)).length > 9000) {
           form.questions = []; form.phoneOnlyReason = '此问题包含较多内容或预览，请在手机完整查看并回答。';
         }
         if (id(form.messageId) && bounded(form.actionId, 256) && !output.some(f => f.id === form.id)) output.push(form);

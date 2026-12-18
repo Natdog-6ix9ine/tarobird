@@ -10,6 +10,12 @@ const localesDir = path.join(root, "locales");
 const dictionary = JSON.parse(fs.readFileSync(path.join(localesDir, "en.json"), "utf8"));
 const placeholders = (value) => [...String(value).matchAll(/\{\d+\}/g)].map((m) => m[0]).sort().join();
 const problems = [];
+const requiredWorkflowKeys = new Set([
+  "返工",
+  "「{0}」的出口已用完。请为返工添加独立出口。",
+  "「{0}」没有可连到此节点的出口。请添加出口或选择其他目标。",
+  "「{0}」的通过出口只能连接下游，返工出口只能连接上游。",
+]);
 for (const name of fs.readdirSync(root, { recursive: true }).filter((name) => /\.(ts|tsx)$/.test(name))) {
   const source = fs.readFileSync(path.join(root, name), "utf8");
   const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
@@ -22,6 +28,7 @@ for (const name of fs.readdirSync(root, { recursive: true }).filter((name) => /\
         if (argument && ts.isParenthesizedExpression(argument)) { check(argument.expression); return; }
         if (argument && (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument))) {
           const key = argument.text, translation = dictionary[key];
+          if (path.basename(name) === "workflow-link-notices.ts") requiredWorkflowKeys.add(key);
           if (typeof translation !== "string" || !translation.trim()) problems.push(`${name}: missing English translation for ${key}`);
           else if (placeholders(key) !== placeholders(translation)) problems.push(`${name}: placeholder mismatch for ${key}`);
         }
@@ -39,6 +46,9 @@ for (const localeFile of fs.readdirSync(localesDir).filter((name) => name.endsWi
   if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
     problems.push(`${localeFile}: must be a JSON object`);
     continue;
+  }
+  if (localeFile === "ja.json") for (const key of requiredWorkflowKeys) {
+    if (!(key in catalog)) problems.push(`${localeFile}: missing workflow translation for ${key}`);
   }
   let translatedCount = 0;
   for (const key of enKeys) {

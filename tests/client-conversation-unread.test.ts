@@ -98,7 +98,7 @@ it('filters unread conversations, bots, groups and retained open chats without i
   expect(archivedRetained.matchingIds.has('dArchived')).toBe(false);
 });
 
-it('detects unread selection targets accurately for bots and conversations layouts', () => {
+it('detects unread selection targets accurately for unread conversations, topics and archived chats', () => {
   const chats = [
     chat('d1', false, undefined, 'direct', ['botA']),
     chat('d2', false, undefined, 'direct', ['botA']),
@@ -115,13 +115,12 @@ it('detects unread selection targets accurately for bots and conversations layou
     gArchived: activity(3),
     tArchivedParent: activity(4),
   };
-  expect(isUnreadSelectionTarget(chats, state, [], 'd1', 'bots')).toBe(true);
-  expect(isUnreadSelectionTarget(chats, state, [], 'd2', 'bots')).toBe(false);
-  expect(isUnreadSelectionTarget(chats, state, [], 'g1', 'conversations')).toBe(true);
-  expect(isUnreadSelectionTarget(chats, state, [], 'g1', 'bots')).toBe(false);
-  expect(isUnreadSelectionTarget(chats, state, [], 't1', 'bots')).toBe(true);
-  expect(isUnreadSelectionTarget(chats, state, [], 'gArchived', 'conversations')).toBe(false);
-  expect(isUnreadSelectionTarget(chats, state, [], 'tArchivedParent', 'bots')).toBe(false);
+  expect(isUnreadSelectionTarget(chats, state, [], 'd1')).toBe(true);
+  expect(isUnreadSelectionTarget(chats, state, [], 'd2')).toBe(false);
+  expect(isUnreadSelectionTarget(chats, state, [], 'g1')).toBe(true);
+  expect(isUnreadSelectionTarget(chats, state, [], 't1')).toBe(true);
+  expect(isUnreadSelectionTarget(chats, state, [], 'gArchived')).toBe(false);
+  expect(isUnreadSelectionTarget(chats, state, [], 'tArchivedParent')).toBe(false);
 });
 
 it('the 待处理 filter lists conversations with a question waiting for the owner, never command approvals', () => {
@@ -157,6 +156,6 @@ it('the 待处理 filter lists conversations with a question waiting for the own
   const answered = { ...state, asks: { ...activity(0), attention: {} } };
   expect(filterUnreadHostItems(chats, answered, [], undefined, 'pending').matchingIds.has('asks')).toBe(false);
   expect(filterUnreadHostItems(chats, answered, [], 'asks', 'pending').matchingIds.has('asks')).toBe(true);
-  expect(isUnreadSelectionTarget(chats, state, [], 'asks', 'bots', 'pending')).toBe(true);
-  expect(isUnreadSelectionTarget(chats, state, [], 'approves', 'bots', 'pending')).toBe(false);
+  expect(isUnreadSelectionTarget(chats, state, [], 'asks', 'pending')).toBe(true);
+  expect(isUnreadSelectionTarget(chats, state, [], 'approves', 'pending')).toBe(false);
 });

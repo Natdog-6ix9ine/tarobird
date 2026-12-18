@@ -23,6 +23,9 @@
 .runtime-host-label { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-error { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 250; padding: 12px; max-width: 92vw; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 4px 16px #0002; border-radius: 10px; }
 .host-error .local-host-start { margin-left: 8px; }
+.host-resume { display: grid; justify-items: center; gap: 16px; max-width: 420px; text-align: center; }
+.host-resume p { margin: 0; line-height: 1.6; }
+.host-resume .local-host-start { display: inline-flex; align-items: center; gap: 8px; }
 .local-host-start[aria-disabled="true"] { opacity: .6; cursor: progress; }
 .host-error .local-host-start-error { margin: 8px 0 0; }
 .host-choices { display: grid; gap: 8px; }

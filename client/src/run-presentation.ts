@@ -1,8 +1,7 @@
 import type { RunEntry, RunScope, RunSummary } from "../../src/client-protocol/run.js";
 import { runToolAction, runToolLabels } from "../../src/client-protocol/run-tools.js";
 import { t } from "./i18n.js";
-import type { Block } from "../../src/client-protocol/index.js";
-import { backgroundTaskNotice } from "../../src/client-protocol/background-task.js";
+export { runOutput, runProse } from "../../src/client-protocol/turn-output.js";
 import { conversationPreview } from "./conversation-preview.js";
 import { z } from "zod";
 
@@ -30,12 +29,6 @@ export function codexAgentStatus(status: string): string {
   }
 }
 
-/** Keep the full authored report. Only producer-owned card chrome is removed. */
-export function runProse(block: Extract<Block, { type: "card" }>) {
-  const background = backgroundTaskNotice(block);
-  return block.elements.filter((entry, index) => index > 0 && entry.type === "markdown" && entry.text
-    && entry.id !== "run_legacy_footer" && entry.id !== "run_background_note" && !(background && entry.id === "background_context"));
-}
 /** A literal preview, never an inferred result or a generated summary. */
 export function runReportExcerpt(text: string, latest = false): string {
   const preview = conversationPreview(latest ? text.slice(-2048) : text.slice(0, 2048));

@@ -40,3 +40,11 @@
  :root .message.bot .file-delivery>.file-card{padding:6px;gap:4px}
 }
 @media(forced-colors:active){.file-delivery{border-color:CanvasText;background:Canvas}}
+.file-delivery:has(>.is-artifact){display:grid;gap:9px;width:408px;border:0;background:transparent;grid-template-columns:minmax(0,1fr);align-items:start}
+.file-delivery:has(>.is-artifact~.is-artifact){width:760px;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+.file-delivery:has(>.is-artifact)>.file-delivery-caption{grid-column:1/-1;min-width:0;padding:0 0 2px}
+:root .file-delivery>.file-card.is-artifact,
+:root .message.bot .file-delivery>.file-card.is-artifact{display:block;min-width:0;max-width:none;margin:0;padding:0;border:0;background:transparent;box-shadow:none}
+.file-card.is-artifact>.file-status{margin-top:6px;padding:0 4px}
+.file-card.is-artifact .file-status-actions{flex-wrap:wrap}
+.file-delivery:has(>.is-artifact)>.has-video-thumbnail{grid-column:1/-1}

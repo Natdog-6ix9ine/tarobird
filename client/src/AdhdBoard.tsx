@@ -1,5 +1,6 @@
 import { flushWidgetStateWithin } from "./widget-state-lifecycle.js";
 import { AgentBusDraftDialog } from "./AgentBusDraftDialog.js";
+import { AdhdProjectList } from "./ProjectCenter.js";
 import { AgentBusPanel } from "./AgentBusPanel.js";
 import { AgentBusList, type AgentBusNavigation } from "./AgentBusList.js";
 import { AgentWorkflowDialog } from "./AgentWorkflowDialog.js";
@@ -11,7 +12,7 @@ import { ArrowLeft, Globe, Network, Check, Maximize2, Plus, MessageCircleQuestio
 import type { ConnectedHost } from "./host-connections.js";
 import type { HostDirectory, WorkspaceProps } from "./HostApp.js";
 import type { HostRegistry } from "./host-registry.js";
-import type { Preferences, SidebarLayout } from "./storage.js";
+import type { Preferences } from "./storage.js";
 import { addAdhdPane, ADHD_FOLD_SETTLE_MS, ADHD_PANEL_LIMIT, ADHD_PHONE_CARD_MIN, ADHD_PHONE_COLUMNS, ADHD_PHONE_PANEL_LIMIT, adhdBoardForDevice, adhdColumns, adhdPaneKey, adhdPhoneBoard, emptyAdhdBoard, moveAdhdPane, type AdhdBoardState, type AdhdPaneRef } from "./adhd-board-state.js";
 import { nativePlatform } from "./native.js";
 import { useAdhdPaneDrag } from "./adhd-pane-drag.js";
@@ -19,7 +20,8 @@ import { CreationDialog } from "./CreationDialog.js";
 import { Sidebar } from "./Sidebar.js";
 import { AdhdWorkspaceTools, type AdhdToolActions } from "./AdhdWorkspaceTools.js";
 import { BrandName } from "./BrandScenes.js";
-import { SidebarLayoutSwitch, SidebarOverviewContext } from "./SidebarLayoutSwitch.js";
+import { InboxActions } from "./SidebarControls.js";
+import { ProjectTabs, ProjectTabsSkeleton, projectNavigationMode, supportsProjects, type ProjectSection } from "./ProjectViews.js";
 import type { ConversationSelection } from "./ConversationList.js";
 import { t, useLocale, formatList } from "./i18n.js";
 import { isElectron } from "./desktop-bridge.js";
@@ -35,11 +37,11 @@ export type AdhdSidebarOptions = {
   select: (pane: AdhdPaneRef) => void;
 };
 export type AdhdHost = ConnectedHost & { directory?: HostDirectory; blocked?: boolean; local?: boolean };
-type Props = { navigationRejected?: (serial: number) => void; busNavigation?: AgentBusNavigation; compact: boolean; agentBus: boolean; activeHostId: string; navigation?: { hostId: string; conversationId: string; messageId?: string; serial: number }; hosts: AdhdHost[]; registry: HostRegistry; preferences: Preferences; updatePreferences: (value: Preferences) => void; Workspace: ComponentType<WorkspaceProps>; sidebarControls: ReactNode; tools: AdhdToolActions; renderConversations: (options: AdhdSidebarOptions) => ReactNode; exit: (layout?: SidebarLayout, focused?: AdhdPaneRef, overview?: boolean) => void; /** Offer 全览 in the view switch (wide windows). */ overview?: boolean; open: (hostId: string, conversationId: string) => void };
+type Props = { navigationRejected?: (serial: number) => void; busNavigation?: AgentBusNavigation; compact: boolean; agentBus: boolean; activeHostId: string; navigation?: { hostId: string; conversationId: string; messageId?: string; serial: number }; hosts: AdhdHost[]; registry: HostRegistry; preferences: Preferences; updatePreferences: (value: Preferences) => void; Workspace: ComponentType<WorkspaceProps>; sidebarControls: ReactNode; tools: AdhdToolActions; renderConversations: (options: AdhdSidebarOptions) => ReactNode; exit: (focused?: AdhdPaneRef, overview?: boolean, section?: ProjectSection) => void; open: (hostId: string, conversationId: string) => void };
 
 /** Layout is device-local; each mounted pane reuses the owning host connection
  * and the ordinary conversation UI. No extra transports or message semantics. */
-export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus, activeHostId, navigation, hosts, registry, preferences, updatePreferences, Workspace, sidebarControls, tools, renderConversations, exit, overview, open }: Props) {
+export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus, activeHostId, navigation, hosts, registry, preferences, updatePreferences, Workspace, sidebarControls, tools, renderConversations, exit, open }: Props) {
   useLocale();
   const [board, setBoard] = useState<AdhdBoardState>(emptyAdhdBoard), current = useRef(board); current.current = board;
   const [ready, setReady] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -238,7 +240,7 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
     const checkbox = [...document.querySelectorAll<HTMLInputElement>("[data-pane-toggle]")].find(node => node.dataset.paneToggle === key);
     (checkbox ?? grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .adhd-grip") ?? search.current)?.focus({ preventScroll: true });
   });
-  // Folding an unfolded iPhone shut gives the board up for 按对话 and opens the
+  // Folding an unfolded iPhone shut gives the board up for the chat list and opens the
   // focused panel's conversation only after uploads/recording and draft writes
   // settle. A physical resize must not discard unsaved work. Unfolding again
   // before the settle ends keeps the board.
@@ -252,15 +254,15 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
     const timer = setTimeout(() => {
       if (!foldReady.current) return;
       const panes = current.current.panes;
-      exitRef.current("conversations", panes.find(pane => adhdPaneKey(pane) === focusedRef.current) ?? panes[0]);
+      exitRef.current(panes.find(pane => adhdPaneKey(pane) === focusedRef.current) ?? panes[0]);
     }, ADHD_FOLD_SETTLE_MS);
     return () => clearTimeout(timer);
   }, [folding, foldBlocked]);
-  const leave = (layout?: SidebarLayout, toOverview?: boolean) => {
+  const leave = (toOverview?: boolean, section?: ProjectSection) => {
     // Capture the selected conversation before draft/Bus guards defer the exit.
     // Moving focus while a save is pending must not retarget that click.
     const target = board.panes.find(pane => adhdPaneKey(pane) === focused);
-    guard(() => exit(layout, target, toOverview));
+    guard(() => exit(target, toOverview, section ?? (!toOverview && projectHosts.length ? "projects" : undefined)));
   };
   const remove = (key: string) => guard(() => {
     if (busyRef.current[key]) { setNotice(blockedTip); return; }
@@ -340,6 +342,9 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
   const selected = new Set(board.panes.map(adhdPaneKey));
   const focusedPane = board.panes.find(pane => adhdPaneKey(pane) === focused);
   const toolHosts = hosts.filter(host => host.connection && !host.blocked && host.host.state === "ready");
+  const projectHosts = toolHosts.filter(item => supportsProjects(item.connection));
+  // Before a ready confirms the capability, show neutral tabs; a Host without projects.v1 has no view tabs here.
+  const navigationPending = !projectHosts.length && hosts.some(item => !item.blocked && item.host.state === "ready" && projectNavigationMode(item.connection) === "unknown");
   // Keep an edited Bus mounted when its network grant disappears. Its original
   // registration owns the draft; a replaced registration cannot inherit it.
   const selectedBusHost = hosts.find(host => host.connection && host.host.registrationId === busSelection?.registrationId);
@@ -351,14 +356,19 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
 
     <Sidebar shown active={!compact}><div className="brand"><BrandName/><span className="adhd-selection-count">{t("已选 {0}", count)}</span></div>
       {sidebarControls}
-      <label className="search-box adhd-picker-search"><Search size={16}/><input ref={search} aria-label={t("筛选面板对话")} placeholder={t("搜索对话或 Bot")} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button className="icon-button" aria-label={t("清除筛选")} onClick={() => setQuery("")}><X size={14}/></button>}</label>
+      <label className="search-box adhd-picker-search"><Search size={16}/><input ref={search} aria-label={projectHosts.length ? t("搜索工程") : t("筛选面板对话")} placeholder={projectHosts.length ? t("搜索工程") : t("搜索对话或 Bot")} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button className="icon-button" aria-label={t("清除筛选")} onClick={() => setQuery("")}><X size={14}/></button>}</label>
 
       <button className="adhd-skip" tabIndex={0} onClick={() => (grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .composer textarea:not(:disabled)") ?? grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .adhd-grip") ?? search.current)?.focus()}>{t("跳到对话面板")}</button>
-      {/* 全览 leaves the board through the same guarded exit as 按 Bot / 按对话. */}
-      <SidebarOverviewContext.Provider value={overview ? { active: false, open: () => leave(undefined, true), close: () => {} } : undefined}>
-        <SidebarLayoutSwitch value={preferences.sidebarLayout} change={layout => leave(layout)} adhd={{ active: true, open: () => {}, disabled: locked || saving || !!pendingLeave, reason: locked ? blockedTip : undefined }}/>
-      </SidebarOverviewContext.Provider>
-      <div className="adhd-picker-list">{renderConversations({ query: searchText, visible: !compact,
+      {projectHosts.length ? <ProjectTabs blocked={locked || saving || !!pendingLeave} reason={locked ? blockedTip : undefined}
+        leave={view => view === "overview" ? leave(true) : leave(false, view)}/> : navigationPending ? <ProjectTabsSkeleton/> :
+        <InboxActions leave={leave} blocked={locked || saving || !!pendingLeave} reason={locked ? blockedTip : undefined}/>}
+      <div className="adhd-picker-list">{projectHosts.length ? projectHosts.map(({ host, connection }) => {
+        const ref = (conversationId: string) => ({ hostId: host.id, registrationId: host.registrationId, conversationId });
+        return <AdhdProjectList key={host.registrationId} connection={connection!} hostName={host.name} query={searchText}
+          selected={new Set(board.panes.filter(pane => pane.hostId === host.id && pane.registrationId === host.registrationId).map(pane => pane.conversationId))}
+          disabled={id => { const key = adhdPaneKey(ref(id)); return !ready || !!busy[key] || !!pendingLeave || !selected.has(key) && count >= panelLimit; }}
+          toggle={id => { const key = adhdPaneKey(ref(id)); if (selected.has(key)) remove(key); else add(ref(id)); }}/>;
+      }) : renderConversations({ query: searchText, visible: !compact,
         renderGroups: scopedHosts => <AgentBusList hosts={scopedHosts} visible={!compact} selected={busSelection} open={selectBus} create={() => { const target = scopedHosts.find(host => host.host.id === toolHost?.host.id) ?? scopedHosts.find(host => host.connection && !host.blocked && host.host.state === "ready"); if (target) { if (target.connection?.workflowDirectoryAvailable) selectBus(target); else busGuard(() => setWorkflowEntry({ registrationId: target.host.registrationId })); } }}/>, focused: board.panes.find(pane => adhdPaneKey(pane) === focused), select: pane => ready && add(pane), selection: (hostId, registrationId) => ({
         selected: new Set(board.panes.filter(pane => pane.hostId === hostId && pane.registrationId === registrationId).map(pane => pane.conversationId)), ready,
         key: conversationId => adhdPaneKey({ hostId, registrationId, conversationId }),
@@ -378,16 +388,16 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
       {!toolHost && <div className="sidebar-footer"><button onClick={() => guard(() => tools.manageHosts(undefined, undefined, { entry: "shortcut" }))}>{t("网络与连接")}</button></div>}
     </Sidebar>
     <main className="adhd-workbench" aria-label={t("ADHD 多对话面板")}>
-      <header className="adhd-toolbar"><div className="adhd-mode-title"><PanelsTopLeft size={18}/><h1>ADHD</h1><span>{t("{0} 个对话", count)}</span>{busyPanes[0] && <button className="adhd-busy-link" title={blockedTip} onClick={() => add(busyPanes[0]!, undefined, true)}>{t("查看进行中的操作（{0}）", busyPanes.length)}</button>}</div><span className="screen-reader-only" role="status" aria-live="off">{saving ? t("正在保存布局…") : ""}</span>
-        <div className="adhd-toolbar-actions">{agentBus && <button ref={busToggle} className="agent-bus-entry" aria-label={t("打开工作流")} aria-expanded={busOpen || !!workflowEntry} disabled={!toolHost} onClick={() => { if (toolHost) toggleBus(toolHost); }}><Network size={15}/>{t("工作流")}</button>}{browserSupported && <button ref={browserToggle} className="adhd-browser-entry icon-button" aria-label={t("浏览器")} title={t("浏览器")} aria-expanded={browserOpen} aria-controls={browserOpened ? "adhd-personal-browser" : undefined} onClick={() => { if (browserOpen) closeBrowser(); else { setBusOpen(false); setBrowserOpened(true); setBrowserOpen(true); } }}><Globe size={17}/></button>}<label className="adhd-display-control"><span>{t("每行")}</span><select aria-label={t("ADHD 每行窗口数")} disabled={!ready || !!expanded} value={phoneBoard ? Math.min(board.columns, ADHD_PHONE_COLUMNS) : board.columns} onChange={event => persist({ ...current.current, columns: Number(event.target.value) as AdhdBoardState["columns"] })}>{(phoneBoard ? [0, 2] as const : [0, 2, 3, 4, 5, 6] as const).map(value => <option key={value} value={value}>{value ? t("{0} 列", value) : t("自动")}</option>)}</select></label>
+      <header className="adhd-toolbar"><div className="adhd-mode-title"><PanelsTopLeft size={18}/><h1>ADHD</h1><span>{projectHosts.length ? t("{0} 个面板", count) : t("{0} 个对话", count)}</span>{busyPanes[0] && <button className="adhd-busy-link" title={blockedTip} onClick={() => add(busyPanes[0]!, undefined, true)}>{t("查看进行中的操作（{0}）", busyPanes.length)}</button>}</div><span className="screen-reader-only" role="status" aria-live="off">{saving ? t("正在保存布局…") : ""}</span>
+        <div className="adhd-toolbar-actions">{agentBus && !projectHosts.length && <button ref={busToggle} className="agent-bus-entry" aria-label={t("打开工作流")} aria-expanded={busOpen || !!workflowEntry} disabled={!toolHost} onClick={() => { if (toolHost) toggleBus(toolHost); }}><Network size={15}/>{t("工作流")}</button>}{browserSupported && <button ref={browserToggle} className="adhd-browser-entry icon-button" aria-label={t("浏览器")} title={t("浏览器")} aria-expanded={browserOpen} aria-controls={browserOpened ? "adhd-personal-browser" : undefined} onClick={() => { if (browserOpen) closeBrowser(); else { setBusOpen(false); setBrowserOpened(true); setBrowserOpen(true); } }}><Globe size={17}/></button>}<label className="adhd-display-control"><span>{t("每行")}</span><select aria-label={t("ADHD 每行窗口数")} disabled={!ready || !!expanded} value={phoneBoard ? Math.min(board.columns, ADHD_PHONE_COLUMNS) : board.columns} onChange={event => persist({ ...current.current, columns: Number(event.target.value) as AdhdBoardState["columns"] })}>{(phoneBoard ? [0, 2] as const : [0, 2, 3, 4, 5, 6] as const).map(value => <option key={value} value={value}>{value ? t("{0} 列", value) : t("自动")}</option>)}</select></label>
         <label className="adhd-display-control" title={t("仅调整 ADHD 对话窗口，普通聊天字号不变。")}><span>{t("字号")}</span><select aria-label={t("ADHD 窗口字号")} disabled={!ready} value={board.fontSize} onChange={event => persist({ ...current.current, fontSize: Number(event.target.value) })}>{[11,12,13,14,15,16].map(value => <option key={value} value={value}>{value} px</option>)}</select></label>
-        {expanded && <button className="adhd-overview" onClick={() => setExpanded("")}><Minimize2 size={15}/>{t("总览")}</button>}<button className="adhd-exit" disabled={locked || saving || !!pendingLeave} title={locked ? blockedTip : undefined} onClick={() => leave()}><ArrowLeft size={15}/>{t("返回聊天")}</button></div>
+        {expanded && <button className="adhd-overview" onClick={() => setExpanded("")}><Minimize2 size={15}/>{t("总览")}</button>}<button className="adhd-exit" disabled={locked || saving || !!pendingLeave} title={locked ? blockedTip : undefined} onClick={() => leave()}><ArrowLeft size={15}/>{projectHosts.length ? t("返回工程") : t("返回聊天")}</button></div>
       </header>
       {pendingLeave && <div className="adhd-notice" role="status"><span>{t("正在保存草稿…")}</span><button onClick={() => setPendingLeave(undefined)}>{t("取消")}</button></div>}
       {notice && <div className="adhd-notice" role="alert"><span>{notice}</span><button onClick={() => setNotice("")}>{t("关闭提示")}</button></div>}
       {error && <div className="adhd-notice" role="alert"><span>{error}</span><button onClick={() => ready ? persist(current.current) : void load()}>{t("重试")}</button></div>}
       <div ref={grid} className={`adhd-grid ${expanded ? "has-expanded" : ""} ${!count ? "is-empty" : ""}`} style={{ "--font-size": `${board.fontSize}px`, "--adhd-columns": columns, "--adhd-rows": Math.min(2, Math.ceil(count / columns)) || 1 } as React.CSSProperties}>
-        {!ready ? <p className="adhd-loading" role="status">{t("正在读取面板…")}</p> : !count ? <div className="adhd-empty"><div className="adhd-empty-sketch" aria-hidden="true">{[0,1,2,3,4,5].map(i => <div key={i}><span/><i/><i/><b/></div>)}</div><span className="adhd-empty-eyebrow">{t("多线工作，从容展开")}</span><h2>{t("让每个对话，都有自己的位置")}</h2><p>{t("勾选左侧对话，放到这里。每个面板都有独立的消息、草稿和输入框。")}</p><button className="adhd-start" onClick={() => search.current?.focus()}><Plus size={16}/>{t("选择第一个对话")}</button><small>{t("移除面板不会删除对话，也不会停止 Bot。")}</small></div> : board.panes.map((pane, index) => {
+        {!ready ? <p className="adhd-loading" role="status">{t("正在读取面板…")}</p> : !count ? <div className="adhd-empty"><div className="adhd-empty-sketch" aria-hidden="true">{[0,1,2,3,4,5].map(i => <div key={i}><span/><i/><i/><b/></div>)}</div><span className="adhd-empty-eyebrow">{t("多线工作，从容展开")}</span><h2>{projectHosts.length ? t("并排查看工程进展") : t("让每个对话，都有自己的位置")}</h2><p>{projectHosts.length ? t("在左侧选择工程，打开对应的 SuperAgent。每个面板都能查看该工程的工作流。") : t("勾选左侧对话，放到这里。每个面板都有独立的消息、草稿和输入框。")}</p><button className="adhd-start" onClick={() => search.current?.focus()}><Plus size={16}/>{projectHosts.length ? t("选择工程") : t("选择第一个对话")}</button><small>{t("移除面板不会删除对话，也不会停止 Bot。")}</small></div> : board.panes.map((pane, index) => {
           const key = adhdPaneKey(pane), host = hosts.find(host => host.host.id === pane.hostId && host.host.registrationId === pane.registrationId);
           const conversation = host?.directory?.conversations.find(c => c.id === pane.conversationId);
           const usable = !!host?.connection && host.host.state === "ready" && !host.blocked && !!conversation;

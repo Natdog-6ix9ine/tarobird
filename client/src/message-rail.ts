@@ -1,4 +1,4 @@
-import { blocksText, type Message } from "../../src/client-protocol/index.js";
+import type { CardElement, Message } from "../../src/client-protocol/index.js";
 
 export type MessageRailItem = {
   id: string;
@@ -28,39 +28,52 @@ export type BuildMessageRailOptions = {
   isGroup?: boolean;
 };
 
-const MAX_PROMPT_CHARS = 120;
-const MAX_REPLY_CHARS = 120;
+const MAX_PREVIEW_CHARS = 120;
+const summaries = new WeakMap<Message, { text: string; attachment: boolean }>();
+const entries = new WeakMap<Message, MessageRailItem>();
 
-function collapseLine(raw: string, limit: number): string {
-  const cleaned = raw.replace(/\s+/g, " ").trim();
-  if (!cleaned) return "";
-  if (cleaned.length <= limit) return cleaned;
-  return `${cleaned.slice(0, Math.max(1, limit - 1)).trimEnd()}…`;
+function collapseLine(parts: Iterable<string>): string {
+  let line = "", space = false;
+  for (const part of parts) {
+    for (const character of part) {
+      if (/\s/.test(character)) { space = true; continue; }
+      if (space && line) line += " ";
+      space = false;
+      line += character;
+      if (line.length > MAX_PREVIEW_CHARS) return line.slice(0, MAX_PREVIEW_CHARS - 1).trimEnd() + "…";
+    }
+    space = true;
+  }
+  return line;
+}
+
+function* elementLines(elements: readonly CardElement[]): Generator<string> {
+  for (const element of elements) {
+    if (element.text) yield element.text;
+    if (element.options) for (const [index, option] of element.options.entries()) yield `${index + 1}. ${option.label}`;
+    if (element.children) yield* elementLines(element.children);
+  }
+}
+
+function* cardLines(message: Message) {
+  for (const block of message.blocks) {
+    if (block.type !== "card" || block.extra?.promptQueue) continue;
+    if (block.title) yield block.title;
+    yield* elementLines(block.elements);
+  }
 }
 
 function summarizeMessage(message: Message, attachmentFallback: string, cardFallback: string): string {
-  const plainText = collapseLine(
-    message.blocks
-      .filter((block): block is Extract<Message["blocks"][number], { type: "text" }> => block.type === "text")
-      .map((block) => block.text)
-      .join(" "),
-    MAX_PROMPT_CHARS,
-  );
-  if (plainText) return plainText;
-  const media = message.blocks
-    .filter((block): block is Extract<Message["blocks"][number], { type: "file" | "image" | "audio" }> =>
-      block.type === "file" || block.type === "image" || block.type === "audio")
-    .map((block) => {
-      const label = block.type === "image" ? block.title : block.name;
-      return typeof label === "string" ? label.trim() : "";
-    })
-    .filter(Boolean);
-  if (media.length) return collapseLine(media.join(" · "), MAX_PROMPT_CHARS);
-  if (message.blocks.some((block) => block.type === "file" || block.type === "image" || block.type === "audio")) {
-    return attachmentFallback;
+  let summary = summaries.get(message);
+  if (!summary) {
+    const plain = collapseLine(message.blocks.flatMap(block => block.type === "text" ? [block.text] : []));
+    const media = message.blocks.flatMap(block => block.type === "file" || block.type === "audio" ? [block.name] : block.type === "image" ? [block.title] : []);
+    const attachment = media.length > 0;
+    const text = plain || (attachment ? collapseLine([media.map(label => label?.trim()).filter(Boolean).join(" · ")]) : collapseLine(cardLines(message)));
+    summary = { text, attachment };
+    summaries.set(message, summary);
   }
-  const fallback = collapseLine(blocksText(message.blocks), MAX_PROMPT_CHARS);
-  return fallback || cardFallback;
+  return summary.text || (summary.attachment ? attachmentFallback : cardFallback);
 }
 
 /** Whether a displayed message represents a user-turn anchor on the right-edge rail.
@@ -106,26 +119,30 @@ export function buildMessageRailItems(
       }
     }
 
-    const replyPreview = reply
-      ? collapseLine(summarizeMessage(reply, attachmentFallback, cardFallback), MAX_REPLY_CHARS)
-      : undefined;
+    const prompt = summarizeMessage(message, attachmentFallback, cardFallback);
+    const replyPreview = reply ? summarizeMessage(reply, attachmentFallback, cardFallback) || undefined : undefined;
     const replyAuthor = reply && options.isGroup
       ? (options.botName?.(reply.authorId) || reply.authorId)
       : undefined;
+    const previous = entries.get(message);
+    if (previous && previous.index === index && previous.turnNumber === ordinal + 1 && previous.prompt === prompt
+      && previous.replyPreview === replyPreview && previous.replyAuthor === replyAuthor) return previous;
     const sourceLabel = message.botSource?.botName
       ? (message.botSource.hostName ? `${message.botSource.hostName} · ${message.botSource.botName}` : message.botSource.botName)
       : undefined;
 
-    return {
+    const entry = {
       id: message.id,
       index,
       turnNumber: ordinal + 1,
-      prompt: summarizeMessage(message, attachmentFallback, cardFallback),
+      prompt,
       ...(replyPreview ? { replyPreview } : {}),
       ...(replyAuthor ? { replyAuthor } : {}),
       ...(sourceLabel ? { sourceLabel } : {}),
       createdAt: message.createdAt,
     };
+    entries.set(message, entry);
+    return entry;
   });
 }
 

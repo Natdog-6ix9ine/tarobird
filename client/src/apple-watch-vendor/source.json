@@ -28,11 +28,15 @@
     },
     "client/src/apple-watch-vendor/questions.mjs": {
       "source": "Integration/Client/questions.mjs",
-      "sha256": "07d76a0512023846b609d661d2c9129f1afd334496a6bf1d8f5fecf1c1983296"
+      "upstreamSha256": "07d76a0512023846b609d661d2c9129f1afd334496a6bf1d8f5fecf1c1983296",
+      "localAdaptation": "Bind Watch answers to the displayed message version",
+      "sha256": "8c59a6142de1cd48bf5f14e4ccf4240883da53b8949b7f0f232df9c68edb6f65"
     },
     "client/src/apple-watch-vendor/watch-bridge.mjs": {
       "source": "Integration/Client/watch-bridge.mjs",
-      "sha256": "d5474b5bfebe65e7f386bd2dba87a9cb481027e8917c1f6921ce767cb8fd0c9d"
+      "upstreamSha256": "d5474b5bfebe65e7f386bd2dba87a9cb481027e8917c1f6921ce767cb8fd0c9d",
+      "localAdaptation": "Bind Watch answers to the displayed message version",
+      "sha256": "17a770a10435562c97446f0e030d66e1a811b81e6e09303fbe4ed3aa3c7aae67"
     },
     "client/ios/App/WatchVendor/Package.swift": {
       "source": "Package.swift",

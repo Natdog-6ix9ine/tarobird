@@ -1,25 +1,35 @@
-.background-task-group{width:100%;max-width:660px;min-width:0;border:1px solid var(--border);border-radius:10px;background:var(--raised);overflow:clip;color:var(--text)}
-.background-group-heading{display:flex;align-items:center;gap:7px;min-height:38px;width:100%;padding:8px 11px;background:var(--surface);border:0;color:var(--text);font-size:12px;text-align:start}
-.background-group-heading>svg{flex:none;color:var(--muted)}
-.background-group-title{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:550;line-height:1.5}
-.background-group-count{font-size:11px;color:var(--muted);text-align:end;line-height:1.5}
-.background-group-heading time{font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted)}
-.background-task-group .is-running,.background-task-dock .is-running{color:var(--accent)}
-.background-task-group .is-error,.background-task-dock .is-error{color:var(--red)}
-.background-group-rows[hidden],.background-group-rows>[hidden]{display:none}
-.background-task-row{border-radius:0;display:flex;align-items:center;gap:8px;min-height:38px;width:100%;padding:8px 11px;border:0;border-top:1px solid var(--border);background:transparent;color:var(--text);font-size:12px;text-align:start}
-.background-task-row:hover,.background-group-heading:hover{background:var(--hover)}
-.background-task-row>svg{flex:none;color:var(--muted)}
-.background-task-dot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--mono-signal,var(--accent))}
-.background-task-row[data-phase=done] .background-task-dot{background:var(--text)}
-.background-task-row[data-phase=error] .background-task-dot{background:var(--red)}
-.background-task-row[data-phase=error] .background-task-state{color:var(--red)}
-.background-task-row:is([data-phase=stopped],[data-phase=interrupted],[data-phase=partial]) .background-task-dot,.background-task-dot.is-uncertain{background:var(--muted)}
-.background-task-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.5}
-.background-task-row time,.background-task-state{flex:none;white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted)}
-.background-task-state{min-width:2em;text-align:end}
-.background-group-more{display:block;width:100%;min-height:32px;border:0;border-top:1px solid var(--border);background:transparent;color:var(--muted);font-size:11px}
-.background-task-dock{display:flex;align-items:center;gap:7px;flex:none;min-height:32px;margin:0 8px 4px;padding:5px 9px;border:1px solid var(--border);border-radius:8px;background:var(--raised);color:var(--text);font-size:12px;text-align:start}
-.background-task-dock>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.background-task-dock>svg{flex:none;color:var(--accent)}.background-task-dock>small{flex:none;color:var(--muted);font-size:11px}
+.background-task-group{width:100%;min-width:0;margin-block:6px;color:var(--text)}
+.background-group-heading,.background-task-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:5px 8px;min-height:36px;border:0;border-radius:8px;background:none;color:var(--muted);font-size:13px;text-align:start;line-height:1.5}
+.background-group-heading{padding-inline-start:0;width:fit-content;max-width:100%;font-size:12px;gap:5px}
+.background-group-heading>*{pointer-events:none}
+.background-group-heading>svg,.background-task-row>svg{flex:none;color:var(--muted)}
+.background-group-title{min-width:0;overflow-wrap:anywhere;font-weight:400;font-variant-numeric:tabular-nums}
+.background-group-title>span{white-space:nowrap}
+.background-group-heading[aria-expanded=true]>svg:last-child{transform:rotate(90deg)}
+.background-group-heading .is-waiting{color:var(--amber,var(--text))}
+.background-group-heading time,.background-task-row time{font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted)}
+.background-task-dock .is-running{color:var(--accent)}
+.background-task-group .is-error,.background-task-dock .is-error,.background-task-row[data-phase=error] .background-task-state{color:var(--red)}
+.background-disclosure{display:grid;grid-template-rows:1fr;visibility:visible;transition:grid-template-rows .18s ease,visibility 0s}
+.background-disclosure[inert]{grid-template-rows:0fr;visibility:hidden;transition-delay:0s,.18s}
+.background-disclosure>div{min-height:0;min-width:0;overflow:hidden}
+.background-group-rows{margin-inline-start:9px;padding-inline-start:8px;border-inline-start:1px solid var(--border)}
+.background-task-row{min-height:38px;color:var(--text)}
+.background-group-heading:hover{color:var(--text)}
+.background-task-row:hover,.background-task-row[aria-expanded=true]{background:var(--hover)}
+.background-group-heading>svg:last-child,.background-task-row>svg:last-child,.background-expand>svg{transition:transform .16s ease}
+.background-task-row[aria-expanded=true]>svg:last-child{transform:rotate(90deg)}
+.background-task-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.background-task-row time{width:8ch;text-align:end;flex:none}
+.background-task-state{display:flex;align-items:center;gap:5px;flex:none;white-space:nowrap;font-size:12px;color:var(--muted)}
+.background-task-state .spin,.engine-task-status .spin{color:var(--accent)}
+.background-task-detail{padding:6px 8px 6px 32px;min-width:0;overflow-wrap:anywhere;font-size:13px;line-height:1.55}
+.background-task-output{max-height:min(16rem,40dvh);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.background-progress{color:var(--muted);margin-block:4px}
+.background-latest-output{white-space:pre-wrap;overflow-wrap:anywhere}
+.background-task-group :focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.background-task-dock{display:flex;align-items:center;gap:7px;flex:none;min-height:34px;margin:0 8px 4px;padding:5px 10px;border:0;border-radius:10px;background:var(--surface);color:var(--text);font-size:12px;text-align:start}
+.background-task-dock>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.background-task-dock>svg{flex:none;color:var(--muted)}.background-task-dock>small{flex:none;color:var(--muted);font-size:11px}
 .background-dock-scope{color:var(--muted);font-size:11px;margin-inline-end:6px}
-@media(max-width:760px){.background-task-row{min-height:40px}.background-task-group{max-width:100%}.background-task-dock{min-height:36px}}
+@media(max-width:760px){.background-group-heading,.background-task-row,.background-task-dock{min-height:44px}.background-task-row{padding-inline:4px;gap:6px}.background-task-detail{padding-inline-start:8px}.background-task-row time{width:7ch;font-size:11px}}
+@media(prefers-reduced-motion:reduce){.background-disclosure,.background-group-heading>svg:last-child,.background-task-row>svg:last-child{transition:none}.background-group-heading .spin,.background-task-state .spin,.engine-task-status .spin{animation:none}}

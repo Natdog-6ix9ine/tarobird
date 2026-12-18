@@ -45,10 +45,12 @@ export function observeReplyWidthRoom(instance: Virtualizer<HTMLDivElement, HTML
   const node = instance.scrollElement;
   const stop = observeElementRect(instance, rect => {
     if (node) {
+      const scrollbarInset = `${Math.max(0, node.offsetWidth - rect.width) / 2}px`;
+      if (node.style.getPropertyValue("--reply-scrollbar-inset") !== scrollbarInset) node.style.setProperty("--reply-scrollbar-inset", scrollbarInset);
       const style = getComputedStyle(node);
       node.toggleAttribute("data-reply-width-room", rect.width - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) >= REPLY_WIDTH_ROOM);
     }
     callback(rect);
   });
-  return () => { stop?.(); node?.removeAttribute("data-reply-width-room"); };
+  return () => { stop?.(); node?.removeAttribute("data-reply-width-room"); node?.style.removeProperty("--reply-scrollbar-inset"); };
 }

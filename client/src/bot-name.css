@@ -5,7 +5,6 @@
 .bot-name-compact .bot-brand-icon{flex-basis:12px;width:12px;height:12px}
 .mobile-home .mh-row-tag:has(.bot-name){display:inline-flex;align-items:center;padding:0;background:transparent}
 .mobile-home .mh-row-tag .bot-name-label{padding:0 6px;border-radius:5px;background:var(--surface-alt)}
-.bot-identity strong:has(.bot-name){display:flex;min-width:0}
 .header-bot-name:has(.bot-name){display:inline-flex;align-items:center;padding:0;background:transparent}
 .conversation-header button.header-bot-name > span:has(.bot-name){display:inline-flex;min-width:0;max-width:100%;padding:0;background:transparent}
 .header-bot-name .bot-name-label{padding:2px 6px;border-radius:4px;background:var(--surface)}

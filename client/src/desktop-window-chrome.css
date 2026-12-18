@@ -16,7 +16,7 @@
 }
 /* Narrow desktops hide the sidebar while details are open; the header takes the corner. */
 @media(min-width:761px) and (max-width:1100px){
-  :root[data-window-chrome=mac-overlay]:not([data-window-fullscreen]) .host-workspace>.app-shell:has(>.conversation-details)>.conversation-main>.conversation-header{padding-left:var(--window-controls-width)}
+  :root[data-window-chrome=mac-overlay]:not([data-window-fullscreen]) .host-workspace>.app-shell[data-details-panel]>.conversation-main>.conversation-header{padding-left:var(--window-controls-width)}
 }
 /* The phone layout keeps the traffic lights (21-34px) in a strip above its headers via the shared top inset. */
 @media(max-width:760px){

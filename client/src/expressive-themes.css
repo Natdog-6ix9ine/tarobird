@@ -160,19 +160,15 @@
 :root[data-palette=cli] .sidebar-label span{margin-left:auto}
 /* Compact left-list identities in Bot, conversation and ADHD modes. Override Avatar's inline dimensions;
    keep its animated face, presence dot and state badge on the same footprint. */
-:root[data-palette=cli] .sidebar :is(.bot-identity,.conversation-row)>.avatar{width:26px;height:26px;margin-inline:7px;flex:none}
-:root[data-palette=cli] .sidebar :is(.bot-identity,.conversation-row)>.avatar>.profile-avatar{width:26px!important;height:26px!important}
-:root[data-palette=cli] .sidebar :is(.bot-identity,.conversation-row)>.avatar>.profile-avatar>svg{width:56%;height:56%}
-:root[data-palette=cli] .sidebar :is(.bot-identity,.conversation-row)>.avatar>:is(.agent-badge,.agent-typing){--agent-avatar:26px}
+:root[data-palette=cli] .sidebar :is(.conversation-row)>.avatar{width:26px;height:26px;margin-inline:7px;flex:none}
+:root[data-palette=cli] .sidebar :is(.conversation-row)>.avatar>.profile-avatar{width:26px!important;height:26px!important}
+:root[data-palette=cli] .sidebar :is(.conversation-row)>.avatar>.profile-avatar>svg{width:56%;height:56%}
+:root[data-palette=cli] .sidebar :is(.conversation-row)>.avatar>:is(.agent-badge,.agent-typing){--agent-avatar:26px}
 :root[data-palette=cli] .sidebar .conversation-row>.avatar .group-avatar-members{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
 :root[data-palette=cli] .sidebar .conversation-row>.avatar [data-composite="1"]>.group-avatar-members{grid-template-columns:minmax(0,1fr)}
 :root[data-palette=cli] .sidebar .conversation-row>.avatar :is([data-composite="2"],[data-composite="3"],[data-composite="4"])>.group-avatar-members{grid-template-columns:repeat(2,minmax(0,1fr))}
 :root[data-palette=cli] .sidebar .conversation-row>.avatar .group-avatar-members>.profile-avatar{width:100%!important;height:auto!important;aspect-ratio:1;min-width:0;min-height:0}
 /* Child chats hang off their parent as `├─` branches of the existing guide. */
-:root[data-palette=cli] :is(.bot-tree-conversations,.group-tree-topics){border-left-color:var(--cli-line)}
-:root[data-palette=cli] :is(.bot-tree-conversations,.group-tree-topics)>.conversation-row::after{content:"";position:absolute;top:50%;left:-21px;width:14px;border-top:1px solid var(--cli-line);pointer-events:none}
-:root[data-palette=cli] .group-tree-topics>.conversation-row::after{left:-7px;width:5px}
-:root[data-palette=cli] :is(.bot-tree-conversations,.group-tree-topics) .conversation-row.selected::before{display:none}
 :root[data-palette=cli] .conversation-row.selected,
 :root[data-palette=cli] .conversation-row.selected:hover:not(:disabled){background:var(--cli-rev-bg);box-shadow:none}
 :root[data-palette=cli] .conversation-row.selected :is(strong,small,small *,.row-glyph){color:var(--cli-rev-fg)}

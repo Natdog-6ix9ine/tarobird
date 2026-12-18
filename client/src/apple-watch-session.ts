@@ -112,6 +112,9 @@ export class AppleWatchSession {
           sendFrame: async (raw, scope, command) => {
             await this.assertConversation(context, generation, command.conversationId, scope);
             const frame = clientFrameSchema.parse(raw), parsed = watchCommandSchema.parse(command);
+            if (parsed.kind === "answerQuestion" && (frame.type !== "interaction.submit" || frame.messageVersion === undefined)) {
+              throw new Error("问题版本不可用，请在手机上刷新并回答。");
+            }
             await context.connection.send(frame, undefined, { command: parsed, identity: context.connection.identity, userId: context.connection.state.user!.id });
           },
           recoverCommand: async (command, scope) => {

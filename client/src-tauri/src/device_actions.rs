@@ -26,7 +26,7 @@ impl Statement {
             return Err("invalid_device_action".into());
         }
         match self.action.operation.as_str() {
-            "approve" if self.action.target.len() == 8 && self.action.target.bytes().all(|c| c.is_ascii_digit()) => {},
+            "approve" | "decision-pairing" if self.action.target.len() == 8 && self.action.target.bytes().all(|c| c.is_ascii_digit()) => {},
             "revoke" if id(&self.action.target) => {},
             "network" | "bot-message-grant" | "screen-grant" | "cloudflare-tunnel" | "terminal-grant" if digest(&self.action.target) => {},
             _ => return Err("invalid_device_action".into()),

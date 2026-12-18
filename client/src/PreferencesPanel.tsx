@@ -19,6 +19,7 @@ import { RuntimeHostContext } from "./RuntimeHost.js";
 import { DEFAULT_MONO_ACCENT, monoAccents, colorPalettes } from "./palettes.js";
 import { ExpressivePreview } from "./ExpressivePreview.js";
 import { FontSizeSlider } from "./FontSizeSlider.js";
+import { AppFontPicker } from "./AppFontPicker.js";
 import { LayoutDensityPicker } from "./LayoutDensityPicker.js";
 import { useBackAction } from "./back-navigation.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
@@ -44,6 +45,7 @@ import { DeviceName } from "./RoutesEditor.js";
 import { PlatformIcon, SettingsGroupHeading, SettingsScope, platformName } from "./SettingsParts.js";
 import { deviceOperationError } from "./device-errors.js";
 import { HubHttpError } from "./http-error.js";
+import { DecisionPairing } from "./DecisionPairing.js";
 import type { HubConnection } from "./connection.js";
 import { localeIntlTag, SUPPORTED_LANGUAGES, t, useLocale } from "./i18n.js";
 import type { Preferences } from "./storage.js";
@@ -596,6 +598,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
             <div className="settings-row"><span id="animated-avatars-setting">{t("动态头像")}</span><button type="button" className="model-brand-toggle" role="switch" aria-labelledby="animated-avatars-setting" aria-describedby="animated-avatars-note" aria-checked={preferences.animatedAvatars !== false} onClick={() => update({ ...preferences, animatedAvatars: preferences.animatedAvatars === false })}><span className="model-brand-toggle-track" aria-hidden="true"/></button></div>
           </div>
           <p id="animated-avatars-note" className="settings-note muted">{t("让列表头像随 Bot 状态变化。关闭后头像静止，状态提示仍保留，仅影响此设备。")}</p>
+          <AppFontPicker value={preferences.appFont} cli={preferences.palette === "cli"} onChange={appFont => update({ ...preferences, appFont })}/>
           <LayoutDensityPicker value={preferences.layoutDensity} onChange={layoutDensity => update({ ...preferences, layoutDensity })}/>
           <fieldset className="palette-picker">
             <legend>{t("配色风格")}</legend>
@@ -647,6 +650,7 @@ export function PreferencesPanel({ connection, preferences, update, close, forge
           <div className="settings-device-heading">{!accessOnly && <SettingsGroupHeading>{t("访问设备")}</SettingsGroupHeading>}<button type="button" className="secondary" disabled={!online || busy} aria-disabled={devicesLoading} onClick={() => { if (!devicesLoading) void load(); }}>{devicesLoading ? t("正在刷新…") : t("刷新设备列表")}</button></div>
           {!devicesLoaded && !devicesReadError && state.user?.role === "owner" && <p role="status" className="settings-note muted">{online ? t("正在读取设备列表…") : t("连接恢复后可查看已授权设备。")}</p>}
           {devicesReadError && state.user?.role === "owner" && !detailDevice && <p role="alert" className="settings-warning">{devicesLoaded ? t("设备列表未能刷新，已完成的操作仍然有效。") : t("暂时无法读取设备列表，请重试。")}</p>}
+          {online && state.user && section === "devices" && !accessOnly && <DecisionPairing connection={connection} disabled={busy}/>}
           <div ref={deviceList}>
             {currentDevice && <section className="device-section" aria-label={t("你正在使用")}><SettingsGroupHeading>{t("你正在使用")}</SettingsGroupHeading><div className="settings-group settings-devices">{deviceRow(currentDevice)}</div></section>}
             <section className="device-section" aria-label={t("其他可访问设备")}><SettingsGroupHeading>{t("其他可访问设备")} <span className="muted">{otherDevices.length}</span></SettingsGroupHeading>

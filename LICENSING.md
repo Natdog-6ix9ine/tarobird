@@ -30,6 +30,10 @@ plus bundled npm runtime dependencies via `npm run acknowledgements:generate`.
 | [quickjs-emscripten-core](https://github.com/justjake/quickjs-emscripten) | `0.32.0` | MIT | `client/package-lock.json` — Host-side adapter for the isolated third-party canvas node interpreter |
 | [@jitl/quickjs-ffi-types](https://github.com/justjake/quickjs-emscripten) | `0.32.0` | MIT | `client/package-lock.json` — Foreign-function interface types for the QuickJS interpreter |
 | [@jitl/quickjs-singlefile-browser-release-sync](https://github.com/justjake/quickjs-emscripten) | `0.32.0` | MIT | `client/package-lock.json` — QuickJS WASM interpreter compiled into the dedicated canvas node worker |
+| [@fontsource/ubuntu](https://github.com/google/fonts/tree/main/ufl/ubuntu) | `5.3.1` | Ubuntu Font Licence 1.0 (UFL-1.0) | `client/node_modules/@fontsource/ubuntu/files/` — Ubuntu, the default Latin interface font |
+| [@fontsource-variable/inter](https://github.com/rsms/inter) | `5.3.2` | OFL-1.1 | `client/node_modules/@fontsource-variable/inter/files/` — Inter, an optional Latin interface font |
+| [@fontsource-variable/noto-sans-sc](https://github.com/notofonts/noto-cjk) | `5.3.2` | OFL-1.1 | `client/node_modules/@fontsource-variable/noto-sans-sc/files/` — Noto Sans SC, the Simplified Chinese companion to Ubuntu and Inter |
+| [@hanzi.pro/webfonts-lxgw-wenkai](https://github.com/lxgw/LxgwWenKai) | `0.1.0` | OFL-1.1 | `client/node_modules/@hanzi.pro/webfonts-lxgw-wenkai/files/` — LXGW WenKai, an optional reading font (Simplified Chinese subsets) |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | `2.x` | OFL-1.1 | `client/src/assets/fonts/jetbrains-mono/` — Monospace code and terminal font bundled in the App |
 | [Sarasa Term SC](https://github.com/be5invis/Sarasa-Gothic) | `1.x` | OFL-1.1 | `client/src/assets/fonts/sarasa-term-sc/` — CJK monospace font used for code blocks and terminal views |
 | [Assistant (Excalidraw bundled font)](https://github.com/hafontia/Assistant) | `Excalidraw 0.18.1` | OFL-1.1 | `client/dist/excalidraw/0.18.1/fonts/Assistant/` — Sans-serif typeface bundled locally with the Excalidraw whiteboard |

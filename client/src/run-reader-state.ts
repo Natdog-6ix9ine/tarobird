@@ -1,7 +1,9 @@
-import { useContext, useLayoutEffect, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import { MessageOverlayContext } from "./message-overlay.js";
 
-type Reader = { key: string; kind: "report" | "process" };
+export const TurnProcessContext = createContext<ReactNode>(null);
+
+type Reader = { key: string; kind: "report" | "process" | "inline" };
 type Lease = { value: Reader | undefined };
 const readers = new WeakMap<object, Map<string, Lease>>();
 

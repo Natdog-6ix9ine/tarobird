@@ -122,8 +122,8 @@ final class DeviceIdentity {
         require(spki.length == 44 && Arrays.equals(Arrays.copyOf(spki, 12), new byte[]{0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0}), "invalid_device_action");
         String device = field(s, "deviceId", "[A-Za-z0-9_-]{1,128}"), hash = field(s, "sessionHash", "[a-f0-9]{64}");
         JSONObject action = s.optJSONObject("action"); fields(action, "operation", "target");
-        String operation = field(action, "operation", "approve|revoke|network|bot-message-grant");
-        String target = field(action, "target", operation.equals("approve") ? "[0-9]{8}" : (operation.equals("network") || operation.equals("bot-message-grant")) ? "[a-f0-9]{64}" : "[A-Za-z0-9_-]{1,128}");
+        String operation = field(action, "operation", "approve|decision-pairing|revoke|network|bot-message-grant");
+        String target = field(action, "target", (operation.equals("approve") || operation.equals("decision-pairing")) ? "[0-9]{8}" : (operation.equals("network") || operation.equals("bot-message-grant")) ? "[a-f0-9]{64}" : "[A-Za-z0-9_-]{1,128}");
         String digest = field(s, "targetDigest", "[a-f0-9]{64}"), nonce = field(s, "nonce", "[A-Za-z0-9_-]{43}");
         Object expires = s.opt("expiresAt"); require(expires instanceof Number, "invalid_device_action");
         double n = ((Number) expires).doubleValue();

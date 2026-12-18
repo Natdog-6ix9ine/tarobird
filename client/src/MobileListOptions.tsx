@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Folder, MoreHorizontal } from 'lucide-react';
 import { CreationDialog } from './CreationDialog.js';
 import { CrossHostFolderManager, FolderManager } from './ConversationFolders.js';
-import { DisconnectedBotsSwitch, HostGroupingSwitch } from './SidebarLayoutSwitch.js';
+import { DisconnectedBotsSwitch, HostGroupingSwitch } from './SidebarControls.js';
 import { RuntimeHostContext } from './RuntimeHost.js';
 import { t } from './i18n.js';
 import type { InboxHost } from './conversation-inbox.js';

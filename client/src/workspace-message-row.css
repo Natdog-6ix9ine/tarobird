@@ -1,0 +1,19 @@
+.message.bot .message-body:is(.is-working,.is-pending)>.message-meta>strong::after {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  margin-inline: 10px 5px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -4px 0 0 currentColor, 4px 0 0 currentColor;
+  color: var(--muted);
+  opacity: .55;
+}
+.message.bot .message-body.is-working>.message-meta>strong::after {
+  color: var(--mono-signal,var(--adhd-focus-color,var(--accent)));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .message.bot .message-body.is-working>.message-meta>strong::after { animation: tc-reply-dots 2.4s ease-in-out infinite; }
+}

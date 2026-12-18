@@ -79,6 +79,50 @@
       "location": "client/package-lock.json"
     },
     {
+      "id": "ubuntu",
+      "name": "@fontsource/ubuntu",
+      "category": "asset",
+      "repository": "https://github.com/google/fonts/tree/main/ufl/ubuntu",
+      "version": "5.3.1",
+      "license": "Ubuntu Font Licence 1.0 (UFL-1.0)",
+      "licenseFile": "client/licenses/fonts/Ubuntu-UFL.txt",
+      "usage": "Ubuntu, the default Latin interface font",
+      "location": "client/node_modules/@fontsource/ubuntu/files/"
+    },
+    {
+      "id": "inter",
+      "name": "@fontsource-variable/inter",
+      "category": "asset",
+      "repository": "https://github.com/rsms/inter",
+      "version": "5.3.2",
+      "license": "OFL-1.1",
+      "licenseFile": "client/licenses/fonts/Inter-OFL.txt",
+      "usage": "Inter, an optional Latin interface font",
+      "location": "client/node_modules/@fontsource-variable/inter/files/"
+    },
+    {
+      "id": "noto-sans-sc",
+      "name": "@fontsource-variable/noto-sans-sc",
+      "category": "asset",
+      "repository": "https://github.com/notofonts/noto-cjk",
+      "version": "5.3.2",
+      "license": "OFL-1.1",
+      "licenseFile": "client/licenses/fonts/Noto-Sans-SC-OFL.txt",
+      "usage": "Noto Sans SC, the Simplified Chinese companion to Ubuntu and Inter",
+      "location": "client/node_modules/@fontsource-variable/noto-sans-sc/files/"
+    },
+    {
+      "id": "lxgw-wenkai",
+      "name": "@hanzi.pro/webfonts-lxgw-wenkai",
+      "category": "asset",
+      "repository": "https://github.com/lxgw/LxgwWenKai",
+      "version": "0.1.0",
+      "license": "OFL-1.1",
+      "licenseFile": "client/licenses/fonts/LXGW-WenKai-OFL.txt",
+      "usage": "LXGW WenKai, an optional reading font (Simplified Chinese subsets)",
+      "location": "client/node_modules/@hanzi.pro/webfonts-lxgw-wenkai/files/"
+    },
+    {
       "id": "jetbrains-mono",
       "name": "JetBrains Mono",
       "category": "asset",

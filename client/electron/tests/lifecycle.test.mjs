@@ -6,13 +6,14 @@ import { installDesktopLifecycle } from '../lifecycle.mjs';
 function fixture(options = {}) {
   const app = new EventEmitter(), window = new EventEmitter(), events = [];
   Object.assign(app, { isReady: () => true, getLocale: () => 'en', quit: () => events.push(['quit-request']), relaunch: () => events.push(['relaunch']), setAsDefaultProtocolClient: () => { throw new Error('development must not register schemes'); } });
+  let visible = false;
   Object.assign(window, { webContents: Object.assign(new EventEmitter(), { send: (...value) => events.push(['send', ...value]) }),
-    isDestroyed: () => false, isMinimized: () => false, show: () => events.push(['show']), focus: () => events.push(['focus']), hide: () => events.push(['hide']) });
+    isDestroyed: () => false, isMinimized: () => false, isVisible: () => visible, show: () => { visible = true; events.push(['show']); }, focus: () => events.push(['focus']), hide: () => { visible = false; events.push(['hide']); } });
   let created = 0, initialized = false;
   const lifecycle = installDesktopLifecycle({ app, Menu: { buildFromTemplate: value => value, setApplicationMenu: value => events.push(['menu', value]) }, globalShortcut: { unregisterAll() {
     if (!app.isReady()) throw new Error('globalShortcut cannot be used before the app is ready');
     events.push(['shortcuts-cleared']);
-  } }, dialog: { showMessageBoxSync: () => 0, showMessageBox: async () => events.push(['update-blocked']) } },
+  } }, dialog: { showMessageBoxSync: parent => { events.push(['dialog', parent.isVisible()]); return options.dialogAnswer ?? 0; }, showMessageBox: async () => events.push(['update-blocked']) } },
     { ...options, addon: { initializeNotifications: () => { initialized = true; }, notificationActivationArgs: () => assert.equal(initialized, true) },
       createWindow: async options => { created++; window.options = options; return window; } });
   return { app, window, events, lifecycle, created: () => created, initialized: () => initialized };
@@ -124,6 +125,26 @@ test('workbench pages answer beforeunload before any window closes; a kept page 
   assert.equal(cancelled, 2, 'App unsaved-work cancellation also resumes workbench pages');
 });
 
+for (const kind of ['quit', 'restart']) test(`${kind} hides the window before the renderer unloads`, async () => {
+  const f = fixture(); await f.lifecycle.start();
+  if (kind === 'restart') f.lifecycle.restart();
+  f.app.emit('before-quit');
+  let prevented = false; f.window.emit('close', { preventDefault() { prevented = true; } });
+  assert.equal(prevented, false, 'the window really closes');
+  assert.deepEqual(f.events.at(-1), ['hide'], 'hidden before beforeunload/pagehide can paint the retiring document');
+  assert.equal(f.window.isVisible(), false);
+});
+for (const answer of [0, 1]) test(`unsaved-work dialog shows the hidden window first (${answer ? 'Quit hides it again' : 'Keep open leaves it shown'})`, async () => {
+  const f = fixture({ dialogAnswer: answer }); await f.lifecycle.start();
+  f.app.emit('before-quit'); f.window.emit('close', { preventDefault() {} });
+  assert.equal(f.window.isVisible(), false);
+  let prevented = false;
+  f.window.webContents.emit('will-prevent-unload', { preventDefault() { prevented = true; } });
+  assert.deepEqual(f.events.find(event => event[0] === 'dialog'), ['dialog', true], 'the question has a visible parent');
+  assert.equal(prevented, answer === 1);
+  assert.equal(f.window.isVisible(), answer === 0);
+  assert.equal(f.lifecycle.quitting, answer === 1);
+});
 test('a rejected quit preparation never authorizes exit or a deferred restart', async () => {
   let cancelled = 0;
   const f = fixture({ prepareQuit: async () => { throw Error('save failed'); }, quitCancelled: () => { cancelled++; } });

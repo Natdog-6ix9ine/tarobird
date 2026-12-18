@@ -57,6 +57,11 @@ export async function createWatchBridge({ native, getScope, getSnapshot, sendFra
           conversationId: command.conversationId, text: command.text, attachments: [] }, scope, command);
       } else if (command.kind === 'answerQuestion') {
         const form = snapshot.questions?.find(q => q.id === command.questionId && q.conversationId === command.conversationId);
+        if (!Number.isSafeInteger(form?.messageVersion) || form.messageVersion < 0) {
+          await native.complete({ token, id: command.id, json: JSON.stringify({ id: command.id, scope, state: 'rejected',
+            reason: '问题版本已变化或不可用，请在手机上刷新并回答。' }) });
+          return;
+        }
         let values;
         try { values = questionValues(form, command.answers); }
         catch {
@@ -64,7 +69,7 @@ export async function createWatchBridge({ native, getScope, getSnapshot, sendFra
           return;
         }
         await sendFrame({ v: 1, type: 'interaction.submit', conversationId: command.conversationId,
-          messageId: form.messageId, actionId: form.actionId, values, clientActionId: command.id }, scope, command);
+          messageId: form.messageId, messageVersion: form.messageVersion, actionId: form.actionId, values, clientActionId: command.id }, scope, command);
       } else if (command.kind === 'markRead') {
         if (!markConversationRead || !Number.isSafeInteger(conversation.readSeq) || command.readSeq > conversation.readSeq) throw Error('invalid_read');
         await markConversationRead(command.conversationId, command.readSeq, scope);

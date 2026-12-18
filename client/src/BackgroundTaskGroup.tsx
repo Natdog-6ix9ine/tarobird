@@ -1,28 +1,33 @@
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Check, ChevronDown, ChevronRight, GitBranch } from "lucide-react";
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { ChevronRight, CornerDownRight, GitBranch, LoaderCircle } from "lucide-react";
 import type { Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { RunPresentation } from "./RunPresentation.js";
-import { RuntimeHostActiveContext } from "./RuntimeHost.js";
+import { useRunDisclosure } from "./use-run-disclosure.js";
 import { useConnectionSelection } from "./connection-selection.js";
-import { groupElapsed, taskCounts, visibleTaskIds, type BackgroundTaskGroup as Group } from "./background-task-groups.js";
-import { formatRunDuration } from "./run-presentation.js";
+import { taskCounts, taskPhase, type BackgroundTaskGroup as Group } from "./background-task-groups.js";
 import { t, useLocale } from "./i18n.js";
 import "./background-task-groups.css";
 
-// UI disclosure only, bounded like the run reader positions. A virtualized row
-// remounts when scrolled back; keep the user's choice for the same activity state
-// so a group that started or finished meanwhile still folds/unfolds by default.
-type FocusRequest = { messageId?: string };
-type View = { expanded: boolean; all: boolean; active: boolean; focus?: FocusRequest };
+type FocusRequest = { messageId?: string; taskId?: string };
+type View = { expanded: boolean; embedded: boolean; focus?: FocusRequest };
 const views = new Map<string, View>();
 function rememberView(key: string, view: View) { views.delete(key); views.set(key, view); while (views.size > 64) views.delete(views.keys().next().value!); }
+function groupViewKey(connection: HubConnection, group: Group) {
+  return JSON.stringify([connection.identity.hubPublicKey, connection.identity.deviceId, group.key]);
+}
+export function taskGroupOpenedOutsideTurn(connection: HubConnection, group: Group) {
+  return views.get(groupViewKey(connection, group))?.embedded === false;
+}
 
-function Summary({ group }: { group: Group }) {
+function Summary({ group, offline = false }: { group: Group; offline?: boolean }) {
   const counts = taskCounts(group);
-  if (counts.done === group.tasks.length) return <>{t("{0} 个后台任务已完成", counts.done)}</>;
+  const waiting = group.tasks.filter(task => ["waiting_approval", "waiting_answer"].includes(taskPhase(task))).length;
+  const running = counts.running - waiting;
   return <>{[
-    counts.running > 0 && <span key="running" className="is-running">{t("{0} 运行中", counts.running)}</span>,
+    offline && counts.running > 0 && <span key="offline" className="is-error">{t("后台任务状态待确认")}</span>,
+    !offline && running > 0 && <span key="running" className="is-running">{t("{0} 运行中", running)}</span>,
+    waiting > 0 && <span key="waiting" className="is-waiting">{t("{0} 等待处理", waiting)}</span>,
     counts.done > 0 && <span key="done">{t("{0} 完成", counts.done)}</span>,
     counts.error > 0 && <span key="error" className="is-error">{t("{0} 失败", counts.error)}</span>,
     counts.interrupted > 0 && <span key="interrupted">{t("{0} 中断", counts.interrupted)}</span>,
@@ -30,44 +35,65 @@ function Summary({ group }: { group: Group }) {
   ].filter(Boolean).map((part, i) => <span key={i}>{i > 0 && " · "}{part}</span>)}</>;
 }
 
-export const BackgroundTaskGroup = memo(function BackgroundTaskGroup({ group, connection, focusRequest, original, locate }: { original?: Message; locate?: (conversationId: string, messageId: string) => void; focusRequest?: FocusRequest; group: Group; connection: HubConnection }) {
-  useLocale(); const hostActive = useContext(RuntimeHostActiveContext);
-  const state = useConnectionSelection(connection, value => ({ online: value.state.status === "online" && !!value.state.bots.find(bot => bot.id === group.anchor.authorId)?.online, offset: value.state.serverTimeOffset ?? 0 }));
-  const backgroundSource = useMemo(() => group.anchor.replyTo && locate ? { original, open: () => locate(group.anchor.conversationId, group.anchor.replyTo!) } : undefined, [original, locate, group.anchor.conversationId, group.anchor.replyTo]);
-  const counts = taskCounts(group), active = counts.running > 0;
-  const viewKey = `${connection.identity.hubPublicKey}:${group.key}`, remembered = views.get(viewKey);
-  const restored = remembered?.active === active ? remembered : undefined;
-  const [expanded, setExpanded] = useState(restored?.expanded ?? active), [all, setAll] = useState(restored?.all ?? false), [now, setNow] = useState(Date.now);
-  const handledFocus = useRef(remembered?.focus);
-  useEffect(() => { rememberView(viewKey, { expanded, all, active, focus: handledFocus.current }); }, [viewKey, expanded, all, active, focusRequest]);
-  const heading = useRef<HTMLButtonElement>(null);
-  const wasActive = useRef(active);
-  // A location reveals the member once. Virtualization may remount this card
-  // with the same request after the user deliberately folded it again.
-  useLayoutEffect(() => {
-    if (focusRequest?.messageId && handledFocus.current !== focusRequest && group.tasks.some(task => task.message.id === focusRequest.messageId)) {
-      handledFocus.current = focusRequest; setExpanded(true); setAll(true);
+function TaskMember({ messageId, completed, children }: { messageId: string; completed: boolean; children: ReactNode }) {
+  const restore = useRef({ reader: false, focus: false });
+  const handoff = useCallback((member: HTMLDivElement | null) => {
+    if (!member) return;
+    if (restore.current.reader || restore.current.focus) {
+      const row = member.querySelector<HTMLButtonElement>(".background-task-row");
+      if (restore.current.reader && row?.getAttribute("aria-expanded") === "false") row.click();
+      if (restore.current.focus) row?.focus({ preventScroll: true });
     }
-  }, [focusRequest, group.key]);
-  useLayoutEffect(() => { if (wasActive.current !== active) { wasActive.current = active; setExpanded(active); } }, [active]);
-  useEffect(() => { if (!active || !state.online || !hostActive) return; setNow(Date.now()); const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, [active, state.online, hostActive]);
-  const elapsed = groupElapsed(group, state.online && hostActive ? now + state.offset : 0);
-  const visibleTasks = visibleTaskIds(group);
+    return () => {
+      restore.current.reader = !!member.querySelector('.run-process-trigger[aria-expanded="true"]');
+      restore.current.focus = member.contains(document.activeElement);
+    };
+  }, []);
+  return <div ref={handoff} key={completed ? "complete" : "active"} data-background-message-id={messageId}>{children}</div>;
+}
+
+export const BackgroundTaskGroup = memo(function BackgroundTaskGroup({ group, connection, focusRequest, original, locate, embedded = false }: { embedded?: boolean; original?: Message; locate?: (conversationId: string, messageId: string) => void; focusRequest?: FocusRequest; group: Group; connection: HubConnection }) {
+  useLocale();
+  const { online } = useConnectionSelection(connection, value => ({ online: value.state.status === "online" && !!value.state.bots.find(bot => bot.id === group.anchor.authorId)?.online }));
+  const backgroundSource = useMemo(() => group.anchor.replyTo && locate ? { original, open: () => locate(group.anchor.conversationId, group.anchor.replyTo!) } : undefined, [original, locate, group.anchor.conversationId, group.anchor.replyTo]);
+  const active = taskCounts(group).running > 0;
+  const viewKey = groupViewKey(connection, group);
+  const remembered = views.get(viewKey);
+  const [choice, setChoice] = useState<{ key: string; expanded: boolean }>();
+  const expanded = choice?.key === viewKey ? choice.expanded : remembered?.expanded ?? false;
+  const showRows = useRunDisclosure(expanded);
+  const rowsId = useId();
+  function choose(next: boolean, focus = remembered?.focus) {
+    rememberView(viewKey, { expanded: next, embedded, focus });
+    setChoice({ key: viewKey, expanded: next });
+  }
+  const heading = useRef<HTMLButtonElement>(null), rows = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const target = focusRequest?.taskId ?? focusRequest?.messageId;
+    if (!target || remembered?.focus === focusRequest || !group.tasks.some(task => task.message.id === target)) return;
+    choose(true, focusRequest);
+    const focus = () => {
+      const button = rows.current?.querySelector<HTMLButtonElement>(`[data-background-message-id="${CSS.escape(target)}"] .background-task-row`);
+      if (!button || button.closest("[inert]")) return;
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: "nearest", behavior: "instant" });
+    };
+    const timer = window.setTimeout(focus, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 190);
+    return () => clearTimeout(timer);
+  }, [focusRequest, viewKey]);
   return <section className={`background-task-group${expanded ? " is-expanded" : " is-collapsed"}`} data-background-group-id={group.anchor.id} aria-label={t("后台任务组")} onContextMenu={event => event.stopPropagation()}>
-    <button type="button" className="background-group-heading" ref={heading} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-      {active || counts.done !== group.tasks.length ? <GitBranch size={14}/> : <Check size={14}/>}
-      <span className="background-group-title">{expanded ? t("后台任务 {0}", group.tasks.length) : active && !state.online ? t("后台任务状态待确认") : <Summary group={group}/>}</span>
-      {expanded && <span className="background-group-count">{active && !state.online ? t("状态待确认") : <Summary group={group}/>}</span>}
-      {!expanded && <><time>{formatRunDuration(elapsed)}</time><span>{t("查看")}</span></>}
-      {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+    <button type="button" className="background-group-heading" ref={heading} aria-controls={rowsId} aria-expanded={expanded} onClick={() => choose(!expanded)}>
+      <CornerDownRight size={14} aria-hidden="true"/>
+      {active && online && <LoaderCircle className="spin" size={13} aria-hidden="true"/>}
+      <span className="background-group-title">{t("{0} 个后台任务", group.tasks.length)} · <Summary group={group} offline={!online}/></span>
+      <ChevronRight size={14} aria-hidden="true"/>
     </button>
-    {/* Keep the existing reader mounted when the last task finishes or the list
-        folds. Its portal and per-message journal remain independent. */}
-    <div hidden={!expanded} className="background-group-rows">
-      {group.tasks.map(task => <div key={task.message.id} data-background-message-id={task.message.id} hidden={!all && !visibleTasks.has(task.message.id)}>
-        <RunPresentation compact compactReturnFocus={heading} backgroundSource={backgroundSource} run={task.run} block={task.block} message={task.message} connection={connection}/>
-      </div>)}
-      {group.tasks.length > 5 && <button type="button" className="background-group-more" aria-expanded={all} onClick={() => setAll(value => !value)}>{all ? t("收起") : t("还有 {0} 个", group.tasks.length - 5)}</button>}
+    <div ref={rows} id={rowsId} className="background-disclosure" inert={!expanded}>
+      <div className="background-group-rows">
+        {showRows && group.tasks.map(task => <TaskMember key={JSON.stringify([task.message.id, task.run.id])} messageId={task.message.id} completed={taskPhase(task) === "done" && task.message.status === "complete"}>
+          <RunPresentation compact compactReturnFocus={heading} backgroundSource={backgroundSource} run={task.run} block={task.block} message={task.message} connection={connection}/>
+        </TaskMember>)}
+      </div>
     </div>
   </section>;
 });

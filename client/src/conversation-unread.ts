@@ -1,5 +1,5 @@
 import type { Conversation } from '../../src/client-protocol/index.js';
-import type { ConversationActivity, SidebarLayout } from './storage.js';
+import type { ConversationActivity } from './storage.js';
 import { listedConversations } from './dispatcher.js';
 
 export type UnreadHostMatch = {
@@ -93,18 +93,17 @@ export function filterUnreadHostItems(
   return { matchingIds, conversations, botIds, groupIds };
 }
 
-/** Whether opening `conversationId` targets an unread (or pending) item in the current layout
+/** Whether opening `conversationId` targets an unread (or pending) item in the conversation list
  * (so it should stay retained in the filtered list while being read). */
 export function isUnreadSelectionTarget(
   all: readonly Conversation[],
   activity: Readonly<Record<string, ConversationActivity>>,
   globalPins: readonly string[] = [],
   conversationId: string,
-  layout: SidebarLayout,
   filter: InboxFilter = 'unread',
 ): boolean {
   if (!conversationId) return false;
   const match = filterUnreadHostItems(all, activity, globalPins, undefined, filter);
   if (match.matchingIds.has(conversationId)) return true;
-  return layout === 'conversations' && match.groupIds.has(conversationId);
+  return match.groupIds.has(conversationId);
 }

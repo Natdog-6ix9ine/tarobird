@@ -12,7 +12,7 @@ export type WatchNative = {
   disable(): Promise<void>;
   suspend(): Promise<void>;
 };
-export type WatchQuestion = { id: string; conversationId: string; messageId: string; actionId: string; questions: unknown[]; phoneOnlyReason?: string };
+export type WatchQuestion = { id: string; conversationId: string; messageId: string; messageVersion?: number; actionId: string; questions: unknown[]; phoneOnlyReason?: string };
 export type WatchSnapshot = {
   version: number; scope: string; revision: number; generatedAt: number; enabled: boolean; hostOnline: boolean; demo: boolean; hostName: string;
   conversations: { id: string; title: string; botName: string; canSend: boolean; [key: string]: unknown }[];

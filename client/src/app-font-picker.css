@@ -1,0 +1,10 @@
+.app-font-picker{min-width:0;margin:16px 0;padding:0;border:0}
+.app-font-picker>legend{padding:0;font-size:14px;font-weight:600}
+.app-font-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,232px),1fr));gap:8px;margin-top:8px}
+.app-font-options>label{position:relative;min-width:0;cursor:pointer}
+.settings-content .app-font-options>label>input[type=radio]{position:absolute;top:12px;right:12px;width:15px;height:15px;min-height:0;margin:0;padding:0;accent-color:var(--accent);cursor:pointer}
+.app-font-card{display:grid;gap:5px;height:100%;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);color:var(--text);font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.app-font-card>strong{padding-right:22px;font-size:13px;font-weight:600}
+.app-font-options label:hover .app-font-card{border-color:var(--border-strong)}
+.app-font-options input:checked+.app-font-card{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.app-font-options input:focus-visible+.app-font-card{outline:2px solid var(--focus);outline-offset:2px}

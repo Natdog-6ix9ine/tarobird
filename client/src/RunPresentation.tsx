@@ -2,9 +2,9 @@ import { renderCodexWebCitations } from "../../src/runtime/codex-web-citations.j
 import { writeClipboardText } from "./clipboard-write.js";
 import { TurnStopContext } from "./use-turn-stop.js";
 import { DiffViewerTrigger } from "./DiffViewerTrigger.js";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowLeftFromLine, ArrowRightToLine, Check, ChevronRight, ChevronsLeft, ChevronsRight, CircleStop, Copy, Download, GitBranch, ListTree, LoaderCircle, RefreshCw, Search } from "lucide-react";
+import { ArrowLeftFromLine, ArrowRightToLine, Bot, Terminal, X, ChevronRight, ChevronsLeft, ChevronsRight, CircleStop, Copy, Download, GitBranch, ListTree, LoaderCircle, RefreshCw, Search } from "lucide-react";
 import type { Block, Message } from "../../src/client-protocol/index.js";
 import { RUN_ENTRY_LIMIT, runPageSchema, scopedJournal, isGoalTurnEnded, type ScopedJournal, type RunEntry, type RunPage, type RunSummary } from "../../src/client-protocol/run.js";
 import type { HubConnection } from "./connection.js";
@@ -15,15 +15,18 @@ import { AttachmentFile } from "./Content.js";
 import { exportAttachment } from "./attachment-export.js";
 import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { STOP_CONFIRMATION_MS, stopOutcome, type StopWait } from "./run-stop.js";
-import { entryStatus, formatRunDuration, runDiff, runEntryTitle, runKind, runPhaseLabel, runSources, runExitCode, runPlan, runScopeLabel, runScopeParent, runProse, runInput, runWaitEngine, codexAgentReports, codexAgentStatus } from "./run-presentation.js";
+import { entryStatus, formatRunDuration, runDiff, runEntryTitle, runKind, runPhaseLabel, runSources, runExitCode, runPlan, runScopeLabel, runScopeParent, runOutput, runInput, runWaitEngine, codexAgentReports, codexAgentStatus } from "./run-presentation.js";
 import { backgroundTaskNotice } from "../../src/client-protocol/background-task.js";
 import { scopedTaskLabelSchema } from "../../src/client-protocol/engine-tasks.js";
 import { BackgroundTaskReference, type BackgroundSource } from "./BackgroundTaskReference.js";
 import { useMessageOverlay } from "./message-overlay.js";
-import { useRunReaderState } from "./run-reader-state.js";
+import { TurnProcessContext, useRunReaderState } from "./run-reader-state.js";
 import { ReplyWidthContext, replyWidthKey, setReplyWide, useReplyWide } from "./reply-width.js";
 import { useRunReportPreview } from "./RunReportPreview.js";
 import { RunReport } from "./RunReport.js";
+import { BackgroundReport, ReplyCopy } from "./BackgroundReport.js";
+import { useRunDisclosure } from "./use-run-disclosure.js";
+import { TaskStatusIcon } from "./TaskStatusIcon.js";
 import { ScopedTaskDescription } from "./ScopedTaskDescription.js";
 import { localeBcp47, localeIntlTag, t, useLocale } from "./i18n.js";
 import { useConnectionSelection } from "./connection-selection.js";
@@ -41,19 +44,20 @@ const activePhase = (phase: RunSummary["phase"]) => !["done", "partial", "error"
 
 export function RunPresentation({ run, block, message, connection, backgroundSource, compact = false, compactReturnFocus }: { compactReturnFocus?: React.RefObject<HTMLButtonElement | null>; compact?: boolean; run: RunSummary; block: Extract<Block, { type: "card" }>; message: Message; connection: HubConnection; backgroundSource?: BackgroundSource }) {
   const requestStop = useContext(TurnStopContext);
+  const turnProcess = useContext(TurnProcessContext);
   useLocale(); const hostActive = useContext(RuntimeHostActiveContext);
   const state = useConnectionSelection(connection, value => ({
     status: value.state.status, bots: value.state.bots, runScopesAvailable: value.state.runScopesAvailable,
     serverTimeOffset: value.state.serverTimeOffset, ...value.stopReceipt(),
   }));
-  const key = JSON.stringify([connection.identity.hubPublicKey, connection.identity.deviceId, message.conversationId, message.id, run.id]);
+  const scoped = block.extra?.scopedRun !== undefined;
+  const key = JSON.stringify([connection.identity.hubPublicKey, connection.identity.deviceId, message.conversationId, message.authorId, message.id, scoped, run.id]);
   const [opened, open] = useRunReaderState(key);
   const [stopWait, setStopWait] = useState<StopWait>(), [stopExpired, setStopExpired] = useState<StopWait>(), [error, setError] = useState("");
   const trigger = useRef<HTMLButtonElement>(null), reportTrigger = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLElement>(null);
-  const detailFocus = useMemo(() => ({ get current() { return compact && !trigger.current?.getClientRects().length ? compactReturnFocus?.current ?? trigger.current : trigger.current; } }), [compact, compactReturnFocus]);
+  const detailFocus = useMemo(() => ({ get current() { return compact && (!trigger.current?.getClientRects().length || !!trigger.current.closest("[inert]")) ? compactReturnFocus?.current ?? trigger.current : trigger.current; } }), [compact, compactReturnFocus]);
   const reportFocus = useMemo(() => ({ get current() { return reportTrigger.current ?? detailFocus.current ?? card.current; } }), [detailFocus]);
-  const scoped = block.extra?.scopedRun !== undefined;
   // Only the desktop main list offers a width control, and only on a main reply.
   const replyWidth = useContext(ReplyWidthContext);
   const widthKey = replyWidth && !compact && !scoped ? replyWidthKey(connection.identity.hubPublicKey, connection.identity.deviceId, message.conversationId, message.id) : undefined;
@@ -95,7 +99,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const reportedStopping = active && run.phase === "stopping";
   const stopState = stopWait ? stopOutcome(stopWait, connection.stopReceipt(), stopExpired === stopWait) : reportedStopping ? "waiting" : undefined;
   const waiting = active && stopState === "waiting";
-  const phase = interrupted ? "interrupted" : waiting ? "stopping" : run.phase;
+  const phase = interrupted ? "interrupted" : message.status === "error" && run.phase === "done" ? "error" : waiting ? "stopping" : run.phase;
   const [now, setNow] = useState(Date.now);
   const ticking = active && !disconnected && !interrupted && !scopeUnsupported && hostActive;
   useEffect(() => {
@@ -124,16 +128,22 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     }
     catch { setStopWait(current => current === request ? previous : current); setError(t("停止请求未发送，请恢复连接后重试。")); }
   };
-  // Reuse the already-cleaned, full App answer text. Drop only the legacy
-  // process panels/status/button chrome; original card remains the fallback.
-  const prose = runProse(block);
   const notice = backgroundTaskNotice(block);
+  const finished = phase === "done" && message.status === "complete" && !notice?.delivery && (!notice?.status || notice.status === "done") && !scopeUnsupported;
+  const { prose, intermediate } = useMemo(() => runOutput(block, finished), [block, finished]);
   const backgroundNote = block.elements.find(entry => entry.id === "run_background_note")?.text;
-  useLayoutEffect(() => { open(current => hostActive && current?.key === key && !(current.kind === "process" && scopeUnsupported) ? current : undefined); }, [key, hostActive, scopeUnsupported]);
-  useMessageOverlay(message.id, opened?.key === key && hostActive);
-  const reportPreview = useRunReportPreview(prose.map(entry => entry.text!).join("\n\n"), active);
-  const publicReply = prose.map(entry => entry.text!).join("\n\n").trim();
-  const inlineScopedReply = scoped && !active && publicReply.length > 0 && publicReply.length <= 1600 && publicReply.split("\n").length <= 16;
+  const previous = useRef({ key, finished });
+  useLayoutEffect(() => {
+    const settled = previous.current.key === key && !previous.current.finished && finished;
+    previous.current = { key, finished };
+    open(current => hostActive && current?.key === key && !(current.kind !== "report" && scopeUnsupported)
+      && !(settled && current.kind === "inline") ? current : undefined);
+  }, [key, hostActive, scopeUnsupported, finished, open]);
+  useMessageOverlay(message.id, opened?.key === key && opened.kind !== "inline" && hostActive);
+  const answer = prose.map(entry => entry.text!).join("\n\n");
+  const reportPreview = useRunReportPreview(scoped && !compact && active && !interrupted ? answer : "", active);
+  const publicReply = answer.trim();
+  const inlineScopedReply = !active || interrupted;
   // Wall time is not evidence of engine progress. Freeze offline/terminal
   // records; a gap between public events does not imply idle or stalled work.
   const observedNow = now + (state.serverTimeOffset ?? 0);
@@ -146,32 +156,113 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const retrySeconds = recovering && run.current?.status === "waiting"
     ? Math.max(0, Math.ceil((run.current.at + Number(runInput(run.current).delayMs ?? 0) - Math.max(run.current.at, observedNow)) / 1000)) : 0;
   const phaseLabel = notice?.delivery === "unconfirmed" ? t("交付未确认") : scopeUnsupported && active ? t("最后状态待确认") : disconnected ? t("连接中断，当前状态待确认") : active && run.current && phase === "working" ? runEntryTitle(run.current) : phase === "done" && backgroundNote ? t("本轮已回复") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded ? t("本轮已结束") : runPhaseLabel(phase);
+  const [reveal, setReveal] = useState<{ key: string; expanded: boolean }>();
+  const revealKey = key + (finished ? ":done" : active && !interrupted ? ":live" : ":attention");
+  const revealed = reveal?.key === revealKey ? reveal.expanded : !finished;
+  const detailId = useId(), processId = useId();
+  const panelTrigger = useRef<HTMLButtonElement>(null);
+  const large = run.count > 50;
+  const panelOpen = opened?.key === key && opened.kind === "process" && large;
+  const expanded = hostActive && (!compact || !!revealed) && !scopeUnsupported && opened?.key === key && (opened.kind === "inline" || panelOpen);
+  const showJournal = useRunDisclosure(expanded);
+  const expand = () => open({ key, kind: "inline" });
+  const collapse = () => {
+    open(undefined);
+    detailFocus.current?.focus({ preventScroll: true });
+  };
+  const detailProps = { goalTurnEnded, scoped, run, phase, observedNow, sync, connection, message,
+    report: compact ? () => open({ key, kind: "report" }) : undefined };
   const readers = <>
-    {opened?.key === key && opened.kind === "report" && hostActive && createPortal(<RunReport key={key} status={phaseLabel} block={block} message={message} source={backgroundSource} returnFocus={reportFocus} close={() => open(undefined)} process={scopeUnsupported ? undefined : () => open({ key, kind: "process" })}/>, document.body)}
-    {opened?.key === key && opened.kind === "process" && hostActive && !scopeUnsupported && createPortal(<RunDetails key={key} goalTurnEnded={goalTurnEnded} scoped={scoped} run={run} phase={phase} observedNow={observedNow} sync={sync} connection={connection} message={message} view={position(key)} returnFocus={detailFocus} close={() => open(undefined)} report={compact ? () => open({ key, kind: "report" }) : undefined}/>, document.body)}
+    {opened?.key === key && opened.kind === "report" && hostActive && createPortal(<RunReport key={key} status={phaseLabel} block={block} message={message} source={backgroundSource} returnFocus={reportFocus} close={() => open(undefined)} process={scopeUnsupported ? undefined : expand}/>, document.body)}
+    {panelOpen && expanded && createPortal(<RunDetails key={key} {...detailProps} view={position(key + ":panel")} returnFocus={panelTrigger} close={expand}/>, document.body)}
   </>;
-  if (compact && scoped) return <>
-    <button type="button" ref={trigger} className="background-task-row" data-phase={phase}
-      title={`${taskLabel.success ? taskLabel.data.label : t("后台任务")} · ${phaseLabel}`} aria-label={t("查看子代理过程：{0}", taskLabel.success ? taskLabel.data.label : t("后台任务"))}
-      onClick={() => open({ key, kind: scopeUnsupported ? "report" : "process" })}>
-      <span className={`background-task-dot${disconnected || scopeUnsupported ? " is-uncertain" : ""}`} aria-hidden="true"/>
-      <span className="background-task-name">{taskLabel.success ? taskLabel.data.label : t("后台任务")}</span>
-      <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
-      <span className="background-task-state">{notice?.delivery === "unconfirmed" ? t("交付未确认") : disconnected || scopeUnsupported ? t("待确认") : phase === "done" ? t("完成") : phase === "error" ? t("失败") : ["stopped", "interrupted"].includes(phase) ? t("中断") : phase === "partial" ? t("待确认") : ["waiting_approval", "waiting_answer"].includes(phase) ? t("等待") : run.count ? t("{0} 步", `${run.count}${run.truncated ? "+" : ""}`) : t("运行中")}</span>
-      <ChevronRight size={13} aria-hidden="true"/>
-    </button>
-    {readers}
+  const waitingForUser = phase === "waiting_approval" || phase === "waiting_answer";
+  const needsAttention = disconnected || scopeUnsupported || ["error", "interrupted", "stopped", "partial"].includes(phase);
+  const current = active && phase === "working" && run.current && !needsAttention;
+  const label = current && run.current?.status === "running" ? t("正在运行") + " · " + phaseLabel : phaseLabel;
+  const summary = current || !run.count || (active && (needsAttention || waitingForUser)) ? label : label + " · " + t("{0} 个动作", run.count);
+  const duration = formatRunDuration(elapsed);
+  const status = <>
+    {ticking && !waitingForUser && <LoaderCircle size={14} className="spin" aria-hidden="true"/>}
+    {(needsAttention || waitingForUser) && <span className="run-state-dot" aria-hidden="true"/>}
+    <span className="run-phase-label" aria-live="polite">{summary}</span>
+    <span aria-hidden="true">·</span><time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{duration}</time>
   </>;
+  const followUp = scoped && !compact && notice && (!active || interrupted) && message.authorType === "bot" && block.elements.every(element => element.type === "markdown");
+  const processButton = scopeUnsupported ? <div className="native-run-status is-interrupted">{status}</div> :
+    <button type="button" ref={trigger} className={followUp ? "run-process-trigger background-process" : `native-run-status run-process-trigger${needsAttention ? " is-interrupted" : waitingForUser ? " is-waiting" : ""}`}
+      aria-controls={processId} aria-expanded={expanded} aria-label={t("查看运行过程")} aria-description={summary + " · " + duration}
+      title={summary} onClick={expanded ? collapse : expand}
+      onKeyDown={event => { if (expanded && event.key === "Escape") { event.stopPropagation(); collapse(); } }}>
+      {followUp ? run.count ? t("{0} 个动作", run.count) : t("查看运行过程") : finished && !goalTurnEnded && !backgroundNote
+        ? <><span className="run-phase-label">{phaseLabel}</span> · <time>{duration}</time></> : status}<ChevronRight size={14} className="run-chevron" aria-hidden="true"/>
+    </button>;
+  const plan = planPreview && <RunPlanPanel
+    runId={run.id} items={planPreview.items} total={planPreview.total} completed={planPreview.completed}
+    truncated={planPreview.truncated} active={active && !interrupted && !scopeUnsupported} live={ticking}
+  />;
+  const output = run.current?.output || (run.current?.kind === "text" ? run.current.text : undefined);
+  const progress = active && !interrupted && <>
+    {thinking && !waitingForUser && <ThinkingPreview live={ticking && phase === "thinking"} text={(thinking.truncated ? "…" : "") + runReportExcerpt(thinking.text, true).replace(/^…/, thinking.truncated ? "" : "…")}/>}
+    {output && !publicReply.includes(output) && <div className="run-current-output">{runReportExcerpt(output, true)}</div>}
+  </>;
+  const processBody = !scopeUnsupported && <div className="run-disclosure" id={processId} inert={!expanded}>
+    <div>{showJournal && hostActive && <>
+      {finished && plan}
+      {!scoped && turnProcess}
+      {intermediate.map((entry, index) => <div className="card-text run-intermediate" key={entry.id ?? index}><MarkdownText text={entry.text!} reply/></div>)}
+      <RunDetails key={key} {...detailProps} inline enabled={expanded && !panelOpen} view={position(key)} returnFocus={detailFocus} close={collapse}
+        panel={large && <button type="button" className="run-panel-trigger" ref={panelTrigger} onClick={() => open({ key, kind: "process" })}>{t("在面板中查看全部")}</button>}/>
+    </>}</div>
+  </div>;
+  if (compact && scoped) {
+    const name = taskLabel.data?.label || t("后台任务");
+    const uncertain = disconnected || scopeUnsupported || phase === "partial" || notice?.delivery === "unconfirmed";
+    const status = notice?.delivery === "unconfirmed" ? t("交付未确认") : uncertain ? t("待确认") : phase === "done" ? t("完成") : phase === "error" ? t("失败") : ["stopped", "interrupted"].includes(phase) ? t("已停止") : ["waiting_approval", "waiting_answer"].includes(phase) ? t("等待") : t("运行中");
+    return <>
+      <button type="button" className="background-task-row" data-phase={phase} aria-controls={detailId} aria-expanded={!!revealed}
+        title={name + " · " + phaseLabel} onClick={() => { if (revealed) open(undefined); setReveal({ key: revealKey, expanded: !revealed }); }}>
+        {taskLabel.data?.kind === "background" ? <Terminal size={16}/> : <Bot size={16}/>}
+        <span className="background-task-name">{name}</span>
+        <span className="background-task-state">
+          <TaskStatusIcon status={uncertain ? "unknown" : phase} />{status}
+        </span>
+        <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
+        <ChevronRight size={14} aria-hidden="true"/>
+      </button>
+      <div id={detailId} className="background-disclosure" inert={!revealed}>
+        <div>{(revealed || reveal?.key === revealKey) && <div className="background-task-detail">
+          {processButton}{processBody}
+          {!finished && plan}
+          <div className="background-task-output" tabIndex={0} role="region" aria-label={t("最近进展")}>
+            {taskLabel.success && (name.length > 32 || name.includes("\n")) && <ScopedTaskDescription text={name}/>}
+            {progress}
+            {publicReply && <MarkdownText text={publicReply} reply/>}
+          </div>
+        </div>}</div>
+      </div>
+      {readers}
+    </>;
+  }
+  if (followUp) {
+    return <>
+      <BackgroundReport key={key} block={block} prose={prose} message={message} source={backgroundSource} phase={phase} elapsed={t("耗时：{0}", duration)} process={!scopeUnsupported && processButton}>
+        {processBody}
+        {!finished && plan}
+      </BackgroundReport>
+      {scopeUnsupported && <p className="run-notice">{t("当前连接暂不提供子任务过程，已保留公开回复。")}</p>}
+      {run.detailsUnavailable && <p className="run-notice">{t("部分过程尚未同步，回复不受影响。")}</p>}
+      {backgroundNote && <p className="run-notice">{backgroundNote}</p>}
+      {readers}
+    </>;
+  }
   return <section ref={card} tabIndex={-1} className={`native-run${scoped ? " is-scoped" : ""}`} aria-label={t("运行回复")} data-phase={phase}>
     <div className="native-run-heading">
     {scoped && <span className="run-scope-heading"><GitBranch size={14}/>{t(notice ? "后台任务" : "子代理")}</span>}
-    <div className={`native-run-status${active && run.current && phase === "working" && !disconnected && !scopeUnsupported ? " has-current" : ""}${disconnected || interrupted ? " is-interrupted" : ""}`}>
-      {active && !disconnected && !interrupted && !scopeUnsupported && !["waiting_approval", "waiting_answer"].includes(phase) ? <LoaderCircle size={14} className="spin"/> : phase === "done" && !goalTurnEnded ? <Check size={14}/> : <span className="run-state-dot"/>}
-      <span>{phaseLabel}</span>
-      <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
-    </div>
+    {processButton}
     {widthKey && <button type="button" className="native-run-width" aria-pressed={wide} aria-label={wide ? t("恢复阅读宽度") : t("加宽这条回复")} title={wide ? t("恢复阅读宽度") : t("加宽这条回复")} onClick={toggleWidth}>{wide ? <ArrowLeftFromLine size={14} aria-hidden="true"/> : <ArrowRightToLine size={14} aria-hidden="true"/>}</button>}
     </div>
+    {processBody}
     {scoped && notice && <BackgroundTaskReference notice={notice} message={message} source={backgroundSource} compact/>}
     {scoped && taskLabel.success && <ScopedTaskDescription key={taskLabel.data.label} text={taskLabel.data.label}/>}
     {scopeUnsupported && <p className="run-notice">{t("当前连接暂不提供子任务过程，已保留公开回复。")}</p>}
@@ -183,19 +274,12 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
       ? t("会话进度已保留，约 {0} 秒后自动重试。可随时停止。", retrySeconds)
       : run.current?.status === "waiting" ? t("会话进度已保留，即将自动重试。可随时停止。")
         : t("正在续接原会话，已完成的工作仍然保留。可随时停止。")}</p>}
-    {thinking && <ThinkingPreview live={ticking && phase === "thinking"} text={(thinking.truncated ? "…" : "") + runReportExcerpt(thinking.text, true).replace(/^…/, thinking.truncated ? "" : "…")}/>}
-    {planPreview && <RunPlanPanel
-      runId={run.id}
-      items={planPreview.items}
-      total={planPreview.total}
-      completed={planPreview.completed}
-      truncated={planPreview.truncated}
-      active={active && !interrupted && !scopeUnsupported}
-      live={active && !disconnected && !interrupted && !scopeUnsupported}
-    />}
+    {progress}
+    {!finished && plan}
     {scoped && !inlineScopedReply ? reportPreview.preview : <div className="native-run-prose">{prose.map((entry, index) => <div className="card-text" key={entry.id ?? index}><MarkdownText text={entry.text!} reply/></div>)}</div>}
     {backgroundNote && <p className="run-notice">{backgroundNote}</p>}
-    <div className="native-run-actions">{scoped && !inlineScopedReply && reportPreview.needsReader && <button type="button" ref={reportTrigger} className="run-report-trigger" onClick={() => open({ key, kind: "report" })}>{t("查看完整回复")}</button>}{!scopeUnsupported && <button ref={trigger} className="run-process-trigger" onClick={() => open({ key, kind: "process" })} aria-label={t("查看运行过程")}><ChevronRight size={14}/><span>{run.count ? t("过程 · {0} 个动作", run.count) : t("查看运行过程")}</span></button>}
+    <div className="native-run-actions">{scoped && !inlineScopedReply && reportPreview.needsReader && <button type="button" ref={reportTrigger} className="run-report-trigger" onClick={() => open({ key, kind: "report" })}>{t("查看完整回复")}</button>}
+      {!scoped && publicReply && <ReplyCopy key={key} text={answer}/>}
       {!scoped && <DiffViewerTrigger connection={connection} message={message}/>}
       {!scoped && active && !interrupted && <button className="run-stop" disabled={disconnected || waiting} onClick={() => void stop()}><CircleStop size={14}/>{waiting ? t("等待停止确认") : waitingInKimiQueue ? t("停止等待") : waitingForBackground || waitingForNativeInput ? t("取消等待") : t("停止")}</button>}
     </div>{error && <p role="alert">{error}</p>}
@@ -212,7 +296,7 @@ function ThinkingPreview({ text, live }: { text: string; live: boolean }) {
   </div>;
 }
 
-function RunDetails({ goalTurnEnded, scoped, run, phase, observedNow, sync, message, connection, view, close, returnFocus, report }: { goalTurnEnded?: boolean; report?: () => void; scoped: boolean; run: RunSummary; phase: RunSummary["phase"]; observedNow: number; sync?: ScopedJournal; message: Message; connection: HubConnection; view: View; close: () => void; returnFocus: React.RefObject<HTMLButtonElement | null> }) {
+function RunDetails({ inline, enabled = true, panel, goalTurnEnded, scoped, run, phase, observedNow, sync, message, connection, view, close, returnFocus, report }: { inline?: boolean; enabled?: boolean; panel?: React.ReactNode; goalTurnEnded?: boolean; report?: () => void; scoped: boolean; run: RunSummary; phase: RunSummary["phase"]; observedNow: number; sync?: ScopedJournal; message: Message; connection: HubConnection; view: View; close: () => void; returnFocus: React.RefObject<HTMLButtonElement | null> }) {
   const locale = useLocale(); const [after, setAfter] = useState(view.after), [query, setQuery] = useState(view.query), [search, setSearch] = useState(view.query);
   const [before, setBefore] = useState(view.before), [tail, setTail] = useState(!!view.tail);
   const [page, setPage] = useState<RunPage>(), [error, setError] = useState(""), [busy, setBusy] = useState(false), [exporting, setExporting] = useState(false), [notice, setNotice] = useState("");
@@ -253,6 +337,7 @@ function RunDetails({ goalTurnEnded, scoped, run, phase, observedNow, sync, mess
   const updateWhen = age < 60_000 ? t("刚刚") : new Intl.RelativeTimeFormat(localeBcp47(locale), { numeric: "always" }).format(-Math.floor(age / unitMs), unit);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController(); setBusy(true); setError("");
     let reading = false, requestedRevision = "";
     let trailing: ReturnType<typeof setTimeout> | undefined;
@@ -310,7 +395,7 @@ function RunDetails({ goalTurnEnded, scoped, run, phase, observedNow, sync, mess
     // a bounded catch-up window; older history never polls indefinitely.
     const timer = setInterval(() => { if ((liveDetails.current || Date.now() < terminalPollUntil.current) && online === "online") void read(); }, 1000);
     return () => { clearInterval(timer); clearTimeout(trailing); controller.abort(); if (refreshDetails.current === invalidate) refreshDetails.current = undefined; };
-  }, [connection, message.id, after, before, tail, tailAvailable, query, refresh, online, scoped]);
+  }, [connection, message.id, after, before, tail, tailAvailable, query, refresh, online, scoped, enabled]);
   // Streaming events can arrive faster than a request through a relay. Keep
   // the in-flight read and coalesce revisions instead of aborting every event.
   useEffect(() => { refreshDetails.current?.(); }, [freshness]);
@@ -336,10 +421,13 @@ function RunDetails({ goalTurnEnded, scoped, run, phase, observedNow, sync, mess
     finally { if (alive.current) setExporting(false); }
   };
   const hasPagination = page?.next != null || page?.previous != null || after > 0 || before !== undefined || tail || view.history.length > 0;
-  return <CreationDialog title={t("运行过程")} closeLabel={t("关闭运行过程")} close={close} returnFocus={returnFocus} className="run-details" back>
+  const contents = <>
+    {panel}
     <p className="run-details-meta"><span className="run-details-phase">{disconnected ? t("连接中断，当前状态待确认") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded && phase === "done" ? t("本轮已结束") : runPhaseLabel(phase)}</span><span>{t("{0} 个动作完成", run.completed)}{run.failed ? ` · ${t("{0} 个动作失败", run.failed)}` : ""}{run.model ? ` · ${run.model}${run.effort ? ` · ${run.effort}` : ""}` : ""}</span></p>
     {report && <button type="button" className="run-report-trigger" onClick={report}>{t("查看完整回复")}</button>}
-    <form className="run-details-tools" onSubmit={e => { e.preventDefault(); view.query = search.trim(); view.history = []; setQuery(view.query); move(0); reload(value => value + 1); }}><label><Search size={16}/><input aria-label={t("搜索过程记录")} placeholder={t("搜索过程记录")} value={search} maxLength={200} onChange={e => setSearch(e.target.value)}/></label><button>{t("搜索")}</button><button type="button" disabled={busy || online !== "online"} onClick={() => reload(value => value + 1)} aria-label={t("刷新过程记录")} title={t("刷新过程记录")}><RefreshCw size={16}/></button><button type="button" disabled={exporting || online !== "online"} onClick={() => void exportRun()} aria-label={t("导出过程记录")} title={t("导出过程记录")}><Download size={16}/></button></form>
+    <form className="run-details-tools" onSubmit={e => { e.preventDefault(); view.query = search.trim(); view.history = []; setQuery(view.query); move(0); reload(value => value + 1); }}><label><Search size={16}/><input aria-label={t("搜索过程记录")} placeholder={t("搜索过程记录")} value={search} maxLength={200} onChange={e => setSearch(e.target.value)}/></label><button>{t("搜索")}</button><button type="button" disabled={busy || online !== "online"} onClick={() => reload(value => value + 1)} aria-label={t("刷新过程记录")} title={t("刷新过程记录")}><RefreshCw size={16}/></button><button type="button" disabled={exporting || online !== "online"} onClick={() => void exportRun()} aria-label={t("导出过程记录")} title={t("导出过程记录")}><Download size={16}/></button>
+      {inline && <button type="button" aria-label={t("关闭运行过程")} onClick={close}><X size={16}/></button>}
+    </form>
     <div className="run-details-body" ref={body} onScroll={e => { view.scroll = e.currentTarget.scrollTop; }} aria-busy={busy}>
       {/* Two stable lines keep changing relative-time text from wrapping and
           moving the journal. Exact time is also readable on touch screens.
@@ -377,7 +465,10 @@ function RunDetails({ goalTurnEnded, scoped, run, phase, observedNow, sync, mess
       {tailAvailable && <button aria-label={t("跳到最新记录")} title={t("跳到最新记录")} disabled={busy || page?.next == null} onClick={() => { view.history = []; move(0, undefined, true); }}><ChevronsRight size={16}/></button>}
       </>}
     </footer>}
-  </CreationDialog>;
+  </>;
+  return inline ? <div className="run-inline-details" role="region" aria-label={t("运行过程")}
+    onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Node)) { event.stopPropagation(); close(); } }}>{contents}</div>
+    : <CreationDialog title={t("运行过程")} closeLabel={t("关闭运行过程")} close={close} returnFocus={returnFocus} className="run-details" back>{contents}</CreationDialog>;
 }
 
 function RunStep({ entry, initialOpen, change }: { entry: RunEntry; initialOpen: boolean; change: (open: boolean) => void }) {

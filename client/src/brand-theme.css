@@ -47,9 +47,19 @@
    - No `transition: all`, no animated width/height, no forced smooth scroll.
    ========================================================================== */
 
+@font-face{font-family:Ubuntu;src:url("@fontsource/ubuntu/files/ubuntu-latin-400-normal.woff2") format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Ubuntu;src:url("@fontsource/ubuntu/files/ubuntu-latin-500-normal.woff2") format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:Ubuntu;src:url("@fontsource/ubuntu/files/ubuntu-latin-700-normal.woff2") format("woff2");font-weight:700;font-display:swap}
+@font-face{font-family:Inter;src:url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");font-weight:400 700;font-display:swap}
+
 /* ---------- Tokens: light (also data-theme=system on a light OS) ---------- */
 :root{
-  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --font-system:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --font-cjk:"Noto Sans SC Variable",var(--font-system);
+  --font-ubuntu:Ubuntu,var(--font-cjk);
+  --font-inter:Inter,var(--font-cjk);
+  --font-wenkai:"LXGW WenKai",var(--font-system);
+  --font-sans:var(--font-ubuntu);
   --font-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
 
   --green:#1d7a45; --green-soft:#e7f3eb; --orange:#9a5800; --orange-soft:#fbf2e2; --red:#c1353b; --red-soft:#fcecec;
@@ -71,8 +81,14 @@
   font-family:var(--font-sans); color-scheme:light;
 }
 :root[lang^="ja"]{
-  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Yu Gothic","Meiryo","Noto Sans JP","Noto Sans CJK JP",sans-serif;
+  --font-jp:"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Yu Gothic","Meiryo","Noto Sans JP","Noto Sans CJK JP";
+  --font-system:-apple-system,BlinkMacSystemFont,"SF Pro Text",var(--font-jp),sans-serif;
+  --font-cjk:var(--font-system);
+  --font-wenkai:var(--font-jp),"LXGW WenKai",sans-serif;
 }
+:root:where([data-font=system]){--font-sans:var(--font-system)}
+:root:where([data-font=inter]){--font-sans:var(--font-inter)}
+:root:where([data-font=wenkai]:not([data-palette=cli])){--font-sans:var(--font-wenkai);font-synthesis:weight}
 /* ---------- Tokens: dark (explicit, and system on a dark OS) ---------- */
 :root[data-theme=dark]{
 
@@ -155,7 +171,7 @@ select:not([multiple]){-webkit-appearance:none;appearance:none;padding-right:30p
 kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
 /* Lists clip their overflow, so their focus ring sits inside the row. Grouped
    sheet lists and anchored menus are flush-edged lists too. */
-:is(.conversation-row,.bot-identity,.group-toggle,.topic-tabs button,.topic-directory-row,.topic-default-row,.forward-target,.file-unit,.search-results>button,.settings-navigation>button,.welcome-action,.mobile-chat-action-list>button,.message-sheet-list>a,.attachment-source-list>button,.command-menu button):focus-visible{outline-offset:-2px}
+:is(.conversation-row,.topic-tabs button,.topic-directory-row,.topic-default-row,.forward-target,.file-unit,.search-results>button,.settings-navigation>button,.welcome-action,.mobile-chat-action-list>button,.message-sheet-list>a,.attachment-source-list>button,.command-menu button):focus-visible{outline-offset:-2px}
 
 /* ---------- Wordmark: scenes show the mascot, then the name; sidebars show the name only ---------- */
 .wordmark{display:inline-flex;align-items:center;gap:9px;min-width:0;color:var(--text)}
@@ -196,29 +212,14 @@ kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
 .conversation-list{padding-bottom:10px;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
 .empty-sidebar{margin:8px 0;padding:8px;font-size:12.5px;line-height:1.6;color:var(--muted)}
 /* Bot → independent chats, group → topics: one guide line per parent. */
-.bot-tree,.group-tree{margin:0 0 6px}
-.bot-tree-heading{gap:0}
-.bot-identity{min-height:48px;padding:4px 8px;gap:10px;border-radius:var(--radius)}
-.bot-identity:hover:not(:disabled){background:var(--canvas-hover)}
-.bot-identity>span:last-child{gap:0}
-.bot-identity strong{font-size:13.5px;font-weight:600;letter-spacing:-.005em;color:var(--text)}
-.bot-identity small{font-size:11.5px;color:var(--muted)}
-.bot-tree-heading>.icon-button{width:28px;height:28px;padding:6px;border-radius:var(--radius);color:var(--muted)}
-.bot-tree-heading>.icon-button:hover:not(:disabled){background:var(--canvas-hover);color:var(--text)}
-@media(hover:hover) and (pointer:fine){
-  .bot-tree-heading>.icon-button{opacity:0}
-  .bot-tree-heading:is(:hover,:focus-within)>.icon-button{opacity:1}
-}
-.bot-tree-conversations,.group-tree-topics{margin:0 0 6px 28px;padding-left:7px;border-left:1px solid var(--border)}
 /* The guide follows the 40px portrait's centre; chat text aligns with the Bot
    name. Topics retain their extra glyph instead of repeating the parent image. */
-.bot-tree-conversations{padding-left:21px}
 .conversation-row{position:relative;align-items:center;min-height:38px;margin:1px 0;padding:6px 8px;gap:10px;border-radius:var(--radius)}
 .conversation-row:hover:not(:disabled){background:var(--canvas-hover)}
 /* Press is one tone darker than hover and starts on pointer-down; nothing scales,
    and the selected chip keeps its raised fill. */
-:is(.conversation-row:not(.selected),.bot-identity,.file-center-entry,.archive-actions button):active:not(:disabled){background:var(--selected-row)}
-:is(.conversation-row:not(.selected),.bot-identity):active:not(:disabled) .avatar i{border-color:var(--selected-row)}
+:is(.conversation-row:not(.selected),.file-center-entry,.archive-actions button):active:not(:disabled){background:var(--selected-row)}
+:is(.conversation-row:not(.selected)):active:not(:disabled) .avatar i{border-color:var(--selected-row)}
 .conversation-row strong{font-size:13.5px;font-weight:550;color:var(--text)}
 .conversation-row small{font-size:12px;color:var(--muted)}
 .conversation-row>span.row-text{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
@@ -226,17 +227,10 @@ kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
 .row-glyph{display:grid;place-items:center;flex-shrink:0;width:16px;align-self:flex-start;height:20px;color:var(--muted)}
 .conversation-row:not(:has(small)) .row-glyph{align-self:center}
 .conversation-row.topic-row{padding-left:8px!important}
-.bot-tree-conversations .conversation-row,.group-tree-topics .topic-row{min-height:34px;padding:6px 8px}
-.bot-tree-conversations strong,.group-tree-topics strong{font-size:13px;font-weight:450}
-.bot-tree-conversations small{font-size:12px}
 /* Desktop navigation keeps the two-line preview but removes stacked row/group
    whitespace. Phone navigation retains its larger touch targets below. */
 @media(min-width:761px){
   .sidebar .sidebar-label{padding-top:12px;padding-bottom:4px}
-  .sidebar :is(.bot-tree,.group-tree){margin-bottom:4px}
-  .sidebar .bot-identity{min-height:44px;padding-block:2px}
-  .sidebar :is(.bot-tree-conversations,.group-tree-topics){margin-bottom:0}
-  .sidebar :is(.bot-tree-conversations,.group-tree-topics) .conversation-row{min-height:34px;margin-block:0;padding-block:3px}
   /* Read and selected conversations share a clear title/preview hierarchy. */
   .sidebar .conversation-row>span.row-text{gap:2px;line-height:1.4}
   .sidebar .conversation-row strong{font-size:13.5px;font-weight:600;line-height:1.4}
@@ -248,9 +242,6 @@ kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
 .conversation-row.selected strong{font-weight:600}
 .conversation-row.selected .row-glyph{color:var(--text)}
 /* The selected child lights its segment of the parent's guide line. */
-:is(.bot-tree-conversations,.group-tree-topics) .conversation-row.selected::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:1px;background:var(--accent);animation:tc-guide-in var(--t-med) var(--ease-out) both}
-.group-toggle{width:28px;height:28px;min-height:28px;padding:6px;color:var(--muted);border-radius:var(--radius)}
-.group-toggle:hover:not(:disabled){background:var(--canvas-hover);color:var(--text)}
 /* Unread is a tinted counter and the row title gains weight, so the sidebar reads
    by hierarchy instead of a column of solid dots. */
 .unread-badge{min-width:18px;height:18px;padding:0 6px;border-radius:9px;background:var(--primary-bg);color:var(--on-primary);font-size:10.5px;font-weight:700;line-height:18px;letter-spacing:.01em;text-align:center;font-variant-numeric:tabular-nums}
@@ -280,7 +271,7 @@ kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
 .avatar.topic{background:transparent!important}
 .avatar i{right:-2px;bottom:-2px;width:10px;height:10px;border:2px solid var(--canvas)}
 .avatar i:not(.online){display:none}
-.conversation-row:hover .avatar i,.bot-identity:hover .avatar i{border-color:var(--canvas-hover)}
+.conversation-row:hover .avatar i{border-color:var(--canvas-hover)}
 .conversation-row.selected .avatar i{border-color:var(--raised)}
 /* People stay round; Bot animal portraits use soft tiles, including custom pictures. */
 .profile-avatar,.profile-avatar-user,.profile-avatar-bot{border-radius:50%;background:var(--avatar-bg);color:var(--avatar-fg)}
@@ -416,12 +407,21 @@ kbd{font:500 11px/1 var(--font-sans);color:var(--muted)}
 .conversation-intro{padding:22px 0 12px;font-size:11.5px;letter-spacing:.01em;color:var(--muted)}
 .conversation-intro svg{width:13px;height:13px;color:var(--muted)}
 .virtual-messages{max-width:760px}
-/* Desktop chat uses the pane edges, not a centred reading column. Keep long
-   replies bounded on their row so wider windows do not create longer lines. */
 @media(min-width:761px){
   .virtual-messages{max-width:none}
   .message:not(.user){max-width:760px}
   :root[data-palette=cli] .message.user{max-width:760px}
+  :where(:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane))>.conversation-main{
+    --conversation-reading-width:760px;
+    --conversation-inset:28px;
+  }
+  :where(:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane))>.conversation-main>.message-scroll{
+    scrollbar-gutter:stable both-edges;
+    padding-inline:max(0px,calc(var(--conversation-inset) - var(--reply-scrollbar-inset,0px)));
+  }
+  :where(:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane)>.conversation-main>.message-scroll)>.virtual-messages>.message{
+    inset-inline:0;margin-inline:auto;max-width:var(--conversation-reading-width)
+  }
 }
 /* Rows only gain padding/flex alignment here; .message transform stays owned by react-virtual. */
 .message{gap:12px;padding:4px 0 6px}
@@ -714,8 +714,14 @@ summary[data-disclosure-icon]::-webkit-details-marker{display:none}
 
 /* ---------- Composer ---------- */
 /* A single outlined input, growing with the draft on all WebViews. */
-.composer-wrap{max-width:816px;padding:8px 28px 20px}
-@media(min-width:761px){.composer-wrap{max-width:none}}
+.composer-wrap{max-width:816px;padding:8px var(--conversation-inset,28px) 20px}
+@media(min-width:761px){
+  .composer-wrap{max-width:none}
+  :where(:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane))>.conversation-main>.composer-wrap{
+    max-width:calc(var(--conversation-reading-width) + 2 * var(--conversation-inset));
+    margin-inline:auto;
+  }
+}
 .composer{border:1px solid var(--border-strong);border-radius:18px;background:var(--raised);box-shadow:0 2px 8px #00000004;transition:border-color var(--t-fast) var(--ease-out),box-shadow var(--t-fast) var(--ease-out)}
 @media(min-width:761px){
   .composer{padding-block:8px}
@@ -727,17 +733,17 @@ summary[data-disclosure-icon]::-webkit-details-marker{display:none}
 .composer:focus-within{border-color:var(--composer-focus);box-shadow:0 0 0 2px var(--ring)}
 .composer textarea{height:46px;min-height:0;padding:11px 16px 9px;font-size:calc(1rem + 1px);line-height:1.62;color:var(--text)}
 /* Main desktop drafts follow the chosen reading size, including narrow windows. */
-@media(hover:hover) and (pointer:fine){
-  :root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer>textarea{font-size:1rem}
+@media(min-width:761px) and (hover:hover) and (pointer:fine){
+  :root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer>.composer-text-entry>textarea{font-size:1rem}
 }
 /* Desktop prompts are interface hints, independent of the reading/input size.
    Native phones, compact panes and the side composer keep their own sizing. */
 @media(min-width:761px){
   /* Main and side use the same vertical rhythm. Redistribute each row's
      existing padding so the outer height and multiline measurements stay put. */
-  :root:not([data-platform=ios],[data-platform=android]) :is(.app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer,.side-compose>.side-composer)>textarea{--composer-text-lift:8px;padding-top:3px;padding-bottom:17px}
+  :root:not([data-platform=ios],[data-platform=android]) :is(.app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer>.composer-text-entry,.side-compose>.side-composer)>textarea{--composer-text-lift:8px;padding-top:3px;padding-bottom:17px}
   :root:not([data-platform=ios],[data-platform=android]) :is(.app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer,.side-compose>.side-composer)>.composer-toolbar{padding-top:4px;padding-bottom:6px}
-  :root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer>textarea::placeholder{font-size:13px}
+  :root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer>.composer-text-entry>textarea::placeholder{font-size:13px}
 }
 .composer textarea:focus-visible{outline:none;box-shadow:none}
 .composer-toolbar{gap:2px;padding:0 10px 10px 8px}
@@ -1094,14 +1100,13 @@ dialog:focus{outline:none}
   .sidebar-backdrop,.sidebar-backdrop:hover:not(:disabled){background:var(--scrim)}
   .sidebar-backdrop{animation:tc-fade var(--t-fast) linear both}
   .brand{height:56px}
-  .brand>.icon-button,.bot-tree-heading>.icon-button,.sidebar-footer .icon-button,.group-toggle{width:44px;height:44px;padding:12px}
+  .brand>.icon-button,.sidebar-footer .icon-button{width:44px;height:44px;padding:12px}
   .sidebar-footer>.icon-button:has(.profile-avatar){padding:9px}
   .sidebar-footer{height:56px}
   .sidebar-create button,.file-center-entry{min-height:44px}
   .search-box{height:44px}
   .search-box input{font-size:16px}
-  .bot-identity{min-height:48px}
-  .conversation-row,.bot-tree-conversations .conversation-row,.group-tree-topics .topic-row{min-height:48px}
+  .conversation-row{min-height:48px}
   /* Header priority on phones: the conversation title comes first. "新对话" and
      the route/latency label stay in the DOM (accessible names, e2e text) but
      fold into 44px icon targets; the offline banner still speaks. */
