@@ -8,6 +8,8 @@ export const botCapabilitiesSchema = z.object({
   coverage: z.literal("partial"),
   entries: z.array(z.object({
     id: z.string(), kind: z.enum(["skill", "mcp"]), name: z.string(), description: z.string(),
+    invocationName: z.string().optional(),
+    invocationMode: z.literal("hint").optional(),
     scope: z.enum(["user", "workspace", "plugin", "bridge", "system", "bot"]),
     source: z.string(), status: z.enum(["discovered", "configured", "disabled"]),
     transport: z.enum(["stdio", "http", "sse", "ws", "sdk", "unknown"]).optional(),

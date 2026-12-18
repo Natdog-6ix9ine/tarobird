@@ -1,3 +1,4 @@
+import { withProjectReviewIsolation } from "./project-review-isolation.js";
 import { handleCoreRestart } from "./restart-command.js";
 import { isBotControl } from "../client-protocol/bot-messages.js";
 import { isGeneratedVoiceFilename } from "../client-protocol/voice-presentation.js";
@@ -48,6 +49,7 @@ import {
 import {
   stopCoreConversation,
   handleCoreApprovalTextCommand,
+  hasPendingCoreApprovalForConversation,
   isCoreApprovalTextCommand,
   renderCoreConversationStop,
   requestCoreApproval,
@@ -634,7 +636,8 @@ async function runAcceptedCoreMessage(
     return true;
   }
 
-  if (isCoreApprovalTextCommand(commandText)) {
+  const hasPendingApproval = hasPendingCoreApprovalForConversation(input.runtime, normalized);
+  if (isCoreApprovalTextCommand(commandText, hasPendingApproval)) {
     const accessDecision = input.bridge.checkAccess
       ? await input.bridge.checkAccess({
         chatId: normalized.bridgeAccessChatId,
@@ -661,6 +664,8 @@ async function runAcceptedCoreMessage(
       return true;
     }
     const approvalResult = await handleCoreApprovalTextCommand({
+      decisionActor: normalized.decisionActor,
+      allowNaturalAliases: hasPendingApproval,
       channel: input.channel,
       runtime: input.runtime,
       chatId: normalized.chatId,
@@ -1429,6 +1434,7 @@ function scheduleBatchedCoreTurn(
       // already-merged text — see mergeBatchedTexts.
       text: mergeBatchedTexts([...existing.members, normalized]),
       asrRoutingText: [...existing.members, normalized].map(member => member.asrRoutingText ?? member.text).join("\n"),
+      ownerText: [...existing.members, normalized].map(member => member.ownerText).filter(Boolean).join("\n") || undefined,
       attachments: [...existing.normalized.attachments, ...stampedAttachments],
     };
     existing.texts.push(normalized.text);
@@ -2617,7 +2623,7 @@ async function runNormalizedCoreMessage(
           const attempt = ++nativeGoalAttempt;
           nativeGoalAttemptOpen = true;
           try {
-            const response = await input.bridge.handleAuthorizedMessage({ ...turnInput,
+            const response = await withProjectReviewIsolation(normalized.botSource?.requestId, cfg.engine, () => input.bridge.handleAuthorizedMessage({ ...turnInput,
               ...(cfg.engine === "claude" ? { onNativeGoal: (update: ClaudeNativeGoalUpdate) => {
                 // A native callback belongs to one engine attempt. Do not let a
                 // late callback from an earlier repair/turn revive its banner.
@@ -2634,7 +2640,7 @@ async function runNormalizedCoreMessage(
                   runCard?.setGoalObjective?.("");
                 }
               } } : {}),
-            });
+            }));
             if (cfg.engine === "claude") {
               nativeGoalObserved ||= response.nativeGoal !== undefined;
               // A repair is another native turn. An earlier active receipt is
@@ -2654,8 +2660,8 @@ async function runNormalizedCoreMessage(
           // Only this first turn is the owner's message as typed. `requestText` may already carry transcripts and
           // the Bridge adds a quoted message; the repair prompts below are the Host's own. A Bot's message, an
           // agent-bus prompt and a group-discussion turn were not typed by the owner of this conversation.
-          result = await runBridgeTurn(normalized.botSource || normalized.agentBus || normalized.groupDiscussion
-            ? bridgeTurnInput : { ...bridgeTurnInput, authoredText: normalized.text,
+          result = await runBridgeTurn(normalized.botSource || normalized.agentBus || normalized.groupDiscussion || normalized.bridgeChatType !== "private"
+            ? bridgeTurnInput : { ...bridgeTurnInput, ...(normalized.ownerText ? { authoredText: normalized.ownerText } : {}),
               ...(channelProfile() === "gateway" && normalized.bridgeChatType === "private" && !normalized.historyInputMerged
                 && !normalized.text.trimStart().startsWith("/") && !normalized.goalObjective
                 ? { historyInputMessageId: normalized.messageId } : {}),

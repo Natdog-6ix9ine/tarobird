@@ -22,6 +22,7 @@ import { conversationPinsSchema, pinReconcileItemSchema, type ConversationPinsSt
 import { crossHostFolderOrderSchema, type CrossHostFolderOrderState } from "../../src/client-protocol/cross-host-folder-order.js";
 import { DEFAULT_MONO_ACCENT, DEFAULT_PALETTE, DEFAULT_THEME, isColorPalette, isMonoAccent, type ColorPalette, type MonoAccent } from "./palettes.js";
 import { normalizeLayoutDensity, type LayoutDensity } from "./layout-density.js";
+import { normalizeAppFont, type AppFont } from "./app-font.js";
 import { storedLocale, type LocalePreference } from "./system-locale.js";
 import { forgetSavedQuotaHost } from "./usage-readings.js";
 import type { NamedBot } from "./bot-references.js";
@@ -50,10 +51,15 @@ export type PendingPairing = { code: string; expiresAt: number; joined?: true; s
 export type Identity = { deviceId: string; name: string; privateKey?: CryptoKey; keyRef?: string; platform?: "web" | "macos" | "windows" | "ios" | "android"; publicKey: string; hubPublicKey?: string; deployment?: Deployment; routes: Route[]; pendingPairing?: PendingPairing };
 export type LocalReset = { keyRef?: string };
 export type ConversationActivity = { preview: string; previewStatus?: ConversationPreviewStatus | null; at: number; unread: Record<string, number>; lastContentSeq: number; attention?: Record<string, MessageAttention>; replies?: Record<string, BotReply>; workingReplies?: Record<string, number> };
-export type SidebarLayout = "bots" | "conversations";
+/** The retired Bot/conversation list-layout preference: an old stored value is ignored and dropped on the next save. */
+export function dropRetiredListLayout(value: Partial<Preferences>): Partial<Preferences> {
+  const saved = { ...value } as Partial<Preferences> & { sidebarLayout?: unknown };
+  delete saved.sidebarLayout;
+  return saved;
+}
 import { defaultLoadBalancingPreferences, type LoadBalancingPreferences } from "../../src/client-protocol/host-balancer.js";
-export type Preferences = { sidebarLayout: SidebarLayout; /** 全览 in the Host sidebar; the layout above is kept for when it closes. */ sidebarOverview?: boolean; sidebarGroupByHost: boolean; showDisconnectedBots: boolean; showTicketConversations: boolean; layoutDensity: LayoutDensity; theme: "system" | "light" | "dark"; palette: ColorPalette; monoAccent?: MonoAccent; locale: LocalePreference; fontSize: number; quietStart: string; quietEnd: string; showModelIcons: boolean; animatedAvatars: boolean; animations: boolean; linkPreviewStyle: LinkPreviewStyle; loadBalancing?: LoadBalancingPreferences; /** Legacy device-wide defaults for scopes where the user has not made an explicit choice. */ pinnedPlugins?: string[]; /** Header pins keyed by the plugin installation scope. */ pinnedPluginsByScope?: Record<string, string[]> };
-export const defaultPreferences: Preferences = { sidebarLayout: "bots", sidebarGroupByHost: false, showDisconnectedBots: false, showTicketConversations: false, layoutDensity: normalizeLayoutDensity(undefined), theme: DEFAULT_THEME, palette: DEFAULT_PALETTE, monoAccent: DEFAULT_MONO_ACCENT, locale: "system", fontSize: 14, quietStart: "", quietEnd: "", showModelIcons: true, animatedAvatars: true, animations: true, linkPreviewStyle: "card", loadBalancing: defaultLoadBalancingPreferences };
+export type Preferences = { /** 全览 in the Host sidebar. */ sidebarOverview?: boolean; sidebarGroupByHost: boolean; showDisconnectedBots: boolean; showTicketConversations: boolean; layoutDensity: LayoutDensity; appFont: AppFont; theme: "system" | "light" | "dark"; palette: ColorPalette; monoAccent?: MonoAccent; locale: LocalePreference; fontSize: number; quietStart: string; quietEnd: string; showModelIcons: boolean; animatedAvatars: boolean; animations: boolean; linkPreviewStyle: LinkPreviewStyle; loadBalancing?: LoadBalancingPreferences; /** Legacy device-wide defaults for scopes where the user has not made an explicit choice. */ pinnedPlugins?: string[]; /** Header pins keyed by the plugin installation scope. */ pinnedPluginsByScope?: Record<string, string[]> };
+export const defaultPreferences: Preferences = { sidebarGroupByHost: false, showDisconnectedBots: false, showTicketConversations: false, layoutDensity: normalizeLayoutDensity(undefined), appFont: normalizeAppFont(undefined), theme: DEFAULT_THEME, palette: DEFAULT_PALETTE, monoAccent: DEFAULT_MONO_ACCENT, locale: "system", fontSize: 14, quietStart: "", quietEnd: "", showModelIcons: true, animatedAvatars: true, animations: true, linkPreviewStyle: "card", loadBalancing: defaultLoadBalancingPreferences };
 export type ConversationDraft = { files: File[]; workbench?: WorkbenchDraft; reply?: Message; previewChoice?: string | null; previewStyle: import("../../src/client-protocol/links.js").LinkPreviewStyle; recipients?: string[] };
 export type DraftPreview = { text: string; files: number; reply: boolean };
 type StoredConversationDraft = Omit<ConversationDraft, "files"> & { files: { bytes: ArrayBuffer; name: string; type: string; lastModified: number; recording?: boolean }[]; revision: string; owner: string; size: number; active: number };
@@ -1196,11 +1202,12 @@ export class ClientCache {
     } finally { if (hintKey) this.clearSelectionHint(hintKey, hint); }
   }
   async preferences(): Promise<Preferences> {
-    const saved = await (await this.db).get("settings", "preferences") as Partial<Preferences> | undefined;
+    const record = await (await this.db).get("settings", "preferences") as Partial<Preferences> | undefined;
+    const saved = record && dropRetiredListLayout(record);
     // Missing or retired palettes use Monochrome; preserve all other saved choices.
     // A saved record keeps its language; a device without one follows the system.
     // Retain the legacy animations field, but the retired App switch is always on.
-    return { ...defaultPreferences, ...saved, locale: storedLocale(saved), animations: true, animatedAvatars: saved?.animatedAvatars !== false, linkPreviewStyle: saved?.linkPreviewStyle === "inline" ? "inline" : "card", layoutDensity: normalizeLayoutDensity(saved?.layoutDensity), sidebarGroupByHost: saved?.sidebarGroupByHost === true, showDisconnectedBots: saved?.showDisconnectedBots === true, showTicketConversations: saved?.showTicketConversations === true, sidebarLayout: saved?.sidebarLayout === "conversations" ? "conversations" : "bots", palette: isColorPalette(saved?.palette) ? saved.palette : DEFAULT_PALETTE, monoAccent: isMonoAccent(saved?.monoAccent) ? saved.monoAccent : DEFAULT_MONO_ACCENT };
+    return { ...defaultPreferences, ...saved, locale: storedLocale(saved), animations: true, animatedAvatars: saved?.animatedAvatars !== false, linkPreviewStyle: saved?.linkPreviewStyle === "inline" ? "inline" : "card", layoutDensity: normalizeLayoutDensity(saved?.layoutDensity), appFont: normalizeAppFont(saved?.appFont), sidebarGroupByHost: saved?.sidebarGroupByHost === true, showDisconnectedBots: saved?.showDisconnectedBots === true, showTicketConversations: saved?.showTicketConversations === true, palette: isColorPalette(saved?.palette) ? saved.palette : DEFAULT_PALETTE, monoAccent: isMonoAccent(saved?.monoAccent) ? saved.monoAccent : DEFAULT_MONO_ACCENT };
   }
   async savePreferences(value: Preferences): Promise<void> { const tx = await this.write(["settings"]); await tx.objectStore("settings").put(value, "preferences"); await tx.done; }
   async draft(id: string): Promise<string> { return (await (await this.db).get("settings", `draft:${id}`)) as string ?? ""; }

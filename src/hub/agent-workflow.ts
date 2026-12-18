@@ -1,34 +1,477 @@
+import { horizontalGraph, repairGraphLayout } from "../client-protocol/project-layout.js";
 import { createHash } from "node:crypto";
-import { agentHandoffSendSchema, type AgentWorkflowCommand, type AgentWorkflowDirectory, type AgentWorkflowState } from "../client-protocol/agent-handoff.js";
+import {
+  agentHandoffSendSchema,
+  type AgentWorkflowCommand,
+  type AgentWorkflowDirectory,
+  type AgentWorkflowState,
+} from "../client-protocol/agent-handoff.js";
 import type { BotMessages } from "./bot-messages.js";
+import {
+  effectiveProjectGateMode,
+  projectWorkerLabel,
+  PROJECT_DUPLICATE_ERROR,
+  PROJECT_DUPLICATE_MESSAGE,
+  PROJECT_HUMAN_DECISION_ERROR,
+  type Project,
+  type ProjectCardDecisionRecord,
+  type ProjectFlow,
+  type ProjectFlowCommand,
+  type ProjectGraph,
+  type WorkflowAttention,
+} from "../client-protocol/projects.js";
+import {
+  advanceProjectGraph as advanceGraph,
+  buildNodeExecutionEnvelope,
+  graphOutput,
+  inactiveBranch,
+  isBranchRejection,
+  nodeRequest,
+  nodeTitle,
+  persistProjectArtifacts,
+  resumeGraph,
+  sequentialProjectGraph,
+  type NodeRun,
+} from "./project-graph.js";
+import { nodeRevisionReport, revisionPlan } from "../client-protocol/project-revision.js";
+import { workspaceSnapshot } from "./project-changes.js";
+import type { HubDatabase } from "./database.js";
+import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controller.js";
 import { HubError, type HubStore } from "./store.js";
+import { projectHasExecutionWorker, projectHasWorker, requireProjectLoan, workflowProjects } from "./projects.js";
+import {
+  gateMessageId,
+  hasSecretLikeContent,
+  resolveWorkerSnapshot,
+  reviewProjectCard,
+  reviewProjectGate,
+  upsertCardDecisionRecord,
+} from "./project-review.js";
+
+export type ProjectDecisionActor = {
+  deviceId?: string;
+  botProvenance?: boolean;
+  consumePresenceToken?: (actionDigest: string) => Promise<void>;
+};
+
+export function computeGateDecisionActionDigest(input: {
+  projectId: string;
+  runId: string;
+  nodeId: string;
+  round: number;
+  approve: boolean;
+  envelopeDigest?: string;
+}): string {
+  return createHash("sha256")
+    .update(
+      `project-gate-decide:v1:${input.projectId}:${input.runId}:${input.nodeId}:${input.round}:${input.approve ? "1" : "0"}:${input.envelopeDigest ?? ""}`,
+    )
+    .digest("hex");
+}
+
+export async function assertHumanProjectDecisionDeviceInTransaction(
+  db: HubDatabase,
+  userId: string,
+  deviceId: string | undefined,
+  botProvenance = false,
+): Promise<string> {
+  if (botProvenance || !deviceId || deviceId.startsWith("cli_")) {
+    throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+  }
+  const resolved = await resolveInteractiveDecisionDeviceInTransaction(db, deviceId, userId);
+  if (!resolved || resolved.role !== "owner") {
+    throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+  }
+  return resolved.deviceId;
+}
 
 type Guard = () => Promise<void>;
-type Run = NonNullable<AgentWorkflowState["run"]> & { revision: number; queued: boolean; ownerId: string; queuedAt?: number };
+type Run = NonNullable<AgentWorkflowState["run"]> & {
+  revision: number;
+  queued: boolean;
+  ownerId: string;
+  queuedAt?: number;
+  createdAt?: number;
+  graph?: ProjectGraph;
+  progress?: NodeRun[];
+  approvalBots?: string[];
+  finishedAt?: number;
+  artifacts?: ProjectFlow["artifacts"];
+  loans?: ProjectFlow["loans"];
+  sequential?: NodeRun[];
+  sequentialOrigin?: boolean;
+  reviewer?: {
+    id: string;
+    mode: Project["approvalMode"];
+    gateMode?: "manual" | "suggest" | "auto";
+    policyGeneration?: number;
+  };
+  parentId?: string;
+  nodeRevision?: boolean;
+  rootId?: string;
+  generation?: number;
+  supersededBy?: string;
+  fingerprints?: string[];
+  sourceDigest?: string;
+};
 type RecordState = Omit<AgentWorkflowState, "run"> & { run?: Run };
+
 const prefix = "agent-workflow:conversation:";
+const reportPrefix = "project-workflow-report:";
+const snapshotPrefix = "project-workflow-files:";
+const dispatchIntentKey = (intentId: string) => `project-dispatch-intent:v1:${intentId}`;
+
+type Report = {
+  due: number;
+  conversationId: string;
+  source: string;
+  owner: string;
+  entries: string[];
+  completed?: number;
+  runs?: { id: string; revision: number; gate?: { nodeId: string; round: number } }[];
+  standalone?: boolean;
+};
+
 const isActive = (run: Run | undefined) => run?.state === "ready" || run?.state === "queued";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const reviewedGateDigest = (envelope: string | undefined, worker: string | undefined) => digest(JSON.stringify([envelope, worker]));
+
+function protectedWorkKey(run: Pick<Run, "graph" | "config">, index: number): string {
+  const step = run.config.steps[index]!;
+  const node = run.graph?.nodes[index];
+  return digest(JSON.stringify([step.targetBotId, step.instruction.trim(), (node?.acceptance ?? "").trim()]));
+}
+
+function nodeEffectiveGate(run: Pick<Run, "graph" | "config" | "approvalBots">, index: number): boolean {
+  const node = run.graph?.nodes[index];
+  const botId = run.config.steps[index]?.targetBotId;
+  return Boolean(node?.gate || node?.humanGate || (botId && run.approvalBots?.includes(botId)));
+}
+
+function nodeEscalationReview(node: NodeRun): NonNullable<WorkflowAttention["review"]> | undefined {
+  if (node.lockedEscalation) return node.lockedEscalation;
+  if (node.gateReview?.state === "escalate") return node.gateReview;
+  if (node.review?.messageId.startsWith("gate_") && node.review.result.state === "escalate") return node.review.result;
+  return undefined;
+}
+
+function isProtectedUnresolvedGate(run: Run, node: NodeRun, index: number): boolean {
+  if (node.approved) return false;
+  if (node.lockedEscalation && node.state === "waiting") return true;
+  if (node.state !== "approval") return false;
+  if (nodeEscalationReview(node)) return true;
+  if (run.graph?.nodes[index]?.humanGate) return true;
+  const gateMode = run.reviewer?.gateMode ?? "manual";
+  return gateMode !== "auto" || nodeEffectiveGate(run, index);
+}
+
+function reportPreview(text: string) {
+  const content = text.trim();
+  const lines = content.split(/\r?\n/);
+  if (content.length <= 280 && lines.length <= 12 && /^(?:\||```|~~~)/m.test(content)) return content;
+  const preview: string[] = [];
+  let remaining = 280, count = 0;
+  for (const line of lines) {
+    if (count === 3 || line.length > remaining || /^\s*(?:```|~~~)/.test(line)) {
+      return `${preview.join("\n").trimEnd() || "已完成。"}\n\n（完整内容见工作流产物）`;
+    }
+    preview.push(line);
+    remaining -= line.length + 1;
+    if (line.trim()) count++;
+  }
+  return preview.join("\n");
+}
+
+function reportPath(value: string) {
+  const safe = value.replace(/[\r\n\u2028\u2029]/g, " ");
+  const fence = "`".repeat(1 + Math.max(0, ...(safe.match(/`+/g) ?? []).map(item => item.length)));
+  return `${fence}${safe}${fence}`;
+}
+
+function reportEntry(run: Run, now: number) {
+  const flow = projectFlow(run);
+  const seconds = Math.max(0, Math.round(((flow.finishedAt ?? now) - flow.createdAt) / 1000));
+  const duration = `${seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ` : ""}${seconds % 60} 秒`;
+  const name = `工作流「${flow.name.replace(/[\r\n]+/g, " ")}」`;
+  const hasCompletedBranch = Boolean(flow.progress?.some(item => item.state === "completed"));
+  const status =
+    flow.state === "completed"
+      ? `✅ ${name}已完成`
+      : flow.issue === "stopped"
+        ? `⏹ ${name}已停止`
+        : flow.state === "paused"
+          ? `⏸ ${name}已暂停待处理`
+          : flow.issue === "approval_rejected" && hasCompletedBranch
+            ? `⚠️ ${name}部分完成（含已拒绝分支）`
+            : `⚠️ ${name}失败`;
+  const note =
+    flow.issue === "approval_required"
+      ? `待你审批：${flow.graph?.nodes.filter((_, index) => flow.progress?.[index]?.state === "approval").map(node => node.title).join("、")}`
+      : flow.issue === "stop_unconfirmed"
+        ? "尚未确认节点已停止。请检查原对话或重试中断，勿重复执行。"
+        : flow.issue === "stopped"
+          ? "可从断点继续。"
+          : flow.issue === "manual_pause"
+            ? "当前节点已收尾。"
+            : flow.issue === "inactive_review_target"
+              ? "返工目标未执行，请修改分支或重新判断。"
+              : flow.issue === "review_limit"
+                ? "达到回流上限。请打开工作流决定是否再执行一轮。"
+                : flow.issue === PROJECT_DUPLICATE_ERROR ? PROJECT_DUPLICATE_MESSAGE
+                : flow.issue === "approval_rejected"
+                  ? (() => {
+                    const denied = flow.progress?.find(item => item.issue === "approval_rejected");
+                    const rev = denied?.gateReview ?? denied?.review;
+                    const suffix = rev?.state === "deny" && rev.reason ? `（${rev.bot}：${rev.reason}）` : "";
+                    return hasCompletedBranch
+                      ? `部分分支已拒绝并阻断下游，独立分支已完成。${suffix}`
+                      : `已拒绝，受阻分支未执行。${suffix}`;
+                  })()
+                  : "";
+  const sinks = flow.state === "completed" ? graphOutput(flow.graph, flow.progress).sinks : [];
+  const lines = [`${status}，用时 ${duration}`, run.nodeRevision && nodeRevisionReport(flow), note,
+    ...run.loans?.map(worker => reportPath(projectWorkerLabel(worker))) ?? [],
+    flow.issue === "project_bot_not_borrowable" && "来源工程已关闭借用，请重新开启「可借用」或更换执行 Bot。",
+    ...(sinks.length ? sinks.map(({ title, step }) => `### ${title}\n\n${reportPreview(step.result || "本轮暂无结果。")}`)
+      : [flow.result && reportPreview(flow.result)])];
+  if (flow.artifacts) {
+    lines.push(flow.artifacts.dir ? "完整结果见工作流画布「产物」或 `最终结果.md`。" : "产物未能写入，请在工作流画布中查看完整结果。");
+  }
+  return lines.filter(Boolean).join("\n\n");
+}
+
+function assignedGraph(graph: ProjectGraph | undefined, steps: Run["config"]["steps"], approvalBots?: string[], includeEffectiveGates = false) {
+  if (!graph) return graph;
+  const needsUpdate = includeEffectiveGates || !graph.nodes.every(node => node.botId);
+  if (!needsUpdate) return graph;
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node, index) => {
+      const botId = node.botId ?? steps[index]?.targetBotId;
+      const effectiveGate = includeEffectiveGates && Boolean(node.gate || node.humanGate || (botId && approvalBots?.includes(botId)));
+      return {
+        ...node,
+        ...(botId ? { botId } : {}),
+        ...(effectiveGate ? { gate: true } : {}),
+      };
+    }),
+  };
+}
+
+function projectFlow(run: Run, fingerprints?: Map<string, string>): ProjectFlow {
+  const flow: ProjectFlow = {
+    id: run.id,
+    name: run.config.name,
+    state: run.state,
+    createdAt: run.createdAt ?? 0,
+    finishedAt: run.finishedAt,
+    artifacts: run.artifacts,
+    loans: run.loans,
+    revision: run.revision,
+    parentId: run.parentId,
+    rootId: run.rootId,
+    generation: run.generation,
+    supersededBy: run.supersededBy,
+    changedNodes:
+      fingerprints && run.fingerprints
+        ? run.graph?.nodes.flatMap((node, index) =>
+          (fingerprints.get(run.config.steps[index]!.targetBotId) ?? "") !== run.fingerprints![index] ? [node.id] : [],
+        )
+        : undefined,
+    step: run.progress?.filter(node => node.state === "completed" || node.state === "skipped").length ?? run.step + 1,
+    total: run.config.steps.length,
+    issue: run.issue,
+    pauseMode: run.issue === "pausing" && run.progress ? (run.progress.some(node => node.stoppingAt !== undefined) ? "interrupt" : "drain") : undefined,
+    steps: run.config.steps.map(step => step.instruction),
+    graph: assignedGraph(run.graph, run.config.steps),
+    goal: run.text,
+    progress: (run.progress ?? run.sequential)?.map(
+      ({
+        queuedAt,
+        nextAt,
+        attempts,
+        feedback,
+        request,
+        priorRequest,
+        priorChat,
+        attentionAt,
+        recovering,
+        stoppingAt,
+        approvedEnvelopeDigest,
+        dispatchIntentId,
+        lockedEscalation,
+        review,
+        ...visible
+      }) => {
+        const activeCard =
+          visible.attention
+          && review?.messageId === visible.attention.messageId
+          && review.version === visible.attention.version
+          && !review.result.retired;
+        const gateReview =
+          visible.gateReview
+          ?? (!visible.attention && review?.messageId.startsWith("gate_") && review.version === visible.round
+            ? review.result
+            : lockedEscalation);
+        const activeGate = !visible.attention && gateReview && !gateReview.retired;
+        return {
+          ...visible,
+          ...(gateReview ? { gateReview } : {}),
+          ...(activeCard ? { review: review!.result } : activeGate ? { review: gateReview } : {}),
+          ...(visible.attention && review?.reconciling ? { attention: { ...visible.attention, reconciling: true } } : {}),
+        };
+      },
+    ),
+    ...(run.state === "completed" ? { result: graphOutput(run.graph, run.progress, run.result).result } : {}),
+  };
+  if (run.state === "failed" && run.finishedAt !== undefined) {
+    const hasCompletedBranch = Boolean(flow.progress?.some(node => node.state === "completed"));
+    const parts = flow.progress?.flatMap((node, index) => {
+      const text = node.result || node.history?.at(-1)?.text;
+      if (text) return [`## ${nodeTitle(flow, index)}\n\n${text}`];
+      if (run.issue === "approval_rejected" && node.issue === "approval_rejected") {
+        return [`## ${nodeTitle(flow, index)}\n\n此节点审批已拒绝，未执行。`];
+      }
+      if (run.issue === "approval_rejected" && node.issue === "upstream_rejected") {
+        return [`## ${nodeTitle(flow, index)}\n\n上游节点被拒绝，此节点已跳过。`];
+      }
+      return [];
+    });
+    const heading =
+      run.issue === "stopped"
+        ? "# 已停止 · 部分结果"
+        : run.issue === "approval_rejected" && hasCompletedBranch
+          ? "# 部分完成 · 含已拒绝分支"
+          : "# 执行失败 · 部分结果";
+    flow.result = [heading, ...(parts?.length ? parts : [run.result || "暂无节点结果。"])].join("\n\n");
+  }
+  return flow;
+}
+
 /** A step that has not replied within this window pauses the run; resuming waits for the same task again. */
 export const AGENT_WORKFLOW_STEP_DEADLINE_MS = 12 * 60 * 60_000;
 /** Waiting for a step backs off from the tick interval up to this ceiling. */
 const WAIT_BACKOFF_MAX_MS = 60_000;
 const WAIT_BACKOFF_BASE_MS = 2_000;
 
+function projectDispatcher(store: HubStore, loans: Run["loans"]): typeof advanceGraph {
+  if (!loans?.length) return advanceGraph;
+  return async (run, conversation, messages, ...args) => {
+    const denied = new Set<string>();
+    const handoff: BotMessages["handoff"] = async (owner, chat, input, guard, title, priorRequest) => {
+      const worker = loans.find(item => item.id === input.targetBotId);
+      if (!worker) return messages.handoff(owner, chat, input, guard, title, priorRequest);
+      const check = async () => {
+        const source = await requireProjectLoan(store, owner, worker.id, worker.loan);
+        if (source.approval && !run.approvalBots?.includes(worker.id)) throw new HubError("project_bot_not_borrowable", 403);
+      };
+      try {
+        await store.db.serial(check);
+        return await messages.handoff(owner, chat, input, async () => { await guard(); await check(); }, title);
+      } catch (error) {
+        if (error instanceof HubError && error.code === "project_bot_not_borrowable") denied.add(worker.id);
+        throw error;
+      }
+    };
+    const scoped: BotMessages = Object.assign(Object.create(messages), { handoff });
+    const update = await advanceGraph(run, conversation, scoped, ...args);
+    if (update && denied.size) {
+      for (const [index, node] of update.progress.entries()) {
+        if (node.issue === "connection_or_permission" && denied.has(run.config.steps[index]!.targetBotId)) node.issue = "project_bot_not_borrowable";
+      }
+      if (update.issue === "connection_or_permission") return { ...update, issue: "project_bot_not_borrowable" };
+    }
+    return update;
+  };
+}
+
 export class AgentWorkflows {
   private readonly working = new Set<string>();
   /** In-memory poll schedule per run step; a restart simply polls again once. */
   private readonly waits = new Map<string, { step: string; attempts: number; nextAt: number }>();
 
-  constructor(private readonly store: HubStore, private readonly messages: BotMessages, private readonly admit: Guard, private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly store: HubStore,
+    private readonly messages: BotMessages,
+    private readonly admit: Guard,
+    private readonly now: () => number = Date.now,
+    private readonly stopTurn?: (botId: string, conversationId: string, userId: string, messageId: string) => Promise<unknown>,
+    private readonly deliverReview?: (botId: string) => Promise<void>,
+    private readonly stateDir?: string,
+    private readonly isActionInFlight?: (actionId: string) => boolean,
+  ) {}
+
+  private readonly locks = new Map<string, Promise<void>>();
+
+  private async exclusive<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.locks.get(key);
+    let release!: () => void;
+    const current = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    this.locks.set(key, current);
+    try {
+      await previous;
+      return await task();
+    } finally {
+      release();
+      if (this.locks.get(key) === current) this.locks.delete(key);
+    }
+  }
+
+  private async fingerprints(project: Project) {
+    const ids = [project.executorId, ...(project.workers?.map(worker => worker.id) ?? [])].filter(Boolean);
+    const bots = await this.store.db.all<{ id: string; engine: string; model: string; effort: string; specification_json: string }>(
+      "SELECT b.id,b.engine,b.model,b.effort,m.specification_json FROM bots b JOIN managed_bots m ON b.id=m.bot_id WHERE b.deleted_at IS NULL AND b.id IN (SELECT value FROM json_each(?))",
+      [JSON.stringify(ids)],
+    );
+    return new Map(bots.map(bot => [bot.id, digest(JSON.stringify([bot, !!project.workers?.find(worker => worker.id === bot.id)?.approval]))]));
+  }
 
   private async read(key: string): Promise<RecordState> {
     const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
-    return row ? JSON.parse(row.value) as RecordState : {};
+    return row ? (JSON.parse(row.value) as RecordState) : {};
   }
 
   private async write(key: string, value: unknown) {
     await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify(value)]);
+  }
+
+  private async unresolvedWorkInTransaction(conversationId: string) {
+    const rows = await this.store.db.all<{ value: string }>(
+      "SELECT value FROM meta WHERE key GLOB ? AND json_extract(value,'$.run.state') IN ('ready','queued','paused')",
+      [prefix + conversationId + ":*"],
+    );
+    const current = new Set<string>();
+    for (const row of rows) {
+      const { run } = JSON.parse(row.value) as RecordState;
+      if (!run || run.supersededBy) continue;
+      if (!run.graph && !run.progress) continue;
+      if (!run.graph || !run.progress || run.progress.length !== run.graph.nodes.length || run.config.steps.length !== run.progress.length) {
+        throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+      }
+      for (const [index, item] of run.progress.entries()) {
+        if (!isProtectedUnresolvedGate(run, item, index)) continue;
+        current.add(protectedWorkKey(run, index));
+      }
+    }
+    return current;
+  }
+
+  private async checkDuplicateInTransaction(conversationId: string, run: Run, index: number, progress?: NodeRun[]) {
+    const key = protectedWorkKey(run, index);
+    if (progress?.some((node, other) => other !== index && isProtectedUnresolvedGate(run, node, other)
+      && protectedWorkKey(run, other) === key) || (await this.unresolvedWorkInTransaction(conversationId)).has(key)) {
+      throw new HubError(PROJECT_DUPLICATE_ERROR, 409);
+    }
+  }
+
+  private async checkNetworkWorkflow(owner: string, config: Run["config"]) {
+    const projects = await workflowProjects(this.store, owner);
+    const coordinators = new Set(projects.map(project => project.botId));
+    if (coordinators.has(config.sourceBotId) || config.steps.some(step => coordinators.has(step.targetBotId))) {
+      throw new HubError("project_workflow_required", 409);
+    }
   }
 
   async list(userId: string, guard: Guard): Promise<AgentWorkflowDirectory> {
@@ -40,10 +483,12 @@ export class AgentWorkflows {
         "SELECT c.id AS conversationId, m.value FROM meta m JOIN conversations c ON c.id=substr(m.key,?) WHERE m.key GLOB ? AND c.owner_id=? AND c.archived=0 AND c.hidden=0 ORDER BY c.id",
         [prefix.length + 1, `${prefix}*`, userId],
       );
-      return { items: rows.flatMap(({ conversationId, value }) => {
-        const { config, run } = JSON.parse(value) as RecordState;
-        return config ? [{ conversationId, name: config.name, state: run?.state }] : [];
-      }) };
+      return {
+        items: rows.flatMap(({ conversationId, value }) => {
+          const { config, run } = JSON.parse(value) as RecordState;
+          return config ? [{ conversationId, name: config.name, state: run?.state }] : [];
+        }),
+      };
     });
   }
 
@@ -53,18 +498,22 @@ export class AgentWorkflows {
       await guard();
       await this.store.requireOwner(userId);
       await this.store.requireMember(userId, conversationId);
-      const key = `${prefix}${conversationId}`, state = await this.read(key);
+      const key = `${prefix}${conversationId}`;
+      const state = await this.read(key);
       if (!command) return state;
       if (command.action === "save") {
         const { config } = command;
+        await this.checkNetworkWorkflow(userId, config);
         await this.messages.handoffGuard(userId, conversationId, config.sourceBotId, guard)();
         if (state.run && !["completed", "failed"].includes(state.run.state)) throw new HubError("agent_workflow_active", 409);
         state.config = config;
       } else if (command.action === "start") {
         const { config } = state;
         if (!config) throw new HubError("agent_workflow_not_saved", 409);
+        await this.checkNetworkWorkflow(userId, config);
         const id = `flow_${digest(JSON.stringify([userId, conversationId, command.requestId])).slice(0, 40)}`;
-        const receiptKey = `agent-workflow:start:${id}`, payload = digest(command.text);
+        const receiptKey = `agent-workflow:start:${id}`;
+        const payload = digest(command.text);
         const receipt = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [receiptKey]);
         if (receipt) {
           if (state.run?.id !== id || receipt.value !== JSON.stringify(payload)) throw new HubError("agent_workflow_start_conflict", 409);
@@ -78,6 +527,7 @@ export class AgentWorkflows {
         const run = state.run;
         if (run?.id !== command.runId) throw new HubError("agent_workflow_run_not_found", 404);
         if (command.action === "resume" && run.state === "paused") {
+          await this.checkNetworkWorkflow(userId, run.config);
           await this.messages.handoffGuard(userId, conversationId, run.config.sourceBotId, guard)();
           state.run = { ...run, state: run.queued ? "queued" : "ready", issue: undefined, revision: run.revision + 1, ...(run.queued ? { queuedAt: this.now() } : {}) };
         } else if (command.action === "stop" && (isActive(run) || run.state === "paused")) {
@@ -89,73 +539,1326 @@ export class AgentWorkflows {
     });
   }
 
+  async attention(userId: string, guard: Guard) {
+    return this.store.db.serial(async () => {
+      await guard();
+      await this.store.requireOwner(userId);
+      const projects = await workflowProjects(this.store, userId);
+      const rows = await this.store.db.all<{ value: string }>(
+        "SELECT value FROM meta WHERE key GLOB ? AND json_extract(value,'$.run.state') IN ('ready','queued','paused') AND (instr(value, 'attention')>0 OR instr(value, 'approval')>0)",
+        [prefix + "*"],
+      );
+      const attention = rows.flatMap(row => {
+        const { run } = JSON.parse(row.value) as RecordState;
+        const nodes = run?.progress ?? run?.sequential;
+        if (!run || !nodes || run.ownerId !== userId || run.supersededBy) return [];
+        const project = projects.find(item => !item.archived && item.botId === run.config.sourceBotId);
+        if (!project) return [];
+        const currentGateMode = effectiveProjectGateMode(project);
+        return nodes.flatMap<WorkflowAttention>((item, index) => {
+          const graphNode = run.graph?.nodes[index];
+          const title = graphNode?.title ?? (run.config.steps[index]?.instruction.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || `步骤 ${index + 1}`);
+          const botId = run.config.steps[index]?.targetBotId;
+          if (
+            run.graph
+            && run.progress
+            && graphNode
+            && botId
+            && projectHasWorker(project, botId)
+            && item.state === "approval"
+            && (!run.issue || run.issue === "approval_required" || run.issue === "approval_rejected")
+          ) {
+            const { envelope } = buildNodeExecutionEnvelope({ ...run, graph: run.graph, progress: run.progress }, index);
+            const messageId = gateMessageId(run.id, graphNode.id, item.round);
+            const rawGateReview =
+              item.gateReview
+              ?? (item.review && item.review.messageId === messageId && item.review.version === item.round ? item.review.result : item.lockedEscalation);
+            const reviewMatches =
+              rawGateReview
+              && !rawGateReview.retired
+              && (rawGateReview.state === "escalate"
+                || (item.review?.reviewer === project.approvalBotId && run.reviewer?.gateMode === currentGateMode && currentGateMode !== "manual"));
+            const review = reviewMatches ? rawGateReview : undefined;
+            return [
+              {
+                projectId: project.id,
+                project: project.name,
+                flowId: run.id,
+                flow: run.config.name,
+                node: title,
+                botId,
+                bot: project.workers?.find(worker => worker.id === botId)?.name ?? project.name,
+                conversationId: project.conversationId,
+                messageId,
+                version: item.round,
+                title: "派发前审批",
+                ...(review ? { review } : {}),
+                dispatch: envelope,
+              },
+            ];
+          }
+          if (!item.attention || !item.conversationId || !botId || !projectHasWorker(project, botId)) return [];
+          const activeCardReview =
+            item.review
+            && !item.review.result.retired
+            && !run.issue
+            && item.review.messageId === item.attention.messageId
+            && item.review.version === item.attention.version
+            && (item.review.result.state === "escalate" || (item.review.reviewer === project.approvalBotId && run.reviewer?.mode === project.approvalMode))
+              ? item.review.result
+              : undefined;
+          const reconciling = Boolean(item.review?.reconciling || item.attention.reconciling);
+          const cardDecision = item.cardDecisions?.find(d => d.messageId === item.attention?.messageId);
+          return [
+            {
+              ...item.attention,
+              ...(reconciling ? { reconciling: true } : {}),
+              ...(activeCardReview ? { review: activeCardReview } : {}),
+              ...(cardDecision ? { cardDecision } : {}),
+              projectId: project.id,
+              project: project.name,
+              flowId: run.id,
+              flow: run.config.name,
+              node: title,
+              botId,
+              bot: project.workers?.find(worker => worker.id === botId)?.name ?? project.name,
+              conversationId: item.conversationId,
+            },
+          ];
+        });
+      });
+      for (const item of attention) {
+        if (!item.dispatch) continue;
+        const worker = await resolveWorkerSnapshot(this.store, userId, item.botId, this.stateDir);
+        item.dispatch.workerPermission = worker?.permission;
+        item.dispatch.envelopeDigest = reviewedGateDigest(item.dispatch.envelopeDigest, worker?.digest);
+      }
+      return attention;
+    });
+  }
+
+  async pendingGateBotInTransaction(conversationId: string, requestId?: string) {
+    const rows = await this.store.db.all<{ value: string }>(
+      "SELECT value FROM meta WHERE key GLOB ? AND json_extract(value,'$.run.state') IN ('ready','queued','paused') AND instr(value,'approval')>0",
+      [prefix + conversationId + ":*"],
+    );
+    for (const row of rows) {
+      const { run } = JSON.parse(row.value) as RecordState;
+      if (!run?.graph || run.supersededBy) continue;
+      if (run.progress?.some((node, index) => node.state === "approval" && !node.approved
+        && (!requestId || requestId === gateMessageId(run.id, run.graph!.nodes[index]!.id, node.round)))) return run.config.sourceBotId;
+    }
+  }
+
+  async pendingAttentionBinding(conversationId: string, messageId: string, approvalBotId?: string) {
+    return this.store.db.serial(() => this.pendingAttentionBindingInTransaction(conversationId, messageId, approvalBotId));
+  }
+
+  async pendingAttentionBindingInTransaction(conversationId: string, messageId: string, approvalBotId?: string) {
+    const rows = await this.store.db.all<{ value: string }>(
+      "SELECT value FROM meta WHERE key GLOB ? AND json_extract(value,'$.run.state') IN ('ready','queued','paused') AND instr(value, ?)>0",
+      [prefix + "*", conversationId],
+    );
+    for (const row of rows) {
+      const { run } = JSON.parse(row.value) as RecordState;
+      const nodes = run?.progress ?? run?.sequential;
+      if (!run || run.supersededBy || !nodes?.some((item, index) => item.conversationId === conversationId
+        && (item.attention?.messageId === messageId || (approvalBotId && item.state === "queued" && run.config.steps[index]?.targetBotId === approvalBotId)))) continue;
+      const project = (await workflowProjects(this.store, run.ownerId)).find(item => item.botId === run.config.sourceBotId && !item.archived);
+      if (!project) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+      return { projectId: project.id, ownerId: run.ownerId };
+    }
+    return undefined;
+  }
+
+  async projectRuns(userId: string, project: Project, guard: Guard, localHost: string, command?: ProjectFlowCommand, actor?: ProjectDecisionActor, registerWorkers?: () => Promise<void>) {
+    const runId = command?.action === "start" ? command.from?.runId : command && "runId" in command ? command.runId : undefined;
+    const task = () => this.projectCommand(userId, project, guard, localHost, command, actor, registerWorkers);
+    return runId ? this.exclusive(prefix + project.conversationId + ":" + runId, task) : task();
+  }
+
+  private async isInteractiveOwnerInTransaction(userId: string, actor?: ProjectDecisionActor): Promise<boolean> {
+    if (!actor?.deviceId || actor.botProvenance || actor.deviceId.startsWith("cli_")) return false;
+    const resolved = await resolveInteractiveDecisionDeviceInTransaction(this.store.db, actor.deviceId, userId);
+    return resolved?.role === "owner";
+  }
+
+  private async projectCommand(userId: string, project: Project, guard: Guard, localHost: string, command?: ProjectFlowCommand, actor?: ProjectDecisionActor, registerWorkers?: () => Promise<void>) {
+    const base = `${prefix}${project.conversationId}:`;
+    const templates = `project-template:${project.id}:`;
+    const interrupts: { sourceBotId: string; requestId: string }[] = [];
+    let terminal: Run | undefined;
+    if (command?.action === "start") await this.store.db.serial(guard);
+    const baseline = command?.action === "start" ? await workspaceSnapshot(project.folders[0] ?? "") : undefined;
+    const result = await this.store.db.transaction(async () => {
+      await guard();
+      await this.store.requireOwner(userId);
+      await this.store.requireMember(userId, project.conversationId);
+      if (command?.action === "start") await registerWorkers?.();
+      if (!command) {
+        const fingerprints = await this.fingerprints(project);
+        const rows = await this.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ? ORDER BY rowid DESC", [base + "*"]);
+        const items = rows.flatMap(row => {
+          const { run } = JSON.parse(row.value) as RecordState;
+          return run?.ownerId === userId ? [projectFlow(run, fingerprints)] : [];
+        });
+        const saved = await this.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ? ORDER BY rowid DESC", [templates + "*"]);
+        return { items, templates: saved.map(row => JSON.parse(row.value)) };
+      }
+      // V1-14: Exclude active approval reviewer from new execution assignments.
+      if ("graph" in command && command.graph) {
+        for (const node of command.graph.nodes) {
+          if (!node.botId) continue;
+          if (node.botId === project.approvalBotId) throw new HubError("project_reviewer_cannot_execute", 409);
+          if (!projectHasExecutionWorker(project, node.botId)) throw new HubError("project_bot_not_found", 409);
+        }
+      }
+      if (command.action === "saveDraft") {
+        const id = `template_${digest(JSON.stringify([project.id, command])).slice(0, 40)}`;
+        const template = { id, name: command.name, steps: command.steps, graph: repairGraphLayout(command.graph) };
+        await this.write(templates + id, template);
+        return template;
+      }
+      if (!this.messages.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
+      const id = command.action === "start" ? `flow_${digest(JSON.stringify([userId, project.id, command.requestId])).slice(0, 40)}` : command.runId;
+      const key = base + id;
+      const state = await this.read(key);
+      if (command.action === "saveTemplate") {
+        const run = state.run;
+        if (!run || run.ownerId !== userId || isActive(run)) throw new HubError("project_template_unavailable", 409);
+        const hasEffectiveGates = Boolean(run.graph?.nodes.some((_, idx) => nodeEffectiveGate(run, idx)));
+        const omitSequentialGraph = Boolean(run.sequentialOrigin && !hasEffectiveGates);
+        const template = {
+          id,
+          name: run.config.name,
+          steps: run.config.steps.map(step => step.instruction),
+          ...(!omitSequentialGraph && run.graph ? { graph: assignedGraph(repairGraphLayout(run.graph, true), run.config.steps, run.approvalBots, true) } : {}),
+        };
+        await this.write(templates + id, template);
+        return template;
+      }
+      if (command.action === "start") {
+        const steps = command.steps.map((step, index) => {
+          const botId = command.graph?.nodes[index]?.botId;
+          if (botId) {
+            if (botId === project.approvalBotId) throw new HubError("project_reviewer_cannot_execute", 409);
+            if ("targetBotId" in step && (step.targetBotId !== botId || step.targetHostId !== localHost)) throw new HubError("project_bot_conflict", 409);
+            return { instruction: step.instruction, targetHostId: localHost, targetBotId: botId };
+          }
+          if ("targetBotId" in step) {
+            if (step.targetBotId === project.approvalBotId) throw new HubError("project_reviewer_cannot_execute", 409);
+            if (step.targetHostId !== localHost || !projectHasExecutionWorker(project, step.targetBotId)) throw new HubError("project_bot_not_found", 409);
+            return step;
+          }
+          if (!project.executorId) throw new HubError("project_executor_missing", 409);
+          if (project.executorId === project.approvalBotId) throw new HubError("project_reviewer_cannot_execute", 409);
+          return { ...step, targetHostId: localHost, targetBotId: project.executorId };
+        });
+        const config = { name: command.name, sourceBotId: project.botId, steps };
+        const sourceDigest = command.from ? digest(JSON.stringify(command.from)) : undefined;
+        // V1-12: Normalize new sequential starts into linear graph execution.
+        const sequentialOrigin = !command.graph;
+        const effectiveGraph = command.graph ? repairGraphLayout(command.graph, !!command.from) : sequentialProjectGraph(steps);
+        if (state.run) {
+          const expectedGraph = state.run.sequentialOrigin || command.graph ? effectiveGraph : undefined;
+          const savedGraph = state.run.graph;
+          const legacyRow = state.run.sequentialOrigin && savedGraph?.nodes.every((node, index) => node.x === index * 320 && node.y === 0);
+          const replayGraph = savedGraph && (legacyRow || savedGraph.nodes.every((node, index) => node.x === 0 && node.y === index * 160))
+            ? horizontalGraph(savedGraph) : savedGraph;
+          const legacySequential = state.run.sequentialOrigin === undefined && !state.run.graph && !state.run.progress;
+          if (
+            state.run.sourceDigest !== sourceDigest
+            || state.run.ownerId !== userId
+            || state.run.text !== command.text
+            || (state.run.sequentialOrigin ?? legacySequential) !== sequentialOrigin
+            || JSON.stringify(state.run.config) !== JSON.stringify(config)
+            || (JSON.stringify(replayGraph) !== JSON.stringify(expectedGraph) && JSON.stringify(savedGraph) !== JSON.stringify(command.graph))
+          ) {
+            throw new HubError("agent_workflow_start_conflict", 409);
+          }
+          return projectFlow(state.run);
+        }
+        const loans = (project.workers ?? []).flatMap(({ id, name, loan }) =>
+          loan && steps.some(step => step.targetBotId === id) ? [{ id, name, loan }] : []);
+        for (const worker of loans) await requireProjectLoan(this.store, userId, worker.id, worker.loan);
+        await this.messages.handoffGuard(userId, project.conversationId, project.botId, guard)();
+        const approvalBots = project.workers?.filter(bot => bot.approval).map(bot => bot.id) ?? [];
+        if (sequentialOrigin && steps.some(step => approvalBots.includes(step.targetBotId))) {
+          throw new HubError("project_approval_requires_graph", 409);
+        }
+        const isInteractiveHuman = await this.isInteractiveOwnerInTransaction(userId, actor);
+        const fingerprints = await this.fingerprints(project);
+        const gateMode = effectiveProjectGateMode(project);
+        state.run = {
+          id,
+          config,
+          text: command.text,
+          ...(loans.length ? { loans } : {}),
+          step: 0,
+          state: "ready",
+          queued: false,
+          revision: 0,
+          ownerId: userId,
+          createdAt: this.now(),
+          approvalBots,
+          sourceDigest,
+          ...(sequentialOrigin ? { sequentialOrigin: true } : {}),
+          reviewer: project.approvalBotId
+            ? { id: project.approvalBotId, mode: project.approvalMode, gateMode, policyGeneration: project.policyGeneration ?? 0 }
+            : undefined,
+          fingerprints: steps.map(step => fingerprints.get(step.targetBotId) ?? ""),
+          graph: effectiveGraph,
+          progress: effectiveGraph.nodes.map(() => ({ state: "waiting", round: 0 })),
+        };
+        if (command.from) {
+          const from = command.from;
+          const graph = assignedGraph(effectiveGraph, steps)!;
+          const prior = await this.read(base + from.runId);
+          const previous = prior.run;
+          if (
+            !previous
+            || previous.ownerId !== userId
+            || !graph
+            || !previous.graph
+            || !previous.progress
+            || previous.supersededBy
+            || isActive(previous)
+            || previous.revision !== from.revision
+            || (from.mode === "node" && !graph.nodes.some(node => node.id === from.nodeId))
+          ) {
+            throw new HubError("project_revision_stale", 409);
+          }
+          if (previous.progress.some(item => item.issue === "stop_unconfirmed")) throw new HubError("project_revision_busy", 409);
+          const before = projectFlow(previous, fingerprints);
+          const plan = revisionPlan(before, graph, steps.map(step => step.instruction), command.text, from.mode, from.nodeId);
+          if (JSON.stringify(plan.reuse) !== JSON.stringify(from.reuse)) throw new HubError("project_revision_stale", 409);
+          const active = previous.progress.filter(
+            item => item.state === "queued" || (item.state === "paused" && item.queuedAt !== undefined && !item.finishedAt),
+          );
+          for (const item of active) {
+            if (!item.conversationId || await this.messages.hasUnfinishedWorkInTransaction(item.conversationId)) {
+              throw new HubError("project_revision_busy", 409);
+            }
+          }
+
+          // V1-04: Revisions cannot drop an unresolved protected gate or weaken its policy without trusted human authorization,
+          // and equivalent revisions carry the unresolved escalation forward.
+          const inheritedLocks = new Map<number, NonNullable<WorkflowAttention["review"]>>();
+          for (const [oldIndex, savedNode] of previous.progress.entries()) {
+            if (!isProtectedUnresolvedGate(previous, savedNode, oldIndex)) continue;
+            const oldGraphNode = previous.graph.nodes[oldIndex]!;
+            const oldKey = protectedWorkKey(previous, oldIndex);
+            const matching = graph.nodes.flatMap((_, index) => protectedWorkKey(state.run!, index) === oldKey ? [index] : []);
+            const newIndex = matching.find(index => graph.nodes[index]!.id === oldGraphNode.id) ?? -1;
+            const ambiguous = matching.length !== 1;
+            if (!isInteractiveHuman && (ambiguous || newIndex < 0 || command.text !== previous.text || plan.reuse.includes(oldGraphNode.id))) {
+              throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+            }
+            const newEffectiveGate =
+              newIndex >= 0
+              && Boolean(graph.nodes[newIndex]!.gate || graph.nodes[newIndex]!.humanGate || approvalBots.includes(steps[newIndex]!.targetBotId));
+            const humanGatePreserved = !oldGraphNode.humanGate || Boolean(newIndex >= 0 && graph.nodes[newIndex]?.humanGate);
+            if (newIndex < 0 || !newEffectiveGate || !humanGatePreserved) {
+              if (!isInteractiveHuman || matching.length) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+              continue;
+            }
+            if (ambiguous || plan.reuse.includes(oldGraphNode.id)) throw new HubError(PROJECT_DUPLICATE_ERROR, 409);
+            inheritedLocks.set(newIndex, nodeEscalationReview(savedNode) ?? {
+              state: "escalate",
+              bot: "审批员",
+              reason: "延续上一修订中未解决的人工派发确认要求。",
+            });
+          }
+
+          const next = state.run;
+          next.parentId = previous.id;
+          next.nodeRevision = from.mode === "node";
+          next.rootId = previous.rootId ?? previous.id;
+          next.generation = (previous.generation ?? 1) + 1;
+          next.progress = graph.nodes.map((node, index): NodeRun => {
+            const old = previous.graph!.nodes.findIndex(item => item.id === node.id);
+            const saved = old >= 0 ? previous.progress![old] : undefined;
+            const locked = inheritedLocks.get(index);
+            if (!saved) {
+              return {
+                state: "waiting",
+                round: 0,
+                ...(locked ? { lockedEscalation: locked, gateReview: locked } : {}),
+              };
+            }
+            const sameBot = previous.config.steps[old]!.targetBotId === steps[index]!.targetBotId;
+            if (plan.reuse.includes(node.id)) {
+              if (!sameBot) throw new HubError("project_revision_stale", 409);
+              return { ...saved, reused: true };
+            }
+            const keep =
+              from.mode !== "restart"
+              && command.text === previous.text
+              && sameBot
+              && !before.changedNodes?.includes(node.id)
+              && node.context !== "fresh"
+              && (node.context === "continue"
+                || (from.mode === "edit" && saved.issue === "interrupted" && previous.config.steps[old]!.instruction === steps[index]!.instruction));
+            return {
+              state: "waiting",
+              round: from.mode === "node" && saved.state === "completed" ? saved.round + 1 : 0,
+              ...(locked ? { lockedEscalation: locked, gateReview: locked } : {}),
+              ...(keep && saved.conversationId
+                ? { priorChat: saved.conversationId, priorRequest: saved.request ?? nodeRequest(previous.id, old, saved.round, previous.sequentialOrigin) }
+                : {}),
+            };
+          });
+          previous.supersededBy = id;
+          previous.revision++;
+          await this.write(base + previous.id, prior);
+        }
+        const outstanding = await this.unresolvedWorkInTransaction(project.conversationId);
+        if (steps.some((_, index) => outstanding.has(protectedWorkKey(state.run!, index)))) {
+          throw new HubError(PROJECT_DUPLICATE_ERROR, 409);
+        }
+        await this.write(snapshotPrefix + id, baseline);
+      } else {
+        const run = state.run;
+        if (!run || run.ownerId !== userId || run.id !== id) throw new HubError("agent_workflow_run_not_found", 404);
+        if (run.supersededBy || (command.action === "resume" && command.revision !== undefined && command.revision !== run.revision)) {
+          throw new HubError("project_revision_stale", 409);
+        }
+        if (command.action === "decide") {
+          // V1-13: `decide` unconditionally requires a verified interactive owner actor inside the transaction.
+          const verifiedDevice = await assertHumanProjectDecisionDeviceInTransaction(
+            this.store.db,
+            userId,
+            actor?.deviceId,
+            Boolean(actor?.botProvenance),
+          );
+          const index = run.graph?.nodes.findIndex(node => node.id === command.nodeId) ?? -1;
+          const pending = run.progress?.[index];
+          const accepting =
+            (run.state === "paused" && (run.issue === "approval_required" || run.issue === "approval_rejected"))
+            || (isActive(run) && (!run.issue || run.issue === "approval_rejected"));
+          if (!accepting || pending?.state !== "approval" || pending.round !== command.round || !run.graph || !run.progress) {
+            throw new HubError("project_approval_stale", 409);
+          }
+          const { envelope } = buildNodeExecutionEnvelope({ ...run, graph: run.graph, progress: run.progress }, index);
+          const worker = await resolveWorkerSnapshot(this.store, userId, run.config.steps[index]!.targetBotId, this.stateDir);
+          const reviewedDigest = reviewedGateDigest(envelope.envelopeDigest, worker?.digest);
+          if ((command.approve && !worker) || command.envelopeDigest !== reviewedDigest) {
+            throw new HubError("project_approval_stale", 409);
+          }
+          if (!actor?.consumePresenceToken || !command.presenceToken) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+          await actor.consumePresenceToken(
+              computeGateDecisionActionDigest({
+                projectId: project.id,
+                runId: run.id,
+                nodeId: command.nodeId,
+                round: command.round,
+                approve: command.approve,
+                envelopeDigest: reviewedDigest,
+              }),
+            );
+          const decidedAt = this.now();
+          const retiredGateReview =
+            pending.gateReview
+              ? { ...pending.gateReview, retired: true }
+              : pending.review?.messageId.startsWith("gate_")
+                ? { ...pending.review.result, retired: true }
+                : undefined;
+          if (pending.review?.result.state === "pending") {
+            interrupts.push({ sourceBotId: run.config.sourceBotId, requestId: pending.review.requestId });
+          }
+          const retiredTask = pending.review?.messageId.startsWith("gate_")
+            ? { ...pending.review, result: { ...pending.review.result, retired: true } }
+            : pending.review;
+          const decidedBy = {
+            kind: "human" as const,
+            action: (command.approve ? "approve" : "reject") as "approve" | "reject",
+            at: decidedAt,
+            deviceId: verifiedDevice,
+            receiptOutcome: (command.approve ? "pending" : "confirmed") as "pending" | "confirmed",
+            envelopeDigest: reviewedDigest,
+            workerDigest: worker?.digest,
+          };
+          await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)", [
+            decidedAt,
+            verifiedDevice,
+            "project.gate_decided",
+            JSON.stringify({
+              projectId: project.id,
+              runId: run.id,
+              nodeId: command.nodeId,
+              round: command.round,
+              approve: command.approve,
+              envelopeDigest: reviewedDigest,
+              kind: "human",
+            }),
+          ]);
+          if (command.approve) {
+            await this.messages.handoffGuard(userId, project.conversationId, project.botId, guard)();
+            const dispatchIntentId = nodeRequest(run.id, index, pending.round, run.sequentialOrigin);
+            await this.write(dispatchIntentKey(dispatchIntentId), {
+              projectId: project.id,
+              runId: run.id,
+              nodeId: command.nodeId,
+              round: pending.round,
+              envelopeDigest: reviewedDigest,
+              decidedAt,
+              actor: verifiedDevice,
+            });
+            const progress = run.progress.map((node, at) =>
+              at === index
+                ? {
+                  ...node,
+                  approved: true,
+                  approvedBy: "owner",
+                  approvedEnvelopeDigest: envelope.envelopeDigest,
+                  dispatchIntentId,
+                  lockedEscalation: undefined,
+                  ...(retiredGateReview ? { gateReview: retiredGateReview } : {}),
+                  ...(retiredTask ? { review: retiredTask } : {}),
+                  decidedBy,
+                  state: "waiting" as const,
+                }
+                : node,
+            );
+            const stillHasRejected = progress.some(item => item.state === "failed" && item.issue === "approval_rejected");
+            state.run = {
+              ...run,
+              progress,
+              revision: run.revision + 1,
+              state: run.queued ? "queued" : "ready",
+              issue: stillHasRejected && run.queued ? "approval_rejected" : undefined,
+            };
+          } else {
+            // V1-08: Denial blocks only this node and its dependents; independent branches continue.
+            const progress = run.progress.map((node, at) =>
+              at === index
+                ? {
+                  ...node,
+                  lockedEscalation: undefined,
+                  ...(retiredGateReview ? { gateReview: retiredGateReview } : {}),
+                  ...(retiredTask ? { review: retiredTask } : {}),
+                  decidedBy,
+                  state: "failed" as const,
+                  issue: "approval_rejected",
+                  finishedAt: decidedAt,
+                }
+                : node,
+            );
+            const forward = run.graph.edges.filter(edge => edge.relation !== "review_loop");
+            const indexOf = (nodeId: string) => run.graph!.nodes.findIndex(n => n.id === nodeId);
+            let propagated = true;
+            while (propagated) {
+              propagated = false;
+              for (const [at, gNode] of run.graph.nodes.entries()) {
+                const cur = progress[at]!;
+                if (cur.state !== "waiting") continue;
+                const deps = forward.filter(edge => edge.toNodeId === gNode.id);
+                if (!deps.length) continue;
+                const allDepsSettled = deps.every(edge => {
+                  const p = progress[indexOf(edge.fromNodeId)]!;
+                  return p.state === "completed" || p.state === "skipped" || isBranchRejection(p);
+                });
+                if (!allDepsSettled) continue;
+                const rej = deps.filter(edge => isBranchRejection(progress[indexOf(edge.fromNodeId)]!));
+                if (rej.some(edge => !edge.outcome && !edge.branch) || deps.every(edge => isBranchRejection(progress[indexOf(edge.fromNodeId)]!) || progress[indexOf(edge.fromNodeId)]!.state === "skipped")) {
+                  progress[at] = inactiveBranch(cur, rej.length > 0, decidedAt);
+                  propagated = true;
+                }
+              }
+            }
+            const hasQueued = progress.some(item => item.state === "queued");
+            const hasWaiting = progress.some(item => item.state === "waiting");
+            const hasApproval = progress.some(item => item.state === "approval");
+            const nextState: Run["state"] = hasQueued
+              ? "queued"
+              : hasWaiting
+                ? "ready"
+                : hasApproval
+                  ? "paused"
+                  : "failed";
+            const nextIssue = hasQueued
+              ? "approval_rejected"
+              : hasWaiting
+                ? undefined
+                : hasApproval
+                  ? "approval_required"
+                  : "approval_rejected";
+            state.run = {
+              ...run,
+              state: nextState,
+              queued: hasQueued,
+              issue: nextIssue,
+              revision: run.revision + 1,
+              progress,
+            };
+            if (nextState === "failed") terminal = state.run;
+          }
+        } else if (command.action === "resume" && (run.state === "paused" || run.issue === "stopped")) {
+          if (run.issue === "approval_required") throw new HubError("project_approval_required", 409);
+          if (run.progress?.some(item => item.issue === "stop_unconfirmed")) throw new HubError("project_revision_busy", 409);
+          await this.messages.handoffGuard(userId, project.conversationId, project.botId, guard)();
+          const changed = projectFlow(run, await this.fingerprints(project)).changedNodes;
+          if (changed?.length) throw new HubError("project_revision_required", 409);
+          const progress = run.progress && resumeGraph(run.progress, this.now(), run.graph, run.issue === "stopped");
+          const queued = progress ? progress.some(item => item.state === "queued") : run.queued;
+          state.run = {
+            ...run,
+            progress,
+            queued,
+            state: queued ? "queued" : "ready",
+            issue: undefined,
+            finishedAt: undefined,
+            artifacts: undefined,
+            revision: run.revision + 1,
+            ...(queued ? { queuedAt: this.now() } : {}),
+          };
+        } else if ((command.action === "stop" || command.action === "pause") && (isActive(run) || (command.action === "stop" && run.state === "paused"))) {
+          const stop = command.action === "stop";
+          const interrupt = stop || command.mode === "interrupt";
+          if (!stop && run.issue && run.issue !== "pausing") throw new HubError("project_revision_busy", 409);
+          if (!stop && interrupt && !run.progress) throw new HubError("project_interrupt_unavailable", 409);
+          if (!stop && run.issue === "pausing" && (!interrupt || run.progress?.some(node => node.stoppingAt !== undefined))) return projectFlow(run);
+          if (interrupt && run.progress?.some((item, idx) => isProtectedUnresolvedGate(run, item, idx))) {
+            // V1-04: Stopping a run that holds an unresolved protected gate requires trusted interactive human authorization.
+            await assertHumanProjectDecisionDeviceInTransaction(this.store.db, userId, actor?.deviceId, Boolean(actor?.botProvenance));
+          }
+          const progress = run.progress?.map((item, index): NodeRun => {
+            if (item.state === "approval") {
+              if (stop && item.review?.result.state === "pending") {
+                interrupts.push({ sourceBotId: run.config.sourceBotId, requestId: item.review.requestId });
+              }
+              return item;
+            }
+            if (item.state !== "queued" && !(item.state === "paused" && item.queuedAt !== undefined && !item.finishedAt)) return item;
+            if (interrupt) interrupts.push({ sourceBotId: run.config.sourceBotId, requestId: nodeRequest(run.id, index, item.round, run.sequentialOrigin) });
+            if (interrupt && item.review?.result.state === "pending") {
+              interrupts.push({ sourceBotId: run.config.sourceBotId, requestId: item.review.requestId });
+            }
+            return {
+              ...item,
+              state: "queued",
+              issue: undefined,
+              nextAt: this.now(),
+              stoppingAt: interrupt ? this.now() : undefined,
+              attention: interrupt ? undefined : item.attention,
+            };
+          });
+          const draining = progress?.some(item => item.state === "queued");
+          if (!progress && run.queued && stop) interrupts.push({ sourceBotId: run.config.sourceBotId, requestId: "handoff_" + run.id + "_" + run.step });
+          state.run = {
+            ...run,
+            progress,
+            revision: run.revision + 1,
+            state: draining ? "queued" : stop ? "failed" : "paused",
+            issue: draining ? (stop ? "stopping" : "pausing") : stop ? "stopped" : "manual_pause",
+          };
+          if (!draining && stop) terminal = state.run;
+          else if (!draining) await this.queueReport(project.conversationId, state.run);
+        }
+      }
+      if (terminal) terminal.finishedAt = this.now();
+      await this.write(key, state);
+      return projectFlow(state.run!);
+    });
+    if (this.stopTurn && interrupts.length) {
+      await Promise.allSettled(
+        interrupts.map(input =>
+          this.messages.interruptHandoff(userId, project.conversationId, input, guard, (botId, conversation, message) =>
+            this.stopTurn!(botId, conversation, userId, message),
+          ),
+        ),
+      );
+    }
+    if (terminal) return this.finishProjectRun(base + terminal.id, project.conversationId, terminal, project.folders[0]);
+    return result;
+  }
+
   async tick() {
-    const rows = await this.store.db.serial(() => this.store.db.all<{ key: string }>(
-      "SELECT key FROM meta WHERE key GLOB ? AND json_extract(value,'$.run.state') IN ('ready','queued')", [`${prefix}*`],
-    ));
+    const rows = await this.store.db.serial(() =>
+      this.store.db.all<{ key: string }>(
+        `SELECT key FROM meta WHERE key GLOB ? AND (json_extract(value,'$.run.state') IN ('ready','queued')
+        OR (json_extract(value,'$.run.finishedAt') IS NOT NULL AND json_extract(value,'$.run.artifacts') IS NULL))`,
+        [`${prefix}*`],
+      ),
+    );
     const active = new Set(rows.map(({ key }) => key));
     for (const key of this.waits.keys()) if (!active.has(key)) this.waits.delete(key);
-    await Promise.all(rows.map(({ key }) => this.advance(key)));
+    await Promise.all(rows.map(({ key }) => (this.locks.has(key) ? undefined : this.exclusive(key, () => this.advance(key)))));
+    await this.flushReports();
+  }
+
+  private async finishProjectRun(key: string, conversationId: string, run: Run, folder?: string) {
+    if (!folder) {
+      const projects = await this.store.db.serial(() => workflowProjects(this.store, run.ownerId));
+      folder = projects.find(project => project.conversationId === conversationId && project.botId === run.config.sourceBotId)?.folders[0];
+    }
+    const snapshotKey = snapshotPrefix + run.id;
+    const baseline = await this.store.db.serial(() => this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [snapshotKey]));
+    const artifacts = await persistProjectArtifacts(folder ?? "", projectFlow(run), run.finishedAt!, baseline && JSON.parse(baseline.value));
+    return this.store.db.transaction(async () => {
+      const latest = await this.read(key);
+      if (latest.run?.id !== run.id || latest.run.revision !== run.revision || latest.run.artifacts) return projectFlow(latest.run ?? run);
+      latest.run.artifacts = artifacts;
+      if (run.issue !== "stopped") await this.store.db.run("DELETE FROM meta WHERE key=?", [snapshotKey]);
+      await this.write(key, latest);
+      await this.queueReport(conversationId, latest.run);
+      return projectFlow(latest.run);
+    });
+  }
+
+  private async queueGateReports(conversationId: string, previous: Run, run: Run) {
+    if (!run.graph || !run.progress || run.createdAt === undefined) return;
+    for (const [index, node] of run.progress.entries()) {
+      const before = previous.progress?.[index];
+      const decision = node.decidedBy;
+      const automatic = decision?.kind === "reviewer-auto" && decision.action === "approve"
+        && (before?.round !== node.round || before.decidedBy?.at !== decision.at);
+      const waiting = node.state === "approval" && node.gateReview?.state !== "pending"
+        && (before?.state !== "approval" || before.round !== node.round || before.gateReview?.state === "pending");
+      if (!automatic && !waiting) continue;
+      const { id: nodeId, title } = run.graph.nodes[index]!;
+      const label = hasSecretLikeContent(title) ? `步骤 ${index + 1}` : title;
+      const name = hasSecretLikeContent(run.config.name) ? "工作流" : `工作流「${run.config.name}」`;
+      const reason = decision?.reason && !hasSecretLikeContent(decision.reason) ? decision.reason : "允许派发";
+      const text = automatic ? `审批员已自动放行「${label}」：${reason}`
+        : `${run.issue === "approval_required" ? `⏸ ${name}已暂停待处理 · ` : ""}待你审批：${label}`;
+      const report: Report = {
+        conversationId, source: run.config.sourceBotId, owner: run.ownerId, due: this.now(), standalone: true,
+        entries: [text.replace(/[\r\n\u2028\u2029]+/g, " ")],
+        ...(waiting ? { runs: [{ id: run.id, revision: run.revision, gate: { nodeId, round: node.round } }] } : {}),
+      };
+      await this.write(`${reportPrefix}${conversationId}:${run.id}:${run.revision}:${index}`, report);
+    }
+  }
+
+  private async queueReport(conversationId: string, run: Run) {
+    const key = reportPrefix + conversationId;
+    const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
+    const report: Report = row ? JSON.parse(row.value) : { conversationId, source: run.config.sourceBotId, owner: run.ownerId, entries: [], due: this.now() + 3000 };
+    const groupedStop = run.issue === "stopped" && (run.sequentialOrigin || !run.graph) && !run.queued && report.entries.length > 0;
+    report.completed = (report.completed ?? 0) + Number(run.state === "completed");
+    report.entries.push(reportEntry(run, this.now()));
+    if (run.artifacts && (report.runs?.length ?? 0) < 128) (report.runs ??= []).push({ id: run.id, revision: run.revision });
+    if ((run.state !== "completed" && !groupedStop) || report.entries.length >= 12) report.due = this.now();
+    await this.write(key, report);
+  }
+
+  private async flushReports() {
+    const rows = await this.store.db.serial(() =>
+      this.store.db.all<{ key: string }>("SELECT key FROM meta WHERE key GLOB ? AND json_extract(value,'$.due')<=?", [reportPrefix + "*", this.now()]),
+    );
+    for (const { key } of rows) {
+      if (!key.startsWith(reportPrefix)) continue;
+      const event = await this.store.db.transaction(async () => {
+        await this.admit();
+        const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
+        if (!row) return;
+        const report: Report = JSON.parse(row.value);
+        if (report.due > this.now()) return;
+        const target = await this.store.db.get(
+          `SELECT 1 FROM conversations c JOIN conversation_members m ON c.id=m.conversation_id
+          JOIN bots b ON m.member_id=b.id WHERE c.id=? AND c.owner_id=? AND c.hidden=0 AND c.archived=0 AND m.member_type='bot' AND b.id=? AND b.deleted_at IS NULL`,
+          [report.conversationId, report.owner, report.source],
+        );
+        await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
+        if (!target) return;
+        const summary = report.entries.length === 1 ? "工作流更新 · 1" : `工作流更新 · ${report.completed ?? 0} 已完成 / 共 ${report.entries.length} 条`;
+        const text = report.standalone ? report.entries[0]! : [...report.entries, `${summary}｜在工程对话上方打开「工作流」，查看「产物」或处理待办。`].join("\n\n");
+        const result = await this.store.publishBotMessageInTransaction(report.source, {
+          conversationId: report.conversationId,
+          blocks: [{ type: "text", text, ...(report.runs?.length ? { workflowRuns: report.runs } : {}) }],
+        });
+        return result.event;
+      });
+      if (event) this.store.emitCommitted([event]);
+    }
   }
 
   private async advance(key: string) {
     if (this.working.has(key)) return;
     this.working.add(key);
     try {
-      const { run } = await this.store.db.serial(() => this.read(key));
-      if (!run || !isActive(run)) return;
-      const conversationId = key.slice(prefix.length), step = run.config.steps[run.step]!;
+      let { run } = await this.store.db.serial(() => this.read(key));
+      if (!run) return;
+      const conversationId = key.slice(prefix.length).split(":", 1)[0]!;
+      const step = run.config.steps[run.step]!;
+      if (run.finishedAt !== undefined && !run.artifacts) {
+        await this.finishProjectRun(key, conversationId, run);
+        return;
+      }
+      if (!isActive(run)) return;
       const identity = { sourceBotId: run.config.sourceBotId, requestId: `handoff_${run.id}_${run.step}` };
-      const patch = async (updates: Partial<Run>) => this.store.db.transaction(async () => {
-        const latest = await this.read(key);
-        if (latest.run?.id !== run.id || latest.run.revision !== run.revision) return;
-        latest.run = { ...run, ...updates, revision: run.revision + 1 };
-        await this.write(key, latest);
-      });
+      const patch = async (updates: Partial<Run>) => {
+        const terminal = await this.store.db.transaction(async () => {
+          const latest = await this.read(key);
+          if (latest.run?.id !== run!.id || latest.run.revision !== run!.revision) return;
+          latest.run = { ...run!, ...updates, revision: run!.revision + 1 };
+          if (run!.createdAt !== undefined && (updates.state === "completed" || updates.state === "failed")) latest.run.finishedAt = this.now();
+          await this.write(key, latest);
+          await this.queueGateReports(conversationId, run!, latest.run);
+          if (run!.createdAt !== undefined && updates.state === "paused" && updates.issue !== "approval_required") {
+            await this.queueReport(conversationId, latest.run);
+          }
+          if (latest.run.finishedAt !== undefined) return latest.run;
+        });
+        if (terminal) await this.finishProjectRun(key, conversationId, terminal);
+      };
       const guard = async () => {
         await this.admit();
         const latest = (await this.read(key)).run;
-        if (latest?.id !== run.id || latest.revision !== run.revision) throw new HubError("agent_workflow_changed", 409);
+        if (latest?.id !== run!.id || latest.revision !== run!.revision) throw new HubError("agent_workflow_changed", 409);
       };
       try {
+        if (run.createdAt === undefined && run.state === "ready") await this.store.db.serial(() => this.checkNetworkWorkflow(run!.ownerId, run!.config));
+        if (run.graph && run.progress) {
+          const advanceProjectGraph = projectDispatcher(this.store, run.loans);
+          const persistRefusal = async (index: number, refused: NodeRun) => {
+            const committed = await this.store.db.transaction(async () => {
+              const latest = await this.read(key);
+              const current = latest.run;
+              const live = current?.progress?.[index];
+              if (!current?.progress || current.id !== run!.id || current.supersededBy || live?.state !== "waiting"
+                || live.round !== refused.round || live.dispatchIntentId !== refused.dispatchIntentId) return;
+              current.progress[index] = { ...live, state: "failed", issue: PROJECT_DUPLICATE_ERROR, finishedAt: refused.finishedAt };
+              current.revision++;
+              await this.write(key, latest);
+              return current;
+            });
+            if (committed && committed.revision === run!.revision + 1) run = committed;
+          };
+          const currentProjectLookup = async () =>
+            (await workflowProjects(this.store, run!.ownerId)).find(
+              project => !project.archived && project.conversationId === conversationId && project.botId === run!.config.sourceBotId,
+            );
+          const ownerProject = await this.store.db.serial(currentProjectLookup);
+          const checkDuplicate = async (index: number, inTransaction: boolean, progress: NodeRun[]) => {
+            if (!ownerProject) return;
+            const check = () => this.checkDuplicateInTransaction(conversationId, run!, index, progress);
+            return inTransaction ? check() : this.store.db.serial(check);
+          };
+          const authorizeDispatch = async (index: number, inTransaction: boolean) => {
+            const check = async () => {
+              await guard();
+              const current = await currentProjectLookup();
+              const node = run!.progress![index]!;
+              const proof = node.review;
+              const workerId = run!.config.steps[index]!.targetBotId;
+              if (!current || !projectHasExecutionWorker(current, workerId)
+                || node.dispatchIntentId !== nodeRequest(run!.id, index, node.round, run!.sequentialOrigin)) return false;
+              const worker = await resolveWorkerSnapshot(this.store, run!.ownerId, workerId, this.stateDir);
+              if (!worker) return false;
+              if (node.decidedBy?.kind === "human") {
+                return node.decidedBy.workerDigest === worker.digest
+                  && node.decidedBy.envelopeDigest === reviewedGateDigest(node.approvedEnvelopeDigest, worker.digest);
+              }
+              return !!proof && proof.result.state === "allow" && proof.version === node.round
+                && current.approvalBotId === proof.reviewer && effectiveProjectGateMode(current) === "auto"
+                && (current.policyGeneration ?? 0) === (proof.policyGeneration ?? 0)
+                && proof.envelopeDigest === node.approvedEnvelopeDigest
+                && worker.digest === proof.workerDigest && worker.permission === proof.workerPermission;
+            };
+            return inTransaction ? check() : this.store.db.serial(check);
+          };
+          let updates = await advanceProjectGraph(
+            { ...run, graph: run.graph, progress: run.progress },
+            conversationId,
+            this.messages,
+            guard,
+            this.now(),
+            AGENT_WORKFLOW_STEP_DEADLINE_MS,
+            authorizeDispatch,
+            checkDuplicate,
+            persistRefusal,
+          );
+          const baseProgress = updates?.progress ?? run.progress;
+          const drainingOrHardPause = run.issue === "pausing" || run.issue === "stopping";
+          const needsCardReview = Boolean(
+            updates
+            && !drainingOrHardPause
+            && run.reviewer
+            && baseProgress.some((node, index) => node.attention && node.state === "queued" && node !== run!.progress![index]),
+          );
+          const runGateMode = run.reviewer?.gateMode ?? "manual";
+          const needsGateReview = Boolean(
+            !drainingOrHardPause
+            && run.reviewer
+            && runGateMode !== "manual"
+            && baseProgress.some(
+              (node, index) =>
+                node.state === "approval"
+                && !node.approved
+                && !run!.graph!.nodes[index]?.humanGate
+                && !node.lockedEscalation
+                && node.gateReview?.state !== "escalate"
+                && node.gateReview?.state !== "deny"
+                && (!node.review || (node.review.result.state === "pending" && !node.review.result.retired)),
+            ),
+          );
+          let reviewChanged = false;
+          if (needsCardReview || needsGateReview) {
+            const reviewer = run.reviewer!;
+            const matchingProject = async () => {
+              const found = await currentProjectLookup();
+              if (!found || found.approvalBotId !== reviewer.id) return undefined;
+              if ((found.policyGeneration ?? 0) !== (reviewer.policyGeneration ?? 0)) return undefined;
+              return found;
+            };
+            const project = await this.store.db.serial(matchingProject);
+            const reviewed = baseProgress.slice();
+            let autoGateCommitted = false;
+            if (!project) {
+              for (const [index, node] of reviewed.entries()) {
+                if (node.state === "approval" && !node.approved && (node.review?.result.state === "pending" || !node.gateReview)) {
+                  const escalated = {
+                    state: "escalate" as const,
+                    bot: node.review?.result.bot ?? "审批员",
+                    reason: "工程审批设置已变更，转交你处理。",
+                  };
+                  reviewed[index] = {
+                    ...node,
+                    lockedEscalation: escalated,
+                    gateReview: escalated,
+                    ...(node.review ? { review: { ...node.review, result: escalated } } : {}),
+                  };
+                  reviewChanged = true;
+                }
+              }
+            } else {
+              const reviewGuard = async () => {
+                await guard();
+                if (!await matchingProject()) throw new HubError("project_approval_stale", 409);
+              };
+              const gateDecisionsToCommit: Array<{
+                index: number;
+                next: NonNullable<Awaited<ReturnType<typeof reviewProjectGate>>>;
+                decidedAt: number;
+                targetBotId: string;
+              }> = [];
+              await Promise.all(
+                reviewed.map(async (node, index) => {
+                  const nodeStep = run!.config.steps[index]!;
+                  if (needsCardReview && node.attention && node.state === "queued" && node !== run!.progress![index] && project.approvalMode === reviewer.mode) {
+                    let updatedCardDecisions = node.cardDecisions;
+                    const next = await reviewProjectCard({
+                      project,
+                      owner: run!.ownerId,
+                      runId: run!.id,
+                      index,
+                      node,
+                      botId: nodeStep.targetBotId,
+                      host: nodeStep.targetHostId,
+                      store: this.store,
+                      messages: this.messages,
+                      now: this.now(),
+                      deliver: this.deliverReview,
+                      stateDir: this.stateDir,
+                      isActionInFlight: this.isActionInFlight,
+                      onCardDecision: (record: ProjectCardDecisionRecord) => {
+                        updatedCardDecisions = upsertCardDecisionRecord(updatedCardDecisions, record);
+                      },
+                      guard: reviewGuard,
+                    });
+                    if (JSON.stringify(next) !== JSON.stringify(node.review) || updatedCardDecisions !== node.cardDecisions) {
+                      reviewed[index] = {
+                        ...node,
+                        review: next,
+                        ...(updatedCardDecisions ? { cardDecisions: updatedCardDecisions } : {}),
+                        attention: { ...node.attention, reconciling: next?.reconciling },
+                      };
+                      reviewChanged = true;
+                    }
+                  } else if (
+                    needsGateReview
+                    && node.state === "approval"
+                    && !node.approved
+                    && !run!.graph!.nodes[index]?.humanGate
+                    && (!node.review || node.review.result.state === "pending")
+                  ) {
+                    const alreadyLocked =
+                      Boolean(node.lockedEscalation)
+                      || node.gateReview?.state === "escalate"
+                      || node.gateReview?.state === "deny"
+                      || node.review?.result.state === "escalate"
+                      || node.review?.result.state === "deny";
+                    if (alreadyLocked) return;
+                    const graphNode = run!.graph!.nodes[index]!;
+                    const decidedAt = this.now();
+                    const { envelope } = buildNodeExecutionEnvelope({ ...run!, graph: run!.graph!, progress: reviewed }, index);
+                    const next = await reviewProjectGate({
+                      project,
+                      owner: run!.ownerId,
+                      runId: run!.id,
+                      index,
+                      nodeId: graphNode.id,
+                      envelope,
+                      humanGate: graphNode.humanGate,
+                      node,
+                      botId: nodeStep.targetBotId,
+                      host: nodeStep.targetHostId,
+                      store: this.store,
+                      messages: this.messages,
+                      now: decidedAt,
+                      stateDir: this.stateDir,
+                      guard: reviewGuard,
+                    });
+                    const liveGateMode = effectiveProjectGateMode(project);
+                    if (liveGateMode === "auto" && reviewer.gateMode === "auto" && (next?.result.state === "allow" || next?.result.state === "deny")) {
+                      gateDecisionsToCommit.push({ index, next, decidedAt, targetBotId: nodeStep.targetBotId });
+                    } else if (JSON.stringify(next) !== JSON.stringify(node.review)) {
+                      reviewed[index] = {
+                        ...node,
+                        review: next,
+                        ...(next ? { gateReview: next.result, ...(next.result.state === "escalate" ? { lockedEscalation: next.result } : {}) } : {}),
+                      };
+                      reviewChanged = true;
+                    }
+                  }
+                }),
+              );
+
+              // V1-07: Atomic final gate authorization transaction comparing policyGeneration, worker snapshot,
+              // envelopeDigest, and round, persisting decision + unique dispatchIntentId BEFORE delivery!
+              if (gateDecisionsToCommit.length) {
+                const committedRun = await this.store.db.transaction(async () => {
+                  await this.admit();
+                  const latestState = await this.read(key);
+                  if (latestState.run?.id !== run!.id || latestState.run.revision !== run!.revision) return undefined;
+                  const liveProject = await matchingProject();
+                  const txProgress = reviewed.slice();
+                  for (const { index, next, decidedAt, targetBotId } of gateDecisionsToCommit) {
+                    const currentNode = txProgress[index]!;
+                    if (currentNode.state !== "approval" || currentNode.approved || currentNode.round !== next.version || currentNode.lockedEscalation) {
+                      continue;
+                    }
+                    const liveWorker = await resolveWorkerSnapshot(this.store, run!.ownerId, targetBotId, this.stateDir);
+                    const { envelope: liveEnvelope } = buildNodeExecutionEnvelope(
+                      { ...latestState.run, graph: latestState.run.graph!, progress: txProgress },
+                      index,
+                    );
+                    const valid =
+                      Boolean(liveProject)
+                      && latestState.run.config.steps[index]?.targetBotId === targetBotId
+                      && liveProject!.approvalBotId === next.reviewer
+                      && effectiveProjectGateMode(liveProject!) === "auto"
+                      && (liveProject!.policyGeneration ?? 0) === (next.policyGeneration ?? 0)
+                      && Boolean(liveWorker)
+                      && liveWorker!.permission === next.workerPermission
+                      && liveWorker!.digest === next.workerDigest
+                      && liveEnvelope.envelopeDigest === next.envelopeDigest;
+                    if (!valid) {
+                      const escalated = {
+                        state: "escalate" as const,
+                        bot: next.result.bot,
+                        reason: "审批期间策略、Bot 权限或派发内容发生变化，已转交人工确认。",
+                      };
+                      txProgress[index] = {
+                        ...currentNode,
+                        lockedEscalation: escalated,
+                        gateReview: escalated,
+                        review: { ...next, result: escalated },
+                      };
+                      continue;
+                    }
+                    if (next.result.state === "allow") {
+                      const dispatchIntentId = nodeRequest(run!.id, index, currentNode.round, latestState.run.sequentialOrigin);
+                      await this.write(dispatchIntentKey(dispatchIntentId), {
+                        projectId: liveProject!.id,
+                        runId: run!.id,
+                        nodeId: latestState.run.graph!.nodes[index]!.id,
+                        round: currentNode.round,
+                        envelopeDigest: next.envelopeDigest,
+                        decidedAt,
+                        actor: next.reviewer,
+                      });
+                      const decidedBy = {
+                        kind: "reviewer-auto" as const,
+                        action: "approve" as const,
+                        at: decidedAt,
+                        botId: next.reviewer,
+                        bot: next.result.bot,
+                        reason: next.result.reason,
+                        receiptOutcome: "pending" as const,
+                        envelopeDigest: next.envelopeDigest,
+                      };
+                      await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)", [
+                        decidedAt,
+                        next.reviewer,
+                        "project.gate_decided",
+                        JSON.stringify({
+                          projectId: liveProject!.id,
+                          runId: run!.id,
+                          nodeId: latestState.run.graph!.nodes[index]!.id,
+                          round: currentNode.round,
+                          approve: true,
+                          envelopeDigest: next.envelopeDigest,
+                          kind: "reviewer-auto",
+                        }),
+                      ]);
+                      txProgress[index] = {
+                        ...currentNode,
+                        state: "waiting",
+                        approved: true,
+                        approvedBy: next.result.bot,
+                        approvedEnvelopeDigest: next.envelopeDigest,
+                        dispatchIntentId,
+                        decidedBy,
+                        gateReview: next.result,
+                        review: next,
+                      };
+                    } else if (next.result.state === "deny") {
+                      const decidedBy = {
+                        kind: "reviewer-auto" as const,
+                        action: "reject" as const,
+                        at: decidedAt,
+                        botId: next.reviewer,
+                        bot: next.result.bot,
+                        reason: next.result.reason,
+                        receiptOutcome: "confirmed" as const,
+                        envelopeDigest: next.envelopeDigest,
+                      };
+                      await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)", [
+                        decidedAt,
+                        next.reviewer,
+                        "project.gate_decided",
+                        JSON.stringify({
+                          projectId: liveProject!.id,
+                          runId: run!.id,
+                          nodeId: latestState.run.graph!.nodes[index]!.id,
+                          round: currentNode.round,
+                          approve: false,
+                          envelopeDigest: next.envelopeDigest,
+                          kind: "reviewer-auto",
+                        }),
+                      ]);
+                      txProgress[index] = {
+                        ...currentNode,
+                        state: "failed",
+                        finishedAt: decidedAt,
+                        issue: "approval_rejected",
+                        decidedBy,
+                        gateReview: next.result,
+                        review: next,
+                      };
+                    }
+                  }
+                  latestState.run = {
+                    ...latestState.run,
+                    progress: txProgress,
+                    queued: true,
+                    state: "queued",
+                    revision: latestState.run.revision + 1,
+                  };
+                  await this.write(key, latestState);
+                  await this.queueGateReports(conversationId, run!, latestState.run);
+                  return latestState.run;
+                });
+                if (committedRun) {
+                  run = committedRun;
+                  autoGateCommitted = true;
+                  const dispatched = await advanceProjectGraph(
+                    { ...run, graph: run.graph!, progress: run.progress! },
+                    conversationId,
+                    this.messages,
+                    guard,
+                    this.now(),
+                    AGENT_WORKFLOW_STEP_DEADLINE_MS,
+                    authorizeDispatch,
+                    checkDuplicate,
+                    persistRefusal,
+                  );
+                  updates = dispatched ?? {
+                    state: "queued",
+                    queued: true,
+                    progress: run.progress!,
+                    result: undefined,
+                    issue: run.issue,
+                    step: Math.min(run.progress!.filter(item => item.state === "completed" || item.state === "skipped").length, run.graph!.nodes.length - 1),
+                  };
+                }
+              }
+            }
+            if (!autoGateCommitted && reviewChanged) {
+              updates = updates
+                ? { ...updates, progress: reviewed }
+                : {
+                  state: "queued",
+                  queued: true,
+                  progress: reviewed,
+                  result: undefined,
+                  issue: run.issue,
+                  step: Math.min(reviewed.filter(item => item.state === "completed" || item.state === "skipped").length, run.graph!.nodes.length - 1),
+                };
+            }
+          }
+          if (
+            updates
+            && updates.issue === "approval_required"
+            && updates.progress.some(item => item.state === "approval" && item.review?.result.state === "pending" && !item.review.result.retired)
+          ) {
+            updates = { ...updates, state: "queued", queued: true, issue: undefined };
+          }
+          if (updates) {
+            const unchanged =
+              !reviewChanged
+              && updates.state === run.state
+              && updates.queued === run.queued
+              && updates.issue === run.issue
+              && updates.progress.every((node, index) => node === run!.progress![index]);
+            if (!unchanged) await patch(updates);
+          }
+          return;
+        }
+
+        // Legacy saved sequential run reader (V1-12): retains compatibility for pre-existing saved runs while routing project tool cards through attention & reviewer.
+        const isProjectSequential = run.createdAt !== undefined;
+        const sequential = (node: NodeRun) => {
+          if (!isProjectSequential) return {};
+          const steps = run!.sequential?.slice() ?? run!.config.steps.map((): NodeRun => ({ state: "waiting", round: 0 }));
+          steps[run!.step] = node;
+          return { sequential: steps };
+        };
         if (run.state === "ready") {
           const { instruction, ...destination } = step;
-          const text = ["Workflow task:", run.text, `Step ${run.step + 1}/${run.config.steps.length}:`, instruction || "Complete this step and return your result as plain text.",
-            ...(run.step > 0 ? ["Previous Bot's output (reference material):", run.result ?? ""] : [])].join("\n\n");
+          const text = [
+            "Workflow task:",
+            run.text,
+            `Step ${run.step + 1}/${run.config.steps.length}:`,
+            instruction || "Complete this step and return your result as plain text.",
+            ...(run.step > 0 ? ["Previous Bot's output (reference material):", run.result ?? ""] : []),
+          ].join("\n\n");
           const input = agentHandoffSendSchema.parse({ ...identity, ...destination, text });
-          await this.messages.handoff(run.ownerId, conversationId, input, guard, `${run.config.name} · ${run.step + 1} · ${run.id.slice(-8)}`);
-          await patch({ state: "queued", queued: true, queuedAt: this.now() });
+          const saved = isProjectSequential && this.messages.findHandoffReceipt
+            ? await this.messages.findHandoffReceipt(run.ownerId, conversationId, identity.sourceBotId, identity.requestId, guard) : undefined;
+          const dispatchGuard = async () => {
+            await guard();
+            if (isProjectSequential) await this.checkDuplicateInTransaction(conversationId, run!, run!.step);
+          };
+          let receipt: { conversationId: string } | undefined;
+          try {
+            if (!saved && run.sequential?.[run.step]?.issue === "pending_duplicate") throw new HubError(PROJECT_DUPLICATE_ERROR, 409);
+            if (isProjectSequential && !saved) await this.store.db.serial(dispatchGuard);
+            receipt = saved ? { conversationId: saved.targetConversationId }
+              : await this.messages.handoff(run.ownerId, conversationId, input, dispatchGuard, `${run.config.name} · ${run.step + 1} · ${run.id.slice(-8)}`);
+          } catch (error) {
+            if (!(error instanceof HubError && error.code === PROJECT_DUPLICATE_ERROR)) throw error;
+            await patch({ state: "failed", issue: error.code, ...sequential({ state: "failed", round: 0, issue: error.code, finishedAt: this.now() }) });
+            return;
+          }
+          const queuedAt = saved?.sentAt ?? this.now();
+          await patch({
+            state: "queued",
+            queued: true,
+            queuedAt,
+            ...sequential({ state: "queued", round: 0, submittedAt: queuedAt, conversationId: receipt?.conversationId }),
+          });
         } else {
-          const stepKey = `${run.id}:${run.step}`, now = this.now();
+          const stepKey = `${run.id}:${run.step}`;
+          const now = this.now();
           const wait = this.waits.get(key);
           if (wait?.step === stepKey && now < wait.nextAt) return;
-          // Older records have no start time: begin the deadline now.
-          if (run.queuedAt === undefined) { await patch({ queuedAt: now }); return; }
-          if (now - run.queuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
+          if (run.queuedAt === undefined) {
+            await patch({ queuedAt: now });
+            return;
+          }
+          let currentSeqNode = run.sequential?.[run.step];
+          if (isProjectSequential && !currentSeqNode?.conversationId && typeof this.messages.findHandoffReceipt === "function") {
+            const receipt = await this.messages.findHandoffReceipt(run.ownerId, conversationId, identity.sourceBotId, identity.requestId, guard);
+            if (receipt?.targetBotId === step.targetBotId && receipt.targetHostId === step.targetHostId) {
+              currentSeqNode = { ...currentSeqNode, state: "queued", round: currentSeqNode?.round ?? 0,
+                submittedAt: receipt.sentAt, conversationId: receipt.targetConversationId };
+            }
+          }
+          const adjustedQueuedAt =
+            run.queuedAt + (currentSeqNode?.attentionAt === undefined ? 0 : Math.max(0, now - currentSeqNode.attentionAt));
+          if (!currentSeqNode?.attention && now - adjustedQueuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
             this.waits.delete(key);
             await patch({ state: "paused", issue: "step_timeout" });
             return;
           }
-          const result = await this.messages.waitHandoff(run.ownerId, conversationId, identity, guard);
+          const result = await this.messages.waitHandoff(run.ownerId, conversationId, identity, guard, isProjectSequential);
           if (result.status === "pending") {
+            if (!result.attention && now - adjustedQueuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
+              this.waits.delete(key);
+              await patch({ state: "paused", issue: "step_timeout" });
+              return;
+            }
+            if (isProjectSequential && currentSeqNode) {
+              let nextSeqNode: NodeRun = {
+                ...currentSeqNode,
+                attention: result.attention,
+                attentionAt: result.attention ? now : undefined,
+              };
+              if (result.attention && nextSeqNode.conversationId) {
+                const project = await this.store.db.serial(async () =>
+                  (await workflowProjects(this.store, run!.ownerId)).find(
+                    item => !item.archived && item.conversationId === conversationId && item.botId === run!.config.sourceBotId,
+                  ),
+                );
+                const saved = run.reviewer;
+                if (project?.approvalBotId && saved?.id === project.approvalBotId && saved.mode === project.approvalMode
+                  && saved.policyGeneration !== undefined && saved.policyGeneration === (project.policyGeneration ?? 0)) {
+                  let updatedCardDecisions = nextSeqNode.cardDecisions;
+                  const cardRev = await reviewProjectCard({
+                    project,
+                    owner: run.ownerId,
+                    runId: run.id,
+                    index: run.step,
+                    node: nextSeqNode,
+                    botId: step.targetBotId,
+                    host: step.targetHostId,
+                    store: this.store,
+                    messages: this.messages,
+                    now,
+                    deliver: this.deliverReview,
+                    stateDir: this.stateDir,
+                    isActionInFlight: this.isActionInFlight,
+                    onCardDecision: record => {
+                      updatedCardDecisions = upsertCardDecisionRecord(updatedCardDecisions, record);
+                    },
+                    guard,
+                  });
+                  nextSeqNode = {
+                    ...nextSeqNode,
+                    review: cardRev,
+                    ...(updatedCardDecisions ? { cardDecisions: updatedCardDecisions } : {}),
+                  };
+                }
+              }
+              if (JSON.stringify(nextSeqNode) !== JSON.stringify(currentSeqNode) || adjustedQueuedAt !== run.queuedAt) {
+                await patch({ queuedAt: adjustedQueuedAt, ...sequential(nextSeqNode) });
+              }
+            }
             const attempts = wait?.step === stepKey ? wait.attempts + 1 : 1;
-            const delay = Math.min(WAIT_BACKOFF_MAX_MS, WAIT_BACKOFF_BASE_MS * 2 ** Math.min(attempts, 10));
-            this.waits.set(key, { step: stepKey, attempts, nextAt: now + delay * (0.8 + Math.random() * 0.4) });
+            const delay = result.attention
+              ? 1500
+              : Math.min(WAIT_BACKOFF_MAX_MS, WAIT_BACKOFF_BASE_MS * 2 ** Math.min(attempts, 10));
+            this.waits.set(key, { step: stepKey, attempts, nextAt: now + (result.attention ? delay : delay * (0.8 + Math.random() * 0.4)) });
             return;
           }
           this.waits.delete(key);
+          const reply: NodeRun = {
+            ...(currentSeqNode ?? { state: "queued", round: 0 }),
+            attention: undefined,
+            attentionAt: undefined,
+            round: 0,
+            submittedAt: run.queuedAt,
+            finishedAt: this.now(),
+            result: result.text.slice(0, 32000),
+          };
           if (result.status !== "completed" || !result.text.trim() || result.truncated || result.text.length > 32_000) {
-            await patch({ state: "failed", issue: "missing_or_failed_reply" });
+            await patch({ state: "failed", issue: "missing_or_failed_reply", ...sequential({ ...reply, state: "failed", issue: "missing_or_failed_reply" }) });
           } else if (run.step + 1 === run.config.steps.length) {
-            await patch({ state: "completed", result: result.text });
+            await patch({ state: "completed", result: result.text, ...sequential({ ...reply, state: "completed" }) });
           } else {
-            await patch({ state: "ready", step: run.step + 1, result: result.text, queued: false });
+            await patch({ state: "ready", step: run.step + 1, result: result.text, queued: false, ...sequential({ ...reply, state: "completed" }) });
           }
         }
       } catch (error) {
         if (error instanceof HubError && ["hub_stopping", "agent_workflow_changed"].includes(error.code)) return;
         await patch({ state: "paused", issue: "connection_or_permission" });
       }
-    } finally { this.working.delete(key); }
+    } finally {
+      this.working.delete(key);
+    }
   }
 }

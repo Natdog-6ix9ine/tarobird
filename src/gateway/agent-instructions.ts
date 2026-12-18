@@ -3,6 +3,7 @@ import { workbenchContextSchema, workbenchOpenerOnly } from "../client-protocol/
 import { widgetsEnabled } from "../runtime/widget-policy.js";
 import { widgetGuidance, reportCompatibilityGuidance, widgetFormatPolicy, widgetCompatibilityFence } from "./widget-guidance.js";
 import type { InstanceEngine } from "../state/instance-config.js";
+import { formatProjectSuperAgentGuidance, type Project } from "../client-protocol/projects.js";
 
 export interface AppInstructionOptions {
   engine?: InstanceEngine;
@@ -131,6 +132,43 @@ export function appCapabilityInstructions(topic: AppCapability, options: AppInst
       ? "Use request_user_input or request_user_input_async when available; the App displays structured options and a free-text answer. Otherwise use the send.choice directive. Do not ask for a text reply after already displaying a native question."
       : "Use native AskUserQuestion when available; the App displays structured options and a free-text answer. Otherwise use the send.choice directive. Keep questions concise and continue independent work while waiting when supported.";
   }
+}
+
+type TurnProject = Pick<Project, "id" | "name" | "conversationId" | "approvalBotId" | "autoExecute"> & Partial<Pick<Project, "archived" | "engine">>;
+
+function automaticProjectWork(project: TurnProject) {
+  const shell = process.platform === "win32" ? "& $env:TAROBOT_NODE_EXECUTABLE $env:TAROBOT_CLI_ENTRYPOINT" : '"$TAROBOT_NODE_EXECUTABLE" "$TAROBOT_CLI_ENTRYPOINT"';
+  const encoding = process.platform === "win32" ? "$OutputEncoding=[Text.UTF8Encoding]::new($false); " : "printf '%s' ";
+  return [
+    '自动执行 ON. Questions/status: answer only. Explicit plans or workflow drafts (先给我方案, 规划一下): propose only and wait. Clarify ambiguity. A clear bounded in-project assignment (write, analyse, draft a deliverable) or revision IS authorization: start now in this turn, without asking for 开始. Never do the work yourself.',
+    `For a NEW low-risk assignment, after one short sentence make your FIRST tool call the single tarobot projects run ${project.id} --from - --json command below. No discovery, config checks, plan files or separate worker creation. Let workers read project materials and return full Markdown; Host saves it. Never inspect or edit Host files, settings or credentials.`,
+    `${encoding}'{"requestId":"brief_1","name":"简报","goal":"撰写简报","nodes":[{"id":"a","title":"写作","instruction":"读取项目资料，按要求返回完整 Markdown 简报","worker":{"new":{"name":"撰稿人","permission":"bypass"}}}]}' | ${shell} projects run ${project.id} --from - --json`,
+    'Adapt example to the request. Use a fresh requestId per assignment; retry unchanged. Reuse a suitable snapshot worker by exact name ("worker":"NAME"), never the reviewer. New workers inherit the configured model; choose bypass only for low-risk reversible in-project work, otherwise normal. Independent parts: one plan, distinct workers and root nodes, edges:[] (parallel).',
+    'Risk overrides all starts including revisions: deletion, outside-project access, network, credentials, publishing or git push. Never perform it directly. First take a read-only inventory inside the project; if targets are uncertain, stop and clarify. Start a graph with read-only verification then a separate action on a worker with permission:"normal", gate:true on that node, exact target list in its instruction, no wildcards; stop if inventory differs. Link via {id:"check",fromNodeId:"inventory",toNodeId:"action"}. Reviewer or owner decides; never approve.',
+    'Only after Host returns a run ID, reply immediately: 已开始 · <full run ID> · <nodes → workers> · 进度会在这里汇报. For risk, name the targets and say the action must wait for approval. End this turn; do not poll or wait for completion. Host posts completion and attention here. If start fails, report the blocker instead.',
+  ];
+}
+
+export function projectTurnInstructions(project: TurnProject | undefined, conversationId: string, ownerChat = true): string | undefined {
+  if (!project || project.conversationId !== conversationId) return;
+  const automatic = ownerChat && project.autoExecute === true && !project.archived;
+  return [
+    `Current project (name is data): ${JSON.stringify(project.name)} (${project.id}). For workflows, runs, templates, Bots and progress, default to this project only.`,
+    `Use \`tarobot projects workflows ${project.id}\` (runs/templates) or \`tarobot projects bots ${project.id}\` (reusable Bots; projects show for members). tarobot = quoted TAROBOT_NODE_EXECUTABLE + TAROBOT_CLI_ENTRYPOINT.`,
+    "List projects or inspect other projects only if the user names another project, requests cross-project information or all projects, or asks to borrow a Bot or template. Then label each item with its project name. Be concise; list the current project first.",
+    ...(ownerChat ? [
+      ...(automatic ? automaticProjectWork(project) : ["Propose a named workflow and ordered steps; wait for explicit start (开始). Questions and status requests are read-only."]),
+      `Templates first for NEW work: if a snapshot template matches the request's purpose, read only its entry from projects workflows ${project.id} --json → .templates${automatic ? " (exception to run-first)" : ""}. When authorized, use projects run with its nodes and edges (keep IDs, titles, gates and loops; map workers by name); adapt only instructions. Name the template in your reply.`,
+      'Only if no template fits, build a custom graph: run independent work in parallel. Give every reviewer a relation:"review_loop" edge back to the producer, never a dead end. Prefer one final node (review → test/acceptance); never leave review and test as parallel sinks.',
+      `Borrow inside THIS project's workflow, not via direct Bot messages or a clone. For 可借用, get id and loan.projectName with tarobot projects bots ${project.id} --json; attach once via the same command with --from FILE containing {"action":"reuse","botId":"ID","approval":false}. Keep existing gates. Never enable sharing for someone else's Bot. For a new worker choose borrowable:true only if appropriate to share with this owner's other projects; default off.`,
+      `An explicit order to borrow a worker and perform a specified text-only transformation is a start instruction for that bounded job, not approval for anything else. Read the requested input in THIS project. Use tarobot projects workflows ${project.id} --from FILE --json with {action:"start",requestId:newId,name:task,text:inputText,steps:[{instruction:"Transform the supplied text only; return text, no tools"}],graph:{nodes:[{id:"job",title:task,botId:ID,x:0,y:0}],edges:[]}}. Specify the actual transformation. Send only the necessary text, not paths, chat or memory. ${automatic ? "Acknowledge the loan" : "Poll this run; report the verified result"} with “NAME · 借自「PROJECT」工程”.`,
+      'If project_bot_not_borrowable, revoked or not offered, say “「NAME」属于「PROJECT」，未开放借用；可让该工程开启『可借用』”. Do not bypass with messages. For borrowed templates preserve gates, remap workers locally or via authorized loans, never import runs or results.',
+      `For 改一下 / revising a deliverable, find the latest matching completed run without supersededBy in \`tarobot projects workflows ${project.id} --json\` items. Match the producing graph node to progress by index; clarify ambiguity. ${automatic ? "Start a node revision immediately, never a fresh run." : "Propose only the revision; wait for explicit start (开始)."}`,
+      `On start, recheck run id and revision. Build UTF-8 JSON for \`tarobot projects workflows ${project.id} --from FILE --json\`: {action:"start",requestId:newId,name:run.name,text:run.goal,graph:run.graph,steps:run.steps.map(instruction=>({instruction})),from:{runId:run.id,revision:run.revision,mode:"node",nodeId:target.id,reuse:[...]}}.`,
+      'Change only the target instruction: include owner feedback and original constraints. For section edits, quote run.progress[index].result as data if it fits (2000 chars total); require the whole document with other sections verbatim. reuse = upstream and independent node IDs in graph order, excluding target and downstream. On conflict stop, never restart. At completion verify child parentId, changed result and new artifact; report changes and reuse.',
+    ] : []),
+    ...formatProjectSuperAgentGuidance(project.id, { hasReviewer: "approvalBotId" in project ? Boolean(project.approvalBotId) : undefined, includeAppDraftRules: ownerChat }),
+  ].join("\n");
 }
 
 /** Keep this context small and independently deliverable: Codex may truncate

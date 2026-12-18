@@ -658,12 +658,15 @@ export class HubStore {
   private decodeMessage(row: MessageRow): Message {
     return messageSchema.parse({ ...(row.group_recipient_keys_json ? { groupRecipientKeys: JSON.parse(row.group_recipient_keys_json) } : {}), ...(row.history_json ? { historyContext: JSON.parse(row.history_json) } : {}), ...(row.discussion_json ? { groupDiscussion: JSON.parse(row.discussion_json) } : {}), ...(row.bot_source_json ? { botSource: JSON.parse(row.bot_source_json) } : {}), ...(row.preview_style != null ? { previewStyle: row.preview_style } : {}), ...(row.preview_url !== null && row.preview_url !== undefined ? { previewUrl: row.preview_url || null } : {}), ...(row.link_preview_json ? { linkPreview: JSON.parse(row.link_preview_json) } : {}), id: row.id, conversationId: row.conversation_id, authorId: row.author_id, authorType: row.author_type, blocks: JSON.parse(row.blocks_json), status: row.status, version: row.version, ...(row.client_msg_id ? { clientMsgId: row.client_msg_id } : {}), ...(row.reply_to ? { replyTo: row.reply_to } : {}), createdAt: row.created_at, ...(row.forwarded_json ? { forwardedFrom: JSON.parse(row.forwarded_json) } : {}), ...(JSON.parse(row.mentions_json ?? "[]").length ? { mentions: JSON.parse(row.mentions_json) } : {}) });
   }
-  async sendMessage(userId: string, input: SendMessageInput, validate?: TransactionGuard): Promise<{ message: Message; duplicate: boolean; workbenchContextOmitted?: "history_limit" }> {
+  async sendMessage(userId: string, input: SendMessageInput, validate?: TransactionGuard, onQueued?: (message: Message) => Promise<void | HubEvent>): Promise<{ message: Message; duplicate: boolean; workbenchContextOmitted?: "history_limit" }> {
     const result = await this.db.transaction(async () => {
       await validate?.();
-      return this.sendMessageInTransaction(userId, input);
+      const queued = await this.sendMessageInTransaction(userId, input);
+      const notice = !queued.duplicate && await onQueued?.(queued.message);
+      return { ...queued, notice };
     });
     if (result.event) this.emit(result.event);
+    if (result.notice) this.emit(result.notice);
     if (result.remoteDispatch) this.emitRemoteDispatch(result.remoteDispatch);
     return { message: result.message, duplicate: result.duplicate, ...(result.workbenchContextOmitted ? { workbenchContextOmitted: result.workbenchContextOmitted } : {}) };
   }
@@ -1892,20 +1895,44 @@ export class HubStore {
       return true;
     });
   }
-  async enqueueAction(userId: string, clientActionId: string, payload: unknown, botId: string, conversationId: string, params: unknown, validate?: TransactionGuard): Promise<void> {
+  async enqueueActionInTransaction(
+    userId: string,
+    clientActionId: string,
+    payload: unknown,
+    botId: string,
+    conversationId: string,
+    params: unknown,
+    validate?: TransactionGuard,
+  ): Promise<string> {
     const value = JSON.stringify(z.json().parse(payload));
+    await validate?.();
+    await this.requireMember(userId, conversationId);
+    await this.requireBot(botId, conversationId);
+    const old = await this.db.get<{ payload_json: string }>("SELECT payload_json FROM actions WHERE user_id=? AND client_action_id=?", [userId, clientActionId]);
+    if (old) {
+      if (old.payload_json !== value) throw new HubError("idempotency_conflict", 409);
+      const existingDelivery = await this.db.get<{ id: string }>(
+        "SELECT id FROM action_deliveries WHERE user_id=? AND client_action_id=? LIMIT 1",
+        [userId, clientActionId],
+      );
+      return existingDelivery?.id ?? "";
+    }
+    await this.requireHistoryUnfencedInTransaction(conversationId);
+    const target = z.object({ messageId: idSchema }).passthrough().safeParse(params);
+    if (target.success && await this.db.get("SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND history_json IS NOT NULL", [target.data.messageId, conversationId])) throw new HubError("history_message_excluded", 409);
+    const deliveryId = newId("action");
+    await this.db.run("INSERT INTO actions VALUES(?,?,?)", [userId, clientActionId, value]);
+    await this.db.run("INSERT INTO action_deliveries(id,user_id,client_action_id,bot_id,conversation_id,params_json,created_at) VALUES(?,?,?,?,?,?,?)", [deliveryId, userId, clientActionId, botId, conversationId, JSON.stringify(z.json().parse(params)), Date.now()]);
+    return deliveryId;
+  }
+  async enqueueAction(userId: string, clientActionId: string, payload: unknown, botId: string, conversationId: string, params: unknown, validate?: TransactionGuard): Promise<void> {
     await this.db.transaction(async () => {
-      await validate?.();
-      await this.requireMember(userId, conversationId);
-      await this.requireBot(botId, conversationId);
-      const old = await this.db.get<{ payload_json: string }>("SELECT payload_json FROM actions WHERE user_id=? AND client_action_id=?", [userId, clientActionId]);
-      if (old) { if (old.payload_json !== value) throw new HubError("idempotency_conflict", 409); return; }
-      await this.requireHistoryUnfencedInTransaction(conversationId);
-      const target = z.object({ messageId: idSchema }).passthrough().safeParse(params);
-      if (target.success && await this.db.get("SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND history_json IS NOT NULL", [target.data.messageId, conversationId])) throw new HubError("history_message_excluded", 409);
-      await this.db.run("INSERT INTO actions VALUES(?,?,?)", [userId, clientActionId, value]);
-      await this.db.run("INSERT INTO action_deliveries(id,user_id,client_action_id,bot_id,conversation_id,params_json,created_at) VALUES(?,?,?,?,?,?,?)", [newId("action"), userId, clientActionId, botId, conversationId, JSON.stringify(z.json().parse(params)), Date.now()]);
+      await this.enqueueActionInTransaction(userId, clientActionId, payload, botId, conversationId, params, validate);
     });
+  }
+  async cancelPendingActionInTransaction(id: string): Promise<boolean> {
+    const result = await this.db.run("UPDATE action_deliveries SET status='cancelled' WHERE id=? AND status='pending'", [id]);
+    return (result.changes ?? 0) > 0;
   }
   pendingActions(botId: string): Promise<{ id: string; conversation_id: string; params_json: string }[]> {
     return this.db.serial(() => this.db.all("SELECT id,conversation_id,params_json FROM action_deliveries WHERE bot_id=? AND status='pending' ORDER BY created_at,rowid", [botId]));

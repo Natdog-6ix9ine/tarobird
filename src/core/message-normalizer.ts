@@ -17,6 +17,8 @@ export interface CoreResourceDescriptor {
 }
 
 export interface CoreIncomingMessage {
+  decisionActor?: import("../client-protocol/decision-actor.js").VerifiedDecisionActor;
+  projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
   reviewAdmission?: "native";
   nativeInput?: import("../client-protocol/native-input.js").NativeInputObserver;
   botSource?: import("../client-protocol/bot-messages.js").BotSource;
@@ -37,6 +39,7 @@ export interface CoreIncomingMessage {
   replyToMessageId?: string;
   content?: string;
   asrRoutingText?: string;
+  ownerText?: string;
   rawContentType?: string;
   resources?: CoreResourceDescriptor[];
   mentions?: unknown[];
@@ -66,6 +69,8 @@ export interface CoreNormalizedAttachment {
 }
 
 export interface CoreNormalizedBridgeMessage {
+  decisionActor?: import("../client-protocol/decision-actor.js").VerifiedDecisionActor;
+  projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
   /** Internal merge marker: no one-to-one native/App message boundary remains. */
   historyInputMerged?: boolean;
   reviewAdmission?: "native";
@@ -92,6 +97,7 @@ export interface CoreNormalizedBridgeMessage {
   accessConversationKey: string;
   text: string;
   asrRoutingText?: string;
+  ownerText?: string;
   replyContext?: {
     messageId: string;
     text: string;
@@ -138,6 +144,8 @@ export function normalizeCoreMessage(
   const text = buildCoreText(message, attachments);
 
   return {
+    ...(message.decisionActor ? { decisionActor: message.decisionActor } : {}),
+    ...(message.projectWorkflow ? { projectWorkflow: message.projectWorkflow } : {}),
     ...(message.botSource ? { botSource: message.botSource } : {}),
     ...(message.agentBus ? { agentBus: message.agentBus } : {}),
     ...(message.groupDiscussion ? { groupDiscussion: message.groupDiscussion } : {}),
@@ -160,6 +168,7 @@ export function normalizeCoreMessage(
     accessConversationKey,
     text,
     ...(message.asrRoutingText !== undefined ? { asrRoutingText: message.asrRoutingText } : {}),
+    ...(message.ownerText ? { ownerText: message.ownerText } : {}),
     mentions: message.mentions ?? [],
     attachments,
   };

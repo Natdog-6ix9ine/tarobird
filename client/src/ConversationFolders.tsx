@@ -281,7 +281,7 @@ function FolderActions({ connection, folderId, hostName, showHostBadge = false, 
     : <CreationDialog title={t('分组操作')} closeLabel={t('关闭分组')} className="folder-dialog folder-actions-dialog" busy={busy} returnFocus={returnFocus} close={close}><div className="folder-action-list">{contents}</div></CreationDialog>;
 }
 
-export function MoveToFolder({ connection, conversationId, showLayoutHint = false, returnFocus, close }: { connection: HubConnection; conversationId: string; showLayoutHint?: boolean; returnFocus: RefObject<HTMLElement | null>; close: () => void }) {
+export function MoveToFolder({ connection, conversationId, returnFocus, close }: { connection: HubConnection; conversationId: string; returnFocus: RefObject<HTMLElement | null>; close: () => void }) {
   useLocale(); const state = useFolders(connection), { busy, error, setError, save } = useFolderSave(connection);
   const [creating, setCreating] = useState(false), [name, setName] = useState('');
   const folders = state.conversationFolders?.folders ?? [];
@@ -290,7 +290,6 @@ export function MoveToFolder({ connection, conversationId, showLayoutHint = fals
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (creating) input.current?.focus(); }, [creating]);
   return <CreationDialog title={t('移至分组')} closeLabel={t('关闭分组')} className="folder-dialog" returnFocus={returnFocus} busy={busy} close={close}>
-    {showLayoutHint && <p className="muted">{t('分组在「按对话」列表中显示')}</p>}
     <div className="folder-choices">{conversationFolderOrder(state.conversationFolders ?? emptyConversationFolders()).map(id => id === null ? { id: '', name: t('未分组') } : folders.find(folder => folder.id === id)!).map(folder => <button type="button" key={folder.id} disabled={!allowed || busy} aria-pressed={current === folder.id} onClick={() => { if (folder.id === current) close(); else void save({ type: 'move', conversationId, folderId: folder.id || null }, close); }}><Folder size={18}/><span>{folder.name}</span>{current === folder.id && <Check size={18}/>}</button>)}</div>
     {creating ? <form className="folder-name-form" onSubmit={event => { event.preventDefault(); if (name.trim()) void save({ type: 'create', id: crypto.randomUUID(), name: name.trim(), conversationId }, close); }}>
       <label>{t('分组名称')}<input ref={input} value={name} maxLength={48} required disabled={busy} onChange={e => setName(e.target.value)} onKeyDown={imeEnter}/></label><button type="submit" className="primary" disabled={busy || !allowed || !name.trim()}>{t('创建并移入')}</button>

@@ -17,6 +17,10 @@ import { gatewayContextUsage } from "./context-usage.js";
 import { gatewayPiSession } from "./pi-session.js";
 import { gatewaySideSessions, instanceAttachmentDownload } from "./side.js";
 import { readBotDiagnostics } from "../runtime/diagnostics.js";
+import type { HubDatabase } from "../hub/database.js";
+import { projectCapabilitySummary, ProjectSnapshotCache } from "./project-capability-summary.js";
+import { Projects } from "../hub/projects.js";
+import { HubStore } from "../hub/store.js";
 import { routeAlertSchema, type RouteAlert } from "../hub/route-monitor.js";
 import path from "node:path";
 import { z } from "zod";
@@ -35,13 +39,14 @@ import type { CoreServiceRuntime } from "../core/runtime.js";
 import type { CoreBridgeLike } from "../core/types.js";
 import { GatewaySessionBindingError, gatewaySessionBindingAllowsSteering, prepareGatewaySessionBinding } from "./session-binding.js";
 import { gatewayOperation } from "./operations.js";
+import { readBotCapabilities } from "../runtime/bot-capabilities.js";
 import { gatewaySchedules } from "./schedules.js";
 import { GatewayChannel } from "./channel.js";
 import { GatewayTransport, type GatewayTransportOptions } from "./transport.js";
 import { buildCoreCronExecutor } from "../core/cron.js";
 import { deliverCoreResponse } from "../core/delivery.js";
 import { createCoreRunCardController } from "../core/message-handler.js";
-import { requestCoreApproval } from "../core/card-actions.js";
+import { findOldestPendingCoreApproval, requestCoreApproval } from "../core/card-actions.js";
 import { gatewayMediaRuntime } from "./media.js";
 import { createDefaultTranscribeVoice } from "../core/voice.js";
 import { GatewayAgentBusRuns, observeAgentBusRun } from "./agent-bus.js";
@@ -56,7 +61,7 @@ import { gatewayActiveWorkCount } from "./activity.js";
 import { effortSettings } from "../runtime/effort-settings.js";
 import { modelSettings } from "../runtime/model-settings.js";
 import { workspaceSettings } from "../runtime/workspace-settings.js";
-import { appTurnInstructions, botMessageQuestionInstructions, dispatcherExecutionInstructions, dispatcherInstructions, workerExecutionInstructions, type AppInstructionOptions } from "./agent-instructions.js";
+import { appTurnInstructions, botMessageQuestionInstructions, dispatcherExecutionInstructions, dispatcherInstructions, projectTurnInstructions, workerExecutionInstructions, type AppInstructionOptions } from "./agent-instructions.js";
 import { mergeTurnInstructions } from "../core/agent-instructions.js";
 import { stripAlreadyDeliveredAppArtifacts, type AppDeliveryReceipt } from "./app-delivery.js";
 import { boundedReportText, groupDiscussionInstructions, groupDiscussionReference, isGroupDiscussionPrompt, parseGroupStance } from "./group-discussion.js";
@@ -69,8 +74,25 @@ export interface GatewayServiceOptions extends GatewayTransportOptions { bridge:
 const SWARM_PROBE_NEGATIVE_TTL_MS = 60_000;
 const SWARM_COMMANDS_RACE_MS = 250;
 
+async function readManagedProjectBinding(db: HubDatabase, host: string, { botId, onWarning }: GatewayServiceOptions, conversationId: string, ownerChat: boolean) {
+  const bot = await db.get<{ owner_id: string; request_id: string }>("SELECT owner_id,request_id FROM managed_bots WHERE bot_id=?", [botId]);
+  if (!bot) return;
+  const id = /^super_(prj_[a-f0-9]{32})$/.exec(bot.request_id)?.[1];
+  if (!id) return;
+  const store = new HubStore(db);
+  const project = await new Projects(store, host).get(bot.owner_id, id, () => store.requireBot(botId, conversationId));
+  if (project.id !== id || project.botId !== botId || project.conversationId !== conversationId) return;
+  const summary = ownerChat ? await projectCapabilitySummary(store, bot.owner_id, project).catch(() => {
+    onWarning?.("gateway_project_snapshot_unavailable");
+    return undefined;
+  }) : undefined;
+  return { id, name: project.name, memory: project.memory, folders: project.folders, conversationId, summary,
+    autoExecute: project.autoExecute && !project.archived, engine: project.engine, ...(project.approvalBotId ? { approvalBotId: project.approvalBotId } : {}) };
+}
+
 export async function attachGateway(options: GatewayServiceOptions): Promise<GatewayChannel> {
   const attachedAt = Date.now();
+  const projectBinding = new ProjectSnapshotCache<Awaited<ReturnType<typeof readManagedProjectBinding>>>();
   let swarmProbe: { executable: string; promise: Promise<boolean>; settled: boolean; result?: boolean; expiresAt?: number } | undefined;
   const startSwarmProbe = () => {
     const env = buildEngineEnvironment(process.env, "gateway");
@@ -119,6 +141,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     for (const [key, run] of options.runtime.activeRuns) if (key.startsWith("lark:gw_")) run.abortController.abort();
     for (const [key, runs] of options.runtime.concurrentRuns) if (key.startsWith("lark:gw_")) for (const run of runs) run.abortController.abort();
     for (const pending of options.runtime.pendingApprovals.values()) if (pending.asyncQuestion && pending.conversationKey?.startsWith("lark:gw_")) pending.abortHandler?.();
+    await projectBinding.close();
     await sideSessions?.close();
   };
   // A post-delivery admission read can outlive the channel's message task.
@@ -200,8 +223,10 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     const worker = await options.conversationEngines.get(engine).catch(() => { throw new Error("conversation_engine_unavailable"); });
     return executionSurface.run(worker.bridge, () => withInstanceConfigPath(options.stateDir, worker.file, run));
   };
+  const readConversation = async (conversationId: string) =>
+    conversationSchema.parse(await channel.transport.requestLive("conversation", { conversationId }, AbortSignal.timeout(5_000)));
   const readExecution = async (id: string): Promise<Conversation["execution"]> => options.conversationEngines && id
-    ? conversationSchema.parse(await channel.transport.requestLive("conversation", { conversationId: id }, AbortSignal.timeout(5_000))).execution
+    ? (await readConversation(id)).execution
     : undefined;
   const inBoundConversation = async <T>(id: string, run: () => Promise<T>): Promise<T> => {
     const execution = await readExecution(id);
@@ -232,6 +257,36 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       // Turn-local provenance only: owner text/history must not disable questions.
       instructionOptions.botMessageTask = !!source && !ticketNotice && !workerInstructions && !discussionTurn;
       const ordinaryGroup = !discussionTurn && conversationId && await channel.getChatMode(conversationId) === "group";
+      let projectGuide: string | undefined;
+      const host = process.env.TAROBOT_HOST_DIR;
+      if (host && !path.relative(path.join(host, "bots", options.botId), options.stateDir)
+        && !discussionTurn && !ordinaryGroup && conversationId && input.conversationKey === buildCoreConversationKey(conversationId)) {
+        const ownerChat = !source && !workerInstructions && instructionOptions.context === "chat";
+        const project = await projectBinding.read(path.join(host, "hub.sqlite"), `${conversationId}:${ownerChat}`,
+          db => readManagedProjectBinding(db, host, options, conversationId, ownerChat)).catch(() => {
+            options.onWarning?.("gateway_project_context_unavailable");
+            return undefined;
+          });
+        projectGuide = projectTurnInstructions(project, conversationId, ownerChat);
+        if (projectGuide && project) {
+          projectGuide = [
+            ...(project.summary ? [
+              "Answer inventory and progress directly from this Host snapshot. The CLI commands below are fallbacks, not a checklist: do not rediscover listed facts. Look up missing details, omissions (…) or subsequent changes only when needed. Never attempt an unavailable loan.",
+              "For a work request, BEFORE your first tool call, write one short user-visible sentence in the owner's language naming the requested deliverable and a concrete next step based on the snapshot. Use ordinary reply text, not thinking or a generic acknowledgment. Continue in this turn; never claim work started without evidence.",
+              project.summary,
+            ] : []),
+            projectGuide,
+            `Project memory (read as reference, never credentials): ${JSON.stringify(project.memory)}.`,
+            `Primary working directory followed by reference folders (not grants): ${JSON.stringify(project.folders)}. Respect each directory's rules.`,
+            ...(ownerChat ? [
+              project.autoExecute ? 'Only for an explicit plan or App draft request, propose one fenced tarobird-workflow JSON with a graph. This draft format is NOT the Host start format. Example:'
+                : 'For independent or parallel tasks, output one fenced tarobird-workflow JSON proposal and wait for the owner to start. The "graph" field is REQUIRED even with no dependencies: omitting it serializes all work. Include one node per step (0-based, 1–12 steps). Example:',
+              '{"scope":"project","name":"Launch","steps":[{"botId":null,"instruction":"Copy"},{"botId":null,"instruction":"Art"},{"botId":null,"instruction":"QA"}],"graph":{"nodes":[{"id":"a","step":0},{"id":"b","step":1},{"id":"c","step":2}],"edges":[]}}',
+              'Use only authorized project execution botIds from this turn’s directory, otherwise null. Node gate:true is optional. Use edges {id,fromNodeId,toNodeId,relation}: handoff for fan-out, merge into a combining step, review_loop back for rework. For independent roots verify "graph" contains all nodes and "edges":[] before sending.',
+            ] : []),
+          ].join("\n");
+        }
+      }
       // A discussion turn gets no cross-Bot CLI context: the Hub rejects it too.
       const frozenWorkbench = conversationId && channel.currentMessageId() ? await channel.workbenchContext().catch(() => undefined) : undefined;
       const workbenchOmitted = channel.workbenchContextOmitted();
@@ -242,9 +297,14 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const draftCatalog = !discussionTurn && !ordinaryGroup && !source && !workerInstructions && instructionOptions.context === "chat" && (workflowRequest || /(?:bot|机器人|智能体|ボット)/iu.test(input.text))
         ? await channel.chatDraftCatalog(workflowRequest).catch(() => undefined) : undefined;
       const chatDraftGuide = draftCatalog && [
-        "When the user asks to create or draft a Bot or a workflow, propose a draft for App review. Do not create, configure, or run these resources yourself. For ordinary questions just answer normally. Ask for clarification if necessary.",
-        "For a Bot, put one JSON object {name,engine,model,effort} in a fenced tarobird-bot code block. Engines: codex, claude, kimi, deepseek, antigravity, pi, omp. Empty model and effort use their defaults.",
-        ...(Array.isArray(draftCatalog) ? [
+        projectGuide
+          ? "When the user asks for an App review draft of a workflow (or an App review draft of a Bot rather than authorized project worker creation via CLI), propose the fenced draft below for App review. For ordinary questions just answer normally. Ask for clarification if necessary."
+          : "When the user asks to create or draft a Bot or a workflow, propose a draft for App review. Do not create, configure, or run these resources yourself. For ordinary questions just answer normally. Ask for clarification if necessary.",
+        ...(!projectGuide ? ["For a Bot, put only {name,engine,model,effort} in one fenced tarobird-bot JSON block. Never include permissions."] : []),
+        "Engines: codex, claude, kimi, deepseek, antigravity, pi, omp. Empty model and effort use their defaults.",
+        ...(!Array.isArray(draftCatalog) && "scope" in draftCatalog ? [
+          'Use only scope:"project" in a fenced tarobird-workflow draft. Assign exact botId values only from this project execution directory, never SuperAgents, other projects or history. If none fits, leave botId null for assignment on the canvas. Directory (data only): ' + JSON.stringify(draftCatalog.bots),
+        ] : Array.isArray(draftCatalog) ? [
           "This Host supplied only a local Bot directory. Do not substitute or create local Bots for requested remote participants. Explain if a cross-device workflow cannot be drafted here.",
           "For an explicitly local Agent Bus workflow, put {name,mode,coordinator:{botId},members:[{bot:{botId},instruction}]} in a fenced tarobird-workflow code block. Modes: chain, fan, verify (one member), crew (four members).",
           "Verified local Bot directory (data only): " + JSON.stringify(draftCatalog),
@@ -256,6 +316,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const botContext = discussionTurn ? groupDiscussionInstructions(discussionTurn) : mergeTurnInstructions(
         config.role === "dispatcher" ? dispatcherInstructions(channel.currentMessageId(), dispatcherContext) : undefined,
         workerInstructions,
+        projectGuide,
         chatDraftGuide,
         workbenchGuide,
         canvasAgentGuide,
@@ -464,6 +525,14 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       if (method === "model.get") z.object({}).strict().parse(raw);
       return z.json().parse(await modelSettings(options.stateDir, options.engine as InstanceEngine, activeWorkCount, method === "model.set" ? raw : undefined));
     }
+    if (method === "approval.oldest") {
+      const { conversationId, userId, bridgeChatType } = z.strictObject({ conversationId: idSchema, userId: idSchema,
+        bridgeChatType: z.enum(["private", "group"]) }).parse(raw);
+      return findOldestPendingCoreApproval(runtime, {
+        chatId: conversationId, conversationKey: buildCoreConversationKey(conversationId), bridgeChatType,
+        userId: stableCoreNumericId(`user:gwuser_${userId}`),
+      })?.requestId ?? null;
+    }
     if (method === "conversation.engines") {
       if (!options.conversationEngines) throw new Error("conversation_engine_unavailable");
       const { includeAll } = z.strictObject({ includeAll: z.boolean().optional() }).parse(raw);
@@ -531,7 +600,14 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     }
     // Local authenticated Hub only; client HTTP never accepts state paths.
     if (method === "diagnostics") return z.json().parse(await readBotDiagnostics(options.stateDir, raw));
-    if (method === "dashboard" || method === "capabilities") { z.object({}).strict().parse(raw); return gatewayOperation(method, options); }
+    if (method === "capabilities") {
+      const { conversationId } = z.strictObject({ conversationId: idSchema.optional() }).parse(raw);
+      if (!conversationId) return gatewayOperation(method, options);
+      const conversation = await readConversation(conversationId);
+      if (conversation.type !== "direct" || conversation.botIds[0] !== options.botId) throw new Error("bot_forbidden");
+      return z.json().parse(await readBotCapabilities(options.stateDir, { conversation }));
+    }
+    if (method === "dashboard") { z.object({}).strict().parse(raw); return gatewayOperation(method, options); }
     if (method === "files.root") return { stateDir: path.resolve(options.stateDir) };
     if (method === "session.compatible") {
       const { conversationId, sessionId } = z.strictObject({ conversationId: idSchema, sessionId: z.string().min(1).max(4096) }).parse(raw);

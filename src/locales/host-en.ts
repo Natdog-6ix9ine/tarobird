@@ -773,7 +773,7 @@ export const HOST_EN = {
   "错误：Kimi Code 尚未登录或登录已过期。请在运行此 Bot 的主机上执行 `kimi login`，完成登录后重试。聊天记录会保留。": "Error: Kimi Code sign-in is missing or expired. Run `kimi login` on the host running this Bot, then retry. Chat history is preserved.",
   "错误：Claude Code 尚未登录或登录已过期。请在运行此 Bot 的主机上执行 `claude auth login`，完成登录后重试。聊天记录会保留。": "Error: Claude Code sign-in is missing or expired. Run `claude auth login` on the host running this Bot, then retry. Chat history is preserved.",
   "错误：Antigravity 认证刷新失败。请先在本机运行 `agy` 完成登录，再重试。": "Error: Antigravity authentication could not be refreshed. Run `agy` locally to sign in, then retry.",
-  "错误：模型引擎尚未登录或登录已过期。请在运行此 Bot 的主机上登录对应 CLI，再重试。": "Error: engine sign-in is missing or expired. Sign in to the corresponding CLI on the host running this Bot, then retry.",
+  "模型服务未接受登录凭证。无需重新配对主机，请检查此 Bot 使用的模型服务或 CLI 登录后重试。": "The model service rejected the credentials. No need to pair the host again. Check the Bot’s provider or CLI sign-in and retry.",
   "错误：服务授权缺失或已过期，请重新连接对应服务后重试。": "Error: service authorization is missing or expired. Reconnect the affected service, then retry.",
   "错误：当前运行环境没有写入权限，请调整权限后重试。": "Error: the current runtime cannot write to disk. Please adjust permissions and retry.",
   "错误：文件处理失败，请换一个文件或缩小文件后重试。": "Error: file processing failed. Try a smaller or different file.",

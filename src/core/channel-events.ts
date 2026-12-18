@@ -2,6 +2,8 @@
 export type ChatType = "p2p" | "group";
 export type RejectReason = string;
 export interface NormalizedMessage {
+    decisionActor?: import("../client-protocol/decision-actor.js").VerifiedDecisionActor;
+    projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
     reviewAdmission?: "native";
     nativeInput?: import("../client-protocol/native-input.js").NativeInputObserver;
     botSource?: import("../client-protocol/bot-messages.js").BotSource;
@@ -21,6 +23,7 @@ export interface NormalizedMessage {
     content: string;
     /** Current human-authored text only; never attachment names or forwarded/Bot content. */
     asrRoutingText?: string;
+    ownerText?: string;
     rawContentType: string;
     resources: ResourceDescriptor[];
     mentions: MentionInfo[];
@@ -55,6 +58,7 @@ export interface RejectEvent {
     reason: RejectReason;
 }
 export interface CardActionEvent {
+    decisionActor?: import("../client-protocol/decision-actor.js").VerifiedDecisionActor;
     messageId: string;
     chatId: string;
     operator: {

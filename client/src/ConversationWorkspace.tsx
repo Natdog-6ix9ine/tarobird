@@ -152,6 +152,7 @@ type WaitingApprovalItem = {
   title?: string;
   detail?: string;
   allowActionId?: string;
+  messageVersion?: number;
   canOpen: boolean;
   isLocalMessage: boolean;
 };
@@ -598,6 +599,7 @@ export function ConversationWorkspace({
         title: card?.title,
         detail: detail || undefined,
         allowActionId,
+        messageVersion: msg.version,
         canOpen: true,
         isLocalMessage: true,
       });
@@ -621,6 +623,7 @@ export function ConversationWorkspace({
         title: comm.pendingApproval.title,
         detail: comm.pendingApproval.detail,
         allowActionId: resolution?.kind === "approval" ? resolution.actionId : undefined,
+        messageVersion: resolution?.kind === "approval" ? resolution.messageVersion : undefined,
         canOpen: isIncoming ? true : (comm.canJumpToTarget && !!comm.targetConversationId),
         isLocalMessage: isIncoming || approvalConversationId === conversation.id,
       });
@@ -677,7 +680,7 @@ export function ConversationWorkspace({
   }, [online, connection, remotePendingSignature]);
 
   const handleApprove = async (item: WaitingApprovalItem) => {
-    if (!online || connection.isReadOnly || !item.conversationId || item.kind !== "approval" || !item.allowActionId) return;
+    if (!online || connection.isReadOnly || !item.conversationId || item.kind !== "approval" || !item.allowActionId || item.messageVersion === undefined) return;
     setApprovingId(item.id);
     setApprovalNotice(undefined);
     let scheduled = false;
@@ -687,6 +690,7 @@ export function ConversationWorkspace({
         type: "interaction.submit",
         conversationId: item.conversationId,
         messageId: item.messageId,
+        messageVersion: item.messageVersion,
         actionId: item.allowActionId,
         values: {},
         clientActionId: `action_${crypto.randomUUID()}`,

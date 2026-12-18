@@ -33,8 +33,8 @@ const emptySnapshot = () => undefined;
 
 /** Only selection is local. All writes use the owning connection and one
  * authenticated, atomic Host operation; never the message outbox. */
-export function ConversationBulkProvider({ hosts, visible = true, scopeKey, children, archived, showGroupHint = false }: {
-  hosts: Host[]; visible?: boolean; scopeKey: string; children: ReactNode; showGroupHint?: boolean;
+export function ConversationBulkProvider({ hosts, visible = true, scopeKey, children, archived }: {
+  hosts: Host[]; visible?: boolean; scopeKey: string; children: ReactNode;
   archived?: (host: Host, ids: string[]) => void;
 }) {
   useLocale();
@@ -222,7 +222,6 @@ export function ConversationBulkProvider({ hosts, visible = true, scopeKey, chil
           <button type="button" disabled={busy} onClick={() => { setError(''); setDiscarding(true); }}>{t('不再重试')}</button>
         </div>}
         {view === 'move' && !pending && <>
-          {showGroupHint && <p className="muted">{t('分组会显示在「按对话」列表中。')}</p>}
           <div className="folder-choices" role="radiogroup" aria-label={t('目标分组')}>{conversationFolderOrder(folders).map(id => <button type="button" role="radio" aria-checked={!creating && destination === (id ?? '')} disabled={busy} key={id ?? ''} onClick={() => { setCreating(false); setDestination(id ?? ''); }}><FolderInput size={17}/><span>{id === null ? t('未分组') : folders.folders.find(folder => folder.id === id)?.name}</span>{!creating && destination === (id ?? '') && <Check size={17}/>}</button>)}</div>
           <button type="button" className="folder-new-choice" disabled={busy} aria-expanded={creating} onClick={() => { setCreating(true); setDestination(undefined); }}><Plus size={17}/>{t('新建分组')}</button>
           {creating && <label className="conversation-bulk-name">{t('分组名称')}<input autoFocus value={name} maxLength={48} disabled={busy} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key !== 'Enter') return; event.preventDefault(); if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && context.canMove && name.trim()) move(); }}/></label>}

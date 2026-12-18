@@ -8,10 +8,21 @@ export const botDraftSchema = z.strictObject({ name, engine, model, effort })
   .refine(draft => createBotSchema.safeParse({ ...draft, requestId: "draft" }).success);
 export type BotDraft = z.infer<typeof botDraftSchema>;
 
-export function parseBotDraft(text: string): BotDraft | null {
+export const projectBotDraftSchema = botDraftSchema.safeExtend({ permission: z.enum(["normal", "bypass"]).default("normal") });
+export type ProjectBotDraft = z.infer<typeof projectBotDraftSchema>;
+
+export function parseBotDraft(text: string) {
+  return parseDraft(text, botDraftSchema);
+}
+
+export function parseProjectBotDraft(text: string) {
+  return parseDraft(text, projectBotDraftSchema);
+}
+
+function parseDraft<Draft>(text: string, schema: z.ZodType<Draft>): Draft | null {
   const pattern = /(?:^|\n)```tarobird-bot[ \t]*\r?\n([\s\S]{1,4000}?)\r?\n```(?=\s|$)/g;
   const match = pattern.exec(text);
   if (!match || pattern.exec(text)) return null;
-  try { return botDraftSchema.parse(JSON.parse(match[1]!)); }
+  try { return schema.parse(JSON.parse(match[1]!)); }
   catch { return null; }
 }

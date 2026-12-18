@@ -1,3 +1,4 @@
+import { parseCoreApprovalTextCommand } from "../client-protocol/approval-text.js";
 import { createHash } from "node:crypto";
 import { blocksText, type Block, type HubEvent, type Message } from "../client-protocol/index.js";
 import { PROMPT_QUEUE_ENGINES, promptQueueMutationSchema, type PromptQueueMutation, type PromptQueueSnapshot } from "../client-protocol/prompt-queue.js";
@@ -361,11 +362,23 @@ export class HubPromptQueue {
         for (const row of entries) pending.push({ row, message: await this.store.queuedMessageInTransaction(row.message_id) });
         const queued = pending.filter(entry => !entry.row.dispatched);
         const pullHere = pull && (!queued[0] || !await this.agentBusInput(queued[0].message.id));
-        // Bus goals never execute as slash commands. Only slash-shaped
-        // candidates need an indexed run lookup; normal prompts stay unchanged.
-        let lastCommand = -1; for (let i = 0; i < queued.length; i++) if (command(queued[i]!.message) && !await this.agentBusInput(queued[i]!.message.id)) lastCommand = i;
-        const claimed = !managed ? queued : lastCommand >= 0 ? queued.slice(0, lastCommand + 1) : pending.some(entry => entry.row.dispatched) ? [] : pullHere ? [] : queued.slice(0, 1);
-        if (managed && pull && pullHere && lastCommand < 0 && queued.length && !pending.some(entry => entry.row.dispatched)) pull.ready.add(conversationId);
+        let lastCommand = -1;
+        const replies = new Set<number>();
+        for (const [index, { message }] of queued.entries()) {
+          if (message.botSource || message.forwardedFrom || await this.agentBusInput(message.id)) continue;
+          if (parseCoreApprovalTextCommand(blocksText(message.blocks), true)) {
+            if (command(message)) { replies.add(index); continue; }
+            const actor = message.clientMsgId && await this.store.db.get(
+              "SELECT 1 FROM meta WHERE key=? AND json_extract(value,'$.textDecision.requestId') IS NOT NULL",
+              [`message-decision-actor-client:v1:${message.authorId}:${message.clientMsgId}`]);
+            if (actor) replies.add(index);
+          } else if (command(message)) lastCommand = index;
+        }
+        const busy = pending.some(entry => entry.row.dispatched);
+        const claimed = !managed ? queued : lastCommand >= 0 || replies.size
+          ? queued.filter((_, index) => index <= lastCommand || replies.has(index))
+          : busy || pullHere ? [] : queued.slice(0, 1);
+        if (managed && pull && pullHere && lastCommand < 0 && !replies.size && queued.length && !busy) pull.ready.add(conversationId);
         if (replay) messages.push(...pending.filter(entry => entry.row.dispatched).map(entry => entry.message));
         for (const entry of claimed) {
           await this.store.db.run("UPDATE deliveries SET dispatched=1 WHERE message_id=? AND bot_id=? AND status='pending' AND dispatched=0", [entry.row.message_id, botId]);

@@ -25,7 +25,7 @@ import { Readable } from "node:stream";
 import path from "node:path";
 import type { CardActionEvent, CommentEvent, NormalizedMessage, RejectEvent } from "../core/channel-events.js";
 import { z } from "zod";
-import { CHUNK_BYTES, blocksText, conversationSchema, messageSchema, type Block, type CardElement, type Conversation, type Json, type Message } from "../client-protocol/index.js";
+import { CHUNK_BYTES, blocksText, conversationSchema, decisionActorSchema, messageSchema, projectWorkflowBindingSchema, type Block, type CardElement, type Conversation, type Json, type Message, type ProjectWorkflowBinding, type VerifiedDecisionActor } from "../client-protocol/index.js";
 import { newId } from "../hub/store.js";
 import { withChannelProfile } from "./platform-profile.js";
 import type { CardUpdateOptions, CoreFetchedMessage, CoreRuntimeChannelLike, CoreSendOptions, CoreStreamControllerLike } from "../core/types.js";
@@ -39,7 +39,7 @@ import type { AgentBusDispatch } from "../client-protocol/agent-bus.js";
 import { groupDiscussionPrompt } from "./group-discussion.js";
 import type { CronExecutor } from "../runtime/cron-scheduler.js";
 
-const context = new AsyncLocalStorage<{ conversationId: string; execution?: Conversation["execution"]; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; admit?: () => void }>();
+const context = new AsyncLocalStorage<{ conversationId: string; execution?: Conversation["execution"]; messageId?: string; workbench?: WorkbenchContext; workbenchContextOmitted?: WorkbenchContextOmitted; queueSlot?: boolean; canvasConnected?: boolean; ticket?: Conversation["ticket"]; botSource?: Message["botSource"]; ticketNotice?: boolean; groupDiscussion?: GroupDiscussionDispatch; groupSession?: GroupLocalSessionDispatch; projectWorkflow?: ProjectWorkflowBinding; admit?: () => void }>();
 const inputSchema = z.object({ widget: z.unknown().optional(), text: z.string().optional(), markdown: z.string().optional(), card: z.unknown().optional(), post: z.unknown().optional(), image: z.unknown().optional(), file: z.unknown().optional(), audio: z.unknown().optional(), video: z.unknown().optional() });
 /** Upload failed before any publish request. Safe to repair with a new call ID. */
 export class GatewayArtifactUploadError extends Error {
@@ -80,7 +80,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   private scopedRunWriter: GatewayRunWriter;
   private readonly updates = new Map<string, Promise<void>>();
   private readonly tasks = new Set<Promise<void>>();
-  private receiveMessage!: (message: Message, conversation: Conversation, agentBus?: AgentBusDispatch, groupDiscussion?: GroupDiscussionDispatch, queueSlot?: boolean, workbench?: WorkbenchContext, workbenchContextOmitted?: WorkbenchContextOmitted, ticketNotice?: boolean, groupSession?: GroupLocalSessionDispatch, canvasConnected?: boolean) => Promise<void>;
+  private receiveMessage!: (message: Message, conversation: Conversation, agentBus?: AgentBusDispatch, groupDiscussion?: GroupDiscussionDispatch, queueSlot?: boolean, workbench?: WorkbenchContext, workbenchContextOmitted?: WorkbenchContextOmitted, ticketNotice?: boolean, groupSession?: GroupLocalSessionDispatch, canvasConnected?: boolean, decisionActor?: VerifiedDecisionActor, projectWorkflow?: ProjectWorkflowBinding) => Promise<void>;
   prepareConversation?: CoreRuntimeChannelLike["prepareConversation"];
   canSteerConversation?: (chatId: string) => Promise<boolean>;
   /** A replayed Agent Bus input can carry a stop issued while it was running. */
@@ -97,7 +97,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     this.receipts = new GatewayReceipts(transport.options.stateDir);
     this.runWriter = new GatewayRunWriter(input => transport.request("run.write", input));
     this.scopedRunWriter = new GatewayRunWriter(input => transport.request("run.scope.write", input));
-    this.receiveMessage = async (message, conversation, agentBus, groupDiscussion, queueSlot = false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected) => {
+    this.receiveMessage = async (message, conversation, agentBus, groupDiscussion, queueSlot = false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, decisionActor, projectWorkflow) => {
       if (this.processing.has(message.id)) { if (agentBus?.stopRequested) this.onAgentBusStopRequested?.(agentBus.runId); return; }
       this.processing.add(message.id); this.processingConversations.set(message.id, conversation.id); if (agentBus) this.processingAgentBus.set(message.id, agentBus.runId); this.rememberMessage(message); this.conversations.set(conversation.id, conversation);
       const previous = this.admissions.get(conversation.id);
@@ -114,7 +114,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       const resolvedTicketNotice = typeof ticketNotice === "boolean"
         ? ticketNotice
         : message.authorType === "user" && !!message.botSource && /^tn_/.test(message.clientMsgId ?? "") && /^tk_/.test(message.botSource.requestId);
-      const task = withChannelProfile("gateway", () => context.run({ conversationId: conversation.id, execution: conversation.execution, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot, canvasConnected, ticket: conversation.ticket, botSource: message.botSource, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), admit }, async () => {
+      const task = withChannelProfile("gateway", () => context.run({ conversationId: conversation.id, execution: conversation.execution, messageId: message.id, workbench: workbenchContextOmitted ? undefined : workbench, workbenchContextOmitted, queueSlot, canvasConnected, ticket: conversation.ticket, botSource: message.botSource, ticketNotice: resolvedTicketNotice, ...(discussion ? { groupDiscussion: discussion } : {}), ...(groupSession ? { groupSession } : {}), ...(projectWorkflow ? { projectWorkflow } : {}), admit }, async () => {
         try {
           await previous;
           let executed = false;
@@ -127,12 +127,18 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
             ? (boundGroupSession.workspacePath ?? await this.conversationWorkspace(boundGroupSession.sessionId))
             : undefined;
           const incoming = this.incoming(message, conversation, boundGroupSession ? { hasSessionOverride: true, workspacePath: sessionWorkspace } : undefined);
+          if (conversation.type === "direct" && !agentBus && !discussion && !resolvedTicketNotice
+            && decisionActor?.role === "owner" && decisionActor.userId === message.authorId
+            && !decisionActor.botProvenance && !decisionActor.projectAuto && incoming.asrRoutingText) {
+            incoming.ownerText = incoming.asrRoutingText;
+          }
           // A discussion input is addressed to this Bot by the Hub. Its engine
           // text is the user's topic; the topic message is the reference parent
           // for attachments only, not a quoted reply context.
           const { replyToMessageId: _quoted, ...unquoted } = incoming;
-          const normalized: NormalizedMessage = discussion ? { ...unquoted, content: groupDiscussionPrompt(discussion), mentionedBot: true, groupDiscussion: discussion }
-            : { ...incoming, ...(agentBus ? { agentBus } : {}) };
+
+          const normalized: NormalizedMessage = discussion ? { ...unquoted, content: groupDiscussionPrompt(discussion), mentionedBot: true, groupDiscussion: discussion, ...(decisionActor ? { decisionActor } : {}), ...(projectWorkflow ? { projectWorkflow } : {}) }
+            : { ...incoming, ...(agentBus ? { agentBus } : {}), ...(decisionActor ? { decisionActor } : {}), ...(projectWorkflow ? { projectWorkflow } : {}) };
           if (message.replyTo) {
             const parent = await this.message(message.replyTo);
             if (parent.conversationId === conversation.id) {
@@ -168,16 +174,16 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       void task.finally(() => this.tasks.delete(task)).catch(() => undefined);
       return task;
     };
-    transport.onMessage = async (message, conversation, agentBus, groupDiscussion, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected) => { void this.receiveMessage(message, conversation, agentBus, groupDiscussion, false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected).catch(() => transport.reconnectAfterDeliveryFailure()); };
+    transport.onMessage = async (message, conversation, agentBus, groupDiscussion, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, decisionActor, projectWorkflow) => { void this.receiveMessage(message, conversation, agentBus, groupDiscussion, false, workbench, workbenchContextOmitted, ticketNotice, groupSession, canvasConnected, decisionActor, projectWorkflow).catch(() => transport.reconnectAfterDeliveryFailure()); };
     transport.onCall = async (method, params) => withChannelProfile("gateway", async () => {
       const p = z.record(z.string(), z.json()).parse(params);
       if (method === "interaction") {
-        const data = z.object({ receiptId: z.string(), conversationId: z.string(), messageId: z.string(), userId: z.string(), actionId: z.string(), tag: z.string().default("button"), name: z.string().optional(), value: z.unknown(), values: z.record(z.string(), z.unknown()) }).parse(p);
+        const data = z.object({ receiptId: z.string(), conversationId: z.string(), messageId: z.string(), userId: z.string(), actionId: z.string(), tag: z.string().default("button"), name: z.string().optional(), value: z.unknown(), values: z.record(z.string(), z.unknown()), decisionActor: decisionActorSchema.optional(), projectWorkflow: projectWorkflowBindingSchema.optional() }).parse(p);
         return this.receipts.run(`interaction:${data.receiptId}`, async () => {
         const selected = data.values[data.name ?? data.actionId];
         const action = { tag: data.tag, name: data.name, value: data.value, ...(typeof selected === "string" ? { option: selected } : {}), ...(Array.isArray(selected) ? { options: selected } : {}), form_value: data.values };
-        const event: CardActionEvent = { chatId: data.conversationId, messageId: data.messageId, operator: { openId: `gwuser_${data.userId}` }, action, raw: { event: { action }, action } };
-        await context.run({ conversationId: data.conversationId, messageId: data.messageId }, async () => { for (const listener of this.events.listeners("cardAction")) await (listener as (event: CardActionEvent) => Promise<void>)(event); });
+        const event: CardActionEvent = { ...(data.decisionActor ? { decisionActor: data.decisionActor } : {}), chatId: data.conversationId, messageId: data.messageId, operator: { openId: `gwuser_${data.userId}` }, action, raw: { event: { action }, action } };
+        await context.run({ conversationId: data.conversationId, messageId: data.messageId, ...(data.projectWorkflow ? { projectWorkflow: data.projectWorkflow } : {}) }, async () => { for (const listener of this.events.listeners("cardAction")) await (listener as (event: CardActionEvent) => Promise<void>)(event); });
         return null;
         });
       }
@@ -201,13 +207,19 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   currentConversationId(): string | undefined { return context.getStore()?.conversationId; }
   currentExecution(): Conversation["execution"] { return context.getStore()?.execution; }
   currentMessageId(): string | undefined { return context.getStore()?.messageId; }
+  currentProjectWorkflow(): ProjectWorkflowBinding | undefined { return context.getStore()?.projectWorkflow; }
+  async claimTextDecision(messageId: string, requestId: string, choice: "once" | "session" | "deny"): Promise<boolean> {
+    if (context.getStore()?.messageId !== messageId) return false;
+    return await this.transport.request("approval.claim", { messageId, requestId, choice }) === true;
+  }
   async chatDraftCatalog(network: boolean) {
     const turn = context.getStore();
     if (!this.transport.capabilities.includes(CHAT_DRAFT_CAPABILITY) || !turn?.messageId || turn.botSource || turn.groupDiscussion || turn.ticket) return undefined;
     const params = { conversationId: turn.conversationId, messageId: turn.messageId };
     const request = (withNetwork: boolean) => this.transport.requestLive("chat.draft.catalog", { ...params, ...(withNetwork ? { network: true } : {}) }, AbortSignal.timeout(withNetwork ? 8_000 : 2_000));
     const raw = network ? await request(true).catch(() => request(false)) : await request(false);
-    return z.union([agentHandoffDirectorySchema, z.array(z.object({ botId: z.string(), name: z.string(), engine: z.string() }))]).parse(raw);
+    const project = z.strictObject({ scope: z.literal("project"), bots: z.array(z.strictObject({ botId: z.string(), name: z.string() })) });
+    return z.union([project, agentHandoffDirectorySchema, z.array(z.object({ botId: z.string(), name: z.string(), engine: z.string() }))]).parse(raw);
   }
   currentTicket(): Conversation["ticket"] { return context.getStore()?.ticket; }
   workbenchContextOmitted(): WorkbenchContextOmitted | undefined { return context.getStore()?.workbenchContextOmitted; }
@@ -331,7 +343,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     const next = await this.transport.takeQueued(conversationId);
     if (!next) return false;
     if (next.conversation.id !== conversationId || next.message.conversationId !== conversationId) throw new Error("gateway_queue_scope_mismatch");
-    await this.receiveMessage(next.message, next.conversation, undefined, undefined, true, next.workbench, next.workbenchContextOmitted, next.ticketNotice, next.groupSession, next.canvasConnected);
+    await this.receiveMessage(next.message, next.conversation, undefined, undefined, true, next.workbench, next.workbenchContextOmitted, next.ticketNotice, next.groupSession, next.canvasConnected, next.decisionActor, next.projectWorkflow);
     return true;
   }
   async disconnect(): Promise<void> {

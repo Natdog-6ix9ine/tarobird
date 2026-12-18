@@ -1,0 +1,80 @@
+.composer-toolbar .icon-button.composer-workflow-control {
+  position: relative;
+  flex-shrink: 0;
+  color: var(--text);
+  background: var(--surface);
+}
+.composer-toolbar .icon-button.composer-workflow-control.is-primary {
+  margin-left: 6px;
+  color: var(--on-primary);
+  background-color: var(--primary-bg);
+  background-clip: padding-box;
+}
+.composer-toolbar .icon-button.composer-workflow-control.is-primary:is(:hover,:active):not(:disabled) {
+  background-color: var(--primary-hover);
+  color: var(--on-primary);
+}
+.composer-workflow-control > span {
+  position: absolute;
+  top: -3px;
+  right: -2px;
+  border-radius: 10px;
+  padding: 1px 4px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--border);
+  font-size: 10px;
+  line-height: 1.2;
+}
+.desktop-menu.composer-workflow-menu {
+  display: grid;
+  gap: 2px;
+  min-width: min(280px, calc(100vw - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border-radius: var(--radius-xl);
+  background: var(--raised);
+  box-shadow: var(--elev-2);
+}
+.composer-workflow-menu > button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  text-align: start;
+  color: var(--text);
+}
+.composer-workflow-menu > button:hover:not(:disabled) { background: var(--surface); }
+.composer-workflow-menu > button > svg { flex: none; }
+.composer-workflow-menu > button > span { display: grid; gap: 3px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.composer-workflow-menu strong { font-size: 13px; font-weight: 550; }
+.composer-workflow-menu small { font-size: 11px; color: var(--muted); }
+.composer-workflow-error {
+  position: absolute;
+  z-index: 2;
+  bottom: 100%;
+  right: 8px;
+  max-width: calc(100% - 16px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--raised);
+  color: var(--red);
+  box-shadow: var(--elev-2);
+  border-radius: var(--radius);
+  padding-inline-start: 10px;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .composer-toolbar .icon-button.composer-workflow-control.is-primary {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    margin-left: auto;
+    padding: 0;
+    border: 4px solid transparent;
+  }
+}

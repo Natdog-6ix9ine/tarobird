@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { parse as parseToml } from "smol-toml";
 import { parseDocument } from "yaml";
 import { botCapabilitiesSchema, type BotCapabilities, type BotCapability } from "../client-protocol/capabilities.js";
+import type { Conversation } from "../client-protocol/index.js";
 import { loadGatewayEnvironment } from "../gateway/environment.js";
 import { resolveSearchRouting } from "./search-routing.js";
 import { collectClaudeSearchMcpEntries, collectCodexSearchMcpEntries, createNativeSearchMcpPlanner, searchMcpBlocksManaged } from "./native-search-mcp.js";
@@ -13,14 +14,20 @@ import { piAgentDir } from "../codex/pi-session-store.js";
 import { ompAgentDir } from "./omp-executable.js";
 import { collectPiSearchMcpEntries } from "../codex/pi-search-mcp.js";
 import { redactSecrets } from "./secret-redaction.js";
+import { buildCoreConversationKey } from "../core/message-normalizer.js";
+import { parseResumeState } from "../state/instance-config.js";
+import { SessionStore } from "../state/session-store.js";
+import { resolveConversationResume, resolveConversationTurnWorkspace } from "./conversation-resume.js";
+
+import { botOwnedSkillNames } from "./bot-instructions.js";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const clean = (value: unknown, max = 500) => typeof value === "string" ? redactSecrets(value).replace(/https?:\/\/\S+/g, "[URL]").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, max) : "";
 const engineNames = ["codex", "claude", "kimi", "deepseek", "antigravity", "pi", "omp"] as const;
 export type CapabilityEngine = typeof engineNames[number];
-type Options = { env?: NodeJS.ProcessEnv; offline?: boolean };
+type Options = { env?: NodeJS.ProcessEnv; offline?: boolean; conversation?: Pick<Conversation, "id" | "execution" | "workspacePath" | "ticket"> };
 /** A registered Bot: its own state, workspace and project-scoped settings. */
-type BotScope = { stateDir: string; workspace: string; offline: boolean };
+type BotScope = { stateDir?: string; workspace: string; offline: boolean };
 
 const emptyResult = (engine: CapabilityEngine | null): BotCapabilities => ({ generatedAt: new Date().toISOString(), engine, workspace: null, runtime: "unverified", coverage: "partial", entries: [], sources: [], warnings: ["runtime_unverified", "partial_catalog"] });
 const finish = (result: BotCapabilities) => { result.entries.sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source)); return botCapabilitiesSchema.parse(result); };
@@ -66,19 +73,25 @@ function scanner(result: BotCapabilities) {
   }
   const seenSkills = new Set<string>();
   const disabledSkills = new Set<string>();
-  async function skillFile(file: string, label: string, scope: BotCapability["scope"], disabled: boolean): Promise<boolean> {
+  async function skillFile(file: string, label: string, scope: BotCapability["scope"], disabled: boolean, plugin?: string, botHint = false): Promise<boolean> {
     const text = await raw(file, label, "skill", false);
     if (text === null) return false;
     const canonical = await realpath(file).catch(() => file);
     if (seenSkills.has(canonical)) return true;
     const frontmatter = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
-    if (!frontmatter) return true;
-    const doc = parseDocument(frontmatter, { schema: "core", uniqueKeys: true });
+    if (!frontmatter && (result.engine !== "claude" || text.startsWith("---"))) return true;
+    const doc = parseDocument(frontmatter ?? "{}", { schema: "core", uniqueKeys: true });
     if (doc.errors.length || doc.warnings.length) return true;
     let fields: Record<string, unknown>; try { fields = object(doc.toJS({ maxAliasCount: 20 })); } catch { return true; }
-    if (typeof fields.name !== "string" || !fields.name.trim()) return true;
+    const fallback = result.engine === "claude" ? path.basename(path.dirname(file))
+      : result.engine === "kimi" && path.basename(file) !== "SKILL.md" ? path.basename(file, ".md") : undefined;
+    const name = fields.name ?? fallback;
+    if (botHint && (name !== path.basename(path.dirname(file)) || fields["disable-model-invocation"] === true)) return true;
+    if (typeof name !== "string" || !name.trim()) return true;
+    if (result.engine === "deepseek" && (typeof fields.description !== "string" || !fields.description.trim())) return true;
+    if (fields["user-invocable"] !== undefined && !/^(true|yes|on|1)$/i.test(String(fields["user-invocable"]))) disabled = true;
     seenSkills.add(canonical);
-    add({ kind: "skill", name: fields.name, description: clean(fields.description), source: label, scope,
+    add({ kind: "skill", name, ...(botHint ? { invocationMode: "hint" as const } : {}), ...(plugin ? { invocationName: clean(plugin + ":" + name, 200) } : {}), description: clean(fields.description), source: label, scope,
       status: disabled || disabledSkills.has(canonical) || disabledSkills.has(path.resolve(file)) ? "disabled" : "discovered" }, canonical);
     return true;
   }
@@ -107,7 +120,7 @@ function scanner(result: BotCapabilities) {
       if (result.sources.length < 200) result.sources.push({ source: clean(source), kind: "skill", status: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable" });
     }
   }
-  async function skills(root: string, source: string, scope: BotCapability["scope"], disabled = false, depth = 0) {
+  async function skills(root: string, source: string, scope: BotCapability["scope"], disabled = false, depth = 0, plugin?: string) {
     if (depth > 3 || result.entries.length >= 1000 || reads > 1600) { warn("scan_limited"); return; }
     let directory; let count = 0;
     try {
@@ -115,9 +128,13 @@ function scanner(result: BotCapabilities) {
       if (result.sources.length < 200) result.sources.push({ source: clean(source), kind: "skill", status: "read" });
       for await (const entry of directory) {
         if (++count > 1000 || reads > 1600 || result.entries.length >= 1000) { warn("scan_limited"); break; }
+        if ((result.engine === "deepseek" || result.engine === "kimi") && entry.isFile() && entry.name.endsWith(".md")) {
+          await skillFile(path.join(root, entry.name), source + "/" + entry.name, scope, disabled);
+          continue;
+        }
         if (!(entry.isDirectory() || entry.isSymbolicLink())) continue;
         const file = path.join(root, entry.name, "SKILL.md"), label = `${source}/${entry.name}/SKILL.md`;
-        if (!await skillFile(file, label, scope, disabled) && entry.name === ".system") {
+        if (!await skillFile(file, label, scope, disabled, plugin) && entry.name === ".system" && result.engine === "codex") {
           await skills(path.join(root, entry.name), `${source}/${entry.name}`, "system", disabled, depth + 1);
         }
       }
@@ -133,7 +150,7 @@ function scanner(result: BotCapabilities) {
     }
   }
   async function jsonMcp(file: string, source: string, scope: BotCapability["scope"], disabled: string[] = []) { const data = await document(file, source); mcp(data.mcpServers, source, scope, disabled); }
-  return { warn, document, add, skills, piSkills, mcp, jsonMcp, disabledSkills };
+  return { warn, document, add, skillFile, skills, piSkills, mcp, jsonMcp, disabledSkills };
 }
 type Scanner = ReturnType<typeof scanner>;
 
@@ -188,7 +205,7 @@ async function scanEngine(scan: Scanner, engine: CapabilityEngine, env: NodeJS.P
           if (seenPlugins.has(pluginKey)) continue; seenPlugins.add(pluginKey);
           if (++count > 60) { scan.warn("scan_limited"); break; }
           const label = `plugin:${clean(name, 120)}`, isDisabled = enabled[name] === false;
-          await skills(path.join(row.installPath, "skills"), `${label}/skills`, "plugin", isDisabled);
+          await skills(path.join(row.installPath, "skills"), `${label}/skills`, "plugin", isDisabled, 0, name.split("@")[0]);
           const manifest = await document(path.join(row.installPath, ".claude-plugin/plugin.json"), `${label}/plugin.json`);
           const config = await document(path.join(row.installPath, ".mcp.json"), `${label}/.mcp.json`);
           mcp(config.mcpServers ?? config, `${label}/.mcp.json`, "plugin", [], isDisabled);
@@ -213,6 +230,7 @@ async function scanEngine(scan: Scanner, engine: CapabilityEngine, env: NodeJS.P
       await skills(path.join(workspace, ".agents/skills"), "workspace/.agents/skills", "workspace");
     }
   } else if (engine === "antigravity") {
+    if (user) await skills(path.join(home, ".agents/skills"), "~/.agents/skills", "user");
     if (user) { await jsonMcp(path.join(home, ".gemini/config/mcp_config.json"), "~/.gemini/config/mcp_config.json", "user"); await skills(path.join(home, ".gemini/antigravity-cli/skills"), "~/.gemini/antigravity-cli/skills", "user"); }
     if (workspace) {
       await jsonMcp(path.join(workspace, ".agents/mcp_config.json"), "workspace/.agents/mcp_config.json", "workspace");
@@ -244,20 +262,38 @@ async function scanEngine(scan: Scanner, engine: CapabilityEngine, env: NodeJS.P
     if (user) {
       await jsonMcp(path.join(agentDir, "mcp.json"), `${labelBase}/mcp.json`, "user");
       await piSkills(path.join(agentDir, "skills"), `${labelBase}/skills`, "user");
+      await piSkills(path.join(home, ".agent/skills"), "~/.agent/skills", "user");
       await piSkills(path.join(home, ".agents/skills"), "~/.agents/skills", "user");
     }
     if (workspace) {
       await jsonMcp(path.join(workspace, ".omp/mcp.json"), "workspace/.omp/mcp.json", "workspace");
       await piSkills(path.join(workspace, ".omp/skills"), "workspace/.omp/skills", "workspace");
+      await piSkills(path.join(workspace, ".agent/skills"), "workspace/.agent/skills", "workspace");
       await piSkills(path.join(workspace, ".agents/skills"), "workspace/.agents/skills", "workspace");
     }
   } else {
     // Harness patches can contain executable !!js and profile/plugin indirection.
     // Do not evaluate them or pretend a filesystem scan knows the effective graph.
     scan.warn("deepseek_dynamic_config");
-    if (bot) await skills(path.join(bot.stateDir, "dsh-home/skills"), "Bot/dsh-home/skills", "bot");
+    if (bot?.stateDir) await skills(path.join(bot.stateDir, "dsh-home/skills"), "Bot/dsh-home/skills", "bot");
     if (workspace) await skills(path.join(workspace, ".dsh/skills"), "workspace/.dsh/skills", "workspace");
+    if (workspace) await skills(path.join(workspace, ".agents/skills"), "workspace/.agents/skills", "workspace");
+    if (bot && user) await skills(path.join(env.DSH_AGENTS_HOME || path.join(home, ".agents"), "skills"), "$DSH_AGENTS_HOME/skills", "user");
   }
+  if (bot?.stateDir && engine !== "codex") {
+    const owned = path.resolve(bot.stateDir, "workspace");
+    if (engine === "claude" || path.relative(owned, bot.workspace) !== "") {
+      for (const name of await botOwnedSkillNames(owned)) {
+        await scan.skillFile(path.join(owned, ".agents/skills", name, "SKILL.md"), "Bot/workspace/.agents/skills/" + name + "/SKILL.md", "bot", false, undefined, true);
+      }
+    }
+  }
+}
+
+export async function readTurnCapabilities(engine: CapabilityEngine, workspace: string, env: NodeJS.ProcessEnv, stateDir?: string) {
+  const result = emptyResult(engine);
+  await scanEngine(scanner(result), engine, env, env.HOME || env.USERPROFILE || os.homedir(), { stateDir, workspace, offline: false });
+  return finish(result);
 }
 
 /** Metadata only. Never starts a CLI/server, executes YAML tags, repairs config,
@@ -268,8 +304,18 @@ export async function readBotCapabilities(stateDir: string, options: Options = {
   const result = emptyResult(null), scan = scanner(result);
   const config = await scan.document(path.join(stateDir, "config.json"), "Bot/config.json");
   if (result.sources[0]?.status !== "read" || (config.engine !== undefined && !engineNames.includes(config.engine as CapabilityEngine))) { scan.warn("config_unreadable"); return result; }
-  const engine = result.engine = (config.engine ?? "codex") as CapabilityEngine;
-  const override = config.workspacePath ?? object(config.resume).workspacePath;
+  const engine = result.engine = (options.conversation?.execution?.engine ?? config.engine ?? "codex") as CapabilityEngine;
+  const conversation = options.conversation;
+  let override = config.workspacePath ?? object(config.resume).workspacePath;
+  if (conversation?.id) {
+    const session = await new SessionStore(path.join(stateDir, "session.json")).findByConversationKeySafe(buildCoreConversationKey(conversation.id));
+    const resume = session.warning ? undefined : resolveConversationResume(session.record, parseResumeState(config.resume));
+    try {
+      override = await resolveConversationTurnWorkspace(stateDir, {
+        engine, resume, workspacePath: typeof config.workspacePath === "string" ? config.workspacePath : undefined,
+      }, () => conversation.ticket?.workspace ?? conversation.workspacePath);
+    } catch { scan.warn("workspace_unknown"); return result; }
+  }
   if (override !== undefined && (typeof override !== "string" || !path.isAbsolute(override))) { scan.warn("workspace_unknown"); return result; }
   const workspace = typeof override === "string" ? override : path.join(stateDir, "workspace");
   result.workspace = clean(workspace, 1000);

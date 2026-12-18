@@ -1,0 +1,174 @@
+.artifact-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));
+  gap:9px;
+  max-width:840px;
+  margin:0;
+  padding:0;
+  list-style:none;
+}
+.artifact-grid>li { min-width:0 }
+.artifact-card {
+  position:relative;
+  isolation:isolate;
+  display:flex;
+  align-items:center;
+  gap:11px;
+  min-width:0;
+  padding:11px 10px 11px 12px;
+  border:1px solid color-mix(in srgb,var(--text) 6%,var(--border));
+  border-radius:15px;
+  color:var(--text);
+  background:var(--raised,var(--bg));
+  text-align:start;
+  line-height:1.4;
+  transition:background-color .15s,border-color .15s;
+}
+.artifact-symbol {
+  flex:none;
+  display:grid;
+  place-items:center;
+  width:37px;
+  height:37px;
+  border-radius:10px;
+  background:#657589;
+  color:white;
+}
+.artifact-symbol[data-file-kind=word] { background:#3674d8 }
+.artifact-symbol[data-file-kind=pdf] { background:#e14751 }
+.artifact-symbol[data-file-kind=spreadsheet] { background:#179664 }
+.artifact-symbol[data-file-kind=presentation] { background:#df642e }
+.artifact-symbol[data-file-kind=archive] { background:#b87b23 }
+.artifact-symbol[data-file-kind=code] { background:#7960c8 }
+.artifact-symbol[data-file-kind=markdown] { background:#4483cd }
+.artifact-symbol[data-file-kind=image] { background:#2a888f }
+.artifact-symbol:is([data-file-kind=audio],[data-file-kind=video]) { background:#ac509e }
+.artifact-info { flex:1; min-width:0 }
+.artifact-name { display:flex; font-size:14px; font-weight:600; line-height:20px; white-space:nowrap }
+.artifact-name>bdi { overflow:hidden; text-overflow:ellipsis }
+.artifact-name>bdi+bdi { flex-shrink:0; max-width:60% }
+.artifact-card .artifact-meta {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:0 5px;
+  margin-top:2px;
+  color:color-mix(in srgb,var(--muted) 80%,var(--text));
+  font-size:12px;
+  font-weight:400;
+  line-height:16px;
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+}
+.artifact-card .artifact-meta>span { display:inline; flex:none }
+.artifact-meta>small { font:inherit }
+.artifact-actions { display:flex; flex:none; align-items:center; color:var(--muted) }
+:root .artifact-card .artifact-actions>button,
+:root .pw-changes li>button,
+:root .pw-artifact-folder>button {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:32px;
+  min-width:0;
+  height:32px;
+  min-height:0;
+  padding:0;
+  margin:0;
+  border:0;
+  border-radius:50%;
+  color:var(--muted);
+  background:transparent;
+  cursor:pointer;
+}
+:root :is(.pw-artifacts,.file-card) .artifact-card .artifact-actions>button[data-primary] { position:static; color:var(--text); background-color:color-mix(in srgb,var(--text) 6%,transparent) }
+.artifact-actions>button[data-primary]::after { content:""; position:absolute; inset:0; border-radius:14px }
+.artifact-actions>button:not([data-primary]) { position:relative; z-index:1 }
+:root .artifact-card .artifact-actions>button:is(:disabled,[aria-disabled=true]) { cursor:default; opacity:.55 }
+.artifact-card:has(button[data-primary]:focus-visible) { outline:2px solid var(--focus); outline-offset:2px }
+@media(hover:hover) {
+  .artifact-card:has(button[data-primary]:hover:not(:disabled,[aria-disabled=true])) {
+    background:color-mix(in srgb,var(--text) 3%,var(--raised,var(--bg)));
+    border-color:color-mix(in srgb,var(--text) 18%,var(--border));
+  }
+  :root .artifact-card .artifact-actions>button:hover:not(:disabled,[aria-disabled=true]),
+  :root .pw-changes li>button:hover:not(:disabled),
+  :root .pw-artifact-folder>button:hover:not(:disabled) { color:var(--text); background:var(--hover) }
+}
+.pw-artifact-folder { display:flex; align-items:center; flex-wrap:wrap; margin-top:10px }
+:root .pw-artifact-folder>button:first-child { width:auto; gap:6px; padding:0 7px; border-radius:8px; font-size:13px }
+details.pw-artifacts { min-width:0; max-width:100%; margin-block:12px; color:var(--text); overflow-wrap:anywhere }
+details.pw-artifacts>summary { cursor:pointer; font-size:14px; font-weight:600; line-height:1.5 }
+details.pw-artifacts[open]>summary { margin-bottom:10px }
+.pw-changes-empty,.pw-changes { margin-top:12px; color:var(--muted) }
+.pw-changes {
+  min-width:0;
+  max-width:840px;
+  overflow:hidden;
+  border:1px solid var(--border);
+  border-radius:13px;
+  background:var(--raised,var(--bg));
+  --change-font:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+:root .pw-artifacts .pw-changes-toggle {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  width:100%;
+  min-height:44px;
+  margin:0;
+  padding:9px 12px;
+  border:0;
+  border-radius:0;
+  color:var(--text);
+  background:transparent;
+  font-size:14px;
+  font-weight:550;
+  line-height:1.5;
+  text-align:start;
+  white-space:normal;
+  cursor:pointer;
+}
+.pw-changes-toggle>span:first-child { flex:1; min-width:0; overflow-wrap:anywhere }
+.pw-changes-toggle>svg { flex:none; color:var(--muted) }
+.pw-changes-toggle[aria-expanded=true]>svg { transform:rotate(90deg) }
+.pw-changes-counts { display:flex; gap:9px; font:600 12px/1.5 var(--change-font) }
+.pw-changes [data-status=added] { --change-color:var(--green) }
+.pw-changes [data-status=deleted] { --change-color:var(--red) }
+.pw-changes [data-status=modified] { --change-color:var(--muted) }
+.pw-changes-counts>span,.pw-change-badge { color:var(--change-color) }
+.pw-change-badge {
+  flex:none;
+  width:20px;
+  border-radius:5px;
+  background:color-mix(in srgb,currentColor 10%,transparent);
+  font:600 12px/20px var(--change-font);
+  text-align:center;
+}
+.pw-changes ul {
+  max-height:240px;
+  overflow:auto;
+  overscroll-behavior:contain;
+  margin:0;
+  padding:0;
+  border-top:1px solid var(--border);
+  list-style:none;
+  scrollbar-width:thin;
+}
+.pw-changes li { display:flex; gap:10px; align-items:center; min-height:38px; padding:2px 7px 2px 12px }
+.pw-changes li>bdi { flex:1; min-width:0; color:var(--text); overflow-wrap:anywhere; white-space:pre-wrap; font:13px/1.5 var(--change-font) }
+.pw-changes>small { display:block; padding:8px 12px; border-top:1px solid var(--border) }
+.pw-changes :focus-visible { outline:2px solid var(--focus); outline-offset:-2px }
+@media(hover:hover) {
+  :root .pw-artifacts .pw-changes-toggle:hover,.pw-changes li:hover { background:var(--hover) }
+}
+@media(pointer:coarse),(max-width:760px) {
+  .artifact-card { padding:8px 5px 8px 10px; gap:8px }
+  .artifact-symbol { width:34px; height:34px }
+  :root .artifact-card .artifact-actions>button,:root .pw-artifact-folder>button,:root .pw-changes li>button { width:44px; height:44px }
+  :root :is(.pw-artifacts,.file-card) .artifact-card .artifact-actions>button[data-primary] { border:6px solid transparent; background-clip:padding-box }
+}
+@media(forced-colors:active) {
+  .artifact-card { border-color:CanvasText }
+  .artifact-symbol { color:CanvasText }
+}

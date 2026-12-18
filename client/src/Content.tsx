@@ -38,7 +38,10 @@ import { RuntimeHostActiveContext } from "./RuntimeHost.js";
 import { useBackAction } from "./back-navigation.js";
 import { useDialogDrag } from "./dialog-drag.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
-import { Check, ChevronDown, Download, FileText, FolderOpen, LoaderCircle } from "lucide-react";
+import { ArtifactCard, artifactName } from "./ArtifactCard.js";
+import { Check, ChevronDown, Download, ExternalLink, Eye, FileText, FolderOpen, LoaderCircle } from "lucide-react";
+import { openGeneratedFile, useGeneratedFileMode } from "./generated-files.js";
+import { safeGeneratedFile, safeGeneratedSegment } from "../../src/runtime/generated-file-policy.js";
 import type { Block, CardElement, Json, Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import "katex/dist/katex.min.css";
@@ -92,12 +95,14 @@ function Audio({ connection, id }: { connection: HubConnection; id: string }) {
 }
 /** One file action step at a time. Only the download step can be cancelled; a
  * user's cancel is a neutral result; only a completed native write/export reads "saved". */
-type FilePhase = { kind: "idle" } | { kind: "download"; progress: number; recovering: boolean } | { kind: "preview" } | { kind: ExportStage }
-  | { kind: "done"; delivery: ExportDelivery; location?: string } | { kind: "cancelled"; step: "download" | "save" | "share"; retained?: boolean } | { kind: "error"; message: string; retry: "open" | "save" | "share" | "external" };
+type FileAction = "open" | "save" | "share" | "external" | "openLocal";
+type FilePhase = { kind: "idle" } | { kind: "download"; progress: number; recovering: boolean } | { kind: "preview" } | { kind: ExportStage | "openLocal" }
+  | { kind: "done"; delivery: ExportDelivery; location?: string } | { kind: "cancelled"; step: "download" | "save" | "share"; retained?: boolean } | { kind: "error"; message: string; retry: FileAction };
 function fileStatusText(phase: Exclude<FilePhase, { kind: "idle" }>): string {
   switch (phase.kind) {
     case "download": return phase.recovering ? t("连接中断，等待恢复…") : phase.progress >= 1 ? t("正在完成下载…") : t("下载中 {0}%", Math.floor(phase.progress * 100));
     case "preview": return t("正在准备预览…");
+    case "openLocal": return t("正在打开…");
     case "choosing": return t("请选择保存位置…");
     case "saving": return t("正在保存…");
     case "preparing": return t("正在准备文件…");
@@ -119,7 +124,7 @@ function FileStatusMessage({ phase }: { phase: FilePhase }) {
     <small role={phase.kind === "error" ? "alert" : "status"}>{fileStatusText(phase)}</small>
   </div>;
 }
-function FileStatus({ allowPackageOpen, phase, cancel, retry, saved, openSaved, revealSaved, className, primaryActions, hideMessage }: { allowPackageOpen: boolean; phase: FilePhase; cancel: () => void; retry: (action: "open" | "save" | "share" | "external") => void; saved?: SavedFile; openSaved: () => void; revealSaved: () => void; className?: string; primaryActions?: ReactNode; hideMessage?: boolean }) {
+function FileStatus({ allowPackageOpen, phase, cancel, retry, saved, openSaved, revealSaved, className, primaryActions, hideMessage }: { allowPackageOpen: boolean; phase: FilePhase; cancel: () => void; retry: (action: FileAction) => void; saved?: SavedFile; openSaved: () => void; revealSaved: () => void; className?: string; primaryActions?: ReactNode; hideMessage?: boolean }) {
   if (phase.kind === "idle" && !primaryActions) return null;
   const tone = phase.kind === "error" ? "error" : phase.kind === "done" && phase.delivery === "saved" ? "done" : undefined;
   return <div className={className ? `file-status ${className}` : "file-status"} data-tone={tone} data-local-file={!!saved || undefined}>
@@ -140,14 +145,17 @@ function FileStatus({ allowPackageOpen, phase, cancel, retry, saved, openSaved, 
 const phoneQuery = () => matchMedia("(max-width:760px)");
 const subscribePhone = (notify: () => void) => subscribeMediaQuery("(max-width:760px)", notify);
 const snapshotPhone = () => phoneQuery().matches;
-export function AttachmentFile({ connection, block, list = false }: { connection: HubConnection; block: Extract<Block, { type: "file" }>; list?: boolean }) {
+export function AttachmentFile({ connection, block, list = false, bot = false }: { connection: HubConnection; block: Extract<Block, { type: "file" }>; list?: boolean; bot?: boolean }) {
   useLocale();
+  const generated = bot && safeGeneratedSegment(block.name) && safeGeneratedFile(block.name);
+  const fileMode = useGeneratedFileMode(generated ? connection : undefined);
   const active = useContext(RuntimeHostActiveContext), activeRef = useRef(active);
   const previewEpoch = useRef(0), opening = useRef(false);
   const phone = useSyncExternalStore(subscribePhone, snapshotPhone);
   const sizeId = useId();
   const allowPackageOpen = useAndroidPackageOpen(block.name, block.mime);
-  const thumbnail = !list && fileKind(block.name, block.mime).kind === "video";
+  const kind = !list && fileKind(block.name, block.mime).kind;
+  const thumbnail = kind === "video";
   const [phase, setPhase] = useState<FilePhase>({ kind: "idle" }); const [preview, setPreview] = useState<AttachmentPreview>();
   const savedKey = savedAttachmentKey(connection.identity, block.attachmentId);
   const [savedRecord, setSaved] = useState<SavedFile>();
@@ -218,8 +226,20 @@ export function AttachmentFile({ connection, block, list = false }: { connection
     }).catch(() => undefined);
     return undefined;
   };
-  const run = async (action: "open" | "save" | "share" | "external") => {
+  const run = async (action: FileAction) => {
     if (running.current || !activeRef.current) return; running.current = true; actionRevision.current++;
+    if (action === "openLocal") {
+      const controller = new AbortController(); download.current = controller; opening.current = true;
+      show({ kind: "openLocal" });
+      try {
+        if (fileMode !== "open") throw new Error();
+        await openGeneratedFile(connection, { attachmentId: block.attachmentId }, controller.signal);
+        show({ kind: "idle" });
+      } catch {
+        show(controller.signal.aborted ? { kind: "idle" } : { kind: "error", message: t("无法打开文件，请安装对应的阅读应用，或使用另存为。"), retry: action });
+      } finally { download.current = null; running.current = false; opening.current = false; }
+      return;
+    }
     const epoch = previewEpoch.current; opening.current = action === "open";
     // Desktop saves may truncate the previous target. Android creates a new
     // public copy, so cancelling another save must preserve the previous one.
@@ -255,9 +275,26 @@ export function AttachmentFile({ connection, block, list = false }: { connection
   useMessageReader(active && (!!preview || !!busy));
   const feedbackPhase: FilePhase = phase.kind === "idle" && saved ? { kind: "done", delivery: "saved", location: saved.location } : phase;
   const status = (className?: string, primaryActions?: ReactNode) => <FileStatus allowPackageOpen={allowPackageOpen} primaryActions={primaryActions} hideMessage={!!primaryActions} phase={preview && primaryActions ? { kind: "idle" } : feedbackPhase} saved={preview && primaryActions ? undefined : saved} openSaved={() => { void accessSaved("open"); }} revealSaved={() => { void accessSaved("reveal"); }} className={className} cancel={() => download.current?.abort()} retry={(action) => { void run(action); }}/>;
-  const documentCard = !phone && !list && !thumbnail;
-  const saveButton = <button className="file-card-save" aria-disabled={busy} aria-label={canOpenAttachmentExternally() ? t("保存到手机 {0}", block.name) : t("另存为 {0}", block.name)} title={attachmentSaveLabel()} onClick={() => { void run("save"); }}><Download size={18}/></button>;
-  return <><section className={`file-card${thumbnail ? " has-video-thumbnail" : ""}${documentCard ? " is-document" : ""}`} aria-label={block.name}>{documentCard ? <>
+  const artifact = bot && !list && !thumbnail;
+  const direct = artifact && generated && kind !== "image" && kind !== "audio";
+  const name = artifact ? artifactName(block.name) : block.name;
+  const documentCard = !artifact && !phone && !list && !thumbnail;
+  const waiting = generated && !fileMode;
+  const saveLabel = fileMode === "open" ? t("打开 {0}", name) : canOpenAttachmentExternally() ? t("保存到手机 {0}", name) : t("另存为 {0}", name);
+  const saveButton = <button type="button" className="file-card-save" data-message-hold={direct || undefined} data-primary={direct || undefined}
+    disabled={waiting} aria-disabled={busy} aria-label={waiting ? t("正在处理…") : saveLabel}
+    title={artifact ? saveLabel : fileMode === "open" ? t("打开文件") : attachmentSaveLabel()}
+    onClick={() => { void run(fileMode === "open" ? "openLocal" : "save"); }}>
+    {waiting || artifact && busy ? <LoaderCircle className="spin" size={18}/> : fileMode === "open" ? <ExternalLink size={18}/> : <Download size={18}/>}
+  </button>;
+  return <><section className={`file-card${thumbnail ? " has-video-thumbnail" : ""}${documentCard ? " is-document" : ""}${artifact ? " is-artifact" : ""}`} aria-label={name}>{artifact ? <>
+    <ArtifactCard name={name} mime={block.mime} size={block.size}>
+      <button type="button" ref={opener} data-message-hold data-primary={!direct || undefined} aria-disabled={busy}
+        aria-label={phone ? t("预览 {0}", name) : t("预览")} title={t("预览 {0}", name)} onClick={() => { void run("open"); }}><Eye size={17}/></button>
+      {saveButton}
+    </ArtifactCard>
+    {!preview && status()}
+  </> : documentCard ? <>
     <div className="file-card-identity"><FileTypeIcon name={block.name} mime={block.mime}/><div className="file-card-info"><strong>{block.name}</strong><div className="file-card-meta"><small>{formatFileLimit(block.size)}</small>{!preview && <FileStatusMessage phase={feedbackPhase}/>}</div></div></div>
     {status("file-card-toolbar", <><button ref={opener} aria-disabled={busy} onClick={() => { void run("open"); }}>{t("预览")}</button>{saveButton}</>)}
   </> : <>
@@ -309,7 +346,7 @@ function Card({ block, connection, message, backgroundSource, caption }: { capti
       if (e.required && (!value || Array.isArray(value) && !value.length)) throw new Error(t("请填写所有必填项"));
       if (e.multiple && e.name) { const other = submitted[`${e.name}_other`]; const n = (Array.isArray(value) ? value.length : 0) + (typeof other === "string" && other.trim() ? 1 : 0); if (e.min !== undefined && n > 0 && n < e.min || e.max !== undefined && n > e.max) throw new Error(t("所选数量不符合要求")); } validate(e.children ?? []);
     } }; if (element.extra?.form_action_type === "submit") validate(block.elements);
-    await connection.send({ v: 1, type: "interaction.submit", conversationId: message.conversationId, messageId: message.id, actionId: element.actionId ?? "", values: submitted, clientActionId: `action_${crypto.randomUUID()}` }); setError(""); return true;
+    await connection.send({ v: 1, type: "interaction.submit", conversationId: message.conversationId, messageId: message.id, messageVersion: message.version, actionId: element.actionId ?? "", values: submitted, clientActionId: `action_${crypto.randomUUID()}` }); setError(""); return true;
   } catch (e: unknown) { setError(e instanceof Error ? e.message : t("提交失败")); return false; } };
   const queued = queueNotice(block, message);
   if (queued) return <QueueNotice notice={queued} message={message} connection={connection} act={act} error={error} detail={block.elements[0]?.text}/>;
@@ -363,7 +400,7 @@ export const MessageContent = memo(function MessageContent({ message, connection
       for (let j = block.type === "text" ? i + 1 : i; j < message.blocks.length; j++) {
         const file = message.blocks[j]; if (file?.type !== "file") break;
         groupedBlocks.add(j);
-        files.push(<AttachmentFile key={`${file.attachmentId}:${j}`} connection={connection} block={file}/>);
+        files.push(<AttachmentFile key={`${file.attachmentId}:${j}`} connection={connection} block={file} bot/>);
       }
       return <div key={i} className="file-delivery">
         {block.type === "text" && block.text.trim() && <div className="file-delivery-caption card-text"><MarkdownText text={block.text} reply/></div>}
@@ -390,7 +427,7 @@ export const MessageContent = memo(function MessageContent({ message, connection
         }
         const fallback = message.authorType === "user" && message.botSource ? steerFallbackReason(block) : undefined;
         if (fallback) return <small key={i} className="prompt-queue-cancelled bot-steer-fallback" role="status">{steerFallbackText(fallback.reason)}</small>;
-        const run = anyRun(block); return run ? <RunPresentation key={i} run={run} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/> : message.authorType === "bot" && isBackgroundReport(block) ? <BackgroundReport key={i} block={block} connection={connection} message={message} source={backgroundSource}/> : <Card key={i} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/>;
+        const run = anyRun(block); return run ? <RunPresentation key={i} run={run} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/> : message.authorType === "bot" && isBackgroundReport(block) ? <BackgroundReport key={JSON.stringify([connection.identity.hubPublicKey, connection.identity.deviceId, message.conversationId, message.id, i])} block={block} message={message} source={backgroundSource}/> : <Card key={i} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/>;
       }
       case "image": {
         // Group only consecutive images, preserving caption/file order and the
@@ -404,7 +441,7 @@ export const MessageContent = memo(function MessageContent({ message, connection
         return images.length > 1 ? <div key={i} className="image-grid" aria-label={t("图片批次")}>{images}</div> : images[0];
       }
       case "audio": return <Audio key={i} connection={connection} id={block.attachmentId}/>;
-      case "file": return <AttachmentFile key={i} connection={connection} block={block}/>;
+      case "file": return <AttachmentFile key={i} connection={connection} block={block} bot={message.authorType === "bot"}/>;
       case "usage": return <div key={i} className="usage-footer">{[block.model, block.effort, block.contextPercent !== undefined ? t("上下文 {0}%", block.contextPercent) : "", block.outputTokens !== undefined ? `${block.outputTokens} tokens` : ""].filter(Boolean).join(" · ")}</div>;
       case "run": return <div key={i} className="run-status"><LoaderCircle size={14} className="spin"/>{block.phase} · {Math.round(block.elapsedMs / 1000)}s</div>;
     }

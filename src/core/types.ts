@@ -45,6 +45,9 @@ export interface CoreMessageResourceResponseLike {
 export type CardUpdateOptions = { runPlanRefresh?: true };
 
 export interface CoreChannelLike {
+  /** Hub-verified project workflow binding for the currently executing Gateway turn. */
+  currentProjectWorkflow?(): import("../client-protocol/decision-actor.js").ProjectWorkflowBinding | undefined;
+  claimTextDecision?(messageId: string, requestId: string, choice: "once" | "session" | "deny"): Promise<boolean>;
   /** Optional App protocol feature; absent for non-Gateway channels. */
   supportsScopedRunPresentation?(): boolean;
   /** Release ordered ingress once a message has reserved its queue/batch slot. */

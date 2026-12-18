@@ -193,9 +193,14 @@ export class LocalHostClient {
     if (Date.now() >= this.ready.expiresAt) throw new HostCliError("session_expired");
     if (!/^\/api\/[A-Za-z0-9_/?=&.%+-]+$/.test(route) || route.includes("..")) throw new HostCliError("cli_invalid_api_path");
     const replyLimit = method === "GET" && /^\/api\/conversations\/[A-Za-z0-9_-]+\/messages(?:\?|$)/.test(route) ? MAX_MESSAGE_PAGE_REPLY_BYTES : MAX_REPLY_BYTES;
+    const botEnvProvenance = !!(process.env.TAROBOT_INSTANCE || process.env.TAROBOT_ACTIVE_INSTANCE || process.env.TAROBOT_MESSAGE_ID);
     return new Promise<T>((resolve, reject) => {
       const request = httpRequest(this.url + route, {
-        method, headers: { Authorization: `Bearer ${this.#token}`, ...(payload ? { "Content-Type": contentType, "Content-Length": payload.length } : {}) },
+        method, headers: {
+          Authorization: `Bearer ${this.#token}`,
+          ...(botEnvProvenance ? { "x-tarobird-bot-provenance": "1" } : {}),
+          ...(payload ? { "Content-Type": contentType, "Content-Length": payload.length } : {}),
+        },
       }, response => {
         let bytes = 0; const chunks: Buffer[] = [];
         response.on("data", (chunk: Buffer) => { bytes += chunk.length; if (bytes > replyLimit) request.destroy(new HostCliError("cli_response_too_large")); else chunks.push(chunk); });

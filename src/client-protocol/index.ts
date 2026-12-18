@@ -32,6 +32,7 @@ import { HOST_TERMINAL_CAPABILITY } from "./host-terminal.js";
 import { HOST_CLOUDFLARE_CAPABILITY } from "./cloudflare.js";
 import { idSchema } from "./id.js";
 export { idSchema } from "./id.js";
+export * from "./decision-actor.js";
 
 export const PROTOCOL_VERSION = 1 as const;
 export const MAX_FRAME_BYTES = 1024 * 1024;
@@ -80,7 +81,10 @@ export interface CardElement {
   layout?: Record<string, Json>; extra?: Record<string, Json>;
 }
 export const blockSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("text"), text: z.string(), workflowRuns: z.array(z.object({
+    id: idSchema, revision: z.number().int().nonnegative(),
+    gate: z.object({ nodeId: idSchema, round: z.number().int().nonnegative() }).optional(),
+  })).max(128).optional() }),
   z.object({ type: z.literal("image"), attachmentId: idSchema, title: z.string().optional(), groupId: idSchema.optional() }),
   z.object({ type: z.literal("file"), attachmentId: idSchema, name: z.string(), size: z.number().nonnegative(), mime: z.string() }),
   z.object({ type: z.literal("audio"), attachmentId: idSchema, name: z.string().optional(), recording: z.boolean().optional() }),
@@ -121,7 +125,7 @@ export const clientFrameSchema = z.discriminatedUnion("type", [
   z.object({ ...envelope, type: z.literal("snapshot.ack"), id: idSchema, count: z.number().int().nonnegative().safe() }),
   z.object({ ...envelope, type: z.literal("message.send"), workbench: workbenchContextSchema.optional(), groupReplyGuard: groupReplyGuardSchema.optional(), clientMsgId: idSchema, conversationId: idSchema, text: textSchema, previewUrl: linkUrlSchema.nullable().optional(), previewStyle: linkPreviewStyleSchema.optional(), attachments: z.array(idSchema).max(64).default([]), replyTo: idSchema.optional(), retryOf: idSchema.optional(), mentions: z.array(z.union([idSchema, groupRecipientKeySchema])).max(64).optional() }),
   z.object({ ...envelope, type: z.literal("message.forward"), clientMsgId: idSchema, conversationId: idSchema, sourceMessageId: idSchema, mentions: z.array(idSchema).max(64).optional() }),
-  z.object({ ...envelope, type: z.literal("interaction.submit"), conversationId: idSchema, messageId: idSchema, actionId: z.string().min(1).max(256), values: extraSchema, clientActionId: idSchema }),
+  z.object({ ...envelope, type: z.literal("interaction.submit"), conversationId: idSchema, messageId: idSchema, messageVersion: z.number().int().nonnegative().optional(), actionId: z.string().min(1).max(256), values: extraSchema, clientActionId: idSchema }),
   z.object({ ...envelope, type: z.literal("turn.stop"), conversationId: idSchema, botId: idSchema.optional() }),
   z.object({ ...envelope, type: z.literal("read.mark"), conversationId: idSchema, seq: z.number().int().nonnegative() }),
   z.object({ ...envelope, type: z.literal("typing"), conversationId: idSchema }),

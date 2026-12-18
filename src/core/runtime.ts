@@ -96,6 +96,8 @@ export interface AsyncQuestionDelivery {
 }
 
 export interface PendingCoreApproval {
+  projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
+  requireInteractiveActor?: boolean;
   asyncQuestion?: AsyncQuestionDelivery;
   /** Stable identity for the separately cancellable queued answer follow-up. */
   asyncTaskId?: string;

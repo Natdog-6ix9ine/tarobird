@@ -1,4 +1,5 @@
 import { CHAT_CREATE_BOT, TRUSTED_BOT_COLLABORATION } from "../../src/client-protocol/chat-create-bot.js";
+import { PROJECTS_CAPABILITY } from "../../src/client-protocol/projects.js";
 import { permanentHttpFailure } from "./retry-backoff.js";
 import { AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY, AGENT_WORKFLOW_DIRECTORY_CAPABILITY } from "../../src/client-protocol/agent-handoff.js";
 import canvasArtifact from "./infinite-canvas-artifact.json";
@@ -54,7 +55,7 @@ import { CANVAS_AGENT_HOST_CAPABILITY, canvasAgentEventFrameSchema, type CanvasA
 import { CONVERSATION_BATCH_CAPABILITY, conversationBatchResultSchema, type ConversationBatch } from '../../src/client-protocol/conversation-batch.js';
 import { groupReplyWireFrame, changedGroupReply } from "./group-reply-guard.js";
 import { rememberGroupReplyCapabilities } from "./group-reply-mode-cache.js";
-import { UNAVAILABLE_CARD_ACTION, outboxFailureBlocks } from "./outbox-failure.js";
+import { isObsoleteActionCode, UNAVAILABLE_CARD_ACTION, outboxFailureBlocks } from "./outbox-failure.js";
 import { clearRememberedPendingPreviews } from "./pending-messages.js";
 import { markSendTimingByClientMsgId } from "./send-timing.js";
 import { clearMessagesPlanSchema, clearMessagesResultSchema, MESSAGE_CLEAR_CAPABILITY } from "../../src/client-protocol/message-clear.js";
@@ -107,7 +108,8 @@ import { botMessageSteeringCommandSchema, botMessageSteeringProofPayload, botMes
 import { HubHttpError } from "./http-error.js";
 /** Bound for `screenStatus` / `screenOpen` / `screenStop` only. */
 export const SCREEN_REQUEST_TIMEOUT_MS = 15_000;
-import { hubFetch, hubSocket, usesPinnedTransport, type HubSocket } from "./transport.js";
+import { hubFetch, hubSocket, isDocumentRetired, usesPinnedTransport, type HubSocket } from "./transport.js";
+import { knownProjectNavigation, rememberProjectNavigation } from "./project-capability.js";
 import type { DownloadOptions } from "./downloads.js";
 import { PassiveAttachments, type AttachmentLease } from "./passive-attachments.js";
 import type { StopReceipt } from "./run-stop.js";
@@ -121,7 +123,7 @@ const botSchema = z.object({ id: z.string(), name: z.string(), engine: z.string(
 const readySchema = z.object({ workspaceControl: z.literal(true).optional(), serverCapabilities: z.array(z.string()).default([]), conversationFolders: conversationFoldersSchema.optional(), conversationPins: conversationPinsSchema.optional(), crossHostFolderOrder: crossHostFolderOrderSchema.optional(), uploadLimits: uploadLimitsSchema.optional(), user: profileUserSchema, avatars: z.array(avatarSchema).default([]), sessionToken: z.string(), expiresAt: z.number(), serverTime: z.number().optional(), bots: z.array(botSchema), conversations: z.array(conversationSchema) });
 export type RouteSyncSource = "host" | "network";
 export type RouteSyncResult = { limited: boolean };
-export type ConnectionState = ProfileCache & { canvasAgentAvailable?: boolean; /** Host accepts UI locales other than "zh"/"en" in requests. */ requestLocalesAvailable?: boolean; hostResourcesAvailable?: boolean;hostTerminalAvailable?: boolean; savedWorkspacesAvailable?: boolean; audioRecordingMarkerAvailable?: boolean; chatCreateBotAvailable?: boolean; trustedBotCollaboration?: boolean; agentHandoffAvailable?: boolean; unifiedHandoffAvailable?: boolean; dispatchAvailable?: boolean; crossHostDispatchAvailable?: boolean; screenAvailable?: boolean; /** Host accepts `screenOpen({ flight })` and an `ack` with `heldMs`. */ screenFlightAvailable?: boolean; /** Host accepts `screenOpen({ quality })`; the target may still refuse (`screen_quality_unsupported`). */ screenQualityAvailable?: boolean; screenQhdAvailable?: boolean; /** Host accepts `screenConfigure({ udpBoost })` and `includeUdpStatus=1`. */ screenUdpBoostAvailable?: boolean; workbenchAvailable?: boolean; workbenchMarkdownAvailable?: boolean; workbenchDesignAvailable?: boolean; workbenchDesignOpenAvailable?: boolean; workbenchSlidesAvailable?: boolean; workbenchDesignCommentsAvailable?: boolean; workbenchDesignHistoryAvailable?: boolean; workbenchDesignShareAvailable?:boolean; pairingInvitesAvailable?: boolean; workspaceInvitationsAvailable?: boolean; workspaceSharingAvailable?: boolean; workspaceControl?: boolean; workspaceRoutesAvailable?: boolean; conversationBatchAvailable?: boolean; routeSync?: Partial<Record<RouteSyncSource, RouteSyncResult>>; engineTasksAvailable?: boolean; botCommsAvailable?: boolean; historyAvailable?: boolean; piSessionAvailable?: boolean; sideAvailable?: boolean; syncProgress?: { completed: number; total: number; indeterminate?: boolean }; groupDiscussionAvailable?: boolean; groupDiscussionComposerAvailable?: boolean; groupDiscussionRecoveryAvailable?: boolean; groupReplyGuardAvailable?: boolean; groupParallelAvailable?: boolean; crossHostGroupsAvailable?: boolean; crossHostGroupCreateAvailable?: boolean; groupRecipientKeysAvailable?: boolean; groupRecipientRetryAvailable?: boolean; voiceSettingsAvailable?: boolean; widgetSettingsAvailable?: boolean; engineSettingsAvailable?: boolean; engineQuotaAvailable?: boolean; engineQuotaCurrencyAvailable?: boolean; /** Host serves a conversation's context usage. */ contextUsageAvailable?: boolean; backupSettingsAvailable?: boolean; routeSelection?: { reason: "initial" | "reconnected" | "failover" | "quality"; changedAt: number }; hostRoutesAvailable?: boolean; hostBalanceResourcesAvailable?: boolean; hostLanSelectionAvailable?: boolean; cloudflareRoutesAvailable?: boolean; /** Host serves owner File Center › 附件管理 (`attachments.admin.v1`). */ attachmentAdminAvailable?: boolean; /** Bumped when this device deleted host attachments. */ attachmentDeletions?: number; workspaceDiffAvailable?: boolean; workspaceFilesAvailable?: boolean; workspaceFilesDisplayPathAvailable?: boolean; runChangesAvailable?: boolean; asrSetupAvailable?: boolean; navigationGraceUntil?: number; serverTimeOffset?: number; network?: NetworkView; networkChange?: NetworkView; networkAvailable?: boolean; networkRecoveryAvailable?: boolean; hostProfile?: HostProfileState; conversationFolders?: ConversationFoldersState; foldersAvailable?: boolean; conversationPins?: ConversationPinsState; pinsAvailable?: boolean; crossHostFolderOrder?: CrossHostFolderOrderState; crossHostFolderOrderAvailable?: boolean; runScopesAvailable?: boolean; runGroupsAvailable?: boolean; runTailAvailable?: boolean; folderReorderAvailable?: boolean; folderPinAvailable?: boolean; conversationAvatarsAvailable?: boolean; cacheRevision: number; notifications?: NotificationState; routeHealth?: RouteHealth[]; routeDiagnosis?: RouteDiagnosis; maxFileBytes?: number; status: "offline" | "connecting" | "online"; route?: Route; latency?: number; error?: string; awaitingApproval?: boolean; bots: Bot[]; deletedBots?: Bot[]; /** A dispatcher's hidden engine workers: named in their ticket chats, never listed. */ dispatchWorkers?: Bot[]; botDeletionAvailable?: boolean; promptQueueAvailable?: boolean; messageDeletionAvailable?: boolean; messageClearAvailable?: boolean; outbox: number };
+export type ConnectionState = ProfileCache & { canvasAgentAvailable?: boolean; /** Host accepts UI locales other than "zh"/"en" in requests. */ requestLocalesAvailable?: boolean; hostResourcesAvailable?: boolean;hostTerminalAvailable?: boolean; savedWorkspacesAvailable?: boolean; audioRecordingMarkerAvailable?: boolean; chatCreateBotAvailable?: boolean; trustedBotCollaboration?: boolean; projectsAvailable?: boolean; /** Last confirmed owner role for project navigation until the profile loads. */ projectsOwnerHint?: boolean; agentHandoffAvailable?: boolean; unifiedHandoffAvailable?: boolean; dispatchAvailable?: boolean; crossHostDispatchAvailable?: boolean; screenAvailable?: boolean; /** Host accepts `screenOpen({ flight })` and an `ack` with `heldMs`. */ screenFlightAvailable?: boolean; /** Host accepts `screenOpen({ quality })`; the target may still refuse (`screen_quality_unsupported`). */ screenQualityAvailable?: boolean; screenQhdAvailable?: boolean; /** Host accepts `screenConfigure({ udpBoost })` and `includeUdpStatus=1`. */ screenUdpBoostAvailable?: boolean; workbenchAvailable?: boolean; workbenchMarkdownAvailable?: boolean; workbenchDesignAvailable?: boolean; workbenchDesignOpenAvailable?: boolean; workbenchSlidesAvailable?: boolean; workbenchDesignCommentsAvailable?: boolean; workbenchDesignHistoryAvailable?: boolean; workbenchDesignShareAvailable?:boolean; pairingInvitesAvailable?: boolean; workspaceInvitationsAvailable?: boolean; workspaceSharingAvailable?: boolean; workspaceControl?: boolean; workspaceRoutesAvailable?: boolean; conversationBatchAvailable?: boolean; routeSync?: Partial<Record<RouteSyncSource, RouteSyncResult>>; engineTasksAvailable?: boolean; botCommsAvailable?: boolean; historyAvailable?: boolean; piSessionAvailable?: boolean; sideAvailable?: boolean; syncProgress?: { completed: number; total: number; indeterminate?: boolean }; groupDiscussionAvailable?: boolean; groupDiscussionComposerAvailable?: boolean; groupDiscussionRecoveryAvailable?: boolean; groupReplyGuardAvailable?: boolean; groupParallelAvailable?: boolean; crossHostGroupsAvailable?: boolean; crossHostGroupCreateAvailable?: boolean; groupRecipientKeysAvailable?: boolean; groupRecipientRetryAvailable?: boolean; voiceSettingsAvailable?: boolean; widgetSettingsAvailable?: boolean; engineSettingsAvailable?: boolean; engineQuotaAvailable?: boolean; engineQuotaCurrencyAvailable?: boolean; /** Host serves a conversation's context usage. */ contextUsageAvailable?: boolean; backupSettingsAvailable?: boolean; routeSelection?: { reason: "initial" | "reconnected" | "failover" | "quality"; changedAt: number }; hostRoutesAvailable?: boolean; hostBalanceResourcesAvailable?: boolean; hostLanSelectionAvailable?: boolean; cloudflareRoutesAvailable?: boolean; /** Host serves owner File Center › 附件管理 (`attachments.admin.v1`). */ attachmentAdminAvailable?: boolean; /** Bumped when this device deleted host attachments. */ attachmentDeletions?: number; workspaceDiffAvailable?: boolean; workspaceFilesAvailable?: boolean; workspaceFilesDisplayPathAvailable?: boolean; runChangesAvailable?: boolean; asrSetupAvailable?: boolean; navigationGraceUntil?: number; serverTimeOffset?: number; network?: NetworkView; networkChange?: NetworkView; networkAvailable?: boolean; networkRecoveryAvailable?: boolean; hostProfile?: HostProfileState; conversationFolders?: ConversationFoldersState; foldersAvailable?: boolean; conversationPins?: ConversationPinsState; pinsAvailable?: boolean; crossHostFolderOrder?: CrossHostFolderOrderState; crossHostFolderOrderAvailable?: boolean; runScopesAvailable?: boolean; runGroupsAvailable?: boolean; runTailAvailable?: boolean; folderReorderAvailable?: boolean; folderPinAvailable?: boolean; conversationAvatarsAvailable?: boolean; cacheRevision: number; notifications?: NotificationState; routeHealth?: RouteHealth[]; routeDiagnosis?: RouteDiagnosis; maxFileBytes?: number; status: "offline" | "connecting" | "online"; route?: Route; latency?: number; error?: string; awaitingApproval?: boolean; bots: Bot[]; deletedBots?: Bot[]; /** A dispatcher's hidden engine workers: named in their ticket chats, never listed. */ dispatchWorkers?: Bot[]; botDeletionAvailable?: boolean; promptQueueAvailable?: boolean; messageDeletionAvailable?: boolean; messageClearAvailable?: boolean; outbox: number };
 class RouteDiagnosisError extends Error {
   constructor(readonly diagnosis: RouteDiagnosis) {
     super(diagnosis.message);
@@ -261,6 +263,8 @@ export class HubConnection {
   get isRevoked(): boolean { return this.deviceRevoked; }
   get isReadOnly(): boolean { return this.networkBlocked || this.deviceRevoked || this.pairingRequired || !!this.workspaceDepartureComplete; }
   get isClosed(): boolean { return this.closed; }
+  /** start() has run and close() has not: a first `ready` may still arrive. */
+  get isStarted(): boolean { return this.started && !this.closed; }
   workspaceSharingControlAvailable = false;
   workspaceSelfShareAvailable = false;
   workspaceRejoinAvailable = false;
@@ -336,7 +340,12 @@ export class HubConnection {
   private readonly canvasAgentStarts = new Map<string, { cancelled: boolean }>();
   private readonly canvasAgentHelloWaiters = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   constructor(readonly identity: Identity, readonly cache: ClientCache = legacyCache, private readonly hostName?: () => string | undefined,
-    private readonly workspaceDepartureComplete?: () => Promise<void>) { rememberRouteTrust(identity.routes, identity.hubPublicKey); }
+    private readonly workspaceDepartureComplete?: () => Promise<void>) {
+    rememberRouteTrust(identity.routes, identity.hubPublicKey);
+    // Sticky navigation: start with the last ready-confirmed capability, not the legacy layout.
+    const known = knownProjectNavigation(identity);
+    if (known) this.state = { ...this.state, projectsAvailable: known.projects, projectsOwnerHint: known.owner };
+  }
   private authenticatedSessionEpoch = 0;
   /** Monotonic local identity for each successfully authenticated WS session.
    * Session-scoped registrations must renew even when their content is unchanged. */
@@ -728,10 +737,13 @@ export class HubConnection {
           this.update({ savedWorkspacesAvailable: ready.serverCapabilities.includes(SAVED_WORKSPACES_CAPABILITY), screenFlightAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_FLIGHT_CAPABILITY), workbenchDesignShareAvailable:ready.serverCapabilities.includes(WORKBENCH_DESIGN_SHARE_CAPABILITY), workbenchDesignCommentsAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_COMMENTS_CAPABILITY), workbenchDesignHistoryAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_HISTORY_CAPABILITY), workbenchSlidesAvailable: ready.serverCapabilities.includes(WORKBENCH_SLIDES_CAPABILITY), screenQualityAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_QUALITY_CAPABILITY), workbenchDesignOpenAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_OPEN_CAPABILITY), workbenchDesignAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_CAPABILITY), workbenchAvailable: ready.serverCapabilities.includes(WORKBENCH_CAPABILITY), workbenchMarkdownAvailable: ready.serverCapabilities.includes(WORKBENCH_MARKDOWN_CAPABILITY), historyAvailable: ready.serverCapabilities.includes(CONVERSATION_HISTORY_CAPABILITY), sideAvailable: ready.serverCapabilities.includes("conversations.side.v1"), engineTasksAvailable: ready.serverCapabilities.includes("conversations.tasks.v1"), botCommsAvailable: ready.serverCapabilities.includes(CONVERSATION_BOT_COMMS_CAPABILITY), piSessionAvailable: ready.serverCapabilities.includes("pi.session.v1"),
             crossHostGroupCreateAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUP_CREATE_CAPABILITY),
             agentHandoffAvailable: ready.serverCapabilities.includes(AGENT_HANDOFF_CAPABILITY),
+            projectsAvailable: ready.serverCapabilities.includes(PROJECTS_CAPABILITY),
             unifiedHandoffAvailable: ready.serverCapabilities.includes(UNIFIED_HANDOFF_CAPABILITY),
             screenQhdAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_QHD_CAPABILITY),
             screenUdpBoostAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_UDP_BOOST_CAPABILITY) });
           this.pendingSync = new Set(ready.conversations.map(c => c.id));
+          rememberProjectNavigation(this.identity, { projects: ready.serverCapabilities.includes(PROJECTS_CAPABILITY), owner: ready.user.role === "owner" });
+          this.update({ projectsOwnerHint: ready.user.role === "owner" });
           this.update({ syncProgress: { completed: 0, total: ready.conversations.length, indeterminate: !this.independentSync } }); handshakeState = "ready";
           // Identity metadata is also needed while draining received read events
           // after a close; only transport activation waits for the cache writes.
@@ -977,7 +989,7 @@ export class HubConnection {
         };
         void chain.then(drained, drained);
       };
-      ws.onerror = (event) => { if (generation === this.generation && !this.closed) this.update({ error: connectionErrorMessage(event instanceof ErrorEvent ? event.message : undefined), routeDiagnosis: undefined }); this.abandon(ws, generation); };
+      ws.onerror = (event) => { if (generation === this.generation && !this.closed && !isDocumentRetired()) this.update({ error: connectionErrorMessage(event instanceof ErrorEvent ? event.message : undefined), routeDiagnosis: undefined }); this.abandon(ws, generation); };
     } catch (error) {
       if (generation !== this.generation || this.closed) return;
       if (error instanceof RouteDiagnosisError) this.update({ error: error.diagnosis.message, routeDiagnosis: error.diagnosis });
@@ -989,7 +1001,8 @@ export class HubConnection {
     if (generation !== this.generation) return;
     // A half-open TCP link may never finish a WebSocket close handshake.
     // Retire it immediately and ignore every late callback from that socket.
-    if (failed) this.failRoute(); ++this.generation; this.probeAbort?.abort(); ws.close(); this.offline();
+    // An unloading document retires its own sockets: that is not a route failure.
+    if (failed && !isDocumentRetired()) this.failRoute(); ++this.generation; this.probeAbort?.abort(); ws.close(); this.offline();
   }
   private offline(scheduleReconnect = true, preserveHttp = false): void {
     this.lastHostProfileRefreshAt = 0;
@@ -1002,6 +1015,9 @@ export class HubConnection {
     if (this.heartbeat) clearInterval(this.heartbeat); if (this.renewal) clearTimeout(this.renewal); if (this.probeTimer) clearInterval(this.probeTimer); if (this.handshake) clearTimeout(this.handshake); this.token = undefined;
     for (const session of this.canvasAgentSessions.values()) { clearTimeout(session.renewTimer); session.renewTimer = undefined; }
     for (const [cid, waiter] of this.canvasAgentHelloWaiters) { clearTimeout(waiter.timer); waiter.reject(new Error("canvas_agent_offline")); this.canvasAgentHelloWaiters.delete(cid); }
+    // The page is unloading (quit, reload, transport retirement): keep its last
+    // frame and never reconnect. Repainting here showed the offline layout on exit.
+    if (isDocumentRetired()) return;
     this.update({ status: "offline", syncProgress: undefined });
     if (!this.closed && scheduleReconnect && !this.cacheFull) this.reconnect = setTimeout(() => { void this.connect(); }, this.identity.pendingPairing ? 5500 : this.retry++ === 0 ? 0 : Math.min(10_000, 250 * 2 ** Math.min(this.retry - 2, 5)));
   }
@@ -1504,13 +1520,13 @@ export class HubConnection {
     // Keep terminal card rejections next to the retained request, not in the
     // host-wide connection banner. Unknown/other requests retain normal errors.
     let expired = false;
-    if (frame.code === UNAVAILABLE_CARD_ACTION && frame.retryable === false && typeof frame.requestId === "string") {
+    if (isObsoleteActionCode(frame.code) && frame.retryable === false && typeof frame.requestId === "string") {
       const entry = this.inflightEntry?.id === frame.requestId ? this.inflightEntry
         : (await this.cache.outbox()).find(item => item.id === frame.requestId);
       expired = !entry || entry.frame.type === "interaction.submit";
     }
     if (frame.code === "stop_incomplete") this.stopFailures++;
-    const error = expired ? UNAVAILABLE_CARD_ACTION : frame.code === "stop_incomplete" ? t("未能确认所有 Bot 已停止，请检查运行状态。")
+    const error = expired ? String(frame.code) : frame.code === "stop_incomplete" ? t("未能确认所有 Bot 已停止，请检查运行状态。")
       : frame.code === "group_discussion_active" ? t("群内已有进行中的讨论。请结束讨论后重试，或仅转发保存。")
       : frame.code === "group_discussion_start_required" ? t("此群按顺序讨论。请在输入框发起讨论，转发时只能选择一位 Bot 回复。")
       : frame.code === "group_retry_recipients_unknown" ? t("无法确认原消息的回复对象，请重新点名后发送。")
@@ -1659,7 +1675,7 @@ export class HubConnection {
   }
   async http<T = unknown>(route: string, init: RequestInit = {}): Promise<T> {
     if (this.workspaceDepartureComplete) throw new HubHttpError(409, "device_action_cancelled");
-    if (init.method?.toUpperCase() === "POST" && ["/api/devices/approve", "/api/devices/revoke"].includes(route)) return this.duringMutation(() => this.deviceAction<T>(route, init));
+    if (init.method?.toUpperCase() === "POST" && ["/api/devices/approve", "/api/devices/decision-pairing/approve", "/api/devices/revoke"].includes(route)) return this.duringMutation(() => this.deviceAction<T>(route, init));
     const epoch = this.httpEpoch, generation = this.generation;
     const wireRoute = dispatchWireRoute(route, this.state.crossHostDispatchAvailable);
     const value = await this.httpRequest<T>(wireRoute, init);
@@ -1988,9 +2004,10 @@ export class HubConnection {
       if (!token || this.closed || this.token !== token || this.httpEpoch !== epoch || epoch.signal.aborted || init.signal?.aborted) throw new HubHttpError(409, "device_action_cancelled");
     };
     current();
-    const approving = route === "/api/devices/approve";
+    const approving = route !== "/api/devices/revoke";
     const input = (approving ? z.object({ code: z.string(), targetDigest: pairingTargetDigestSchema.optional() }).strict() : z.object({ deviceId: z.string() }).strict()).parse(JSON.parse(String(init.body)));
-    const action = deviceActionSchema.parse({ operation: approving ? "approve" : "revoke", target: "code" in input ? input.code : input.deviceId });
+    const operation = route === "/api/devices/decision-pairing/approve" ? "decision-pairing" : approving ? "approve" : "revoke";
+    const action = deviceActionSchema.parse({ operation, target: "code" in input ? input.code : input.deviceId });
     let raw: unknown;
     try { raw = await this.httpRequest("/api/devices/challenge", { method: "POST", body: JSON.stringify(action), signal: init.signal }); }
     catch (error) { if (error instanceof HubHttpError && error.status === 404) throw new HubHttpError(409, "device_action_unavailable"); throw error; }

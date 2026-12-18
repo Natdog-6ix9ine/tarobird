@@ -1,3 +1,4 @@
+import { projectReadOnlyCommand } from "./project-command.js";
 import { addCodexWebSources, renderCodexWebCitations, type CodexWebCitationOptions } from "../runtime/codex-web-citations.js";
 import { summarizeRun, type RunRecord } from "./run-record.js";
 import type { EngineStreamEvent, EngineApprovalScopes } from "../codex/adapter.js";
@@ -478,7 +479,7 @@ export function renderCoreRunCard(state: CoreRunState, locale: Locale = "zh"): R
     const prefix = state.status === "partial" ? `${labels.partialWarning}\n\n` : "";
     elements.push(markdownElement(`⚠️ ${truncate(prefix + state.errorText.trim(), CORE_CARD_ANSWER_MAX)}`));
   } else if (state.status === "done" && elements.length === 1) {
-    elements.push(markdownElement(`_${labels.empty}_`));
+    elements.push(markdownElement(`_${labels.empty}_`, "run_empty_answer"));
   }
 
   if (state.status === "running") {
@@ -1245,7 +1246,7 @@ export function renderCoreRunCardCompact(state: CoreRunState, locale: Locale = "
     const prefix = state.status === "partial" ? `${labels.partialWarning}\n\n` : "";
     elements.push(markdownElement(`⚠️ ${truncate(prefix + state.errorText.trim(), 600)}`));
   } else if (state.status === "done" && !answer) {
-    elements.push(markdownElement(`_${labels.empty}_`));
+    elements.push(markdownElement(`_${labels.empty}_`, "run_empty_answer"));
   }
 
   if (state.status === "running") {
@@ -1292,9 +1293,9 @@ export function renderCoreRunCardMinimal(state: CoreRunState, locale: Locale = "
     const prefix = state.status === "partial" ? `${labels.partialWarning}\n\n` : "";
     elements.push(markdownElement(`⚠️ ${truncate(prefix + state.errorText.trim(), 400)}`));
   } else if (state.status === "delivering") {
-    elements.push(noteElement(hostT(locale, "_完整回复正在下方交付。_")));
+    elements.push(noteElement(hostT(locale, "_完整回复正在下方交付。_"), "run_delivery_notice"));
   } else {
-    elements.push(noteElement(hostT(locale, "_完整回复见下方消息。_")));
+    elements.push(noteElement(hostT(locale, "_完整回复见下方消息。_"), "run_delivery_notice"));
   }
   return {
     ...(state.nativeRun ? { appRun: { summary: summarizeRun(state.nativeRun, state.status), ...(state.status === "done" && state.goalTurnEnded ? { goalTurnEnded: true } : {}), entries: state.nativeRun.entries } } : {}),
@@ -2010,7 +2011,7 @@ export function renderCoreApprovalCard(input: CoreApprovalCardInput): Record<str
     elements.push({
       tag: "column_set",
       columns: [
-        ...(approvalScope(input.approvalScopes, "once") ? [approvalButtonColumn(input.requestId, "allow_once", approvalScopeLabel(input.approvalScopes, "once", input.locale ?? "zh"), "primary", input.replyInThread)] : []),
+        ...(approvalScope(input.approvalScopes, "once") ? [approvalButtonColumn(input.requestId, "allow_once", approvalScopeLabel(input.approvalScopes, "once", input.locale ?? "zh"), "primary", input.replyInThread, projectReadOnlyCommand(input.toolName, input.toolInput))] : []),
         ...(approvalScope(input.approvalScopes, "session") ? [approvalButtonColumn(input.requestId, "allow_session", approvalScopeLabel(input.approvalScopes, "session", input.locale ?? "zh"), "default", input.replyInThread)] : []),
         approvalButtonColumn(input.requestId, "deny", labels.deny, "danger", input.replyInThread),
       ],
@@ -2163,12 +2164,8 @@ function markdownElement(content: string, elementId?: string): Record<string, un
   };
 }
 
-function noteElement(content: string): Record<string, unknown> {
-  return {
-    tag: "markdown",
-    content: truncateBytes(content, ELEMENT_CONTENT_MAX_BYTES),
-    text_size: "notation",
-  };
+function noteElement(content: string, elementId?: string): Record<string, unknown> {
+  return { ...markdownElement(content, elementId), text_size: "notation" };
 }
 
 function collapsiblePanel(input: {
@@ -2200,6 +2197,7 @@ function approvalButtonColumn(
   text: string,
   type: "primary" | "default" | "danger",
   replyInThread: boolean | undefined,
+  projectCommand?: string,
 ): Record<string, unknown> {
   return {
     tag: "column",
@@ -2217,6 +2215,7 @@ function approvalButtonColumn(
           cctb_lark: "approval",
           requestId,
           decision,
+          ...(projectCommand ? { projectCommand } : {}),
           ...(replyInThread ? { replyInThread: true } : {}),
         })],
       },

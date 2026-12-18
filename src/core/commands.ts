@@ -1,3 +1,4 @@
+import { normalizeCoreSlashCommandMention } from "../client-protocol/approval-text.js";
 import { isGoalClearAction } from "./shared/goal-clear-command.js";
 import { getEngineEffortValidationError } from "../state/instance-config.js";
 import { decodePiModel, PI_THINKING_LEVELS } from "../codex/pi-models.js";
@@ -682,13 +683,6 @@ function extractPairingCode(text: string): string | null {
 
 export function extractCoreMessageBody(text: string): string {
   return normalizeCoreSlashCommandMention(splitMessageContext(text).body.trim());
-}
-
-function normalizeCoreSlashCommandMention(text: string): string {
-  return text.replace(
-    /^(\/[a-z][\w.-]*)(@[a-z0-9_][\w.-]*)?(?=\s|$)/i,
-    "$1",
-  );
 }
 
 function isHelpCommand(text: string): boolean {

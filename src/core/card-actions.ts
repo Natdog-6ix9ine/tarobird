@@ -1,4 +1,7 @@
+import { parseCoreApprovalTextCommand, PROJECT_TEXT_APPROVAL_NOTICE } from "../client-protocol/approval-text.js";
+import { projectReadOnlyCommand } from "./project-command.js";
 import { deliverEngineQuestion } from "./engine-question.js";
+import { pairQuestionInputs } from "./question-pair.js";
 import { deliverBackgroundTaskResponse } from "./background-task-delivery.js";
 import { createScopedRunPresentation, finishScopedRunPresentation } from "./scoped-run-presentation.js";
 import { asyncAnswerFeedback, questionFeedback, type AsyncAnswerPhase } from "./question-feedback.js";
@@ -66,6 +69,64 @@ import { coreAccessChatIdFromConversationKey, coreAccessConversationKeyFromConve
 import { redactCoreErrorDetail } from "./redaction.js";
 import type { CoreChoiceCardRef, CoreServiceRuntime, PendingCoreApproval, PendingCoreBatch } from "./runtime.js";
 import type { CoreBridgeLike, CoreChannelLike, CoreSendOptions } from "./types.js";
+import type { ProjectWorkflowBinding, VerifiedDecisionActor } from "../client-protocol/decision-actor.js";
+
+export const PROJECT_HUMAN_DECISION_NOTICE =
+  "该审批只能由你本人在已配对的桌面或手机 App 的工作流待审批面板中确认。Bot 和命令行均不能代为批准或拒绝。";
+export const PLAIN_HUMAN_DECISION_NOTICE =
+  "该审批只能由已配对的桌面或手机 App 确认。Bot 和命令行均不能代为批准或拒绝。";
+
+function authorizeCorePendingDecision(input: {
+  channel: CoreChannelLike;
+  pending: PendingCoreApproval;
+  actor?: VerifiedDecisionActor;
+  scopeChoice?: CoreApprovalChoice;
+  projectAuto?: boolean;
+  projectCommand?: string;
+}): { ok: true } | { ok: false; reason: "human-decision-required" | "invalid-project-auto"; notice: string } {
+  const { pending, actor } = input;
+  const projectWorkflow = pending.projectWorkflow;
+  if (input.projectAuto === true) {
+    const allowedCommand = projectReadOnlyCommand(pending.approvalToolName, pending.approvalToolInput);
+    if (
+      actor?.projectAuto === true
+      && !pending.askUserQuestionInput
+      && input.scopeChoice === "once"
+      && typeof input.projectCommand === "string"
+      && input.projectCommand === allowedCommand
+    ) {
+      return { ok: true };
+    }
+    return { ok: false, reason: "invalid-project-auto", notice: PROJECT_HUMAN_DECISION_NOTICE };
+  }
+  const protectedRequest = Boolean(
+    input.channel.profile === "gateway"
+    || channelProfile() === "gateway"
+    || projectWorkflow
+    || pending.requireInteractiveActor,
+  );
+  if (!protectedRequest) {
+    return { ok: true };
+  }
+  if (!actor?.deviceId || actor.interactiveDecision !== true || actor.botProvenance === true || (pending.requesterUserId !== undefined && stableCoreNumericId(`user:gwuser_${actor.userId}`) !== pending.requesterUserId)) {
+    return {
+      ok: false,
+      reason: "human-decision-required",
+      notice: projectWorkflow ? PROJECT_HUMAN_DECISION_NOTICE : PLAIN_HUMAN_DECISION_NOTICE,
+    };
+  }
+  if (projectWorkflow && (actor.role !== "owner" || actor.userId !== projectWorkflow.ownerId)) {
+    return { ok: false, reason: "human-decision-required", notice: PROJECT_HUMAN_DECISION_NOTICE };
+  }
+  return { ok: true };
+}
+
+export function hasPendingCoreApprovalForConversation(
+  runtime: CoreServiceRuntime,
+  input: { chatId: string; conversationKey: string; bridgeChatType: "private" | "group" },
+): boolean {
+  return [...runtime.pendingApprovals.values()].some((pending) => pendingMatchesCoreConversation(pending, input));
+}
 
 type CoreApprovalChoice = "once" | "session" | "deny";
 
@@ -117,7 +178,7 @@ export type CoreApprovalTextCommandResult =
     outcome: "success" | "noop";
     choice: CoreApprovalChoice;
     requestId?: string;
-    reason?: "no-pending" | "different-conversation" | "different-user" | "ask-user-question" | "unsupported-scope";
+    reason?: "no-pending" | "different-conversation" | "different-user" | "ask-user-question" | "unsupported-scope" | "human-decision-required";
   };
 
 export async function requestCoreApproval(input: {
@@ -132,6 +193,8 @@ export async function requestCoreApproval(input: {
   locale?: Locale;
   request: EngineApprovalRequest;
   asyncQuestion?: PendingCoreApproval["asyncQuestion"];
+  projectWorkflow?: ProjectWorkflowBinding;
+  requireInteractiveActor?: boolean;
   onPresented?: () => void;
   abortSignal?: AbortSignal;
 }): Promise<EngineApprovalDecision> {
@@ -169,7 +232,16 @@ export async function requestCoreApproval(input: {
       ).catch(() => undefined);
     }, CORE_APPROVAL_TIMEOUT_MS);
 
+    const projectWorkflow = input.projectWorkflow ?? input.channel.currentProjectWorkflow?.();
+    const requireInteractiveActor = Boolean(
+      input.requireInteractiveActor
+      || projectWorkflow
+      || input.channel.profile === "gateway"
+      || channelProfile() === "gateway",
+    );
     const pending: PendingCoreApproval = {
+      ...(projectWorkflow ? { projectWorkflow } : {}),
+      ...(requireInteractiveActor ? { requireInteractiveActor: true } : {}),
       requestId,
       asyncQuestion: input.asyncQuestion,
       chatId: input.chatId,
@@ -291,7 +363,7 @@ export async function requestCoreApproval(input: {
         channel: input.channel,
         chatId: input.chatId,
         card: approvalCard,
-        fallbackText: renderCoreApprovalFallbackText(requestId, input.request, input.locale ?? "zh"),
+        fallbackText: projectWorkflow ? PROJECT_TEXT_APPROVAL_NOTICE : renderCoreApprovalFallbackText(requestId, input.request, input.locale ?? "zh"),
         options: coreReplyOptions(input.replyTo, input.replyInThread),
         locale: input.locale ?? "zh",
       });
@@ -681,7 +753,7 @@ function renderCoreAskUserQuestionFallbackText(
 function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuestion[] {
   const root = objectValue(toolInput);
   const rawQuestions = Array.isArray(root?.questions) ? root.questions : [];
-  return rawQuestions
+  const questions = rawQuestions
     .map((entry): AskUserQuestionCardQuestion | null => {
       const question = objectValue(entry);
       if (!question) {
@@ -732,8 +804,8 @@ function normalizeAskUserQuestions(toolInput: unknown): AskUserQuestionCardQuest
           : {}),
         options,
       };
-    })
-    .filter((question): question is AskUserQuestionCardQuestion => question !== null);
+    });
+  return pairQuestionInputs(questions, index => objectValue(rawQuestions[index])?.id);
 }
 
 function normalizeAskSelectionBounds(question: Record<string, unknown>): {
@@ -919,11 +991,13 @@ export function renderCoreConversationStop(result: Awaited<ReturnType<typeof sto
   return [renderCoreStopResult(Boolean(active) || Boolean(droppedBurst) || result.cancelledQuestions > 0 || backgroundStopped, locale), notice].filter(Boolean).join("\n");
 }
 
-export function isCoreApprovalTextCommand(text: string): boolean {
-  return parseCoreApprovalTextCommand(text) !== null;
+export function isCoreApprovalTextCommand(text: string, allowNaturalAliases = false): boolean {
+  return parseCoreApprovalTextCommand(text, allowNaturalAliases) !== null;
 }
 
 export async function handleCoreApprovalTextCommand(input: {
+  decisionActor?: VerifiedDecisionActor;
+  allowNaturalAliases?: boolean;
   channel: CoreChannelLike;
   runtime: CoreServiceRuntime;
   chatId: string;
@@ -935,7 +1009,8 @@ export async function handleCoreApprovalTextCommand(input: {
   text: string;
   locale?: Locale;
 }): Promise<CoreApprovalTextCommandResult> {
-  const parsed = parseCoreApprovalTextCommand(input.text);
+  const allowNatural = input.allowNaturalAliases ?? hasPendingCoreApprovalForConversation(input.runtime, input);
+  const parsed = parseCoreApprovalTextCommand(input.text, allowNatural);
   if (!parsed) {
     return { handled: false };
   }
@@ -958,6 +1033,10 @@ export async function handleCoreApprovalTextCommand(input: {
       reason: "different-conversation",
     };
   }
+  if (pending.projectWorkflow) {
+    await input.channel.send(input.chatId, { text: PROJECT_TEXT_APPROVAL_NOTICE }, coreReplyOptions(input.messageId, input.replyInThread));
+    return { handled: true, outcome: "noop", choice: parsed.choice, requestId: pending.requestId, reason: "human-decision-required" };
+  }
   if (pending.requesterUserId !== undefined && pending.requesterUserId !== input.userId) {
     await input.channel.send(input.chatId, { text: renderApprovalDifferentUser(locale) }, coreReplyOptions(input.messageId, input.replyInThread));
     return {
@@ -979,13 +1058,46 @@ export async function handleCoreApprovalTextCommand(input: {
     };
   }
 
+  const decisionAuth = authorizeCorePendingDecision({
+    channel: input.channel,
+    pending,
+    actor: input.decisionActor,
+    scopeChoice: parsed.choice,
+  });
+  const target = input.decisionActor?.textDecision;
+  const bound = target && target.choice === parsed.choice && target.requestId === pending.requestId
+    && (!pending.managedCard?.messageId || pending.managedCard.messageId === target.messageId);
+  if (!decisionAuth.ok || (!bound && (input.channel.profile === "gateway" || channelProfile() === "gateway" || pending.requireInteractiveActor))) {
+    await input.channel.send(input.chatId, { text: PLAIN_HUMAN_DECISION_NOTICE }, coreReplyOptions(input.messageId, input.replyInThread));
+    return {
+      handled: true,
+      outcome: "noop",
+      choice: parsed.choice,
+      requestId: pending.requestId,
+      reason: "human-decision-required",
+    };
+  }
   if (!approvalScope(pending.approvalScopes, parsed.choice)) {
     await input.channel.send(input.chatId, { text: unsupportedApprovalScope(locale) }, coreReplyOptions(input.messageId, input.replyInThread));
     return { handled: true, outcome: "noop", choice: parsed.choice, requestId: pending.requestId, reason: "unsupported-scope" };
   }
+  const transport = (input.channel as CoreChannelLike & { transport?: { request(method: string, params: unknown): Promise<unknown> } }).transport;
+  const receipt = async (outcome: "resolving" | "applied" | "noop" | "still_pending") =>
+    await transport?.request("approval.receipt", { deliveryId: "text_" + input.messageId, requestId: pending.requestId,
+      messageId: target?.messageId, outcome }).catch(() => false) === true;
+  if (input.channel.claimTextDecision) {
+    const claimed = await input.channel.claimTextDecision(input.messageId, pending.requestId, parsed.choice).catch(() => false);
+    const permitted = claimed && input.runtime.pendingApprovals.get(pending.requestId) === pending && await receipt("resolving");
+    if (!permitted || input.runtime.pendingApprovals.get(pending.requestId) !== pending) {
+      await receipt(input.runtime.pendingApprovals.get(pending.requestId) === pending ? "still_pending" : "noop");
+      await input.channel.send(input.chatId, { text: PLAIN_HUMAN_DECISION_NOTICE }, coreReplyOptions(input.messageId, input.replyInThread));
+      return { handled: true, outcome: "noop", choice: parsed.choice, requestId: pending.requestId, reason: "human-decision-required" };
+    }
+  }
   cleanupPendingApproval(input.runtime, pending.requestId);
   pending.resolve(renderTextApprovalDecision(parsed.choice));
   const replyText = approvalScopeLabel(pending.approvalScopes, parsed.choice, locale, true);
+  if (input.channel.claimTextDecision) await receipt("applied");
   const cardStatus = `${parsed.choice === "deny" ? "⛔" : "✅"} ${replyText}`;
   const postReply = async (): Promise<void> => {
     await input.channel.send(input.chatId, { text: replyText }, coreReplyOptions(input.messageId, input.replyInThread));
@@ -1011,7 +1123,7 @@ export async function handleCoreApprovalTextCommand(input: {
   return { handled: true, outcome: "success", choice: parsed.choice, requestId: pending.requestId };
 }
 
-export async function handleCoreCardAction(input: {
+type CoreCardInput = {
   channel: CoreChannelLike;
   bridge?: CoreBridgeLike;
   runtime: CoreServiceRuntime;
@@ -1039,9 +1151,39 @@ export async function handleCoreCardAction(input: {
     // Full raw Feishu event (present when the channel is created with
     // includeRawEvent). This remains the compatibility source for SDK installs
     // that have not applied TaroCub's normalizeCardAction field patch.
+    decisionActor?: VerifiedDecisionActor;
     raw?: unknown;
   };
-}): Promise<boolean> {
+};
+
+export async function handleCoreCardAction(input: CoreCardInput): Promise<boolean> {
+  const raw = actionValue(input.event.action.value);
+  if (raw?.cctb_lark !== "approval_delivery" && raw?.cctb_lark !== "approval_readback") return processCoreCardAction(input);
+  const value = actionValue(raw.card);
+  const transport = (input.channel as CoreChannelLike & { transport?: { request(method: string, params: unknown): Promise<unknown> } }).transport;
+  if (!transport || input.channel.profile !== "gateway" || typeof value?.requestId !== "string" || typeof raw.deliveryId !== "string") return true;
+  if (raw.cctb_lark === "approval_readback") {
+    const pending = input.runtime.pendingApprovals.get(value.requestId);
+    if (pending && !pending.submitting && pendingCoreApprovalMatchesEvent(pending, input.event, pending.conversationKey ?? pending.chatId)) {
+      await transport.request("approval.receipt", { deliveryId: raw.deliveryId, requestId: value.requestId,
+        messageId: input.event.messageId, outcome: "still_pending" });
+    }
+    return true;
+  }
+  let completed = false;
+  const report = async (outcome: "resolving" | "applied" | "noop") => {
+    const accepted = await transport.request("approval.receipt", {
+      deliveryId: raw.deliveryId, requestId: value.requestId, messageId: input.event.messageId, outcome,
+    });
+    if (outcome === "applied") completed = true;
+    return accepted === true;
+  };
+  const handled = await processCoreCardAction({ ...input, event: { ...input.event, action: { ...input.event.action, value } } }, report);
+  if (!completed) await report("noop");
+  return handled;
+}
+
+async function processCoreCardAction(input: CoreCardInput, report?: (outcome: "resolving" | "applied") => Promise<boolean>): Promise<boolean> {
   const value = actionValue(input.event.action.value);
   if (!value) {
     return false;
@@ -1478,6 +1620,15 @@ export async function handleCoreCardAction(input: {
       return true;
     }
     if (pending.submitting || (pending.asyncQuestion && pending.managedCard?.native && pending.managedCard.messageId !== input.event.messageId)) return true;
+    const askAuth = authorizeCorePendingDecision({
+      channel: input.channel,
+      pending,
+      actor: input.event.decisionActor,
+    });
+    if (!askAuth.ok) {
+      await input.channel.send(input.event.chatId, { text: askAuth.notice }, coreReplyOptions(input.event.messageId, pending.replyInThread ?? replyInThread));
+      return true;
+    }
     const replyOpts = coreReplyOptions(input.event.messageId, pending.replyInThread ?? replyInThread);
     const questions = normalizeAskUserQuestions(pending.askUserQuestionInput);
     const formInspection = inspectCoreCardActionFormValue(input.event);
@@ -1707,6 +1858,7 @@ export async function handleCoreCardAction(input: {
       pending.closedCard = renderCoreAskUserQuestionSubmittedCard(pending.askUserQuestionInput, answers, locale, asyncAnswerFeedback(phase, locale), followupMetadata(), cancelAnswerValue());
       if (pending.managedCard) void updateManagedCard(input.channel, pending.managedCard, pending.closedCard).catch(() => undefined);
     } : undefined;
+    if (report && (!await report("resolving") || input.runtime.pendingApprovals.get(value.requestId) !== pending)) return true;
     if (pending.asyncQuestion) {
       if (pending.submitting) return true;
       pending.submitting = true;
@@ -1810,9 +1962,11 @@ export async function handleCoreCardAction(input: {
       // Enqueue the receipt first. A synchronous engine response must not be
       // overwritten later by the initial "received" state.
       pending.resolve(decision);
+      await report?.("applied");
       return true;
     }
     pending.resolve(decision);
+    await report?.("applied");
     await postSummaryFallback();
     return true;
   }
@@ -1886,12 +2040,32 @@ export async function handleCoreCardAction(input: {
       return true;
     }
     const scopeChoice = value.decision === "allow_once" ? "once" : value.decision === "allow_session" ? "session" : "deny";
+    const cardDecisionAuth = authorizeCorePendingDecision({
+      channel: input.channel,
+      pending,
+      actor: input.event.decisionActor,
+      scopeChoice,
+      projectAuto: value.projectAuto === true,
+      projectCommand: typeof value.projectCommand === "string" ? value.projectCommand : undefined,
+    });
+    if (!cardDecisionAuth.ok) {
+      if (value.projectAuto !== true) {
+        await input.channel.send(
+          input.event.chatId,
+          { text: cardDecisionAuth.notice },
+          coreReplyOptions(input.event.messageId, pending.replyInThread ?? replyInThread),
+        );
+      }
+      return true;
+    }
     if (!approvalScope(pending.approvalScopes, scopeChoice)) {
       await input.channel.send(input.event.chatId, { text: unsupportedApprovalScope(locale) }, coreReplyOptions(input.event.messageId, replyInThread));
       return true;
     }
+    if (report && (!await report("resolving") || input.runtime.pendingApprovals.get(value.requestId) !== pending)) return true;
     cleanupPendingApproval(input.runtime, value.requestId);
     pending.resolve(renderApprovalDecision(value.decision));
+    await report?.("applied");
     const replyText = approvalScopeLabel(pending.approvalScopes, scopeChoice, locale, true);
     // The card status carries an emoji marker; the plain reply text stays as-is.
     const cardStatus = `${value.decision === "deny" ? "⛔" : "✅"} ${replyText}`;
@@ -3202,67 +3376,8 @@ function cleanupPendingApproval(runtime: CoreServiceRuntime, requestId: string):
   }
 }
 
-function parseCoreApprovalTextCommand(text: string):
-  | { kind: "id"; requestId: string; choice: CoreApprovalChoice }
-  | { kind: "chat"; choice: CoreApprovalChoice }
-  | null {
-  const trimmed = text.trim();
-  const internal = trimmed.match(/^\/approval\s+([A-Za-z0-9_-]+)\s+(once|session|deny)$/i);
-  if (internal) {
-    return {
-      kind: "id",
-      requestId: internal[1]!,
-      choice: internal[2]!.toLowerCase() as CoreApprovalChoice,
-    };
-  }
 
-  const approveSessionById = trimmed.match(/^\/approve-session\s+([A-Za-z0-9_-]+)$/i);
-  if (approveSessionById) {
-    return {
-      kind: "id",
-      requestId: approveSessionById[1]!,
-      choice: "session",
-    };
-  }
-
-  const approveById = trimmed.match(/^\/approve\s+([A-Za-z0-9_-]+)$/i);
-  if (approveById && !/^(?:session|turn|always)$/i.test(approveById[1]!)) {
-    return {
-      kind: "id",
-      requestId: approveById[1]!,
-      choice: "once",
-    };
-  }
-
-  const approve = trimmed.match(/^\/approve(?:\s+(.+))?$/i);
-  if (approve) {
-    const args = approve[1]?.toLowerCase() ?? "";
-    return {
-      kind: "chat",
-      choice: /\b(?:session|turn|always)\b/i.test(args) ? "session" : "once",
-    };
-  }
-
-  const denyById = trimmed.match(/^\/deny\s+([A-Za-z0-9_-]+)$/i);
-  if (denyById) {
-    return {
-      kind: "id",
-      requestId: denyById[1]!,
-      choice: "deny",
-    };
-  }
-
-  if (/^\/deny$/i.test(trimmed)) {
-    return {
-      kind: "chat",
-      choice: "deny",
-    };
-  }
-
-  return null;
-}
-
-function findOldestPendingCoreApproval(
+export function findOldestPendingCoreApproval(
   runtime: CoreServiceRuntime,
   input: {
     chatId: string;

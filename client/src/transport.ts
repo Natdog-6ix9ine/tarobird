@@ -26,6 +26,8 @@ let documentRetired = false;
 let documentLease = nativeDocument ? invoke<string>("net_document") : undefined;
 void documentLease?.catch(() => undefined);
 window.addEventListener("pagehide", () => { if (usesPinnedTransport()) { documentRetired = true; documentLife.abort(new Error("native_document_retired")); } });
+/** True once this document unloads; its sockets are retired natively and its UI must not repaint. */
+export const isDocumentRetired = () => documentRetired;
 window.addEventListener("pageshow", (event) => { if (nativeDocument && event.persisted) location.reload(); });
 async function allocation(kind: "http" | "socket" | "screen", life = documentLife) {
   if (life.signal.aborted) throw life.signal.reason;

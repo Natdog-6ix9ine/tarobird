@@ -2,7 +2,7 @@ import { adhdLegacyBoardSchema, adhdViewSchema, adhdBoardSchema, emptyAdhdBoard,
 import { deleteDB, openDB, type DBSchema } from "idb";
 import { runtimeHostId } from "./runtime-host-id.js";
 export { runtimeHostId } from "./runtime-host-id.js";
-import { ClientCache, cache as legacyCache, defaultPreferences, type Identity, type Preferences } from "./storage.js";
+import { ClientCache, cache as legacyCache, defaultPreferences, dropRetiredListLayout, type Identity, type Preferences } from "./storage.js";
 import { storedLocale } from "./system-locale.js";
 import { type ResetStep } from "./local-reset.js";
 import type { BrowserScope } from "./workbench-browser.js";
@@ -10,6 +10,7 @@ import { networkHostRoutes, type NetworkHost } from "../../src/client-protocol/p
 import type { Route } from "./storage.js";
 import { DEFAULT_MONO_ACCENT, DEFAULT_PALETTE, isColorPalette, isMonoAccent } from "./palettes.js";
 import { normalizeLayoutDensity } from "./layout-density.js";
+import { normalizeAppFont } from "./app-font.js";
 import { hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
 import { removeCrossHostFolderOrderHost } from "./cross-host-folder-order.js";
 import { forgetSavedQuotaHost } from "./usage-readings.js";
@@ -123,10 +124,10 @@ export class HostRegistry {
     const saved = await (await this.db).get("meta", "preferences");
     if (!saved) return legacyCache.preferences();
     const stored = JSON.parse(saved) as Partial<Preferences> | null;
-    const preferences = { ...defaultPreferences, ...stored };
+    const preferences = { ...defaultPreferences, ...(stored && dropRetiredListLayout(stored)) };
     // Retired palettes fall back without resetting the other device preferences.
     // Ignore an old disabled-animation choice after removing the App switch.
-    return { ...preferences, locale: storedLocale(stored), palette: isColorPalette(stored?.palette) ? stored.palette : DEFAULT_PALETTE, monoAccent: isMonoAccent(stored?.monoAccent) ? stored.monoAccent : DEFAULT_MONO_ACCENT, animations: true, animatedAvatars: stored?.animatedAvatars !== false, linkPreviewStyle: stored?.linkPreviewStyle === "inline" ? "inline" : "card", layoutDensity: normalizeLayoutDensity(stored?.layoutDensity), sidebarGroupByHost: preferences.sidebarGroupByHost === true, showDisconnectedBots: preferences.showDisconnectedBots === true, showTicketConversations: preferences.showTicketConversations === true, sidebarLayout: preferences.sidebarLayout === "conversations" ? "conversations" : "bots" };
+    return { ...preferences, locale: storedLocale(stored), palette: isColorPalette(stored?.palette) ? stored.palette : DEFAULT_PALETTE, monoAccent: isMonoAccent(stored?.monoAccent) ? stored.monoAccent : DEFAULT_MONO_ACCENT, animations: true, animatedAvatars: stored?.animatedAvatars !== false, linkPreviewStyle: stored?.linkPreviewStyle === "inline" ? "inline" : "card", layoutDensity: normalizeLayoutDensity(stored?.layoutDensity), appFont: normalizeAppFont(stored?.appFont), sidebarGroupByHost: preferences.sidebarGroupByHost === true, showDisconnectedBots: preferences.showDisconnectedBots === true, showTicketConversations: preferences.showTicketConversations === true };
   }
   async savePreferences(value: Preferences): Promise<void> { await (await this.db).put("meta", JSON.stringify(value), "preferences"); }
   async adhdBoard(): Promise<AdhdBoardState> {

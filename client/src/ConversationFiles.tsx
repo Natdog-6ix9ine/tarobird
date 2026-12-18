@@ -65,7 +65,7 @@ function FileResults({ connection, conversationId, botId, query, locate }: {
     <div className="conversation-files-head" aria-hidden="true"><span>{t("文件")}</span><span>{t("发送人 / 来源")}</span><span>{t("发送时间")}</span><span/></div>
     <div className="conversation-files-list" aria-busy={busy}>
       {result?.items.map(file => <article className="conversation-file-row" key={`${file.messageId}:${file.attachmentId}`}>
-        <AttachmentFile list connection={connection} block={{ type: "file", attachmentId: file.attachmentId, name: file.name, size: file.size, mime: file.mime }}/>
+        <AttachmentFile list bot={file.authorType === "bot"} connection={connection} block={{ type: "file", attachmentId: file.attachmentId, name: file.name, size: file.size, mime: file.mime }}/>
         <div className="conversation-file-author"><span>{file.authorType === "user" && file.authorId === connection.state.user?.id ? t("我") : file.authorType === "bot" ? labels.get(file.authorId) ?? file.authorName : file.authorName}</span><small title={file.conversationTitle}>{file.conversationTitle}</small></div>
         <time dateTime={new Date(file.createdAt).toISOString()}>{new Date(file.createdAt).toLocaleString(localeIntlTag(locale), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
         <button className="icon-button file-locate" aria-label={t("查看 {0} 的原消息", file.name)} title={t("查看原消息")} onClick={() => locate(file.conversationId, file.messageId)}><ArrowUpRight size={18}/></button>

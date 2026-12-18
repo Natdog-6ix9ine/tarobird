@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, Bot, Check, ChevronRight, CircleStop, GitBranch, LayoutList, MoreHorizontal, RefreshCw, Terminal } from "lucide-react";
+import { AtSign, Bot, ChevronRight, CircleStop, GitBranch, LayoutList, MoreHorizontal, RefreshCw, Terminal } from "lucide-react";
 import { engineTaskControlResultSchema, engineTaskSnapshotSchema, type EngineTask, type EngineTaskSnapshot, type SwarmMember, type SwarmMemberState, type SwarmSnapshot } from "../../src/client-protocol/engine-tasks.js";
 import { swarmMemberStatusCopy } from "../../src/client-protocol/swarm-member-status.js";
 import type { HubConnection } from "./connection.js";
@@ -9,6 +9,7 @@ import { randomNonce } from "./identity.js";
 import { queueRequest } from "./prompt-queue-request.js";
 import { affectedBackgroundTasks } from "./turn-stop.js";
 import { t, useLocale } from "./i18n.js";
+import { TaskStatusIcon } from "./TaskStatusIcon.js";
 import "./engine-tasks.css";
 
 type StopReceipt = { requestId: string; state: "waiting" | "accepted" | "unknown" | "rejected"; retryable?: boolean };
@@ -219,7 +220,7 @@ export function EngineTasks({ connection, conversationId, botId, active, online,
       <div className="engine-task-title">
         {task.kind === "shell" ? <Terminal size={16}/> : task.helper ? <Bot size={16}/> : <GitBranch size={16}/>}
         <strong>{task.label}</strong>
-        <span className="engine-task-status">{(task.status === "done" || task.swarmState === "done") && <Check size={12}/>} {engineTaskStatus(task, swarm?.active)}</span>
+        <span className="engine-task-status"><TaskStatusIcon status={uncertain && task.status === "running" ? "unknown" : task.swarmState ?? task.status}/> {engineTaskStatus(task, swarm?.active)}</span>
       </div>
       {(task.role || task.model) && (
         <div className="engine-task-chips">

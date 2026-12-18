@@ -4,7 +4,7 @@ import type { NativeInputAction, NativeInputCapability, NativeInputControlResult
 import type { ClaudeNativeGoalUpdate } from "../codex/claude-native-goal.js";
 import type { SteeringApplication } from "../client-protocol/steering-outcome.js";
 import { EngineSteeringRejectedError } from "../codex/adapter.js";
-import { botInstructionsGuidance } from "./bot-instructions.js";
+import { botTurnGuidance } from "./bot-instructions.js";
 import type { EngineTask, EngineTaskSnapshot, EngineTaskControlResult } from "../client-protocol/engine-tasks.js";
 import { createHash } from "node:crypto";
 import { getPiNativeControls } from "../codex/pi-rpc-adapter.js";
@@ -700,14 +700,14 @@ export class Bridge {
           if (receipt) await this.options.beforeRetry?.(input.locale ?? "en");
           signal?.throwIfAborted();
           nativeStartedAt ??= performance.now();
-          const botGuidance = this.options.botInstructionsPath ? botInstructionsGuidance(this.options.botInstructionsPath) : undefined;
+          const botGuidance = this.options.botInstructionsPath ? await botTurnGuidance(this.options.botInstructionsPath) : undefined;
           const anchorAttempt = ++historyAttempt; historyObserverOpen = true;
           const adapterResponse = await this.adapter.sendUserMessage(nativeSessionId, {
             inputOwnerKey: scopeLockId,
             ...(input.reviewAdmission && !receipt && !continuation ? { reviewAdmission: input.reviewAdmission, nativeInput: input.nativeInput } : {}),
             text,
             // A recovery continuation is the Host's own prompt, not something the owner typed.
-            ...(input.authoredText !== undefined && !continuation ? { authoredText: input.authoredText } : {}),
+            ...(input.authoredText && !continuation && !input.reviewAdmission ? { authoredText: input.authoredText } : {}),
             files,
             locale: input.locale,
             instructions: [this.options.runtimeInstructions?.(), input.instructions]
@@ -715,6 +715,7 @@ export class Bridge {
               .filter((value): value is string => Boolean(value))
               .join("\n\n") || undefined,
             turnInstructions: [botGuidance, input.turnInstructions].filter(Boolean).join("\n\n") || undefined,
+            botGuidance,
             ...(input.appPlatformTools ? { appPlatformTools: botGuidance ? withBotFileGuidance(input.appPlatformTools, botGuidance) : input.appPlatformTools } : {}),
             onProgress: input.onProgress,
             onApprovalRequest: input.onApprovalRequest,
@@ -1152,8 +1153,8 @@ export class Bridge {
     return {
       nativeId: side.nativeId,
       dispose: async () => { try { await side.dispose(); } finally { release(); } },
-      send: turn => {
-        const guidance = this.options.botInstructionsPath ? botInstructionsGuidance(this.options.botInstructionsPath) : undefined;
+      send: async turn => {
+        const guidance = this.options.botInstructionsPath ? await botTurnGuidance(this.options.botInstructionsPath) : undefined;
         const current = guidance ? { ...turn,
           turnInstructions: [guidance, turn.turnInstructions].filter(Boolean).join("\n\n"),
           ...(turn.appPlatformTools ? { appPlatformTools: withBotFileGuidance(turn.appPlatformTools, guidance) } : {}),

@@ -26,7 +26,7 @@ import { CODEX_MODEL_CHOICES } from "../codex/model-capabilities.js";
 import { deepseekCatalogHome, fallbackModelCatalog, type ModelCatalogRead } from "../runtime/model-catalog.js";
 import { ModelCatalogCache, type ModelCatalogRequest } from "./model-catalog-cache.js";
 import { antigravitySupportsAcp } from "../codex/antigravity-acp-support.js";
-import { findDeepSeekModel } from "../codex/deepseek-models.js";
+import { encodeDeepSeekModel, findDeepSeekModel } from "../codex/deepseek-models.js";
 import { decodePiModel } from "../codex/pi-models.js";
 import { readEngineCapabilities } from "../runtime/bot-capabilities.js";
 import { BOT_CAPABILITY_PROFILE_FILE, capabilityProfile } from "../client-protocol/capabilities.js";
@@ -44,6 +44,8 @@ type CatalogEngine = BotCatalog["engines"][number];
 /** Internal only: whether the list came from an earlier answer still being replaced. */
 type EngineRead = CatalogEngine & { stale?: true; answered?: boolean; confirmedIds?: readonly string[]; readAt: number };
 type ChatCreation = { command: ChatBotCommand; fingerprint: string };
+type CreationOptions = { internal?: true; dispatcherId?: string; chat?: ChatCreation; projectWorker?: true };
+type PendingCreation = { register: () => Promise<void>; activate: () => Promise<void> };
 export interface BotManagerOptions { entrypoint: string; env?: NodeJS.ProcessEnv; trustedLocalBus?: boolean; engineSettings?: HubEngineSettings }
 const restartResultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), result: z.object({ text: z.string() }) }),
@@ -177,9 +179,33 @@ export class BotManager {
       chat: { command, fingerprint: hashSecret(JSON.stringify([conversationId, command.engine, command.name, command.model])) },
     });
   }
-  create(userId: string, input: CreateBotInput, validate?: TransactionGuard, options: { internal?: true; dispatcherId?: string; chat?: ChatCreation } = {}) {
-    const authorize = async () => { await validate?.(); await this.store.requireOwner(userId); };
-    const work = this.tail.then(async () => {
+  private enqueueCreation<T>(operation: () => Promise<T>) {
+    const work = this.tail.then(operation);
+    this.tail = work.catch(() => undefined);
+    return work;
+  }
+  create(userId: string, input: CreateBotInput, validate?: TransactionGuard, options: CreationOptions = {}) {
+    return this.enqueueCreation(async () => {
+      const botId = await this.createInQueue(userId, input, validate, options);
+      return (await this.store.bots(userId)).find(bot => bot.id === botId)!;
+    });
+  }
+  withProjectWorkers<T>(userId: string, inputs: CreateBotInput[], validate: TransactionGuard,
+    start: (ids: string[], registerInTransaction: () => Promise<void>) => Promise<T>) {
+    return this.enqueueCreation(async () => {
+      const pending: PendingCreation[] = [];
+      const ids: string[] = [];
+      for (const input of inputs) ids.push(await this.createInQueue(userId, input, validate, { projectWorker: true }, pending));
+      const result = await start(ids, async () => {
+        for (const worker of pending) await worker.register();
+      });
+      await Promise.all(pending.map(worker => worker.activate()));
+      return result;
+    });
+  }
+  private async createInQueue(userId: string, input: CreateBotInput, validate: TransactionGuard | undefined,
+    options: CreationOptions, pending?: PendingCreation[]) {
+      const authorize = async () => { await validate?.(); await this.store.requireOwner(userId); };
       if (this.stopping || this.draining) throw new HubError("hub_draining", 503);
       await this.store.db.serial(authorize);
       let spec = createBotSchema.parse(input);
@@ -193,7 +219,7 @@ export class BotManager {
           await this.store.db.serial(authorize);
           const bot = (await this.store.bots(userId)).find(entry => entry.id === receipt.botId);
           if (!bot) throw new HubError("bot_deleted", 410);
-          return bot;
+          return bot.id;
         }
         const engine = await this.engineCatalog(chat.command.engine, undefined, { refresh: true });
         const models = engine.confirmedIds ? engine.models.filter(entry => engine.confirmedIds!.includes(entry.id)) : engine.models;
@@ -210,7 +236,7 @@ export class BotManager {
       if (await this.store.db.serial(() => this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NOT NULL", [botId]))) throw new HubError("bot_deleted", 410);
       let row = await this.store.db.serial(() => this.store.db.get<Managed>("SELECT * FROM managed_bots WHERE bot_id=?", [botId]));
       if (row && (chat || row.specification_json !== JSON.stringify(spec))) throw new HubError("idempotency_conflict", 409);
-      const creating = !row;
+      if (row && pending) return botId;
       await this.refreshEnvironment();
       if (!row) {
         if (spec.workspace && (!path.isAbsolute(spec.workspace) || !await stat(spec.workspace).then((s) => s.isDirectory(), () => false))) throw new HubError("bot_workspace_unavailable");
@@ -230,6 +256,7 @@ export class BotManager {
             const selected = findDeepSeekModel(engine.models, spec.model);
             if (!selected?.provider || !selected.modelId) throw new HubError("model_unavailable", 409);
             if (!selected.efforts.includes(spec.effort)) throw new HubError("bot_effort_incompatible");
+            if (options.projectWorker && !spec.model) spec.model = encodeDeepSeekModel(selected.provider, selected.modelId);
           }
           if (spec.engine === "kimi" && engine.models.find(model => model.id === spec.model)?.efforts.includes(spec.effort) === false) throw new HubError("bot_effort_incompatible");
           if (spec.engine === "pi" || spec.engine === "omp") {
@@ -244,7 +271,7 @@ export class BotManager {
         row = { bot_id: botId, owner_id: userId, request_id: spec.requestId, specification_json: JSON.stringify(spec) };
         const secret = await this.prepare(row);
         const initialWorkspace = path.resolve(spec.workspace || path.join(this.directory, "bots", botId, "workspace"));
-        await this.store.db.transaction(async () => {
+        const register = async () => {
           await authorize();
           await this.store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model,effort,role,workspace_path) VALUES(?,?,?,?,?,?,?,?)", [botId, spec.name, hashSecret(secret), spec.engine, spec.model, spec.effort, spec.role ?? "", initialWorkspace]);
           if (spec.role === "dispatcher") await saveDispatcherSettingsInTransaction(this.store.db, botId, spec.dispatcher ?? defaultDispatcherSettings());
@@ -252,23 +279,25 @@ export class BotManager {
           if (options.internal && options.dispatcherId && spec.role === "worker") await this.store.db.run("INSERT INTO dispatch_workers VALUES(?,?,?) ON CONFLICT(dispatcher_bot_id,engine) DO UPDATE SET bot_id=excluded.bot_id", [options.dispatcherId, spec.engine, botId]);
           await assignNewBotAvatar(this.store.db, botId);
           if (chat) await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [chatReceiptKey, JSON.stringify({ fingerprint: chat.fingerprint, botId })]);
-        });
-        await this.store.audit("bot.created", userId, { botId, engine: spec.engine, ...(spec.role ? { role: spec.role } : {}) }); await this.changed(botId);
-      }
-      if (!this.children.has(botId) && !this.timers.has(botId)) {
-        this.setTrustedBusParticipant(row);
-        if (creating) {
-          // Registration admitted this durable worker. Complete its launch even
-          // if the original device disconnects; restore() uses the same record.
+        };
+        const activate = async () => {
+          await this.store.audit("bot.created", userId, { botId, engine: spec.engine, ...(spec.role ? { role: spec.role } : {}) });
+          await this.changed(botId);
+          if (this.children.has(botId) || this.timers.has(botId)) return;
+          this.setTrustedBusParticipant(row!);
           this.failures.delete(botId); this.launch(botId);
-        } else {
-          await this.prepare(row);
-          await this.store.db.serial(async () => { await authorize(); this.failures.delete(botId); this.launch(botId); });
+        };
+        if (pending) pending.push({ register, activate });
+        else {
+          await this.store.db.transaction(register);
+          await activate();
         }
+      } else if (!this.children.has(botId) && !this.timers.has(botId)) {
+        this.setTrustedBusParticipant(row);
+        await this.prepare(row);
+        await this.store.db.serial(async () => { await authorize(); this.failures.delete(botId); this.launch(botId); });
       }
-      return (await this.store.bots(userId)).find((b) => b.id === botId)!;
-    });
-    this.tail = work.catch(() => undefined); return work;
+      return botId;
   }
   /** A dispatcher's hidden worker for one engine CLI: created on first use with
    * the CLI's own defaults and the dispatcher's workspace. Tickets choose their

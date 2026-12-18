@@ -174,7 +174,7 @@ export function renderCoreUserFacingError(
       return hostT(locale, "错误：Antigravity 认证刷新失败。请先在本机运行 `agy` 完成登录，再重试。");
     }
     return phase === "engine"
-      ? hostT(locale, "错误：模型引擎尚未登录或登录已过期。请在运行此 Bot 的主机上登录对应 CLI，再重试。")
+      ? hostT(locale, "模型服务未接受登录凭证。无需重新配对主机，请检查此 Bot 使用的模型服务或 CLI 登录后重试。")
       : hostT(locale, "错误：服务授权缺失或已过期，请重新连接对应服务后重试。");
   }
   if (category === "write-permission") {

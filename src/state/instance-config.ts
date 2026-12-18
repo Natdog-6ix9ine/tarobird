@@ -301,7 +301,7 @@ function applyAntigravityEngineDefaults(config: Record<string, unknown>, previou
   }
 }
 
-function parseResumeState(raw: unknown): ResumeState | undefined {
+export function parseResumeState(raw: unknown): ResumeState | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const r = raw as Record<string, unknown>;
   if (typeof r.sessionId !== "string" || typeof r.dirName !== "string" || typeof r.workspacePath !== "string") {
@@ -555,6 +555,11 @@ export async function readValidatedConfigFile(configPath: string, options: { for
 const instanceConfigScope = new AsyncLocalStorage<{ stateDir: string; file: string }>();
 export function withInstanceConfigPath<T>(stateDir: string, file: string, run: () => T): T {
   return instanceConfigScope.run({ stateDir, file }, run);
+}
+
+export function instanceStateDirForConfig(file: string): string {
+  const scope = instanceConfigScope.getStore();
+  return scope?.file === file ? scope.stateDir : path.dirname(file);
 }
 
 function instanceConfigPath(stateDir: string): string {
