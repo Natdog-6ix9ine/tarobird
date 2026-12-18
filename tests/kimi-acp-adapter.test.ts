@@ -12,6 +12,7 @@ import { classifyFailure } from "../src/runtime/error-classification.js";
 import { EventEmitter } from "node:events";
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm as fsRm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
 import { engineTaskSnapshotSchema } from "../src/client-protocol/engine-tasks.js";
 import path from "node:path";
 
@@ -3894,6 +3895,7 @@ describe("KimiAcpAdapter", () => {
         profile: "gateway" as const,
         downloadResource: async () => Buffer.alloc(0),
         send: async () => { sent.push(replyId); return { messageId: replyId }; },
+        stream: async () => ({ messageId: replyId }),
         updateCard: async (id: string, card: unknown) => {
           const rendered = card as { appRun: { summary: RunSummary; entries: RunEntry[] }; body: unknown };
           const { summary, entries } = rendered.appRun;
@@ -6369,6 +6371,23 @@ describe("KimiAcpAdapter", () => {
       adapter.destroy();
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("starts Kimi ACP skill prompts with /skill: and retains turn guidance", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "kimi-skill-"));
+    const harness = createHarness();
+    const adapter = new KimiAcpAdapter("kimi", { ...adapterOptions(harness), workspacePath: root });
+    try {
+      await writeTestSkill(root, ".kimi-code");
+      const text = "$echo-proof hi";
+      const turn = adapter.sendUserMessage("tarobot-skill", { text, authoredText: text, files: [], turnInstructions: "guidance" });
+      await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+      const server = harness.children[0]!.server;
+      expect(promptText(server)).toMatch(/^\/skill:echo-proof hi\s+[\s\S]*guidance/);
+      server.sendUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done" } });
+      server.respondPrompt();
+      await expect(turn).resolves.toMatchObject({ text: "done" });
+    } finally { await adapter.destroy(); await fsRm(root, { recursive: true, force: true }); }
   });
 
   it("keeps native slash commands raw when an override workspace requires prompt-level instructions", async () => {

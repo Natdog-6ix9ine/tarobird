@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -598,6 +599,20 @@ describe("AntigravityAcpAdapter core", () => {
     await settleWithin(reply);
   });
 
+  it("expands a catalogued $skill before ACP private instructions", async () => {
+    const workspacePath = await mkdtemp(path.join(os.tmpdir(), "agy-acp-skill-"));
+    tempRoots.push(workspacePath);
+    await writeTestSkill(workspacePath, ".agents");
+    const harness = createHarness();
+    const adapter = track(await adapterFor(harness, undefined, { workspacePath }));
+    const text = "$echo-proof hi";
+    void adapter.sendUserMessage("tarobot-skill", { text, authoredText: text, files: [], instructions: "private rules" }).catch(() => undefined);
+    await waitFor(() => harness.children[0]?.server.prompts.length === 1);
+    const blocks = promptBlocks(harness.children[0]!.server);
+    expect(blocks[0]).toEqual({ type: "text", text: "/echo-proof hi" });
+    expect(JSON.stringify(blocks)).toContain("private rules");
+  });
+
   it("sends a native slash command as the first block, outside the user message wrapper", async () => {
     const harness = createHarness();
     const adapter = track(await adapterFor(harness));
@@ -1111,7 +1126,7 @@ describe("AntigravityAcpAdapter tasks and native commands", () => {
       canStop: false, startedAt: expect.any(Number), updatedAt: expect.any(Number), owner: "bound",
     }]);
     expect(running.tasks[0]!.id).not.toContain("call_bg");
-    expect(adapter.stopTask).toBeUndefined();
+    expect("stopTask" in adapter).toBe(false);
     server.respondPrompt();
     await settleWithin(reply);
     expect((await adapter.listTasks(SESSION_A)).tasks.map((task) => task.label)).toEqual(["npm run build"]);

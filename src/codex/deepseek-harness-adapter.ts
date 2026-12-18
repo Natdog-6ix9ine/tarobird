@@ -48,6 +48,7 @@ import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode } from "../state/approval-
 import { readValidatedConfigFile, resolveEngineOverride, type EngineOverride } from "../state/instance-config.js";
 import { detectImageMediaTypeFromFile, normalizeImageFileName } from "../runtime/image-media.js";
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
+import { skillPrompt } from "./skill-prompt.js";
 import type { DeepSeekAppToolBinding } from "./deepseek-app-tools.js";
 
 export const DEEPSEEK_HARNESS_TURN_TIMEOUT_MS = 6 * 60 * 60_000;
@@ -58,6 +59,7 @@ export const DEEPSEEK_SUBAGENT_REMOVAL_FALLBACK_MS = 1_000;
 const MAX_ENDED_SUBAGENTS_PER_ROOT = 128;
 const ENDED_SUBAGENT_TTL_MS = 30 * 60_000;
 const MAX_PENDING_SUBAGENT_CALLS = 64;
+const SUBAGENT_DESCRIPTOR_RETRY_MS = [40, 120, 300];
 
 export interface DeepSeekHarnessGateway {
   /** Host-owned macOS Office mitigation; absent on other platforms/gateways. */
@@ -126,7 +128,10 @@ type Usage = {
 type ToolCall = {
   name: string;
   input: unknown;
+  subagent?: PendingSubagentCall;
 };
+
+type ToolResult = Extract<EngineStreamEvent, { type: "tool_result" }>;
 
 type Job = {
   id: string;
@@ -144,6 +149,7 @@ type TrackedSubagent = {
   rootSessionId: string;
   parentSubagentId?: string;
   name: string;
+  nativeName?: string;
   label: string;
   mode: "continuable" | "one-shot" | "external" | "unknown";
   activation: number;
@@ -160,6 +166,7 @@ type TrackedSubagent = {
   resultEmitted: boolean;
   closed: boolean;
   sessionRemoved: boolean;
+  lastTurnReason?: string;
   removalFallbackTimer?: ReturnType<typeof setTimeout>;
   emitChain: Promise<void>;
   toolCalls: Map<string, ToolCall>;
@@ -172,6 +179,7 @@ type PendingSubagentCall = {
   callId: string;
   name?: string;
   label?: string;
+  childId?: string;
 };
 
 type GoalProjection = {
@@ -451,7 +459,9 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
           if (nativeAppTools) turnInput = { ...input, instructions: input.appPlatformTools.instructions, turnInstructions: input.appPlatformTools.turnInstructions };
           else await this.emit(pending, { type: "assistant_text", text: hostT(input.locale, "当前 Harness 实例的原生 App 工具不可用，本轮使用兼容交付。"), sessionId });
         }
-        const content = await this.buildPromptContent(turnInput);
+        const skill = await skillPrompt("deepseek", input, { workspacePath: workspace, childEnv: this.childEnv,
+          configPath: this.configPath });
+        const content = await this.buildPromptContent(skill ? { ...turnInput, text: skill } : turnInput);
         pending.abortController.signal.throwIfAborted();
         await this.emit(pending, { type: "session", sessionId });
         pending.abortController.signal.throwIfAborted();
@@ -1543,7 +1553,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       if (callId && name) {
         const call = { name, input: parseJsonValue(data.arguments) };
         if (name === "subagent") {
-          this.recordPendingSubagentCall(sessionId, callId, call.input);
+          this.recordPendingSubagentCall(sessionId, callId, call);
         }
         if (pending) {
           pending.toolCalls.set(callId, call);
@@ -1862,9 +1872,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       this.clearOfficeToolTimeout(pending, event.toolUseId!);
       this.noteTurnActivity(pending);
       const call = event.toolUseId ? pending.toolCalls.get(event.toolUseId) : undefined;
-      if (event.isError && event.toolUseId && call?.name === "subagent") {
-        this.removePendingSubagentCall(pending.sessionId, event.toolUseId);
-      }
+      if (call?.name === "subagent") await this.handleSubagentToolResult(pending.sessionId, call, event);
       await this.emit(pending, event);
       if (!event.isError && call?.name === "send_message") {
         await this.maybeReopenSubagentFromSendMessage(pending.sessionId, pending.sessionId, call.input, event.toolUseId);
@@ -1954,9 +1962,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     if (type === "tool/result") {
       for (const event of deepseekToolResults(data, watcher.toolCalls, watcher.sessionId)) {
         const call = event.toolUseId ? watcher.toolCalls.get(event.toolUseId) : undefined;
-        if (event.isError && event.toolUseId && call?.name === "subagent") {
-          this.removePendingSubagentCall(watcher.sessionId, event.toolUseId);
-        }
+        if (call?.name === "subagent") await this.handleSubagentToolResult(watcher.sessionId, call, event);
         await this.emitGoal(watcher, event);
         if (!event.isError && call?.name === "send_message") {
           await this.maybeReopenSubagentFromSendMessage(watcher.sessionId, watcher.sessionId, call.input, event.toolUseId);
@@ -2051,12 +2057,13 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
   }
 
-  private recordPendingSubagentCall(sessionId: string, callId: string, input: unknown): void {
-    const args = asRecord(input);
+  private recordPendingSubagentCall(sessionId: string, callId: string, call: ToolCall): void {
+    const args = asRecord(call.input);
     const name = stringValue(args?.name)?.trim() || undefined;
     const label = stringValue(args?.description)?.trim() || stringValue(args?.label)?.trim() || undefined;
     const queue = this.pendingSubagentCalls.get(sessionId) ?? [];
-    queue.push({ callId, ...(name ? { name } : {}), ...(label ? { label } : {}) });
+    call.subagent = { callId, name, label };
+    queue.push(call.subagent);
     if (queue.length > MAX_PENDING_SUBAGENT_CALLS) {
       queue.splice(0, queue.length - MAX_PENDING_SUBAGENT_CALLS);
     }
@@ -2075,24 +2082,19 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
   }
 
-  private consumePendingSubagentCall(sessionId: string, name: string, label: string): string | undefined {
+  private consumePendingSubagentCall(sessionId: string, name: string, label: string, childId: string): string | undefined {
     const queue = this.pendingSubagentCalls.get(sessionId);
     if (!queue || queue.length === 0) return undefined;
-    let idx = -1;
-    if (name) {
-      idx = queue.findIndex((entry) => entry.name === name);
-    }
-    if (idx < 0 && label) {
-      idx = queue.findIndex((entry) => entry.label === label);
-    }
-    if (idx < 0) {
-      idx = 0;
-    }
-    const [matched] = queue.splice(idx, 1);
+    const matches = queue.filter(entry => (!name || !entry.name || entry.name === name)
+      && (!label || !entry.label || entry.label === label));
+    if (matches.length !== 1) return undefined;
+    const matched = matches[0]!;
+    matched.childId = childId;
+    queue.splice(queue.indexOf(matched), 1);
     if (queue.length === 0) {
       this.pendingSubagentCalls.delete(sessionId);
     }
-    return matched?.callId;
+    return matched.callId;
   }
 
   private clearSubagentRemovalTimer(sub: TrackedSubagent): void {
@@ -2142,7 +2144,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
   }
 
-  private followSubagentSession(sub: TrackedSubagent, activation: number): void {
+  private followSubagentSession(sub: TrackedSubagent, activation: number, attempt = 0): void {
     // Follow the child session using its durable parent address so internal
     // child thinking, text, and tool events stream into this subagent's scope.
     void this.gateway.request("session.followSubagent", {
@@ -2158,8 +2160,14 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
           childSessionId: sub.childId,
         }).catch(() => {});
       }
-    }).catch(() => {
-      // Following is best-effort: settlement notices on the parent still deliver the final report.
+    }).catch((error: unknown) => {
+      const delay = SUBAGENT_DESCRIPTOR_RETRY_MS[attempt];
+      if (delay === undefined || !(error instanceof DeepSeekHarnessRpcError)
+        || error.code !== "subagent/catalog-diagnostic" || asRecord(error.details)?.reason !== "corrupt") return;
+      setTimeout(() => {
+        if (!this.destroyed && this.subagentByChildId.get(sub.childId) === sub && sub.activation === activation
+          && !sub.closed && !sub.sessionRemoved) this.followSubagentSession(sub, activation, attempt + 1);
+      }, delay).unref?.();
     });
   }
 
@@ -2200,7 +2208,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
 
   private async handleSubagentCatalog(parentSessionId: string, data: Record<string, unknown>): Promise<void> {
     const childId = stringValue(data.childId);
-    if (!childId || this.subagentByChildId.has(childId)) {
+    if (!childId || childId === parentSessionId || this.subagentByChildId.has(childId) || this.subagentsByRoot.has(childId)) {
       return;
     }
     const parentSub = this.subagentByChildId.get(parentSessionId);
@@ -2216,7 +2224,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       ? rawMode
       : "unknown";
     const startedAt = numberValue(data.childCreatedAt) ?? Date.now();
-    const callId = this.consumePendingSubagentCall(parentSessionId, rawName, rawLabel);
+    const callId = this.consumePendingSubagentCall(parentSessionId, rawName, rawLabel, childId);
 
     const scope: RunScope = {
       id: childId.slice(0, 512),
@@ -2231,6 +2239,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       rootSessionId,
       ...(parentSub ? { parentSubagentId: parentSub.childId } : {}),
       name,
+      nativeName: rawName || undefined,
       label,
       mode,
       activation: 1,
@@ -2346,6 +2355,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     sub.closed = false;
     sub.resultEmitted = false;
     sub.sessionRemoved = false;
+    sub.lastTurnReason = undefined;
     sub.finishedAt = undefined;
     sub.finalText = undefined;
     sub.progress = undefined;
@@ -2429,8 +2439,9 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       }
       return;
     }
-    if (type === "turn/start" && sub.closed && sub.mode !== "external" && sub.mode !== "one-shot") {
-      await this.reopenSubagent(sub);
+    if (type === "turn/start") {
+      if (sub.closed && sub.mode !== "external" && sub.mode !== "one-shot") await this.reopenSubagent(sub);
+      sub.lastTurnReason = undefined;
     }
     if (sub.closed) return;
     const pending = sub.owner ? this.pendingForClaim(sub.rootSessionId, sub.owner) : undefined;
@@ -2443,7 +2454,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       if (callId && name) {
         const call = { name, input: parseJsonValue(data.arguments) };
         if (name === "subagent") {
-          this.recordPendingSubagentCall(sub.childId, callId, call.input);
+          this.recordPendingSubagentCall(sub.childId, callId, call);
         }
         sub.toolCalls.set(callId, call);
         sub.progress = name;
@@ -2461,9 +2472,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     if (type === "tool/result") {
       for (const event of deepseekToolResults(data, sub.toolCalls, sub.childId)) {
         const call = event.toolUseId ? sub.toolCalls.get(event.toolUseId) : undefined;
-        if (event.isError && event.toolUseId && call?.name === "subagent") {
-          this.removePendingSubagentCall(sub.childId, event.toolUseId);
-        }
+        if (call?.name === "subagent") await this.handleSubagentToolResult(sub.childId, call, event);
         await this.emitSubagentEvent(sub, event);
         if (!event.isError && call?.name === "send_message") {
           await this.maybeReopenSubagentFromSendMessage(sub.childId, sub.rootSessionId, call.input, event.toolUseId);
@@ -2529,6 +2538,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       // settles), and error/structured-only diagnostics arrive only on the
       // parent's authoritative `subagent-settled` notice.
       const reason = asRecord(data.reason);
+      sub.lastTurnReason = stringValue(reason?.kind);
       const errorDetail = stringValue(asRecord(reason?.error)?.message)?.trim();
       if (errorDetail && !sub.finalText) {
         sub.progress = errorDetail.slice(0, 500);
@@ -2536,15 +2546,38 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
   }
 
+  private async handleSubagentToolResult(parentSessionId: string, call: ToolCall, event: ToolResult): Promise<void> {
+    if (!event.toolUseId) return;
+    this.removePendingSubagentCall(parentSessionId, event.toolUseId);
+    const childId = call.subagent?.childId;
+    const sub = childId && this.subagentByChildId.get(childId);
+    if (!sub || sub.closed || sub.parentSessionId !== parentSessionId || sub.mode !== "one-shot"
+      || asRecord(call.input)?.run_in_background === true
+      || /^started (?:background subagent job|subagent) \S+$/i.test(event.output?.trim() ?? "")) return;
+
+    await this.eventChains.get(sub.childId);
+    if (this.destroyed || sub.closed) return;
+    const stopped = sub.lastTurnReason === "aborted" || sub.lastTurnReason === "interrupted"
+      || (event.isError && /^subagent run was cancelled(?:\r?\n|$)/.test(event.output ?? ""));
+    const failed = event.isError || (sub.lastTurnReason && sub.lastTurnReason !== "completed");
+    const status = stopped ? "stopped" : failed ? "error" : "done";
+    const receipt = !sub.parentSubagentId && !sub.toolCalls.size && status === "done" ? event : undefined;
+    await this.finishSubagent(sub, status, event.output || sub.finalText, { receipt });
+  }
+
   private async handleSubagentSettled(parentSessionId: string, data: Record<string, unknown>): Promise<void> {
     const source = asRecord(data.source);
     const childId = stringValue(source?.senderSessionId);
     if (!childId) return;
     const sub = this.subagentByChildId.get(childId);
-    if (!sub) return;
-    const stopReason = stringValue(source?.stopReason) ?? "completed";
-    const status: TrackedSubagent["status"] = stopReason === "completed"
-      ? "done"
+    if (!sub || sub.closed || sub.parentSessionId !== parentSessionId) return;
+    const activation = sub.activation;
+    await this.eventChains.get(childId);
+    if (this.destroyed || sub.closed || sub.activation !== activation) return;
+    const stopReason = stringValue(source?.stopReason) ?? sub.lastTurnReason
+      ?? legacySubagentStopReason(source, childId)
+      ?? (sub.nativeName ? legacySubagentStopReason(source, sub.nativeName) : undefined);
+    const status: TrackedSubagent["status"] = !stopReason ? "unknown" : stopReason === "completed" ? "done"
       : stopReason === "aborted" || stopReason === "interrupted"
         ? "stopped"
         : "error";
@@ -2574,7 +2607,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     sub: TrackedSubagent,
     status: Exclude<TrackedSubagent["status"], "running">,
     report?: string,
-    options?: { skipUnfollow?: boolean },
+    options?: { skipUnfollow?: boolean; receipt?: ToolResult },
   ): Promise<void> {
     // Claim closure synchronously before any await so concurrent callers on
     // parent/child chains cannot interleave `scope_status` ahead of `result`.
@@ -2625,26 +2658,18 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     this.pruneEndedSubagents(sub.rootSessionId, now);
 
     await this.enqueueSubagentEmit(sub, async () => {
-      if (normalizedReport) {
-        await this.deliverToOwner(sub.rootSessionId, owner, {
-          type: "scoped",
-          scope,
-          ...(rootScope ? { rootScope } : {}),
-          origin: "bound",
-          detached: true,
-          taskId: sub.childId,
-          event: { type: "result", text: normalizedReport, sessionId: sub.childId },
-        });
-      }
-      await this.deliverToOwner(sub.rootSessionId, owner, {
+      const deliverScoped = (event: ScopedEngineEvent) => this.deliverToOwner(sub.rootSessionId, owner, {
         type: "scoped",
         scope,
         ...(rootScope ? { rootScope } : {}),
         origin: "bound",
         detached: true,
         taskId: sub.childId,
-        event: { type: "scope_status", status },
+        event,
       });
+      if (normalizedReport) await deliverScoped({ type: "result", text: normalizedReport, sessionId: sub.childId });
+      if (options?.receipt) await deliverScoped(options.receipt);
+      await deliverScoped({ type: "scope_status", status });
       const activityKind = status === "stopped" ? "interrupted" : "completed";
       await this.deliverToOwner(sub.rootSessionId, owner, {
         type: "subagent_activity",
@@ -3127,11 +3152,12 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       // only fall back to "unknown" if no settlement notice arrives in time.
       if (sub.status === "running" && !sub.closed && !sub.removalFallbackTimer) {
         const activation = sub.activation;
-        sub.removalFallbackTimer = setTimeout(() => {
-          sub.removalFallbackTimer = undefined;
+        sub.removalFallbackTimer = setTimeout(async () => {
+          await this.eventChains.get(sub.parentSessionId);
           if (this.destroyed || sub.closed || sub.status !== "running" || sub.activation !== activation || !sub.sessionRemoved) {
             return;
           }
+          sub.removalFallbackTimer = undefined;
           const pending = sub.owner ? this.pendingForClaim(sub.rootSessionId, sub.owner) : undefined;
           if (pending && pending.activeTurns.size === 0) {
             pending.needsBackgroundReview = true;
@@ -5062,12 +5088,12 @@ function parseJsonValue(value: unknown): unknown {
   }
 }
 
-function deepseekToolResults(data: Record<string, unknown>, calls: Map<string, ToolCall>, sessionId: string): Array<Extract<EngineStreamEvent, { type: "tool_result" }>> {
+function deepseekToolResults(data: Record<string, unknown>, calls: Map<string, ToolCall>, sessionId: string): ToolResult[] {
   const message = asRecord(data.message), source = asRecord(message?.source);
   const blocks = Array.isArray(message?.content) ? message.content.map(asRecord).filter(block => block?.type === "tool-result") : [];
   // Each result block owns its native call ID. Envelope fallback is only safe
   // with a single result; never finish the first parallel call by position.
-  const results = blocks.length ? blocks : [{ content: message?.content }];
+  const results = blocks.length ? blocks : [{ content: message?.content, isError: message?.isError }];
   return results.flatMap(block => {
     const callId = stringValue(block?.toolCallId) ?? (results.length === 1 ? (stringValue(source?.callId) ?? stringValue(message?.toolCallId)) : undefined);
     if (!callId) return [];
@@ -5105,6 +5131,19 @@ function textFromContent(value: unknown): string {
     }
   }
   return texts.join("\n");
+}
+
+function legacySubagentStopReason(source: Record<string, unknown> | undefined, childId: string): string | undefined {
+  if (source?.form !== "notice") return undefined;
+  const subject = `Background subagent ${childId}`;
+  switch (source.summary) {
+    case `${subject} finished and will do no further work unless you send it more.`: return "completed";
+    case `${subject} was stopped before it finished.`: return "aborted";
+    case `${subject} ran out of room before it finished.`: return "max-tokens";
+    case `${subject} declined the task.`: return "refusal";
+    case `${subject} failed before it finished.`: return "error";
+    default: return undefined;
+  }
 }
 
 function extractSubagentSettledReport(content: unknown): string | undefined {

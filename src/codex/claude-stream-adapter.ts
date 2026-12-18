@@ -24,6 +24,7 @@ import { EngineSessionRestarts, observeEngineProcessExit } from "./engine-sessio
 import { APP_STOP_PROCESS_GRACE_MS, APP_USER_STOP_REASON, appStopKillOptions } from "../runtime/turn-cancellation.js";
 import { sideAttachmentPrompt } from "./side-attachments.js";
 import { prependPrivateTurnInstructions, renderPrivateTurnInstructions } from "./turn-instructions.js";
+import { skillPrompt } from "./skill-prompt.js";
 import {
   CLAUDE_GOAL_BLOCK_CAP_NOTIFICATION, claudeGoalFrameContent, claudeLocalCommandStdout, parseClaudeGoalCommand, parseClaudeGoalFeedback, parseClaudeGoalStdout,
   type ClaudeGoalCommand, type ClaudeGoalStdout, type ClaudeNativeGoalReceipt, type ClaudeNativeGoalTurnInput, type ClaudeNativeGoalUpdate,
@@ -1570,11 +1571,12 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     turnInput.turnInstructions = [turnInput.turnInstructions, recoveryInstructions].filter(Boolean).join("\n\n") || undefined;
     // Claude's own `/goal` must stay a slash command; see buildTurnContent.
     const goalCommand = input.engineRecoveryContinuation ? null : parseClaudeGoalCommand(input.text);
+    const skill = goalCommand ? undefined : await skillPrompt("claude", input, { workspacePath: effectiveWorkspace, childEnv: this.childEnv, configPath: this.configPath });
     // One evidence record per written attempt; only the last one is this turn's.
     const goalEvidence: ClaudeGoalTurnEvidence[] = [];
     const sendOwnTurn = (target: ClaudeWorker, turn: CodexUserMessageInput): Promise<CodexAdapterResponse> => {
       goalEvidence.push(goalTurnEvidence(false, goalCommand?.kind, input.onNativeGoal));
-      return this.sendTurn(target, this.buildTurnContent(turn, goalCommand), turn, { goalEvidence: goalEvidence.at(-1) });
+      return this.sendTurn(target, this.buildTurnContent(turn, goalCommand, skill), turn, { goalEvidence: goalEvidence.at(-1) });
     };
 
     let response: CodexAdapterResponse;
@@ -1743,10 +1745,12 @@ export class ClaudeStreamAdapter implements CodexAdapter {
    * of their own, ahead of the bare command. Both reach the model with the
    * goal's first turn; neither enters the condition or the evaluator's rule.
    * A status or clear command runs no model and is written alone. */
-  private buildTurnContent(input: CodexUserMessageInput, goalCommand: ClaudeGoalCommand | null): ClaudeTextBlock[] {
-    if (!goalCommand) return [{ type: "text", text: this.buildPrompt(input) }];
+  private buildTurnContent(input: CodexUserMessageInput, goalCommand: ClaudeGoalCommand | null, skill?: string): ClaudeTextBlock[] {
+    if (!goalCommand && !skill) return [{ type: "text", text: this.buildPrompt(input) }];
     const context = [renderPrivateTurnInstructions(input.turnInstructions), input.files.map((file) => `Attachment: ${file}`).join("\n")].filter(Boolean).join("\n\n");
-    return claudeGoalFrameContent(goalCommand, context);
+    if (goalCommand) return claudeGoalFrameContent(goalCommand, context);
+    const blocks: ClaudeTextBlock[] = context ? [{ type: "text", text: context }] : [];
+    return [...blocks, { type: "text", text: skill! }];
   }
 
   /** Records what Claude itself says about `/goal` on the main thread: the

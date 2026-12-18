@@ -4,6 +4,7 @@ import { summarizeRun } from "../src/core/run-record.js";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
 import path from "node:path";
 import { removeTempRoot } from "./helpers/temp-files.js";
 
@@ -105,6 +106,23 @@ function createSpawnHarness() {
 
   return { children, calls, spawnFn };
 }
+
+it("sends a catalogued $skill as Claude's last text block without rewriting the input", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "claude-skill-"));
+  const { children, spawnFn } = createSpawnHarness();
+  const adapter = new ClaudeStreamAdapter("claude", { spawnFn, workspacePath: root, childEnv: { HOME: root } });
+  try {
+    await writeTestSkill(root, ".claude");
+    const input = { text: "$echo-proof hi $missing", authoredText: "$echo-proof hi $missing", files: ["file.txt"], turnInstructions: "guidance" };
+    const turn = adapter.sendUserMessage("tarobot-skill", input);
+    await waitFor(() => children[0]?.stdin.lines.length === 1);
+    const blocks = JSON.parse(children[0]!.stdin.lines[0]!).message.content;
+    children[0]!.stdout.emitData('{"type":"result","result":"done","session_id":"skill-session"}\n');
+    await turn;
+    expect(blocks).toEqual([{ type: "text", text: expect.stringMatching(/guidance[\s\S]*file.txt/) }, { type: "text", text: "/echo-proof hi $missing" }]);
+    expect(input.text).toBe("$echo-proof hi $missing");
+  } finally { await adapter.destroy(); await removeTempRoot(root); }
+});
 
 it("captures Claude status/boundary compaction once without leaking child or idle events", async () => {
   const harness = createSpawnHarness(), probe = nativeRunProbe();
@@ -2215,7 +2233,7 @@ describe("ClaudeStreamAdapter", () => {
         abort.abort(APP_USER_STOP_REASON);
         await expect(waiting).rejects.toThrow("Task was stopped by user");
         expect(children).toHaveLength(1); expect(children[0].stdin.lines).toHaveLength(1); expect(children[0].killCalls).toBe(0);
-        if (withHandler) expect(cancelledEvents.filter(event => event.type === "background_review_wait").map(event => event.status)).toEqual(["started", "cancelled"]);
+        if (withHandler) expect(cancelledEvents.flatMap(event => event.type === "background_review_wait" ? [event.status] : [])).toEqual(["started", "cancelled"]);
         // An absent incoming handler must not fall back to the previous turn.
         expect(firstEvents.some(event => event.type === "background_review_wait")).toBe(false);
       }

@@ -5,6 +5,7 @@ import { renderCoreUserFacingError } from "../src/core/errors.js";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
@@ -1010,6 +1011,21 @@ describe("ProcessAntigravityAdapter", () => {
     expect(prompt).not.toContain("<user_message>\n/goal");
     expect(prompt).toContain("isolated-test-marker");
     expect(child.stdin.ended).toBe(true);
+  });
+
+  it("dispatches $skill through native agy print stdin", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "agy-print-skill-"));
+    const { spawnAntigravity, child, calls } = createSpawnHarness();
+    const adapter = new ProcessAntigravityAdapter("agy", { HOME: root }, spawnAntigravity, undefined, undefined, root);
+    try {
+      await writeTestSkill(root, ".agents");
+      const text = "$echo-proof hi";
+      const turn = adapter.sendUserMessage("tarobot-skill", { text, authoredText: text, files: [], instructions: "rules" });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      emitSuccess(child, "done"); child.close(0);
+      await turn;
+      expect(child.stdin.writes[0]).toMatch(/^\/echo-proof hi\s+[\s\S]*rules/);
+    } finally { await adapter.destroy(); await removeTempRoot(root); }
   });
 
   it("expands other native Antigravity slash commands (/swarm, /grill-me, /plan, /teamwork, /run-workflow, /browser, /learn) outside <user_message> via text stdin", async () => {

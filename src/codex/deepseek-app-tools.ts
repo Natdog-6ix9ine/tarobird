@@ -36,6 +36,11 @@ export class DeepSeekAppTools {
       binding.executions.set(call.callId, { key, promise: execution }); return execution;
     });
   }
+  async isolateReview(sessionId: string, signal?: AbortSignal): Promise<boolean> {
+    const result = await this.pipe.request("isolate-review", { sessionId }, signal, 30_000);
+    return z.object({ isolated: z.literal(true) }).strict().safeParse(result).success;
+  }
+
   async install(input: DeepSeekAppToolBinding): Promise<boolean> {
     if (input.signal.aborted) return false;
     const result = await this.pipe.request("install", { sessionId: input.sessionId, definitions: input.tools.definitions }, input.signal, 30_000);

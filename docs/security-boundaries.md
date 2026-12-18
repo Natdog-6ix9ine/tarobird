@@ -254,6 +254,7 @@ every conversation. Authentication does not make message text or files safe.
 - [Hub authentication](../src/hub/auth.ts) and [server routes](../src/hub/server.ts) enforce invitations, signed pairing approval, device proofs and session trust.
 - [HubStore](../src/hub/store.ts) checks membership and role at shared operation boundaries; HTTP/socket work rechecks trust after relevant waits and before private output.
 - [GatewayChannel](../src/gateway/channel.ts) derives `p2p`/`group` from the authenticated conversation; remote input cannot choose the privileged internal `bus` chat type.
+- [Explicit skill selection](client/explicit-engine-skills.md) requires a matching Host-owner author stamp and direct human text. Forwarded content and attachment metadata are not commands. A missing stamp disables selection, not message delivery.
 - Owner CLI operations use the same Host state and business rules, with a distinct local controller proof. They do not start a second reduced Host implementation.
 - Bot-message delegation requires its explicit grants and context; optional Agent Bus has its own host-local coordination policy.
 

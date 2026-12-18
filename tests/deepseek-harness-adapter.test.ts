@@ -5,6 +5,7 @@ import { summarizeRun } from "../src/core/run-record.js";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
@@ -249,6 +250,25 @@ async function waitForCall(gateway: FakeGateway, method: string, count = 1): Pro
 function completedReason(): { kind: "completed" } {
   return { kind: "completed" };
 }
+
+it("sends dsh native gestures only for authored and enabled skills", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dsh-skill-")), gateway = new FakeGateway();
+  const adapter = new DeepSeekHarnessAdapter({ gateway, workspacePath: root, childEnv: { HOME: root } });
+  try {
+    await writeTestSkill(root, ".dsh");
+    await writeTestSkill(root, ".agents", "second");
+    await writeTestSkill(root, ".agents", "hidden", "user-invocable: false\n");
+    await writeTestSkill(root, ".agents", "quoted");
+    const { sessionId } = await adapter.createSession(1);
+    const authoredText = "$echo-proof $second hi $hidden $missing";
+    const turn = adapter.sendUserMessage(sessionId, { text: authoredText + "\n$quoted", authoredText, files: [] });
+    await waitForCall(gateway, "session.prompt");
+    const prompt = gateway.calls.find(call => call.method === "session.prompt")!.payload as { content: Array<{ text: string }> };
+    await finishTurn(gateway, sessionId, 1, 0, "done");
+    await turn;
+    expect(prompt.content[0]!.text).toContain("<user_message>\n/echo-proof /second hi $hidden $missing\n$quoted\n</user_message>");
+  } finally { await adapter.destroy(); await rm(root, { recursive: true, force: true }); }
+});
 
 describe("DeepSeek Harness search instructions", () => {
   it("keeps the blocked-page fallback and source disclosure in the adapter note", () => {

@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { buildCoreConversationKey, stableCoreNumericId } from "../src/core/message-normalizer.js";
+import { SessionStore } from "../src/state/session-store.js";
+
 import { readBotCapabilities } from "../src/runtime/bot-capabilities.js";
+import { selectableSkillNames } from "../src/runtime/explicit-skills.js";
 import { botCapabilitiesSchema } from "../src/client-protocol/capabilities.js";
 import { HubServer } from "../src/hub/server.js";
 import { deviceProof, hashSecret } from "../src/hub/auth.js";
@@ -19,6 +23,36 @@ async function fixture(engine = "codex") {
   return { root, stateDir, workspace, home, env: { HOME: home } };
 }
 const skill = (name: string) => `---\nname: ${name}\ndescription: |\n  A useful workflow\n  token=fixture-secret\n---\nPRIVATE BODY NEVER RETURNED\n`;
+it.each([
+  ["codex", ".agents"], ["claude", ".claude"], ["deepseek", ".agents"], ["kimi", ".kimi-code"],
+  ["antigravity", ".agents"], ["pi", ".pi"], ["omp", ".omp"],
+])("lists %s workspace skills without disclosing their bodies", async (engine, folder) => {
+  const bot = await fixture(engine);
+  await save(path.join(bot.workspace, folder, "skills/echo-proof/SKILL.md"), skill("echo-proof"));
+  const result = await readBotCapabilities(bot.stateDir, { env: bot.env });
+  expect(result.entries).toContainEqual(expect.objectContaining({ kind: "skill", name: "echo-proof", scope: "workspace", status: "discovered" }));
+  expect(JSON.stringify(result)).not.toContain("PRIVATE BODY");
+});
+
+it("resolves Claude's optional name and plugin prefix, and excludes non-user skills", async () => {
+  const bot = await fixture("claude"), plugin = path.join(bot.root, "plugin");
+  await save(path.join(bot.home, ".claude/plugins/installed_plugins.json"), JSON.stringify({ plugins: { "tools@market": [{ installPath: plugin }] } }));
+  await save(path.join(plugin, "skills/foo/SKILL.md"), skill("proof"));
+  await save(path.join(bot.workspace, ".claude/skills/local/SKILL.md"), "---\ndescription: proof\n---\nPrivate body");
+  await save(path.join(bot.home, ".claude/skills/background/SKILL.md"), "---\nuser-invocable: false\n---\nDo not offer.");
+  const result = await readBotCapabilities(bot.stateDir, { env: bot.env });
+  expect(result.entries.find(entry => entry.name === "proof")?.invocationName).toBe("tools:proof");
+  expect(selectableSkillNames(result)).toEqual(["local", "tools:proof"]);
+});
+
+it.each([["deepseek", ".dsh"], ["kimi", ".kimi-code"]])("reads flat %s skills without crossing the offline boundary", async (engine, folder) => {
+  const bot = await fixture(engine);
+  await save(path.join(bot.workspace, folder, "skills/proof.md"), engine === "kimi" ? "---\ndescription: proof\n---\nPrivate body" : skill("proof"));
+  await save(path.join(bot.home, ".agents/skills/shared/SKILL.md"), skill("shared"));
+  expect(selectableSkillNames(await readBotCapabilities(bot.stateDir, { env: bot.env }))).toEqual(["proof", "shared"]);
+  expect(selectableSkillNames(await readBotCapabilities(bot.stateDir, { env: bot.env, offline: true }))).toEqual(["proof"]);
+});
+
 it("reads real TOML including quoted names, disables skills, deduplicates symlinks and excludes secrets", async () => {
   const f = await fixture(), codex = path.join(f.home, ".codex"), skillPath = path.join(codex, "skills", "first", "SKILL.md");
   const config = `[[skills.config]]\npath = ${JSON.stringify(skillPath)}\nenabled = false\n[mcp_servers."server.with.dot"]\ncommand = "sh"\nargs = ["secret-argument"]\nenabled = false\n[mcp_servers.remote]\nurl = "https://user:password@example.test/secret?token=secret-query"\nhttp_headers = { Authorization = "Bearer fixture-secret" }`;
@@ -82,6 +116,54 @@ async function token(hub: HubServer, id: string, userId = "owner") {
   await hub.auth.approve(pair.code, "local-owner", userId); const challenge = await hub.auth.challenge(id, id, nonce, id);
   return (await hub.auth.authenticate(id, sign(null, deviceProof(id, challenge.nonce, nonce), keys.privateKey).toString("base64"))).token;
 }
+it("resolves the skill catalog from a direct conversation's engine and workspace", async () => {
+  const bot = await fixture("codex");
+  const hub = await HubServer.start({ stateDir: path.join(bot.root, "hub") });
+  const secret = randomBytes(32).toString("base64url");
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('alpha','Alpha',?)", [hashSecret(secret)]);
+  const channel = await attachGateway({ stateDir: bot.stateDir, botId: "alpha", engine: "codex", secret, url: hub.instanceUrl.replace("http", "ws") + "/instance", runtime: createCoreServiceRuntime(), bridge: { handleAuthorizedMessage: async () => ({ text: "unused" }) } });
+  try {
+    const workspacePath = path.join(bot.root, "project");
+    await save(path.join(workspacePath, ".claude/skills/project-proof/SKILL.md"), skill("project-proof"));
+    await save(path.join(bot.workspace, ".claude/skills/other-proof/SKILL.md"), skill("other-proof"));
+    const direct = await hub.store.createConversation("owner", ["alpha"], "Project", "project", { execution: { engine: "claude" }, workspacePath });
+    const owner = await token(hub, "desktop");
+    const get = (query: string) => fetch(hub.url + "/api/bots/alpha/capabilities" + query, { headers: { Authorization: `Bearer ${owner}` } });
+    const response = await get("?conversationId=" + direct.id);
+    expect(response.status).toBe(200);
+    const catalog = botCapabilitiesSchema.parse(await response.json());
+    expect(catalog.engine).toBe("claude");
+    expect(selectableSkillNames(catalog)).toContain("project-proof");
+    expect(selectableSkillNames(catalog)).not.toContain("other-proof");
+    const saved = path.join(bot.root, "saved");
+    await save(path.join(saved, ".claude/skills/saved-proof/SKILL.md"), skill("saved-proof"));
+    const conversationKey = buildCoreConversationKey(direct.id);
+    await new SessionStore(path.join(bot.stateDir, "session.json")).upsert({
+      conversationKey, telegramChatId: stableCoreNumericId(conversationKey), codexSessionId: "resumed",
+      resume: { sessionId: "resumed", dirName: "saved", workspacePath: saved }, status: "idle", updatedAt: new Date().toISOString(),
+    });
+    const inventory = async () => botCapabilitiesSchema.parse(await (await get("?conversationId=" + direct.id)).json());
+    const resumed = await inventory();
+    expect(resumed.workspace).toBe(saved);
+    expect(selectableSkillNames(resumed)).toContain("saved-proof");
+    expect(selectableSkillNames(resumed)).not.toContain("project-proof");
+    await rm(saved, { recursive: true });
+    expect((await inventory()).workspace).toBe(workspacePath);
+    await rm(workspacePath, { recursive: true });
+    const unavailable = await inventory();
+    expect(unavailable.workspace).toBeNull();
+    expect(unavailable.warnings).toContain("workspace_unknown");
+    expect(selectableSkillNames(unavailable)).not.toContain("other-proof");
+
+    expect(botCapabilitiesSchema.parse(await (await get("")).json()).engine).toBe("codex");
+    expect((await get("?conversationId=" + direct.id + "&engine=pi")).status).toBe(400);
+    expect((await get("?conversationId=" + direct.id + "&workspacePath=/private")).status).toBe(400);
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('beta','Beta',?)", [hashSecret(randomBytes(32).toString("base64url"))]);
+    const other = await hub.store.createConversation("owner", ["beta"], "Other", "other");
+    const group = await hub.store.createConversation("owner", ["alpha", "beta"], "Group", "group", { type: "group" });
+    for (const invalid of [other, group]) expect((await get("?conversationId=" + invalid.id)).status).toBe(403);
+  } finally { await channel.disconnect(); await hub.close(); }
+}, 20000);
 it("serves only paired owners, rejects client paths and revocation, and reads managed offline Bot scope", async () => {
   const f = await fixture("antigravity"), hub = await HubServer.start({ stateDir: path.join(f.root, "hub"), managedBots: { entrypoint: "unused" } }), secret = randomBytes(32).toString("base64url");
   await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('alpha','Alpha',?)", [hashSecret(secret)]);

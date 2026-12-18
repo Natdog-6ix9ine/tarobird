@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EngineSteeringRejectedError, type EngineStreamEvent } from "../src/codex/adapter.js";
@@ -98,6 +99,32 @@ function defaultState() {
     pendingMessageCount: 0,
   };
 }
+
+it("checks $skill against the bound OMP worker before sending its native prompt", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "omp-skill-"));
+  const prompts: unknown[] = [];
+  const adapter = new OmpRpcAdapter({
+    launch: { command: "omp", args: [] }, workspacePath: root, stateDir: root, childEnv: { HOME: root },
+    spawnFn: () => {
+      const child = new FakeOmpProcess((command, worker) => {
+        const reply = (data: object) => worker.send({ id: command.id, type: "response", command: command.type, success: true, data });
+        if (command.type === "get_state") return reply({ ...defaultState(), sessionFile: undefined });
+        if (command.type === "get_available_commands") return reply({ commands: [{ name: "skill:echo-proof", source: "skill" }] });
+        if (command.type === "prompt") { prompts.push(command.message); return reply({ agentInvoked: false }); }
+        reply({});
+      });
+      queueMicrotask(() => child.send({ type: "ready", protocolVersion: 1 }));
+      return child as never;
+    },
+  });
+  try {
+    await writeTestSkill(root, ".omp");
+    await writeTestSkill(root, ".omp", "absent");
+    const text = "$echo-proof hi $absent";
+    await adapter.sendUserMessage("existing", { text, authoredText: text, files: [], turnInstructions: "guidance" });
+    expect(prompts).toEqual([expect.stringMatching(/^\/skill:echo-proof hi \$absent\s+[\s\S]*guidance/)]);
+  } finally { await adapter.destroy(); await rm(root, { recursive: true, force: true }); }
+});
 
 it("applies OMP effort across live and new sessions and keeps the native selected and effective values distinct", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "omp-effort-rpc-"));
@@ -939,7 +966,7 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
       await expect(bridge.openSideSession(otherScope)).rejects.toThrow("no_main_session");
       const runningSide = await bridge.openSideSession(mainScope);
       try {
-        expect(await runningSide.send({ text: "What is the topic?", files: [], onEngineEvent: vi.fn() })).toEqual({ text: "Main context." });
+        expect(await runningSide.send({ text: "What is the topic?", onEngineEvent: vi.fn(), abortSignal: new AbortController().signal })).toEqual({ text: "Main context." });
       } finally { await runningSide.dispose(); }
       expect(await bridge.steerActiveTurn({ ...mainScope, text: "Keep it concise" })).toBe(true);
       expect(steeredText).toBe("Keep it concise");
@@ -962,7 +989,7 @@ describe("Issue #83: oh-my-pi (omp) RPC engine integration", () => {
     expect(adapter.advertisedCommands()).toEqual([{ name: "compact", description: "Compact context" }]);
 
     const idleSide = await bridge.openSideSession(mainScope);
-    expect(await idleSide.send({ text: "What is the topic?", files: [], onEngineEvent: vi.fn() })).toEqual({ text: "Main context." });
+    expect(await idleSide.send({ text: "What is the topic?", onEngineEvent: vi.fn(), abortSignal: new AbortController().signal })).toEqual({ text: "Main context." });
     await idleSide.dispose();
 
     // Passive context usage reads cached state without extra RPC

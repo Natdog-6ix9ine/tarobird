@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,10 +21,10 @@ import { FakePiProcess, fakePiModel, fakePiSpawner, type FakePiOptions, type Fak
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup().catch(() => {}); });
 
-async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs = 2_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (condition()) return;
+    if (await condition()) return;
     await new Promise(resolve => setTimeout(resolve, 2));
   }
   throw new Error("Condition was not met in time");
@@ -144,6 +145,17 @@ function message(text: string, extra: Partial<CodexUserMessageInput> = {}): Code
 }
 const commands = (process: FakePiProcess, type?: string) => process.received.filter(command => !type || command.type === type);
 const kinds = (events: EngineStreamEvent[]) => events.map(event => event.type);
+
+it("uses the bound Pi skill command and rejects an extension collision", async () => {
+  const fixture = await rig({ pi: {
+    commands: [{ name: "skill:echo-proof", source: "skill" }, { name: "skill:shadow", source: "extension" }],
+  } });
+  await writeTestSkill(fixture.workspace, ".pi");
+  await writeTestSkill(fixture.workspace, ".pi", "shadow");
+  const { sessionId } = await fixture.adapter.createSession(1);
+  await fixture.adapter.sendUserMessage(sessionId, message("$echo-proof hi $shadow"));
+  expect(commands(fixture.spawner.processes[0]!, "prompt").at(-1)?.message).toBe("/skill:echo-proof hi $shadow");
+});
 
 describe("Pi extension error visibility", () => {
   it("retains startup errors and exposes running errors without replaying them next turn", async () => {

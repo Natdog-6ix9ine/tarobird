@@ -114,8 +114,10 @@ performed for this change.
 | Codex | Host CODEX_HOME config.toml and skills; user .agents/skills; default workspace .codex/config.toml and .agents/skills; skills.config disabled paths | Plugin/cloud catalogs, ancestor/repo/admin policy and per-session catalogs are not resolved |
 | Claude Code | Shared .claude.json user and exact-workspace MCP; workspace .mcp.json; user/workspace Skills; installed plugin conventional skills/.mcp.json and inline manifest MCP; supported disable settings | Custom plugin path declarations, cloud/managed MCP and runtime startup state are not resolved |
 | Kimi | KIMI_CODE_HOME mcp.json/skills; user .agents/skills; workspace .kimi-code and .agents skills, workspace .kimi-code/mcp.json; TaroCub cctb_search injection | Dynamic plugin/agent catalogs and connection state are not resolved |
-| Antigravity | User .gemini/config/mcp_config.json, .gemini/antigravity-cli/skills; workspace .agents/mcp_config.json and skills | Plugin runtime and managed policy are not resolved |
-| DeepSeek Harness | Bot's private dsh-home/skills (Bot-private scope), workspace .dsh/skills; TaroCub search integration | Dynamic profiles/patches may contain executable tags; the reader deliberately does not evaluate these. MCP completeness is explicitly unavailable |
+| Antigravity | User .gemini/config/mcp_config.json, .gemini/antigravity-cli/skills; user .agents/skills, workspace .agents/mcp_config.json and skills | Plugin runtime and managed policy are not resolved |
+| DeepSeek Harness | Bot's private dsh-home/skills (Bot-private scope), workspace .dsh/skills and .agents/skills, user .agents/skills; TaroCub search integration | Dynamic profiles/patches may contain executable tags; the reader deliberately does not evaluate these. MCP completeness is explicitly unavailable |
+
+See [explicit engine skills](explicit-engine-skills.md) for composer eligibility, per-engine invocation and Bot-only hints.
 
 Source contracts were checked against the existing engine factory in `src/service.ts`,
 Kimi ACP injection and DeepSeek private-home preparation, plus primary documentation:

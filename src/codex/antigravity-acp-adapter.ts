@@ -70,6 +70,7 @@ import { killProcessTree } from "./process-tree.js";
 import { EngineSessionRestarts, observeEngineProcessExit } from "./engine-session-restart.js";
 import { extractAntigravityTaskPlan, parseAcpPlanSummary, type AntigravityTodoItem } from "./antigravity-task-plan.js";
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
+import { skillPrompt } from "./skill-prompt.js";
 import { isChineseLocale } from "../runtime/locale.js";
 import { discoverAntigravityModels } from "./antigravity-models.js";
 
@@ -1098,7 +1099,8 @@ export class AntigravityAcpAdapter implements CodexAdapter {
         }
       }
       const unwrapMention = await this.shouldUnwrapSwarmMention(worker, input.text);
-      prompt = await this.buildPrompt(input, unwrapMention);
+      const skill = await skillPrompt("antigravity", input, { workspacePath: workspace, childEnv: this.childEnv, configPath: this.options.configPath });
+      prompt = await this.buildPrompt(skill ? { ...input, text: skill } : input, unwrapMention);
       try {
         await this.applySessionConfig(worker, config, entersPlanMode);
       } catch (error) {

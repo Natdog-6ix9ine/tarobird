@@ -1,3 +1,4 @@
+import { requiresProjectReviewIsolation } from "../core/project-review-isolation.js";
 import { randomUUID } from "node:crypto";
 import { spawnEngine as spawnChild } from "../runtime/engine-process.js";
 import {
@@ -162,7 +163,14 @@ export class DeepSeekHarnessHost {
 
   async request(method: string, payload: unknown, signal?: AbortSignal): Promise<unknown> {
     await this.ensureReady(false);
-    return await this.requireProtocol().request(method, payload, signal);
+    const protocol = this.requireProtocol();
+    if (method === "session.prompt" && requiresProjectReviewIsolation()) {
+      const sessionId = (payload as { sessionId?: string }).sessionId;
+      if (!sessionId || !await this.appTools?.isolateReview(sessionId, signal) || protocol !== this.protocol) {
+        throw new Error("project_review_isolation_unavailable");
+      }
+    }
+    return await protocol.request(method, payload, signal);
   }
 
   async installAppTools(input: DeepSeekAppToolBinding): Promise<boolean> {
@@ -318,7 +326,7 @@ export class DeepSeekHarnessHost {
     try {
       const baseUrl = await waitForStartupUrl(
         child,
-        this.options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
+        this.options.startupTimeoutMs ?? (process.env.TAROBIRD_LIVE_CHECK === "approval" ? 90_000 : DEFAULT_STARTUP_TIMEOUT_MS),
       );
       if (this.closing || generation !== this.generation) {
         throw new Error("DeepSeek Harness host closed during startup");

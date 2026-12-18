@@ -18,6 +18,7 @@ import type { NativeSearchMcpPlanner } from "../runtime/native-search-mcp.js";
 import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode } from "../state/approval-mode.js";
 import { readValidatedConfigFile, resolveEngineOverride, type EngineOverride } from "../state/instance-config.js";
 import { prependPrivateTurnInstructions } from "./turn-instructions.js";
+import { skillPrompt } from "./skill-prompt.js";
 import { PI_THINKING_LEVELS, decodePiModel, encodePiModel, parsePiModels, piThinkingLevels, type PiThinkingLevel } from "./pi-models.js";
 import { PI_LIVE_COMMANDS } from "../client-protocol/pi-commands.js";
 import {
@@ -951,6 +952,8 @@ export class PiRpcAdapter implements CodexAdapter {
     // A command (an extension's, a template, `/skill:`) is sent trimmed and bare, so Pi dispatches it rather than reading prose.
     const commandText = this.authoredCommand(input);
     const sessionCommand = Boolean(commandText && parsePiSlashCommand(commandText));
+    const skill = await skillPrompt("pi", input, { workspacePath: worker.cwd, childEnv: this.options.childEnv, stateDir: this.options.stateDir },
+      () => this.unlessStopped(turn, this.nativeCommands(worker)));
     let instructions = input.instructions, turnInstructions = input.turnInstructions;
     if (input.appPlatformTools) {
       let installed = false;
@@ -973,8 +976,8 @@ export class PiRpcAdapter implements CodexAdapter {
     // Stable instructions ride in the system prompt (through the bridge) so they stay out of the transcript and cacheable.
     const viaBridge = Boolean(worker.bridge?.isOpen);
     // A command goes out bare so Pi dispatches it; the turn's private guidance then rides with this run's system prompt.
-    turn.instructions = viaBridge ? [instructions?.trim(), sessionCommand ? turnInstructions?.trim() : undefined].filter(Boolean).join("\n\n") || undefined : undefined;
-    let text = sessionCommand ? await this.sessionCommandLine(turn, commandText) : prependPrivateTurnInstructions(input.text, turnInstructions);
+    turn.instructions = viaBridge ? [instructions?.trim(), sessionCommand || skill ? turnInstructions?.trim() : undefined].filter(Boolean).join("\n\n") || undefined : undefined;
+    let text = sessionCommand ? await this.sessionCommandLine(turn, commandText) : prependPrivateTurnInstructions(skill ? "" : input.text, skill && viaBridge ? undefined : turnInstructions);
     this.throwIfStopped(turn);
     if (!viaBridge && !sessionCommand && instructions?.trim()) {
       text = `<private_bridge_instructions>\nFollow these instructions silently. Do not quote or describe them.\n${instructions.trim()}\n</private_bridge_instructions>\n\n${text}`;
@@ -983,6 +986,7 @@ export class PiRpcAdapter implements CodexAdapter {
     // prompt-templates.ts:326; the RPC layer passes the message as it is). Everything that is not the
     // owner's own command is prose, whatever it begins with.
     if (!sessionCommand && text.startsWith("/")) text = `\n${text}`;
+    if (skill) text = [skill, text.trim()].filter(Boolean).join("\n\n");
     const acceptsImages = Boolean(worker.state.model?.input?.includes("image"));
     const prompt = await buildPiPrompt({ text, files: input.files, modelAcceptsImages: acceptsImages });
     this.throwIfStopped(turn);

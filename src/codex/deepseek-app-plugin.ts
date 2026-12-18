@@ -13,7 +13,7 @@ const installSchema = z.object({ sessionId: z.string().min(1), definitions: z.ar
 type Event = { type: string; seq: number; data: Record<string, unknown> };
 type InboxMessage = { id: string; source: { kind?: unknown; rpcId?: unknown; targetTurn?: unknown; targetRpcId?: unknown; goalId?: unknown; round?: unknown } };
 type SteerMessage = InboxMessage & { role: "user"; content: readonly { type: "text"; text: string }[] };
-type Agent = { id: string; status: string; session: { snapshotEvents(): readonly Event[] }; inbox?: { nextTurn: readonly InboxMessage[]; nextStep: readonly InboxMessage[]; remove(id: string): boolean }; inject?(message: SteerMessage): void; cancel?(reason: { kind: "user" }, options: { keepInbox: true }): void; ctx: { effect(effect: () => (() => void)): unknown; tools: { register(definition: unknown): () => void } } };
+type Agent = { id: string; status: string; session: { snapshotEvents(): readonly Event[] }; inbox?: { nextTurn: readonly InboxMessage[]; nextStep: readonly InboxMessage[]; remove(id: string): boolean }; inject?(message: SteerMessage): void; cancel?(reason: { kind: "user" }, options: { keepInbox: true }): void; ctx: { effect(effect: () => (() => void)): unknown; tools: { register(definition: unknown): () => void; guard?(deny: () => string): () => void } } };
 type Execution = { agent?: Agent; callId: string; rootCallId: string; signal: AbortSignal; parent?: unknown };
 type ClaimedInput = { agent: Agent; message: InboxMessage; turn: number };
 type Services = {
@@ -185,6 +185,7 @@ export async function connectDeepSeekAppPlugin(ctx: Context, input: Readable, ou
 function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Writable): () => void {
   const installed = new WeakMap<Agent, { key: string; cleanup: () => void }>();
   const registrations = new Set<() => void>();
+  const isolatedReviews = new WeakSet<Agent>();
   // Keep durable usage alive if just the private pipe closes; budget frames
   // still reach the adapter so it can stop native continuation safely.
   // Inbox claims precede async prompt assembly and the durable user/message.
@@ -303,6 +304,19 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
       const { sessionId, sourceRpcId } = promptStopSchema.parse(payload);
       signal.throwIfAborted();
       return cancelPrompt(ctx, claimed, sessionId, sourceRpcId);
+    }
+    if (method === "isolate-review") {
+      const { sessionId } = z.object({ sessionId: z.string().min(1) }).strict().parse(payload);
+      const agent = ctx.agents.get(sessionId);
+      if (!agent || agent.status !== "idle" || !agent.ctx.tools.guard) return { isolated: false };
+      signal.throwIfAborted();
+      if (!isolatedReviews.has(agent)) {
+        const remove = agent.ctx.tools.guard(() => "审批会话禁止使用工具。");
+        if (typeof remove !== "function") return { isolated: false };
+        agent.ctx.effect(() => remove);
+        isolatedReviews.add(agent);
+      }
+      return { isolated: true };
     }
     if (method !== "install") throw new Error("Unsupported App operation");
     const { sessionId, definitions } = installSchema.parse(payload);

@@ -372,6 +372,21 @@ describe("PiRpcClient requests", () => {
 });
 
 describe("PiRpcClient events and extension UI", () => {
+  it("accepts a Pi 0.85 bare settlement only after a data-less prompt receipt", async () => {
+    const { spawner, start } = harness({ onCommand(command, process) {
+      if (command.type !== "prompt") return;
+      process.respond(command);
+      process.send({ type: "agent_settled" });
+      return true;
+    } });
+    const client = await start(), events: PiSessionEvent[] = [];
+    client.onEvent(event => events.push(event));
+    spawner.last().send({ type: "agent_settled" });
+    await expect(client.request({ type: "prompt", message: "/skill:echo-proof hi" })).resolves.toEqual({ disposition: "started" });
+    await waitFor(() => events.length > 0);
+    expect(events).toEqual([{ type: "agent_settled", aborted: false }]);
+  });
+
   it("delivers session events and extension UI records to their listeners", async () => {
     const { spawner, start } = harness();
     const client = await start();

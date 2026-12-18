@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { explicitSkillNames } from "../runtime/explicit-skills.js";
+import { requestedTurnSkills } from "../runtime/explicit-skills.js";
 import { nativeSkillInputs } from "./native-skills.js";
 import { BOT_CAPABILITY_PROFILE_FILE, botCapabilityProfileSchema, type BotCapabilityProfile } from "../client-protocol/capabilities.js";
 import { StringDecoder } from "node:string_decoder";
@@ -1086,7 +1086,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     );
     const cwd = input.workspaceOverride ?? this.cwd;
     let writerRecoveryAttempted = false;
-    const skillNames = explicitSkillNames(input.authoredText);
+    const skillNames = requestedTurnSkills(input);
 
     while (true) {
       const reservations = new Set<string>();
@@ -1129,6 +1129,9 @@ export class CodexAppServerAdapter implements CodexAdapter {
           personaInstructions,
           combineInstructions(appTools?.instructions ?? input.instructions ?? null, preferences),
         ) : null;
+        const guidance = input.appPlatformTools ? input.botGuidance : undefined;
+        const turnContext = appTools ? appTools.turnInstructions : input.turnInstructions;
+        const channelContext = guidance && turnContext?.startsWith(guidance) ? turnContext.slice(guidance.length).trimStart() : turnContext;
         // App context is a protocol field, not a synthetic user message. This
         // keeps platform/persona prose out of the first-message session title.
         const prompt = input.appPlatformTools
@@ -1150,11 +1153,12 @@ export class CodexAppServerAdapter implements CodexAdapter {
           input.abortSignal,
           input.disableRuntimeTimeout ? null : this.turnTimeoutMs,
           appTools,
-          input.appPlatformTools ? [appInstructions, appTools ? appTools.turnInstructions : input.turnInstructions].filter(Boolean).join("\n\n") : undefined,
+          input.appPlatformTools ? [appInstructions, channelContext].filter(Boolean).join("\n\n") : undefined,
           false,
           skills,
           turnSettings,
           suppliedTools?.executionInstructions,
+          guidance,
         );
 
         return {
@@ -3970,6 +3974,7 @@ export class CodexAppServerAdapter implements CodexAdapter {
     /** turn/start `model`/`effort`; Codex keeps them for this thread's later turns. */
     turnSettings: { model?: string; effort?: string } = {},
     executionContext?: string,
+    botContext?: string,
   ): Promise<{ text: string; usage?: AdapterUsage }> {
     if (this.pendingTurns.has(threadId)) {
       throw new Error(`Codex thread ${threadId} already has an in-flight turn`);
@@ -4103,7 +4108,8 @@ export class CodexAppServerAdapter implements CodexAdapter {
             approvalPolicy: resolveTurnApprovalPolicy(approvalMode),
             ...(this.configPath ? { sandboxPolicy: { type: approvalMode === "bypass" ? "dangerFullAccess" : "workspaceWrite" } } : {}),
           }),
-        ...(appContext || executionContext ? { additionalContext: {
+        ...(appContext || executionContext || botContext ? { additionalContext: {
+          ...(botContext ? { "tarobot.bot": { kind: "application", value: botContext } } : {}),
           ...(appContext ? { "tarocub.app": { kind: "application", value: appContext } } : {}),
           ...(executionContext ? { "tarobot.execution": { kind: "application", value: executionContext } } : {}),
         } } : {}),

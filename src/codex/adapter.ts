@@ -532,7 +532,7 @@ export interface CodexUserMessageInput {
   nativeInput?: NativeInputObserver;
   text: string;
   /**
-   * Exactly what the conversation's owner typed for this turn, set only when the turn is their own
+   * Only the verified Host owner's typed text blocks, never file labels or forwarded content, from a
    * direct message. Absent for everything else the Host sends through here: another Bot's message,
    * agent-bus, delegated and group-discussion prompts, scheduled jobs, Host repair prompts and
    * recovery continuations. `text` is what a model should read and may carry context the Host
@@ -542,6 +542,7 @@ export interface CodexUserMessageInput {
   authoredText?: string;
   files: string[];
   locale?: Locale;
+  botGuidance?: string;
   /** Stable channel/runtime contract. Changes may reconfigure persistent workers. */
   instructions?: string;
   /** Private guidance for this request only. Must never participate in worker settings. */

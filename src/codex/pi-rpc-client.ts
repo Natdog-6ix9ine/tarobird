@@ -90,6 +90,7 @@ export class PiRpcClient {
   private stderrTail = "";
   private sequence = 0;
   private closing = false;
+  private legacyPrompt = false;
   private exit: PiExit | undefined;
   private writeChain: Promise<void> = Promise.resolve();
   private frames = 0;
@@ -325,7 +326,7 @@ export class PiRpcClient {
   }
 
   private receive(line: string): void {
-    const frame = parsePiFrame(line);
+    const frame = parsePiFrame(line, this.legacyPrompt);
     if (frame.kind === "invalid") return;
     this.frames++;
     if (frame.kind === "response") { this.settle(frame.response); return; }
@@ -343,6 +344,10 @@ export class PiRpcClient {
     this.pending.delete(response.id);
     request.cleanup();
     if (response.success) {
+      if (request.command === "prompt" && response.command === "prompt") {
+        this.legacyPrompt = response.data === undefined;
+        if (this.legacyPrompt) response.data = { disposition: "started" };
+      }
       for (const listener of [...this.responseListeners]) { try { listener(request.command, response.data); } catch { /* listener errors never break the stream */ } }
       request.resolve(response.data); return;
     }

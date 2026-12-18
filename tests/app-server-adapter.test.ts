@@ -593,6 +593,30 @@ async function goalFixture() {
   return { adapter, abort, events, goal, watch, frames, respond, emit };
 }
 
+it("adds only the enabled workspace $skill to the Codex turn", async () => {
+  const { child, spawnFn } = createSpawnHarness();
+  const cwd = path.resolve("skill-fixture"), file = path.join(cwd, "echo-proof/SKILL.md");
+  const adapter = new CodexAppServerAdapter("codex", cwd, spawnFn);
+  try {
+    const text = "$echo-proof hi $missing";
+    const turn = adapter.sendUserMessage("tarobot-skill", { text, authoredText: text, files: [] });
+    const frames = () => child.stdin.lines.map(line => JSON.parse(line));
+    for (const [method, result] of [
+      ["initialize", {}], ["thread/start", { thread: { id: "skill-thread" } }],
+      ["skills/list", { data: [{ cwd, skills: [{ name: "echo-proof", path: file, enabled: true }] }] }],
+      ["turn/start", { turn: { id: "skill-turn" } }],
+    ] as const) {
+      await waitFor(() => frames().some(frame => frame.method === method));
+      child.stdout.emitData(JSON.stringify({ id: frames().find(frame => frame.method === method)!.id, result }) + "\n");
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    child.stdout.emitData(JSON.stringify({ method: "turn/completed", params: { threadId: "skill-thread", turn: { id: "skill-turn", status: "completed", items: [{ type: "agentMessage", text: "Done" }] } } }) + "\n");
+    await turn;
+    expect(frames().find(frame => frame.method === "turn/start").params.input.filter((item: { type: string }) => item.type === "skill"))
+      .toEqual([{ type: "skill", name: "echo-proof", path: file }]);
+  } finally { await adapter.destroy(); }
+});
+
 async function foregroundFixture() {
   const { child, spawnFn } = createSpawnHarness();
   const adapter = new CodexAppServerAdapter("codex", "/tmp/collaboration-fixture", spawnFn);

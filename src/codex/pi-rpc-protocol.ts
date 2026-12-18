@@ -270,7 +270,7 @@ function narrowExtensionUi(frame: Record<string, unknown>): PiExtensionUiRequest
 }
 
 /** Classify one stdout record. Never throws. */
-export function parsePiFrame(line: string): PiFrame {
+export function parsePiFrame(line: string, legacyPrompt = false): PiFrame {
   let parsed: unknown;
   try { parsed = JSON.parse(line); } catch { return { kind: "invalid", reason: "json" }; }
   if (!isRecord(parsed) || !isString(parsed.type)) return { kind: "invalid", reason: "shape" };
@@ -283,6 +283,7 @@ export function parsePiFrame(line: string): PiFrame {
     return request ? { kind: "extension_ui", request } : { kind: "invalid", reason: "shape" };
   }
   // Own keys only: `{"type":"constructor"}` must not resolve to an inherited member.
+  if (legacyPrompt && parsed.type === "agent_settled" && parsed.aborted === undefined) parsed.aborted = false;
   const check = Object.hasOwn(KNOWN_EVENTS, parsed.type) ? KNOWN_EVENTS[parsed.type] : undefined;
   if (!check) return { kind: "event", event: { type: "unknown", originalType: parsed.type, raw: parsed } };
   return check(parsed) ? { kind: "event", event: parsed as unknown as PiSessionEvent } : { kind: "invalid", reason: "shape" };

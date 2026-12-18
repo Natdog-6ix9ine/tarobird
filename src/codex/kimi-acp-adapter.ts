@@ -77,6 +77,7 @@ import {
 import { appendSavedArtifactDeliveryTags } from "./generated-files.js";
 import { sideAttachmentPrompt } from "./side-attachments.js";
 import { prependPrivateTurnInstructions } from "./turn-instructions.js";
+import { skillPrompt } from "./skill-prompt.js";
 import {
   isKimiHookRelayVersionSupported,
   KIMI_HOOK_RELAY_URL_ENV,
@@ -2465,7 +2466,9 @@ export class KimiAcpAdapter implements CodexAdapter {
       const result = await this.runTurn(
         worker,
         actualSessionId,
-        this.buildPrompt(input, preparedInstructions.promptInstructions),
+        this.buildPrompt(input, preparedInstructions.promptInstructions, await skillPrompt("kimi", input, {
+          workspacePath, childEnv: this.childEnv, configPath: this.configPath,
+        })),
         input,
       );
       this.rekeyWorker(worker, actualSessionId);
@@ -2486,22 +2489,22 @@ export class KimiAcpAdapter implements CodexAdapter {
     }
   }
 
-  private buildPrompt(input: CodexUserMessageInput, instructions: string | null): string {
-    const slashCommand = isSlashCommand(input.text);
+  private buildPrompt(input: CodexUserMessageInput, instructions: string | null, skill?: string): string {
+    const slashCommand = !skill && isSlashCommand(input.text);
     const turnText = slashCommand
       ? input.text
-      : prependPrivateTurnInstructions(input.text, input.turnInstructions);
+      : prependPrivateTurnInstructions(skill ? "" : input.text, input.turnInstructions);
     const text = instructions && !slashCommand
       ? [
           "[Bridge Instructions]",
           instructions,
           "[/Bridge Instructions]",
           "",
-          "[User Message]",
+          ...(skill ? [] : ["[User Message]"]),
           turnText,
         ].join("\n")
       : turnText;
-    const parts = [text];
+    const parts = skill ? [skill, text.trim()].filter(Boolean) : [text];
     for (const file of input.files) {
       parts.push(`Attachment: ${file}`);
     }

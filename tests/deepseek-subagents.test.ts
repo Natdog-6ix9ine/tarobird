@@ -4,11 +4,16 @@ import {
   DeepSeekHarnessAdapter,
   type DeepSeekHarnessGateway,
 } from "../src/codex/deepseek-harness-adapter.js";
-import type {
-  DeepSeekHarnessProtocolHandlers,
-  DeepSeekHarnessServerRequest,
+import {
+  DeepSeekHarnessRpcError,
+  type DeepSeekHarnessProtocolHandlers,
+  type DeepSeekHarnessServerRequest,
 } from "../src/codex/deepseek-harness-protocol.js";
+import { createScopedRunPresentation } from "../src/core/scoped-run-presentation.js";
+import type { CoreChannelLike } from "../src/core/types.js";
+import type { RunEntry, RunSummary } from "../src/client-protocol/run.js";
 import { Bridge, type AccessStoreLike, type SessionManagerLike } from "../src/runtime/bridge.js";
+import { withBridgeTurnLock } from "../src/runtime/turn-lock.js";
 import { runToolAction } from "../src/client-protocol/run-tools.js";
 import { runEntryTitle } from "../client/src/run-presentation.js";
 
@@ -20,6 +25,7 @@ class FakeSubagentGateway implements DeepSeekHarnessGateway {
   interruptHandler?: (childSessionId: string) => unknown | Promise<unknown>;
   listItems: Array<Record<string, unknown>> = [];
   historyHandler?: (payload: Record<string, unknown>) => unknown;
+  followHandler?: () => Promise<unknown>;
 
   async connect(handlers: DeepSeekHarnessProtocolHandlers): Promise<void> {
     this.handlers = handlers;
@@ -39,6 +45,7 @@ class FakeSubagentGateway implements DeepSeekHarnessGateway {
       return { accepted: true };
     }
     if (method === "session.followSubagent" || method === "session.unfollowSubagent") {
+      if (method === "session.followSubagent" && this.followHandler) return await this.followHandler();
       return { ok: true };
     }
     if (method === "subagents.interruptByUser") {
@@ -124,6 +131,194 @@ async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
   }
   throw new Error("Timed out waiting for condition");
 }
+
+describe("DSH 0.1.5-rc.1 subagent receipts", () => {
+  const parent = "parent", child = "calc-session", callId = "call-calc";
+
+  function toolResult(id: string, output: string, isError = false) {
+    return { turn: 1, step: 1, message: { role: "user", source: { kind: "tool", callId: id }, content: [
+      { type: "tool-result", toolCallId: id, isError, content: [{ type: "text", text: output }] },
+    ] } };
+  }
+
+  async function replay(gateway: FakeSubagentGateway, background = false, onEvent?: (event: EngineStreamEvent) => Promise<void>) {
+    const adapter = new DeepSeekHarnessAdapter({ gateway, workspacePath: "/tmp/example-workspace",
+      turnSettleDelayMs: 2, subagentRemovalFallbackMs: 35, backgroundReviewGraceMs: 5 });
+    const cards: Array<{ summary: RunSummary; entries: RunEntry[] }> = [];
+    const capture = (card: unknown) => cards.push(structuredClone((card as { appRun: typeof cards[number] }).appRun));
+    const channel: CoreChannelLike = {
+      profile: "gateway", stream: vi.fn(), downloadResource: vi.fn(),
+      async send(_to, raw) { capture((raw as { card: unknown }).card); return { messageId: "card" }; },
+      async updateCard(_id, card) { capture(card); },
+    };
+    const presenter = createScopedRunPresentation({ channel, chatId: "chat", conversationKey: "chat", replyTo: "request", locale: "en" });
+    const events: EngineStreamEvent[] = [];
+    const turn = adapter.sendUserMessage(parent, { text: "Delegate 17*25", files: [],
+      onEngineEvent: async event => { events.push(event); await onEvent?.(event); await presenter.apply(event); } });
+    void turn.catch(() => {});
+    await waitFor(() => !!gateway.lastPromptId(parent));
+    await gateway.emitEvent(parent, "turn/start", { turn: 1 }, 7);
+    await gateway.emitEvent(parent, "user/message", { source: { kind: "user", rpcId: gateway.lastPromptId(parent) } }, 11);
+    await gateway.emitEvent(parent, "tool/call", { turn: 1, step: 1, callId, name: "subagent",
+      arguments: JSON.stringify({ description: "calc", prompt: "Calculate 17*25", run_in_background: background }) }, 20);
+    await gateway.emitEvent(parent, "subagent/catalog", { version: 0, childId: child, childCreatedAt: Date.now(),
+      mode: background ? "continuable" : "one-shot", name: "reader", label: "calc" }, 21);
+    return { adapter, events, async finish() {
+      await gateway.emitEvent(parent, "assistant/message", { turn: 1, step: 2, message: { role: "assistant", content: [{ type: "text", text: "Parent answer" }] } }, 45);
+      await gateway.emitEvent(parent, "turn/end", { turn: 1, reason: { kind: "completed" } }, 47);
+      expect((await turn).text).toBe("Parent answer");
+      return cards.at(-1)!;
+    } };
+  }
+
+  it("seals a removed one-shot from its inline result, even without any followed frames", async () => {
+    const gateway = new FakeSubagentGateway();
+    gateway.followHandler = async () => { throw new DeepSeekHarnessRpcError({ code: "subagent/catalog-diagnostic",
+      message: "subagent descriptor is corrupt", details: { reason: "corrupt" } }); };
+    const run = await replay(gateway);
+    try {
+      await gateway.emitHost({ type: "host/session-removed", sessionId: child });
+      await gateway.emitEvent(parent, "tool/result", toolResult(callId, "425"), 22);
+      const card = await run.finish();
+      expect(card.summary).toMatchObject({ phase: "done", count: 1, completed: 1, failed: 0 });
+      expect(card.entries).toContainEqual(expect.objectContaining({ kind: "tool", name: "subagent", callId, output: "425" }));
+      expect((await run.adapter.listTasks(parent)).tasks[0]).toMatchObject({ status: "done", canStop: false });
+      expect(run.events.filter(event => event.type === "tool_result")).toHaveLength(1);
+      expect(run.events.filter(event => event.type === "scoped" && event.event.type === "result")).toHaveLength(1);
+    } finally { await run.adapter.destroy(); }
+  });
+
+  it("retries an early descriptor diagnostic and drains real child steps before inline completion", async () => {
+    const gateway = new FakeSubagentGateway();
+    let attempts = 0;
+    gateway.followHandler = async () => {
+      if (++attempts === 1) throw new DeepSeekHarnessRpcError({ code: "subagent/catalog-diagnostic",
+        message: "subagent descriptor is corrupt", details: { reason: "corrupt" } });
+      await gateway.emitEvent(child, "subagent/descriptor", { mode: "one-shot" }, 6);
+      return { sessionId: child, events: 1 };
+    };
+    const run = await replay(gateway);
+    try {
+      await vi.waitFor(() => expect(attempts).toBe(2), { timeout: 600 });
+      await Promise.all([
+        gateway.emitEvent(child, "tool/call", { turn: 1, step: 1, callId: "read-1", name: "read", arguments: '{"path":"sample.txt"}' }, 16),
+        gateway.emitEvent(child, "tool/result", toolResult("read-1", "17*25"), 17),
+        gateway.emitEvent(child, "assistant/message", { turn: 1, step: 2, message: { role: "assistant", content: [{ type: "text", text: "425" }] } }, 20),
+        gateway.emitEvent(child, "turn/end", { turn: 1, reason: { kind: "completed" } }, 22),
+        gateway.emitHost({ type: "host/session-removed", sessionId: child }),
+        gateway.emitEvent(parent, "tool/result", toolResult(callId, "425"), 22),
+      ]);
+      const card = await run.finish();
+      expect(card.summary).toMatchObject({ phase: "done", count: 1, completed: 1, failed: 0 });
+      expect(card.entries.filter(entry => entry.kind === "tool")).toMatchObject([
+        { name: "read", callId: "read-1", output: "17*25", status: "done", scope: { id: child, parentCallId: callId } },
+      ]);
+      expect(gateway.calls.filter(call => call.method === "session.followSubagent").map(call => call.payload))
+        .toEqual(Array(2).fill({ parentSessionId: parent, childSessionId: child, mode: "one-shot" }));
+    } finally { await run.adapter.destroy(); }
+  });
+
+  it.each([
+    ["subagent run failed", "error", "error"],
+    ["subagent run was cancelled", "stopped", "stopped"],
+  ])("preserves one-shot failure: %s", async (output, status, phase) => {
+    const gateway = new FakeSubagentGateway();
+    const run = await replay(gateway);
+    try {
+      await gateway.emitHost({ type: "host/session-removed", sessionId: child });
+      await gateway.emitEvent(parent, "tool/result", toolResult(callId, output, true), 22);
+      expect((await run.finish()).summary.phase).toBe(phase);
+      expect((await run.adapter.listTasks(parent)).tasks[0]?.status).toBe(status);
+    } finally { await run.adapter.destroy(); }
+  });
+
+  it("does not let removal overtake an inline result already queued behind a parent callback", async () => {
+    const gateway = new FakeSubagentGateway();
+    const run = await replay(gateway, false, async event => {
+      if (event.type === "tool_use" && event.toolUseId === "slow") await new Promise(resolve => setTimeout(resolve, 80));
+    });
+    try {
+      await gateway.emitHost({ type: "host/session-removed", sessionId: child });
+      await Promise.all([
+        gateway.emitEvent(parent, "tool/call", { turn: 1, step: 1, callId: "slow", name: "read", arguments: "{}" }, 22),
+        gateway.emitEvent(parent, "tool/result", toolResult(callId, "425"), 23),
+        gateway.emitEvent(parent, "tool/result", toolResult("slow", "ok"), 24),
+      ]);
+      expect((await run.finish()).summary).toMatchObject({ phase: "done", count: 1 });
+    } finally { await run.adapter.destroy(); }
+  });
+
+  it("leaves a conflicting catalog unbound even when the label matches", async () => {
+    const gateway = new FakeSubagentGateway();
+    const run = await replay(gateway);
+    try {
+      await gateway.emitEvent(parent, "tool/call", { turn: 1, step: 1, callId: "write", name: "subagent",
+        arguments: JSON.stringify({ name: "writer", description: "shared" }) }, 22);
+      for (const [index, name] of ["reader", "writer"].entries()) {
+        await gateway.emitEvent(parent, "subagent/catalog", { version: 0, childId: name, mode: "one-shot", name, label: "shared" }, 23 + index);
+      }
+      await gateway.emitEvent(parent, "tool/result", toolResult("write", "writer output"), 25);
+      const results = run.events.flatMap(event => event.type === "scoped" && event.event.type === "result" ? [event.scope] : []);
+      expect(results).toEqual([expect.objectContaining({ id: "writer", parentCallId: "write" })]);
+    } finally { await run.adapter.destroy(); }
+  });
+
+  it.each([undefined, "reader"])("matches parallel one-shot results by call identity, not order (name=%s)", async name => {
+    const gateway = new FakeSubagentGateway();
+    const run = await replay(gateway);
+    try {
+      for (const [index, label] of ["first", "second"].entries()) {
+        await gateway.emitEvent(parent, "tool/call", { turn: 1, step: 1, callId: label, name: "subagent",
+          arguments: JSON.stringify({ name, description: label, run_in_background: false }) }, 22 + index);
+      }
+      for (const [index, label] of ["second", "first"].entries()) {
+        await gateway.emitEvent(parent, "subagent/catalog", { version: 0, childId: `child-${label}`, mode: "one-shot", name, label }, 24 + index);
+      }
+      await gateway.emitEvent(parent, "tool/result", { turn: 1, step: 1, message: { role: "user", content: [
+        ...toolResult("first", "subagent run failed", true).message.content, ...toolResult(callId, "425").message.content,
+        ...toolResult("second", "success").message.content,
+      ] } }, 26);
+      await run.finish();
+      expect(Object.fromEntries((await run.adapter.listTasks(parent)).tasks.map(task => [task.label, task.status])))
+        .toEqual({ calc: "done", first: "error", second: "done" });
+    } finally { await run.adapter.destroy(); }
+  });
+
+  it.each(["unrelated", "launch-only"])("leaves removal with %s evidence unconfirmed", async kind => {
+    const gateway = new FakeSubagentGateway();
+    const run = await replay(gateway);
+    try {
+      await gateway.emitEvent(parent, "tool/result", kind === "unrelated" ? toolResult("different-call", "425")
+        : toolResult(callId, "started background subagent job job-1"), 22);
+      await gateway.emitHost({ type: "host/session-removed", sessionId: child });
+      expect((await run.finish()).summary).toMatchObject({ phase: "partial", count: 0 });
+      expect((await run.adapter.listTasks(parent)).tasks[0]?.status).toBe("unknown");
+    } finally { await run.adapter.destroy(); }
+  });
+
+  it.each([
+    { reason: "completed", phase: "done" }, { reason: "aborted", phase: "stopped" }, { reason: "error", phase: "error" },
+    { reason: undefined, phase: "partial" },
+    { reason: undefined, phase: "stopped", summary: "Background subagent reader was stopped before it finished." },
+    { reason: undefined, phase: "partial", summary: "Background subagent other was stopped before it finished." },
+    { reason: "completed", phase: "done", summary: "Background subagent reader was stopped before it finished." },
+
+    { reason: undefined, phase: "done", summary: `Background subagent ${child} finished and will do no further work unless you send it more.` },
+    { reason: undefined, phase: "stopped", summary: `Background subagent ${child} was stopped before it finished.` },
+  ])("waits for a legacy settlement notice: $reason → $phase", async ({ reason, phase, summary }) => {
+    const gateway = new FakeSubagentGateway();
+    const run = await replay(gateway, true);
+    try {
+      await gateway.emitEvent(parent, "tool/result", toolResult(callId, `started subagent ${child}`), 22);
+      if (reason) await gateway.emitEvent(child, "turn/end", { turn: 1, reason: { kind: reason } }, 27);
+      await gateway.emitHost({ type: "host/session-removed", sessionId: child });
+      expect((await run.adapter.listTasks(parent)).tasks[0]?.status).toBe("running");
+      await gateway.emitEvent(parent, "user/message", { source: { kind: "subagent-settled", form: "notice", senderSessionId: child, summary },
+        content: [{ type: "text", text: "Its closing message:" }, { type: "text", text: "425" }] }, 44);
+      expect((await run.finish()).summary.phase).toBe(phase);
+    } finally { await run.adapter.destroy(); }
+  });
+});
 
 describe("DeepSeek Harness subagents (#74)", () => {
   it("isolates child text and tools into scoped events, records lifecycle receipts, and lists finished subagents", async () => {
@@ -952,6 +1147,12 @@ describe("DeepSeek Harness subagents (#74)", () => {
   });
 
   it("Bug #9: stopping a subagent via stopTask and receiving aborted settlement does not block Bridge auto-retry on a later transient parent error", async () => {
+    // withBridgeTurnLock uses the file mutex, which resolves the Windows process
+    // epoch by spawning PowerShell. Warm that cache with real timers before
+    // enabling fake timers: otherwise the Bridge turn cannot reach the adapter
+    // inside vi.waitFor's 1s budget while PowerShell is starting.
+    const runSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    await withBridgeTurnLock(`bug9-lock-warmup-${runSuffix}`, async () => {});
     vi.useFakeTimers();
     try {
       const gateway = new FakeSubagentGateway();
@@ -961,8 +1162,10 @@ describe("DeepSeek Harness subagents (#74)", () => {
         turnSettleDelayMs: 5,
         backgroundReviewGraceMs: 50,
       });
-      const sessionId = "parent-bug9";
-      const childId = "child-bug9";
+      // Unique ids keep leftover lock directories from a previously killed run
+      // from forcing synchronous stale-ticket reaping on this turn's critical path.
+      const sessionId = `parent-bug9-${runSuffix}`;
+      const childId = `child-bug9-${runSuffix}`;
       const access: AccessStoreLike = {
         load: vi.fn().mockResolvedValue({ policy: "allowlist", allowlist: [1], pairedUsers: [], pendingPairs: [] }),
         issuePairingCode: vi.fn(),
@@ -978,7 +1181,7 @@ describe("DeepSeek Harness subagents (#74)", () => {
         chatId: 1,
         userId: 1,
         chatType: "private",
-        conversationKey: "conv-bug9",
+        conversationKey: `conv-bug9-${runSuffix}`,
         text: "Spawn sleeper then continue after transient error",
         files: [],
         locale: "en",

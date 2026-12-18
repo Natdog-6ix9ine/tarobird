@@ -20,7 +20,8 @@ import { decodePiModel } from "./pi-models.js";
 import { piLabelAnswer, piQuestionSelection, piQuestionText } from "./pi-question-identity.js";
 import { parsePiSlashCommand } from "./pi-rpc-protocol.js";
 import { piQuestionWithDetail, piSkippedImagesNotice, type PiSkippedImageReason } from "./pi-turn-mapper.js";
-import { prependPrivateTurnInstructions } from "./turn-instructions.js";
+import { prependPrivateTurnInstructions, renderPrivateTurnInstructions } from "./turn-instructions.js";
+import { skillPrompt } from "./skill-prompt.js";
 import { DEFAULT_APPROVAL_MODE, resolveApprovalModeForEngine } from "../state/approval-mode.js";
 import {
   getEngineEffortValidationError, readValidatedConfigFile, resolveEngineOverride,
@@ -1269,17 +1270,21 @@ export class OmpRpcAdapter implements CodexAdapter {
       const fastArgs = fastInput?.[1]?.trim();
       promptText = nativeFast ? fastArgs ? `/fast ${fastArgs}` : "/fast" : authored;
     } else {
+      const skill = await skillPrompt("omp", input, this.options, async () => (await worker.client.getAvailableCommands()).commands);
+      throwIfAborted(input.abortSignal);
+      const message = skill ?? input.text;
       const baseText = extraFiles.length > 0
-        ? `${input.text}\n\nAttached files:\n${extraFiles.map(f => `- ${f}`).join("\n")}`
-        : input.text;
+        ? `${message}\n\nAttached files:\n${extraFiles.map(f => `- ${f}`).join("\n")}`
+        : message;
       const combinedInstructions = [
         hostToolsRegistered ? input.appPlatformTools?.instructions : input.instructions,
         hostToolsRegistered ? input.appPlatformTools?.turnInstructions : undefined,
         input.turnInstructions,
       ].filter((part): part is string => !!part && part.trim().length > 0).join("\n\n");
-      promptText = prependPrivateTurnInstructions(baseText, combinedInstructions || undefined);
+      promptText = skill ? [baseText, renderPrivateTurnInstructions(combinedInstructions)].filter(Boolean).join("\n\n")
+        : prependPrivateTurnInstructions(baseText, combinedInstructions || undefined);
       // Escape ordinary prose starting with "/" so omp never mistakes paths like "/etc/hosts" for slash commands.
-      if (promptText.startsWith("/")) {
+      if (!skill && promptText.startsWith("/")) {
         promptText = `\n${promptText}`;
       }
     }

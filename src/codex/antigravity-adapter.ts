@@ -24,6 +24,7 @@ import type { AntigravityLocalProbeDeps } from "./antigravity-local-server.js";
 import { killProcessTree } from "./process-tree.js";
 import { appStopKillOptions } from "../runtime/turn-cancellation.js";
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
+import { skillPrompt } from "./skill-prompt.js";
 import { DEFAULT_APPROVAL_MODE, normalizeApprovalMode, type ApprovalMode } from "../state/approval-mode.js";
 import { ANTIGRAVITY_EFFORT_LEVELS, resolveEngineOverride } from "../state/instance-config.js";
 import { discoverAntigravityModels } from "./antigravity-models.js";
@@ -523,10 +524,11 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
       this.instructionsPath ? await this.loadInstructions() : null,
       input.instructions ?? null,
     );
+    const skill = await skillPrompt("antigravity", input, { workspacePath: this.workspacePath, childEnv: this.childEnv, configPath: this.configPath });
     const prompt = buildAntigravityPrompt({
       instructions,
       turnInstructions: input.turnInstructions,
-      text: input.text,
+      text: skill ?? input.text,
       files: input.files,
     });
     // The override joins the session worker's settings key: only this session gets its --model/--effort.
@@ -548,7 +550,7 @@ export class ProcessAntigravityAdapter implements CodexAdapter {
 
     const workspace = input.workspaceOverride ?? this.workspacePath;
     let logicalSession = isLogicalTelegramSessionId(sessionId);
-    const nativeSlash = isNativeAntigravitySlashCommand(input.text);
+    const nativeSlash = isNativeAntigravitySlashCommand(skill ?? input.text);
     const nativeGoal = isNativeGoalCommand(input.text);
     if (nativeSlash) {
       const requestedGoalSessionId = sessionId;

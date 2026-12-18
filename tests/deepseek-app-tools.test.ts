@@ -1,3 +1,4 @@
+import { withProjectReviewIsolation, requiresProjectReviewIsolation } from "../src/core/project-review-isolation.js";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
@@ -87,6 +88,24 @@ describe("DeepSeek scoped native plugin", () => {
       claim: (turn: number, rpcId = sourceRpcId, kind = "user") => hooks.get("agent/inbox/claimed")?.({ agent, turn, message: { id: randomUUID(), source: { kind, rpcId } } }),
       close: async () => { await close(); host.close(); for (const dispose of disposers) dispose(); } };
   }
+  it("V1-03 refuses unguarded review and installs one native deny guard on the dedicated agent", async () => {
+    const fixtureState = await fixture();
+    try {
+      const isolate = () => fixtureState.host.request("isolate-review", { sessionId: fixtureState.agent.id });
+      expect(await isolate()).toEqual({ isolated: false });
+      const guard = vi.fn((_deny: () => string) => vi.fn());
+      Object.assign(fixtureState.agent.ctx.tools, { guard });
+      expect(await isolate()).toEqual({ isolated: true });
+      expect(await isolate()).toEqual({ isolated: true });
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(guard.mock.calls[0]![0]()).toContain("禁止");
+      const invoke = vi.fn(requiresProjectReviewIsolation);
+      expect(() => withProjectReviewIsolation("handoff_review_123", "unverified", invoke)).toThrow("isolation_unavailable");
+      expect(invoke).not.toHaveBeenCalled();
+      expect(withProjectReviewIsolation("handoff_review_123", "deepseek", invoke)).toBe(true);
+      expect(withProjectReviewIsolation("ordinary", "deepseek", invoke)).toBe(false);
+    } finally { await fixtureState.close(); }
+  });
   it.each([true, false])("installs the workbench alongside the current native App tools (widgets=%s)", async widgets => {
     const f = await fixture();
     try {
