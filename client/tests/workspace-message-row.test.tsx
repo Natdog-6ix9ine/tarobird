@@ -77,16 +77,22 @@ function renderAuthor(overrides: RowOverrides): string {
   return match?.[1] ?? "";
 }
 
-function avatarClass(overrides: RowOverrides): string {
-  const match = renderRow(overrides).match(/<div class="(message-avatar[^"]*)"/);
+function bodyClass(overrides: RowOverrides): string {
+  const match = renderRow(overrides).match(/<div class="(message-body[^"]*)"/);
   return match?.[1] ?? "";
 }
 
-describe("WorkspaceMessageRow avatar presence", () => {
+describe("WorkspaceMessageRow inline presence", () => {
+  it("leaves no avatar slot on either side of the conversation", () => {
+    for (const authorType of ["user", "bot"] as const) {
+      expect(renderRow({ message: { authorType } })).not.toMatch(/message-avatar|profile-avatar/);
+    }
+  });
+
   it("shows Bot typing dots on a live streaming or pending Bot reply", () => {
-    expect(avatarClass({ message: { status: "streaming" } })).toBe("message-avatar bot is-working");
-    expect(avatarClass({ message: { status: "pending" } })).toBe("message-avatar bot is-pending");
-    expect(avatarClass({ live: false, message: { status: "streaming" } })).toBe("message-avatar bot");
+    expect(bodyClass({ message: { status: "streaming" } })).toBe("message-body is-working");
+    expect(bodyClass({ message: { status: "pending" } })).toBe("message-body is-pending");
+    expect(bodyClass({ live: false, message: { status: "streaming" } })).toBe("message-body");
   });
 
   it("never shows Bot typing dots on a Host audio transcription card", () => {
@@ -95,8 +101,8 @@ describe("WorkspaceMessageRow avatar presence", () => {
       elements: [{ type: "markdown", text: "**正在转写音频…**" }],
       extra: { appTranscription: { version: 1, active: true, at: 1234 } },
     }];
-    expect(avatarClass({ message: { status: "streaming", blocks: transcribing } })).toBe("message-avatar bot");
-    expect(avatarClass({ message: { status: "pending", blocks: transcribing } })).toBe("message-avatar bot");
+    expect(bodyClass({ message: { status: "streaming", blocks: transcribing } })).toBe("message-body");
+    expect(bodyClass({ message: { status: "pending", blocks: transcribing } })).toBe("message-body");
   });
 });
 

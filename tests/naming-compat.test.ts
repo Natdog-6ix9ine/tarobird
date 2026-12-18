@@ -91,7 +91,9 @@ it("recognizes both generations of host session IDs without treating native IDs 
 
 it("recovers new App timeline entries while keeping the old routing identity unchanged", async () => {
   const root = await fixture();
-  const normalized = normalizeCoreMessage({ messageId: "msg_one", chatId: "gw_one", chatType: "p2p", senderId: "gwuser_one", text: "hi", resources: [] });
+  const normalized = normalizeCoreMessage({ messageId: "msg_one", chatId: "gw_one", chatType: "p2p", senderId: "gwuser_one", content: "hi", resources: [] });
+  expect(normalized).not.toBeNull();
+  if (!normalized) throw new Error("normalizeCoreMessage returned null");
   await withChannelProfile("gateway", () => appendCoreTimelineEvent(root, normalized, { type: "input.received" }));
   const file = path.join(root, "timeline.log.jsonl");
   expect(JSON.parse((await readFile(file, "utf8")).trim())).toMatchObject({ channel: "gateway", conversationKey: "lark:gw_one", metadata: { messageId: "msg_one", sourceChatId: "gw_one" } });
@@ -117,7 +119,9 @@ it("leaves genuine Feishu state filenames intact", async () => {
 it("stages new App archives under tarobot names and resumes stored legacy archive paths unchanged", async () => withChannelProfile("gateway", async () => {
   const root = await fixture(), archive = path.join(root, "notes.zip");
   const zip = new AdmZip(); zip.addFile("notes.txt", Buffer.from("archive content")); await zip.writeZipPromise(archive);
-  const normalized = normalizeCoreMessage({ messageId: "msg_zip", chatId: "gw_zip", chatType: "p2p", senderId: "gwuser_one", text: "read", resources: [] });
+  const normalized = normalizeCoreMessage({ messageId: "msg_zip", chatId: "gw_zip", chatType: "p2p", senderId: "gwuser_one", content: "read", resources: [] });
+  expect(normalized).not.toBeNull();
+  if (!normalized) throw new Error("normalizeCoreMessage returned null");
   const result = await prepareCoreFileWorkflow({ stateDir: root, normalized, commandText: "read", downloadedAttachments: [{ localPath: archive, attachment: { kind: "file", fileKey: "notes", fileName: "notes.zip" } }] });
   expect(result?.workflowRecordId).toBeTruthy();
   const store = new FileWorkflowStore(root);

@@ -35,7 +35,7 @@ for (const width of [390, 320]) test(`topic rename and recoverable deletion targ
     await selectConversation(phone, group.title);
     await composer(phone).fill("群组草稿");
     await phone.getByRole("navigation", { name: "群组话题", exact: true }).getByRole("button").filter({ has: phone.getByText(topic.title, { exact: true }) }).click();
-    await observer.locator(".conversation-row.topic-row").filter({ has: observer.getByText(topic.title, { exact: true }) }).click();
+    await selectConversation(observer, topic.title, group.title);
     await composer(phone).fill("这个话题的草稿");
     await phone.getByRole("button", { name: "更多聊天操作", exact: true }).click();
     await phone.getByRole("button", { name: "重命名话题", exact: true }).click();

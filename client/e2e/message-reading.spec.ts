@@ -365,9 +365,12 @@ for (const presentation of ["native", "legacy"] as const) test(`phone can pull a
     await settleReadingLayout(scroller);
     await expect.poll(() => scroller.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop)).toBeLessThan(2);
     if (presentation === "native") {
-      // Portal readers belong to their own scroll surface, including keyboard
-      // navigation and touch events that React bubbles through the chat tree.
-      await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
+      const process = page.getByRole("button", { name: "查看运行过程", exact: true });
+      await scroller.hover(); await page.mouse.wheel(0, -2000);
+      await expect(process).toBeInViewport();
+      await expect(latest).toBeVisible();
+      await process.click();
+      await expect(process).toHaveAttribute("aria-expanded", "true");
       const search = page.getByRole("textbox", { name: "搜索过程记录" });
       await search.press("ArrowUp");
       await search.evaluate(node => {
@@ -377,6 +380,11 @@ for (const presentation of ["native", "legacy"] as const) test(`phone can pull a
         }
       });
       await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+      await expect(process).toHaveAttribute("aria-expanded", "false");
+      await expect(process).toBeFocused();
+      await expect(latest).toBeVisible();
+      await expect(process).toBeInViewport();
+      await latest.click(); await settleReadingLayout(scroller);
       await expect(latest).toHaveCount(0);
     }
     // Model the first small movement of a slow pull, still inside the old 80px

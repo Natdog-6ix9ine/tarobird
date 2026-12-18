@@ -6,5 +6,5 @@ export async function signedDeviceAction(url: string, token: string, key: KeyObj
   if (!response.ok) throw new Error(`device_action_challenge_${response.status}`);
   const statement = deviceActionStatementSchema.parse(await response.json());
   const proof = { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), key).toString("base64") };
-  return { statement, proof, body: { ...(action.operation === "approve" ? { code: action.target } : { deviceId: action.target }), proof } };
+  return { statement, proof, body: { ...(action.operation === "approve" || action.operation === "decision-pairing" ? { code: action.target } : { deviceId: action.target }), proof } };
 }

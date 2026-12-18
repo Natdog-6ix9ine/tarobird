@@ -50,10 +50,10 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); });
 
-const input = (operation: BotLocalRequest["operation"], data: Record<string, unknown> = {}, conversation?: string, requestId = randomUUID()): BotLocalRequest => ({ operation, host: "Windows", bot: "target", requestId, data, ...(conversation ? { conversation } : {}) });
+const input = (operation: BotLocalRequest["operation"], data: Record<string, unknown> = {}, conversation?: string, requestId: string = randomUUID()): BotLocalRequest => ({ operation, host: "Windows", bot: "target", requestId, data, ...(conversation ? { conversation } : {}) });
 const call = (request: BotLocalRequest) => source.local(request, "source", guard, true) as Promise<any>;
 const resolve = async () => call(input("resolve"));
-const send = (conversation: string, text: string, data: Record<string, unknown> = {}, requestId = randomUUID()) => call(input("send", { text, attachments: [], ...data }, conversation, requestId));
+const send = (conversation: string, text: string, data: Record<string, unknown> = {}, requestId: string = randomUUID()) => call(input("send", { text, attachments: [], ...data }, conversation, requestId));
 const wait = (conversation: string, messageId: string) => call(input("wait", { messageId }, conversation));
 const steering = async (messageId: string) => (JSON.parse((await b.store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [messageId]))!.blocks_json) as Block[]).find(block => block.type === "steering") as Extract<Block, { type: "steering" }> | undefined;
 /** A live turn on the receiving Host that the sending Bot started with a queued message. */

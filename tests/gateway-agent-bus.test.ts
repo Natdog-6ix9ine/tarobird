@@ -628,7 +628,7 @@ describe("Agent Bus runs through the real Gateway and local Bus", () => {
     expect(calls.get("gamma")).toBeUndefined();
     const saved = await new CrewRunStore(dir("alpha")).inspectLatest();
     expect(saved.run?.status).toBe("cancelled");
-    expect(Object.values(saved.run?.stages ?? {}).some(stage => stage?.status === "cancelled")).toBe(true);
+    expect(Object.values(saved.run?.stages ?? {}).some(stage => typeof stage === "object" && stage !== null && "status" in stage && stage.status === "cancelled")).toBe(true);
     const timeline = parseTimelineEvents(await readFile(path.join(dir("alpha"), "timeline.log.jsonl"), "utf8"));
     expect(timeline.some(event => event.type === "crew.run.cancelled" && event.outcome === "stopped")).toBe(true);
     expect(summarizeTimelineEvents(timeline).crewRunsFailedCount).toBe(0);

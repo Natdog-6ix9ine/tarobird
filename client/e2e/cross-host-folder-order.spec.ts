@@ -109,7 +109,6 @@ test('combined sidebar and manager share local order when only one registered ho
     const original = await folders.read('owner');
     await pair(page, a, '主机 A');
     await pair(page, b, '主机 B', true);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await sidebar(page).locator(`[data-host-id="${hostId(a)}"] [data-conversation-id="${chat.id}"]`).click();
 
     // An interrupted removal is registered but has no connection/directory.
@@ -185,7 +184,6 @@ test('desktop and phone interleave cross-host folders via actions and manager, p
 
     await pair(page, a, '主机 A');
     await pair(page, b, '主机 B', true);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
 
     await expect.poll(() => folderSequence(sidebar(page))).toEqual([
       '主机 A/分组 1',
@@ -426,7 +424,6 @@ test('same folder ID/name across hosts, host/folder renames, folder pins, global
     }
     await pair(page, a, '主机甲');
     await pair(page, b, '主机乙', true);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
 
     // Move 主机乙/工作 above 主机甲/工作 (both have bare id "work" and name "工作").
     const menu = page.getByRole('menu', { name: '分组操作', exact: true });
@@ -568,7 +565,6 @@ test('offline/reconnect, folder creation/deletion, and host removal merge stably
     await pair(page, b, '主机 B', true);
     await pair(page, c, '主机 C', true);
     await showDisconnectedBots(page);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
 
     // Put 乙分组 at top, then 丙分组 below it.
     const menu = page.getByRole('menu', { name: '分组操作', exact: true });
@@ -673,8 +669,8 @@ for (const locale of ['zh', 'en'] as const) test(`narrow desktop and mobile layo
   const a = await HubServer.start({ stateDir: path.join(root, 'a'), clientDir: path.resolve('dist') });
   const b = await HubServer.start({ stateDir: path.join(root, 'b'), origins: [a.url] });
   const names = locale === 'en'
-    ? { hostA: 'Studio Alpha', hostB: 'Studio Beta', folderA: 'Product Roadmap', folderB: 'Release Ops', chats: 'Chats', manager: 'Manage folders', close: 'Close folders' }
-    : { hostA: '工作室甲', hostB: '工作室乙', folderA: '季度产品规划与评审', folderB: '发布运维', chats: '按对话', manager: '管理分组', close: '关闭分组' };
+    ? { hostA: 'Studio Alpha', hostB: 'Studio Beta', folderA: 'Product Roadmap', folderB: 'Release Ops', manager: 'Manage folders', close: 'Close folders' }
+    : { hostA: '工作室甲', hostB: '工作室乙', folderA: '季度产品规划与评审', folderB: '发布运维', manager: '管理分组', close: '关闭分组' };
   try {
     await a.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('bot','Assistant','fixture',1)");
     await b.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('bot','Assistant','fixture',1)");
@@ -689,7 +685,7 @@ for (const locale of ['zh', 'en'] as const) test(`narrow desktop and mobile layo
       const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('tarocub-hosts-v1'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction('meta', 'readwrite'), store = tx.objectStore('meta'), read = store.get('preferences');
-        read.onsuccess = () => store.put(JSON.stringify({ ...JSON.parse(read.result ?? '{}'), locale: loc, sidebarLayout: 'conversations', sidebarGroupByHost: false }), 'preferences');
+        read.onsuccess = () => store.put(JSON.stringify({ ...JSON.parse(read.result ?? '{}'), locale: loc, sidebarGroupByHost: false }), 'preferences');
         tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
       });
       db.close();

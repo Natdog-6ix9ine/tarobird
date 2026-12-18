@@ -12,6 +12,12 @@ import { createAppPlatformTools } from "../src/gateway/app-tools.js";
 import { GatewayReceipts } from "../src/gateway/receipts.js";
 import { appAgentInstructions, appCapabilityInstructions, appTurnInstructions } from "../src/gateway/agent-instructions.js";
 import { runWidgetsCommand } from "../src/host-cli/widgets.js";
+type WidgetsClient = Parameters<typeof runWidgetsCommand>[0];
+function widgetClient(response: unknown) {
+  const request = vi.fn(async (_route: string, _method?: string, _body?: unknown) => response);
+  const client: WidgetsClient = { request: request as unknown as WidgetsClient["request"] };
+  return { request, client };
+}
 const input={title:"交付趋势",summary:"示例：周二完成 8 项。",html:"<button id='b'>查看</button><script>document.getElementById('b').onclick=()=>{};</script>"};
 const roots:string[]=[];
 afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
@@ -66,10 +72,10 @@ it("preserves the previous three-tool contract and provides compatibility guidan
 });
 it("headless CLI validates before the shared API and retains the caller request ID",async()=>{
   const root=await mkdtemp(path.join(os.tmpdir(),'widget-cli-'));roots.push(root);const file=path.join(root,'report.html');await writeFile(file,input.html);
-  const request=vi.fn(async()=>({id:'msg_one',conversationId:'chat',authorId:'owner',authorType:'user',blocks:[widgetBlock(input)],status:'complete',version:1,createdAt:1}));
-  expect(await runWidgetsCommand({request},'publish','chat',{htmlFile:file,title:input.title,summary:input.summary,requestId:'request_one'})).toMatchObject({delivered:true,authorType:'user',source:{messageId:'msg_one',blockIndex:0,version:1}});
+  const {request,client}=widgetClient({id:'msg_one',conversationId:'chat',authorId:'owner',authorType:'user',blocks:[widgetBlock(input)],status:'complete',version:1,createdAt:1});
+  expect(await runWidgetsCommand(client,'publish','chat',{htmlFile:file,title:input.title,summary:input.summary,requestId:'request_one'})).toMatchObject({delivered:true,authorType:'user',source:{messageId:'msg_one',blockIndex:0,version:1}});
   expect(request).toHaveBeenCalledWith('/api/conversations/chat/widgets','POST',{...input,requestId:'request_one'});
-  await writeFile(file,'<script>broken(</script>');await expect(runWidgetsCommand({request},'publish','chat',{htmlFile:file,title:input.title,summary:input.summary,requestId:'request_two'})).rejects.toThrow();expect(request).toHaveBeenCalledTimes(1);
+  await writeFile(file,'<script>broken(</script>');await expect(runWidgetsCommand(client,'publish','chat',{htmlFile:file,title:input.title,summary:input.summary,requestId:'request_two'})).rejects.toThrow();expect(request).toHaveBeenCalledTimes(1);
 });
 it("the shipped example is a valid self-contained widget",async()=>{expect(validateWidget({...input,html:await readFile('docs/examples/widget-release-timeline.html','utf8')})).toBeTruthy();});
 
@@ -94,5 +100,7 @@ it("minimal widget facts are shared without changing frozen tool definitions", a
   const sum = widgetGuidance.length + reportCompatibilityGuidance.length;
   expect(sum).toBeLessThan(4000);
   const html = await readFile('docs/examples/widget-scenario-explorer.html','utf8');
-  expect(validateWidget({ ...input, html }).html).toBe(html.trim());
+  const widget = validateWidget({ ...input, html });
+  if (!("html" in widget)) throw new Error("expected_html_widget");
+  expect(widget.html).toBe(html.trim());
 });

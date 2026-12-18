@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { gatewayConversationHistory } from "../src/gateway/conversation-history.js";
 import { CONVERSATION_HISTORY_CAPABILITY } from "../src/client-protocol/conversation-history.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
+import type { CoreBridgeLike } from "../src/core/types.js";
 import type { GatewayChannel } from "../src/gateway/channel.js";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -15,7 +16,7 @@ async function fixture() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "history-workspace-")); roots.push(dir);
   const configure = (value: object | string) => writeFile(path.join(dir, "config.json"), typeof value === "string" ? value : JSON.stringify(value));
   const bridge = { handleAuthorizedMessage: vi.fn(async () => ({ text: "unused" })),
-    getConversationHistory: vi.fn(async () => ({ supported: true, revision: "revision", sourceSessionId: "native-source", capabilities: { rewind: false, fork: true, anchoredFork: false } })),
+    getConversationHistory: vi.fn<NonNullable<CoreBridgeLike["getConversationHistory"]>>(async () => ({ supported: true, revision: "revision", sourceSessionId: "native-source", capabilities: { rewind: false, fork: true, anchoredFork: false } })),
     applyConversationHistory: vi.fn(async () => result), finalizeConversationHistory: vi.fn(async () => ({ revision: "next" })) };
   const channel = { transport: { capabilities: [CONVERSATION_HISTORY_CAPABILITY], requestLive: async () => ({ allowed: true }),
     enqueue: () => ({ persisted: Promise.resolve(), response: Promise.resolve(null) }) }, canSteerConversation: async () => true, isConversationProcessing: () => false } as unknown as GatewayChannel;

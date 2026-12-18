@@ -1,3 +1,4 @@
+import { openBotSettings, openHistoryChat } from "./fixtures/bot-settings.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { revealDesktopAction } from "./fixtures/desktop-actions.js";
 import { test, expect, type Page } from "@playwright/test";
@@ -16,13 +17,13 @@ async function pair(page: Page, hub: HubServer) {
   await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
   await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page);
 }
-async function openSettings(page: Page, id: string, name: string) {
+async function openSettings(page: Page, chat: string, name: string) {
   if (page.viewportSize()!.width <= 760) {
     await mobileHome(page).getByRole("navigation").getByRole("button", { name: "Bot", exact: true }).click();
     await mobileHome(page).getByRole("button", { name: `${name} 的 Bot 设置`, exact: true }).click();
   } else {
-    await page.locator(`.host-workspace:not([hidden]) [data-bot-id="${id}"] .bot-identity`).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Bot 设置", exact: true }).click();
+    await openHistoryChat(page, chat);
+    await openBotSettings(page);
   }
 }
 for (const phoneDeletes of [true, false]) test(`Bot deletion confirms effects and synchronizes on both devices (phone: ${phoneDeletes})`, async ({ browser }, info) => {
@@ -38,7 +39,7 @@ for (const phoneDeletes of [true, false]) test(`Bot deletion confirms effects an
   const source = phoneDeletes ? phone : desktop, other = phoneDeletes ? desktop : phone;
   try {
     await pair(desktop, hub); await pair(phone, hub);
-    await openSettings(source, bot.id, bot.name);
+    await openSettings(source, chat.title, bot.name);
     await settings(source).getByRole("button", { name: "删除 Bot", exact: true }).click();
     await expect(confirmation(source)).toContainText("历史消息、附件和主机工作区文件保留");
     await expect(confirmation(source)).toContainText(bot.name);
@@ -50,16 +51,17 @@ for (const phoneDeletes of [true, false]) test(`Bot deletion confirms effects an
     await expect(settings(source)).toHaveCount(0);
     await expect.poll(async () => (await hub.store.bots("owner")).map(b => b.id)).toEqual([peer.id]);
     await expect.poll(async () => (await hub.store.conversations("owner")).find(c => c.id === chat.id)?.archived).toBe(true);
-    await selectConversation(other, group.title);
+    if (phoneDeletes) await openHistoryChat(other, group.title);
+    else await selectConversation(other, group.title);
     await expect(other.locator('.conversation-header')).not.toContainText(bot.name);
     // A refreshed ready frame must keep the Bot retired, not just hide it locally.
     for (const page of [desktop, phone]) {
       await page.reload(); await waitForClientOnline(page);
-      await openSettings(page, peer.id, peer.name);
+      await openSettings(page, group.title, peer.name);
       await expect(settings(page)).toContainText(peer.name);
       await settings(page).getByRole("button", { name: "关闭 Bot 设置", exact: true }).click();
       if (page.viewportSize()!.width <= 760) await openWorkspacePage(page, "已归档对话");
-      else { await revealDesktopAction(page, "已归档对话"); await page.getByRole("button", { name: /^已归档对话/ }).filter({ visible: true }).click(); }
+      else { await page.getByRole("button", { name: /^(返回聊天|关闭对话详情)$/ }).click(); await revealDesktopAction(page, "已归档对话"); await page.getByRole("button", { name: /^已归档对话/ }).filter({ visible: true }).click(); }
       const archived = page.getByRole("dialog", { name: "已归档对话", exact: true }).getByRole("article", { name: chat.title, exact: true });
       await expect(archived.getByRole("button", { name: "恢复", exact: true })).toBeDisabled();
       await archived.getByRole("button", { name: "查看记录", exact: true }).click();

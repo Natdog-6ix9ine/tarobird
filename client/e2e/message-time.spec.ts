@@ -7,6 +7,7 @@ import { HubServer } from "../../src/hub/server.js";
 import type { RunSummary } from "../../src/client-protocol/run.js";
 import { mobileHome, showDisconnectedBots, selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 import { openSettings, closeSettings } from "./fixtures/settings.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // Message timestamps add the day once a message is older than today. The
 // longer text must stay on one line beside the author, reply status and the
@@ -134,7 +135,7 @@ for (const touch of [true, false]) test(`message timestamps add the day for olde
       if (touch) continue;
       // Board panes are the narrowest message columns and always reserve the actions.
       await setPalette(page, "saved"); await page.setViewportSize({ width: 1360, height: 1900 });
-      await page.getByRole("button", { name: english ? "Open ADHD mode" : "打开 ADHD 模式", exact: true }).click();
+      await openBoard(page, english);
       for (const title of [chat.title, ...others.map(other => other.title)]) await page.getByRole("checkbox", { name: english ? `Add to board: 示例主机 · ${title}` : `加入面板：示例主机 · ${title}`, exact: true }).check();
       await page.getByLabel(english ? "ADHD columns per row" : "ADHD 每行窗口数", { exact: true }).selectOption("6");
       const cardRows = `.adhd-card[data-pane-conversation="${chat.id}"] article.message`, label = `${english ? "en" : "zh"} board pane`;
@@ -180,6 +181,12 @@ async function returnAfterMidnight(page: Page): Promise<number> {
   return midnight;
 }
 const clockOnly = /^\d{2}:\d{2}$/;
+/** A Host without projects offers the board in the workspace menu, in either language. */
+async function openBoard(page: Page, english: boolean) {
+  if (!english) return openAdhdBoard(page);
+  await page.getByRole("button", { name: /^Workspace:/ }).filter({ visible: true }).first().click();
+  await page.getByRole("button", { name: "ADHD conversation board", exact: true }).click();
+}
 
 // The App stays open across midnight: wording that is relative to today must follow the local
 // day by itself, in the message list, a board pane, both conversation lists and the phone sheet.
@@ -272,7 +279,6 @@ for (const touch of [true, false]) for (const english of [false, true]) test(`re
 
     // The desktop conversation list shows row times in its per-conversation layout.
     const sidebar = page.locator(".host-workspace:not([hidden]) .sidebar");
-    await sidebar.getByRole("button", { name: text("按对话", "Chats"), exact: true }).click();
     const listTime = (title: string) => sidebar.locator(".conversation-row").filter({ has: page.getByText(title, { exact: true }) }).locator(".inbox-row-meta time");
     const day0 = await page.evaluate(() => Date.now()), clock = stamp(0, day0);
     expect(clock).toMatch(clockOnly);
@@ -285,7 +291,7 @@ for (const touch of [true, false]) for (const english of [false, true]) test(`re
     await holds(day1, `${name} after midnight`);
     await page.screenshot({ path: info.outputPath(`message-day-${english ? "en" : "zh"}-1360.png`), animations: "disabled" });
     // A board pane uses the compact form: today's clock gains its numeric day at the next midnight.
-    await page.getByRole("button", { name: text("打开 ADHD 模式", "Open ADHD mode"), exact: true }).click();
+    await openBoard(page, english);
     await page.getByRole("checkbox", { name: text(`加入面板：示例主机 · ${chat.title}`, `Add to board: 示例主机 · ${chat.title}`), exact: true }).check();
     const paneRows = `.adhd-card[data-pane-conversation="${chat.id}"] article.message`;
     // The board's own conversation list is not rendered by any conversation view.

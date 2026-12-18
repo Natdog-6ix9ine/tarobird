@@ -66,8 +66,9 @@ describe("an idle sweep that meets a native control", () => {
     r.gate.hold = true;
     const swept = r.sweep();
     await r.waitHeld();
-    const live = r.adapter.piNative.getLiveSession(r.sessionId)!;
-    const changed = live.setModel({ provider: "alpha", modelId: "two" } as never, { isCurrent: async () => true });
+    const live = r.adapter.piNative.getLiveSession?.(r.sessionId);
+    expect(live).toBeDefined();
+    const changed = live!.setModel({ provider: "alpha", modelId: "two" } as never, { isCurrent: async () => true });
     await sleep(10);
     r.gate.release!();
     await swept;

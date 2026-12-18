@@ -3,6 +3,7 @@ import { agentBusConfigSchema, agentBusCreateSchema, agentBusUpdateSchema, agent
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import { GatewayAgentBusRuns, observeAgentBusRun } from "../src/gateway/agent-bus.js";
 import type { BusDelegateInput } from "../src/bus/bus-client.js";
+import type { CoreBridgeLike } from "../src/core/types.js";
 
 const base = { name: "Research", mode: "chain", coordinator: { botId: "alpha" }, members: [{ botId: "beta" }] };
 it("treats invisible-only optional role instructions as omitted on write while preserving historical content", () => {
@@ -47,7 +48,7 @@ it("rejects instruction arrays without exact, trusted conversation bindings", ()
 it("binds tasks to repeated Bot slots despite out-of-order execution and completion", async () => {
   const reports: any[] = [], calls: BusDelegateInput[] = [], finish: (() => void)[] = [];
   const delegate = vi.fn(async (args: BusDelegateInput) => { calls.push(args); await new Promise<void>(r => finish.push(r)); return { success: true, text: args.prompt, fromInstance: "beta" }; });
-  const bridge = { handleAuthorizedMessage: vi.fn(async () => ({ text: "coordinator result" })) };
+  const bridge = { handleAuthorizedMessage: vi.fn(async (_turn: Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0]) => ({ text: "coordinator result" })) };
   const observed = observeAgentBusRun({ transport: { enqueue: (_m, p) => { reports.push(p); return { persisted: Promise.resolve(), response: Promise.resolve(null) }; } },
     runs: new GatewayAgentBusRuns(), botId: "alpha", messageId: "msg_run", dispatch: { ...dispatch, instructions: ["research-only", "valuation-only"], coordinatorInstruction: "coordinator-only" },
     runtime: Object.assign(createCoreServiceRuntime(), { busRuntime: { delegateToInstance: delegate } }), bridge });

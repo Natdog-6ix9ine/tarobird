@@ -1,4 +1,5 @@
 import { preparePairing } from "./fixtures/pairing-invite.js";
+import { openCompletedTurn, taskMember } from "./fixtures/background-task-groups.js";
 import { settleReadingLayout } from "./fixtures/reading-position.js";
 // Regression cases independently reproduced by Opus during the group UI audit.
 import { test, expect, type Page } from "@playwright/test";
@@ -47,10 +48,32 @@ async function setup(page: Page, tasksRoute?: (url: string, input?: { taskId?: s
 async function start(page: Page) {
   await page.getByRole("textbox", { name: "消息", exact: true }).fill("把帖子、回帖和 GitHub 视频整理成素材。");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await page.locator(".message-scroll").getByText("后台任务已安排。", { exact: true }).waitFor();
   const card = page.locator(".background-task-group").first();
-  await expect(card.locator(".background-task-row:visible")).toHaveCount(3);
+  await expect(card.locator(".background-group-heading")).toContainText("3 个后台任务");
+  await expect(card.locator(".background-group-heading")).toHaveAttribute("aria-expanded", "false");
+  await expect(card.locator(".background-task-row:visible")).toHaveCount(0);
   return card;
 }
+
+test("a group heading click survives the running count disappearing under the pointer", async ({ page }) => {
+  const env = await setup(page);
+  try {
+    const card = await start(page);
+    const heading = card.locator(".background-group-heading");
+    await env.emitters[0]!(event(0, { type: "scope_status", status: "done" }));
+    const running = heading.locator(".is-running");
+    await expect(running).toHaveText("1 运行中");
+    const bounds = (await running.boundingBox())!;
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await env.emitters[0]!(event(1, { type: "scope_status", status: "error" }));
+    await expect(heading).toContainText("2 完成 · 1 失败");
+    await page.mouse.up();
+    await expect(heading).toHaveAttribute("aria-expanded", "true");
+    await expect(card.locator(".background-task-row:visible")).toHaveCount(3);
+  } finally { await env.cleanup(); }
+});
 
 test("group pointer and keyboard menus never target only the anchor", async ({ page }, info) => {
   test.setTimeout(60_000); await page.setViewportSize({ width: 1360, height: 900 });
@@ -65,6 +88,7 @@ test("group pointer and keyboard menus never target only the anchor", async ({ p
     console.log("F1 message menu opened on group:", opened, JSON.stringify(items));
     await page.screenshot({ path: info.outputPath("f1-group-contextmenu.png") });
     expect(opened, "group must not open a single-message menu").toBe(false);
+    await card.locator(".background-group-heading").click();
     await card.locator(".background-task-row").first().focus(); await page.keyboard.press("Shift+F10");
     await expect(menu).toHaveCount(0);
   } finally { await env.cleanup(); }
@@ -75,24 +99,35 @@ test("standalone report handoff preserves its existing process reader", async ({
   const env = await setup(page);
   try {
     const card = await start(page);
-    await card.locator(".background-task-row:visible").nth(1).click();
-    const dialog = page.getByRole("dialog", { name: "运行过程", exact: true });
-    await expect(dialog).toBeVisible();
+    await card.locator(".background-group-heading").click();
+    const video = taskMember(card, names[1]!);
+    await expect(video.row).toHaveAttribute("aria-expanded", "true");
+    await video.trigger.click();
+    await expect(video.reader).toContainText("素材_1.md");
+    await expect(video.reader).toBeVisible();
     await env.emitters[0]!(event(1, { type: "tool_result", toolUseId: "read_1", output: "视频已下载", exitCode: 0 }));
     await env.emitters[0]!(event(1, { type: "scope_status", status: "done" }));
     await env.emitters[0]!({ type: "task_notification", origin: "bound", scopeId: "round_0_task_1", status: "completed", text: "## 视频下载报告\n\n两段视频均已下载。" });
-    await expect(page.locator(".native-run").filter({ hasText: "视频下载报告" })).toBeVisible();
+    const report = page.locator(".background-report").filter({ hasText: "视频下载报告" });
+    await expect(report).toBeVisible();
     const snapshot = await env.hub.store.snapshot("owner", env.chat.id);
-    const member = snapshot.messages.find(m => m.blocks.some(b => b.type === "card" && (b.extra as any)?.scopedRun && JSON.stringify(b).includes("视频下载报告")));
-    console.log("F2 graduated card keeps group metadata:", !!(member?.blocks[0] as any)?.extra?.backgroundTaskGroup, "group rows now:", await card.locator(".background-task-row").count());
-    await page.waitForTimeout(500);
-    const still = await dialog.isVisible();
-    console.log("F2 reader still open after graduation:", still, "activeElement:", await page.evaluate(() => document.activeElement?.tagName + "." + document.activeElement?.className));
+    const member = snapshot.messages.find(message => message.blocks.some(block => block.type === "card" && block.extra?.scopedRun && JSON.stringify(block).includes("视频下载报告")));
+    expect(member).toBeDefined();
+    expect(member!.blocks.some(block => block.type === "card" && block.extra?.backgroundTaskGroup)).toBe(false);
+    await expect(card.locator(".background-task-row")).toHaveCount(2);
+    const reader = report.getByRole("region", { name: "运行过程", exact: true });
+    await expect(reader).toBeVisible();
+    await expect(reader).toContainText("素材_1.md");
+    await settleReadingLayout(page.locator(".message-scroll"));
     await page.screenshot({ path: info.outputPath("f2-after-graduation.png") });
-    expect(still, "open process reader must survive its member leaving the group").toBe(true);
-    await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+    await expect(reader, "open process reader must survive its member leaving the group").toBeVisible();
+    await reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+    await expect(report.getByRole("button", { name: "查看运行过程", exact: true })).toBeFocused();
+    await report.getByRole("button", { name: "定位后台任务组", exact: true }).click();
+    await expect(page.locator(`[data-background-message-id="${member!.id}"] .background-task-row`)).toBeFocused();
+    await expect(page.locator('.background-task-row:focus')).toContainText("下载");
     await page.reload(); await page.locator(".conversation-row").filter({ hasText: env.chat.title }).click();
-    await expect(page.getByRole("dialog", { name: "运行过程", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "运行过程", exact: true })).toHaveCount(0);
   } finally { await env.cleanup(); }
 });
 
@@ -103,9 +138,11 @@ test("finished groups do not hide unrelated running shell tasks", async ({ page 
   try {
     const card = await start(page);
     for (const i of [0, 1]) await env.emitters[0]!(event(i, { type: "scope_status", status: "done" }));
-    await expect(card).toHaveClass(/is-collapsed/); await expect(card).toContainText("3 个后台任务已完成");
+    await openCompletedTurn(page);
+    await expect(card).toHaveClass(/is-collapsed/); await expect(card).toContainText("3 个后台任务 · 3 完成");
     shell = true; await page.reload(); await page.locator(".conversation-row").filter({ hasText: env.chat.title }).click();
-    await expect(page.locator(".background-task-group").first()).toContainText("3 个后台任务已完成");
+    await openCompletedTurn(page);
+    await expect(page.locator(".background-task-group").first()).toContainText("3 个后台任务 · 3 完成");
     await page.waitForTimeout(1500);
     const trigger = page.locator(".engine-tasks-trigger");
     const present = await trigger.count(), visible = present ? await trigger.isVisible() : false;
@@ -156,6 +193,7 @@ test("locating the anchor reveals its row in a folded group", async ({ page }, i
   try {
     const card = await start(page);
     for (const i of [0, 1]) await env.emitters[0]!(event(i, { type: "scope_status", status: "done" }));
+    await openCompletedTurn(page);
     await expect(card).toHaveClass(/is-collapsed/);
     // A quote from an old client can address the first original member.
     const id = await card.getAttribute("data-background-group-id");
@@ -166,11 +204,11 @@ test("locating the anchor reveals its row in a folded group", async ({ page }, i
     await expect(reply).toBeVisible();
     await reply.getByRole("button", { name: "查看回复对应的消息", exact: true }).click();
     await expect(page.locator(".focused-message .background-task-group")).toHaveCount(1);
-    await page.waitForTimeout(400);
+    await expect(taskMember(card, names[0]!).row).toBeFocused();
     const cls = await card.getAttribute("class"), rows = await card.locator(".background-task-row:visible").count();
     console.log("F5 after locating anchor member:", cls, "visible rows:", rows);
     await page.screenshot({ path: info.outputPath("f5-anchor-locate.png") });
-    expect(rows, "located member row should be revealed like non-anchor members").toBeGreaterThan(0);
+    expect(rows, "located member row should be revealed like non-anchor members").toBe(3);
   } finally { await env.cleanup(); }
 });
 
@@ -179,7 +217,6 @@ test("folded active groups honestly show offline uncertainty", async ({ page }, 
   const env = await setup(page);
   try {
     const card = await start(page);
-    await card.locator(".background-group-heading").click();
     await expect(card).toHaveClass(/is-collapsed/);
     await env.gateway.disconnect();
     await page.waitForTimeout(2500);
@@ -193,28 +230,33 @@ test("folded active groups honestly show offline uncertainty", async ({ page }, 
   } finally { await env.cleanup().catch(() => undefined); }
 });
 
-test("F7 same-group new member re-expands; sixth running member placement", async ({ page }, info) => {
+test("F7 a growing group stays folded; one click reveals all six", async ({ page }, info) => {
   test.setTimeout(60_000); await page.setViewportSize({ width: 1360, height: 900 });
   const env = await setup(page);
   try {
     const card = await start(page);
     for (const i of [0, 1]) await env.emitters[0]!(event(i, { type: "scope_status", status: "done" }));
+    await openCompletedTurn(page);
     await expect(card).toHaveClass(/is-collapsed/);
     const extra = (i: number, inner: ScopedEngineEvent): EngineStreamEvent => ({ type: "scoped", origin: "bound", detached: true, scope: { id: `round_0_task_${i}`, kind: "subagent", label: `追加任务 ${i}` }, event: inner });
     await env.emitters[0]!(extra(3, { type: "tool_use", toolUseId: "x3", toolName: "Read", toolInput: { file_path: "a.md" } }));
-    await expect(card).toHaveClass(/is-expanded/);
-    console.log("F7 re-expanded after new member:", await card.getAttribute("class"));
+    await expect(card.locator(".background-group-heading")).toContainText("4 个后台任务");
+    await expect(card).toHaveClass(/is-collapsed/);
     await env.emitters[0]!(extra(3, { type: "scope_status", status: "done" }));
     await env.emitters[0]!(extra(4, { type: "tool_use", toolUseId: "x4", toolName: "Read", toolInput: { file_path: "b.md" } }));
     await env.emitters[0]!(extra(4, { type: "scope_status", status: "done" }));
     await env.emitters[0]!(extra(5, { type: "tool_use", toolUseId: "x5", toolName: "Read", toolInput: { file_path: "c.md" } }));
+    await expect(card.locator(".background-group-heading")).toContainText("6 个后台任务");
+    await card.locator(".background-group-heading").click();
     await expect(card).toHaveClass(/is-expanded/);
-    await page.waitForTimeout(400);
     const visible = await card.locator(".background-task-row:visible").evaluateAll(rows => rows.map(r => (r as HTMLElement).innerText.replace(/\s+/g, " ")));
-    console.log("F7 heading:", JSON.stringify(await card.locator(".background-group-heading").innerText()), "visible rows:", JSON.stringify(visible), "more:", await card.locator(".background-group-more").innerText().catch(() => "-"));
-    expect(visible).toHaveLength(5);
+    expect(visible).toHaveLength(6);
     expect(visible.some(row => row.includes("追加任务 5"))).toBe(true);
     await page.screenshot({ path: info.outputPath("f7-sixth-running.png") });
+    await env.emitters[0]!(extra(5, { type: "scope_status", status: "done" }));
+    await expect(card.locator(".background-group-heading")).toContainText("6 个后台任务 · 6 完成");
+    await expect(card.locator(".background-group-heading")).toHaveAttribute("aria-expanded", "true");
+    await expect(card.locator(".background-task-row:visible")).toHaveCount(6);
   } finally { await env.cleanup(); }
 });
 
@@ -224,6 +266,7 @@ test("a finished group the user expanded stays expanded after virtualization rem
   try {
     const card = await start(page);
     for (const i of [0, 1]) await env.emitters[0]!(event(i, { type: "scope_status", status: "done" }));
+    await openCompletedTurn(page);
     await expect(card).toHaveClass(/is-collapsed/);
     await card.locator(".background-group-heading").click(); await expect(card).toHaveClass(/is-expanded/);
     // Focus keeps a row mounted; release it so the virtual list may unmount the card.
@@ -234,7 +277,10 @@ test("a finished group the user expanded stays expanded after virtualization rem
     // Enter history reading through real input; setting scrollTop alone while
     // still following the tail can be undone by late row measurements in WebKit.
     await scroller.press("Home");
-    await expect.poll(async () => { await scroller.evaluate(node => { node.scrollTop = 0; }); return page.locator(".background-task-group").count(); }).toBe(1);
+    const turn = scroller.locator(".native-run:not(.is-scoped) .native-run-heading");
+    await expect(turn).toBeInViewport();
+    await turn.getByRole("button", { name: "查看运行过程", exact: true }).click();
+    await expect(page.locator(".background-task-group")).toHaveCount(1);
     await expect(page.locator(".background-task-group").first()).toHaveClass(/is-expanded/);
     await expect(page.locator(".background-task-group").first().locator(".background-task-row:visible")).toHaveCount(3);
     await page.screenshot({ path: info.outputPath("bg2-remount-expanded.png") });
@@ -287,11 +333,18 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await dialog.getByRole("button", { name: "关闭任务列表", exact: true }).click(); await expect(manager).toBeFocused();
     await expect(dock).toContainText("2 运行中"); // A native ACK must never finish a saved group by guesswork.
     await dock.click(); await expect(card).toBeInViewport(); await expect(dock).toHaveCount(0);
-    await card.locator(".background-task-row").first().click();
-    const reader = page.getByRole("dialog", { name: "运行过程", exact: true }); await expect(reader).toBeVisible();
+    const first = taskMember(card, names[0]!);
+    await expect(first.row).toBeFocused();
+    await first.trigger.click();
+    await expect(first.reader).toBeVisible();
+    await expect(first.reader).toContainText("素材_0.md");
     for (const i of [0, 1]) await env.emitters[0]!(event(i, { type: "scope_status", status: "done" }));
-    await expect(reader).toBeVisible(); await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
-    await expect(card).toHaveClass(/is-collapsed/); await expect(card).toContainText("3 个后台任务已完成");
+    await expect(card.locator(".background-group-heading")).toContainText("3 个后台任务 · 3 完成");
+    await expect(first.reader).toBeVisible();
+    await expect(first.reader).toContainText("素材_0.md");
+    await first.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+    await expect(first.trigger).toBeFocused();
+    await expect(card).toHaveClass(/is-expanded/); await expect(card).toContainText("3 个后台任务 · 3 完成");
     await expect(manager).toContainText("2 个任务执行中"); // Unrelated agent/shell remain visible after the group finishes.
     await page.screenshot({ path: info.outputPath(`${width}-${theme}-completed.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -388,10 +441,12 @@ test("a handled task-group location does not undo folding after remount", async 
     for (let i = 0; i < 60; i++) await env.gateway.send(env.chat.id, { text: `后续消息 ${i + 1}\n\n这是用于检查历史阅读的独立内容。` });
     const scroller = page.locator(".message-scroll"), card = page.locator(".background-task-group").first();
     const dock = page.getByRole("button", { name: "定位后台任务组", exact: true });
+    await expect(scroller.getByText("后续消息 60", { exact: true })).toBeVisible();
     await settleReadingLayout(scroller);
     await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
     await expect(dock).toBeVisible(); await dock.click();
     await expect(card).toBeInViewport(); await expect(card).toHaveClass(/is-expanded/);
+    await expect(taskMember(card, names[0]!).row).toBeFocused();
     await card.locator(".background-group-heading").click(); await expect(card).toHaveClass(/is-collapsed/);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await expect.poll(async () => { await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; }); return card.count(); }).toBe(0);
@@ -399,10 +454,14 @@ test("a handled task-group location does not undo folding after remount", async 
     await expect.poll(async () => { await scroller.evaluate(node => { node.scrollTop = 0; }); return card.count(); }).toBe(1);
     await expect(card).toHaveClass(/is-collapsed/);
     // A new explicit location of that same task still reveals it.
-    await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await settleReadingLayout(scroller);
+    await scroller.press("End");
+    await expect(scroller.getByText("后续消息 60", { exact: true })).toBeInViewport();
     await expect(dock).toBeVisible(); await dock.click();
     await expect(card).toBeInViewport(); await expect(card).toHaveClass(/is-expanded/);
+    await expect(taskMember(card, names[0]!).row).toBeFocused();
     for (const i of [0, 1]) await env.emitters[0]!(event(i, { type: "scope_status", status: "done" }));
-    await expect(card).toHaveClass(/is-collapsed/);
+    await expect(card.locator(".background-group-heading")).toContainText("3 个后台任务 · 3 完成");
+    await expect(card).toHaveClass(/is-expanded/);
   } finally { await env.cleanup(); }
 });

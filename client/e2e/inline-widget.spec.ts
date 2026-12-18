@@ -12,6 +12,7 @@ import { createCoreServiceRuntime } from '../../src/core/runtime.js';
 import { widgetBlock } from '../../src/client-protocol/widget.js';
 import { selectConversation, waitForClientOnline } from './fixtures/mobile.js';
 import { monoAccents } from '../src/palettes.js';
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({serviceWorkers:'block'});
 async function fixture(page:Page, html?:string, compatibility=false) {
@@ -58,7 +59,7 @@ test('native tool report: local filters, themes, expansion, reload, phone and AD
   await page.setViewportSize({width:1360,height:900});
   for(let i=2;i<=6;i++)await f.hub.store.createConversation('owner',['alpha'],'窄屏窗口'+i,'narrow_'+i);
   await page.reload();await waitForClientOnline(page);
-  await page.getByRole('button',{name:'打开 ADHD 模式',exact:true}).click();await page.getByRole('checkbox',{name:/加入面板：.*交互报告/}).check();
+  await openAdhdBoard(page);await page.getByRole('checkbox',{name:/加入面板：.*交互报告/}).check();
   for(let i=2;i<=6;i++)await page.getByRole('checkbox',{name:new RegExp('加入面板：.*窄屏窗口'+i)}).check();
   await page.getByRole('combobox',{name:'ADHD 每行窗口数'}).selectOption('6');await expect(page.locator('.adhd-card')).toHaveCount(6);await expect(guest(page).locator('#delivery')).toBeVisible();
   expect(await guest(page).locator('body').evaluate(node=>node.clientWidth)).toBeLessThan(300);

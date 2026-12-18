@@ -92,14 +92,17 @@ describe("conversation navigation excerpts", () => {
     const record = createRunRecord();
     recordRunEvent(record, { type: "context_compaction", id: "maintenance", status: "started" });
     const run = summarizeRun(record, "running");
-    for (const extra of [
+    const current = run.current;
+    if (!current) throw new Error("expected_current_run");
+    const extras: NonNullable<Extract<Block, { type: "card" }>["extra"]>[] = [
       { nativeRun: { ...run, phase: "done" } },
       { nativeRun: { ...run, phase: "stopping" } },
-      { nativeRun: { ...run, current: { ...run.current, status: "done" } } },
-      { nativeRun: { ...run, current: { ...run.current, kind: "tool" } } },
-      { nativeRun: { current: run.current } },
+      { nativeRun: { ...run, current: { ...current, status: "done" } } },
+      { nativeRun: { ...run, current: { ...current, kind: "tool" } } },
+      { nativeRun: { current } },
       { scopedRun: run },
-    ]) {
+    ];
+    for (const extra of extras) {
       expect(conversationBlocksPreview([{ type: "card", summary: "保留卡片摘要", elements: [], extra }])).toBe("保留卡片摘要");
     }
     recordRunEvent(record, { type: "assistant_text", text: "继续处理。" });

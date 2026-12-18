@@ -2,13 +2,14 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
   handleCronCommand,
   isCronCommand,
   type CronCommandContext,
 } from "../src/core/shared/cron-commands.js";
+import type { ReplyChannel } from "../src/runtime/reply-channel.js";
 import { CronStore } from "../src/state/cron-store.js";
 import { formatInCronTimezone } from "../src/state/cron-timezone.js";
 import { CronScheduler } from "../src/runtime/cron-scheduler.js";
@@ -21,7 +22,7 @@ interface Harness {
   stateDir: string;
   store: CronStore;
   scheduler: CronScheduler;
-  api: { sendMessage: ReturnType<typeof vi.fn> };
+  api: { sendMessage: Mock<ReplyChannel["sendMessage"]> };
   executor: ReturnType<typeof vi.fn>;
   cleanup: () => Promise<void>;
 }
@@ -37,7 +38,7 @@ async function makeHarness(): Promise<Harness> {
     logger: { error: vi.fn(), warn: vi.fn() },
   });
   const api = {
-    sendMessage: vi.fn().mockResolvedValue({ message_id: 1 }),
+    sendMessage: vi.fn<ReplyChannel["sendMessage"]>().mockResolvedValue({ message_id: 1 }),
   };
 
   return {

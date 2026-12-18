@@ -29,7 +29,7 @@ it("carries a real Hub review-input record through Gateway and Core, replying to
       input.nativeInput!.onProgress({ state: "dequeued" }); input.nativeInput!.onProgress({ state: "received" });
       return { text: "NEW_REPLY_IN_OWN_BUBBLE" };
     });
-    const bridge: CoreBridgeLike = { handleAuthorizedMessage: engine, supportsSteering: () => true, inFlightSendBehavior: async () => "steer", steerActiveTurn: vi.fn(), backgroundInputTarget: async () => "review-token", nativeInputCapability: async () => ({ cancel: true, sendNow: true, modelReceipt: true }) };
+    const bridge: CoreBridgeLike = { handleAuthorizedMessage: engine, supportsSteering: () => true, inFlightSendBehavior: async (): Promise<"steer"> => "steer", steerActiveTurn: vi.fn(), backgroundInputTarget: async () => "review-token", nativeInputCapability: async () => ({ cancel: true, sendNow: true, modelReceipt: true }) };
     channel = await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "alpha", secret, bridge, runtime, engine: "claude" });
     await until(async () => (await hub.store.bots("owner"))[0]?.online === 1);
     const conversation = await hub.store.createConversation("owner", ["alpha"], "Review", "review-roundtrip");

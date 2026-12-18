@@ -7,7 +7,7 @@ export async function revealDesktopAction(page: Page, name: string) {
   if (await page.getByRole('button', { name, exact: true }).filter({ visible: true }).count()) return;
   if (['新建对话', '新建 Bot', '新建群聊', '新建定时任务'].includes(name)) {
     await page.getByRole('button', { name: '新建', exact: true }).filter({ visible: true }).click();
-  } else if (['网络与连接', '连接状态与线路', 'Connection status & routes', '定时任务', '文件中心', 'Skills 与 MCP', '运行状态', '设备与网络', '连接另一台主机', '已归档对话', '插件市场', 'Operations', 'File center', 'Skills & MCP', 'Plugins'].includes(name)) {
+  } else if (['网络与连接', '连接状态与线路', 'Connection status & routes', '定时任务', '文件中心', 'Skills 与 MCP', '运行状态', '设备与网络', '已归档对话', '插件市场', 'Operations', 'File center', 'Skills & MCP', 'Plugins'].includes(name)) {
     await page.getByRole('button', { name: /^(工作台：|Workspace:)/ }).filter({ visible: true }).click();
   } else if (name === '对话设置' || name === '调整 Bot 思考强度') {
     await page.getByRole('button', { name: '查看对话详情', exact: true }).filter({ visible: true }).click();
@@ -22,6 +22,11 @@ export async function revealDesktopAction(page: Page, name: string) {
 export async function clickAppAction(page: Page, name: string, target?: Locator) {
   if ((page.viewportSize()?.width ?? 1360) <= 760 && ['引导当前任务', '停止当前轮次'].includes(name) && !await page.getByRole('button', { name, exact: true }).filter({ visible: true }).count()) {
     await page.getByRole('button', { name: '更多聊天操作', exact: true }).click();
+  }
+  if (name === '连接另一台主机' && (page.viewportSize()?.width ?? 1360) > 760) {
+    await clickAppAction(page, '网络与连接');
+    await page.getByRole('dialog', { name: '网络与连接', exact: true }).getByRole('button', { name: '加入网络', exact: true }).click();
+    return;
   }
   if (name === '全部话题' && (page.viewportSize()?.width ?? 1360) > 760) {
     await revealDesktopAction(page, name);

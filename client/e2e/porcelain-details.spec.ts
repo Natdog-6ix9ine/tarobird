@@ -10,6 +10,7 @@ import { HubServer } from "../../src/hub/server.js";
 import { openDesktopListOptions, showDisconnectedBots, selectConversation, waitForClientOnline, openMobileHome, mobileHome } from "./fixtures/mobile.js";
 import { openSettings, closeSettings } from "./fixtures/settings.js";
 import { openWorkspacePage } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 async function fixture(page: Page, run: (hub: HubServer, conversationId: string) => Promise<void>, botName = "研究助手") {
@@ -36,7 +37,7 @@ test("the personal avatar restores focus without a ring in chat and ADHD", async
   const previous = browserName === "webkit" && process.platform === "darwin" ? "Alt+Shift+Tab" : "Shift+Tab";
   await fixture(page, async () => {
     for (const layout of ["chat", "adhd"]) {
-      if (layout === "adhd") await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      if (layout === "adhd") await openAdhdBoard(page);
       const avatar = page.locator('.sidebar-footer [data-settings-entry="profile"]').filter({ visible: true });
       const paint = () => avatar.evaluate(node => { const style = getComputedStyle(node); return { outline: style.outlineStyle, shadow: style.boxShadow, background: style.backgroundColor }; });
       for (const theme of ["light", "dark"]) {
@@ -66,25 +67,23 @@ test("Tab marks sidebar modes quietly without changing the selected mode", async
   await fixture(page, async () => {
     for (const theme of ["light", "dark"]) {
       await page.evaluate(theme => Object.assign(document.documentElement.dataset, { palette: "mono", theme }), theme);
-      const group = page.getByRole("group", { name: "列表排列方式", exact: true }).filter({ visible: true });
-      const bot = group.getByRole("button", { name: "按 Bot", exact: true });
-      const chat = group.getByRole("button", { name: "按对话", exact: true });
-      const adhd = group.getByRole("button", { name: "打开 ADHD 模式", exact: true });
-      await chat.click(); await chat.focus(); await page.mouse.move(1200, 30); await page.keyboard.press(previous);
-      await expect(bot).toBeFocused(); await expect(bot).toHaveAttribute("aria-pressed", "false"); await expect(chat).toHaveAttribute("aria-pressed", "true");
-      await expect(bot).toHaveCSS("outline-style", "none"); await expect(bot).toHaveCSS("text-decoration-line", "underline");
+      const group = page.getByRole("group", { name: "切换视图", exact: true }).filter({ visible: true });
+      const overview = group.getByRole("button", { name: "全览", exact: true });
+      const adhd = group.getByRole("button", { name: "ADHD", exact: true });
+      await overview.click(); await overview.focus(); await page.mouse.move(1200, 30); await page.keyboard.press(previous);
+      await expect(adhd).toBeFocused(); await expect(adhd).toHaveAttribute("aria-pressed", "false"); await expect(overview).toHaveAttribute("aria-pressed", "true");
+      await expect(adhd).toHaveCSS("outline-style", "none"); await expect(adhd).toHaveCSS("text-decoration-line", "underline");
       await group.screenshot({ path: info.outputPath(`mode-focus-${theme}.png`) });
-      await page.keyboard.press("Enter"); await expect(bot).toHaveAttribute("aria-pressed", "true");
-      await page.keyboard.press(next); await expect(chat).toBeFocused(); await expect(chat).toHaveCSS("outline-style", "none");
-      await page.keyboard.press(next); await expect(adhd).toBeFocused(); await expect(adhd).toHaveCSS("outline-style", "none");
+      await page.keyboard.press(next); await expect(overview).toBeFocused(); await expect(overview).toHaveCSS("outline-style", "none");
+      await page.keyboard.press("Enter"); await expect(overview).toHaveAttribute("aria-pressed", "false");
+      await page.keyboard.press(previous); await expect(adhd).toBeFocused();
       await expect(adhd).toHaveCSS("text-decoration-line", "underline"); await page.keyboard.press("Enter");
       await expect(page.locator(".adhd-shell")).toBeVisible();
-      const boardGroup = page.locator(".adhd-shell .sidebar-layout-switch");
-      await expect(boardGroup.getByRole("button", { name: "打开 ADHD 模式", exact: true })).toHaveAttribute("aria-pressed", "true");
-      await boardGroup.getByRole("button", { name: "按对话", exact: true }).click();
+      await expect(adhd).toHaveAttribute("aria-pressed", "true");
+      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       await expect(page.locator(".adhd-shell")).toHaveCount(0);
-      await expect(chat).toHaveAttribute("aria-pressed", "true"); await expect(chat).toHaveCSS("outline-style", "none");
-      await expect(chat).toHaveCSS("text-decoration-line", "none");
+      await expect(adhd).toHaveAttribute("aria-pressed", "false"); await expect(adhd).toHaveCSS("outline-style", "none");
+      await expect(adhd).toHaveCSS("text-decoration-line", "none");
     }
   });
 });
@@ -471,7 +470,7 @@ test("a chosen Monochrome accent also tints the reply status, typing dots, run s
     await expect(page.locator(".conversation-header .header-activity")).toContainText("正在回复");
     const signals = () => page.evaluate(() => {
       const style = (selector: string, pseudo?: string) => { const node = document.querySelector(selector); return node ? getComputedStyle(node, pseudo) : undefined; };
-      return { status: style(".conversation-header .header-activity")?.color, dot: style(".conversation-header .activity-dot")?.backgroundColor, typing: style(".message-avatar.bot.is-working", "::before")?.color, spinner: style(".run-status .spin")?.color };
+      return { status: style(".conversation-header .header-activity")?.color, dot: style(".conversation-header .activity-dot")?.backgroundColor, typing: style(".message.bot .message-body.is-working .message-meta>strong", "::after")?.color, spinner: style(".run-status .spin")?.color };
     });
     const mist = "rgb(125, 142, 163)";
     await page.evaluate(() => { document.documentElement.dataset.palette = "mono"; document.documentElement.dataset.monoAccent = "none"; });
@@ -633,7 +632,7 @@ test('phone unread avatars stay red while the aggregate follows the optional acc
       await expect(desktopBadge).toHaveCSS('font-size', '0px');
       if (palette === 'mono' && theme !== 'system') await page.screenshot({ path: info.outputPath(`unread-desktop-${theme}.png`), animations: 'disabled' });
     }
-    await page.getByRole('button', { name: '按对话', exact: true }).click();
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     for (const theme of ['light', 'dark']) {
       await page.evaluate(theme => Object.assign(document.documentElement.dataset, { palette: 'mono', theme, monoAccent: 'none' }), theme);
       await expect(desktopBadge).toHaveCSS('width', '8px');
@@ -641,10 +640,10 @@ test('phone unread avatars stay red while the aggregate follows the optional acc
       await page.mouse.move(1200, 600);
       await page.screenshot({ path: info.outputPath(`unread-conversations-${theme}.png`), animations: 'disabled' });
     }
-    await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+    await openAdhdBoard(page);
     await expect(desktopBadge).toHaveCSS('height', '8px');
     await expect(desktopBadge).toHaveAccessibleName('1 条新消息');
-    await page.getByRole('button', { name: '按对话', exact: true }).click();
+    await page.getByRole('button', { name: '返回聊天', exact: true }).click();
     if (browserName === 'chromium') {
       await page.emulateMedia({ forcedColors: 'active' });
       const visibleDot = await desktopBadge.evaluate(node => getComputedStyle(node).backgroundColor !== getComputedStyle(node.closest('.sidebar')!).backgroundColor);

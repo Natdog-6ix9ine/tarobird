@@ -38,7 +38,8 @@ it.each(["empty", "truncate", "rewrite"])("does not publish an %s file or mislea
   if (mode === "empty") await writeFile(file, "");
   else fault.mode = mode;
   const sendArtifact = vi.fn(async () => ({ messageId: "should-not-send" }));
-  const tools = createAppPlatformTools({ channel: { sendArtifact }, stateDir: root, conversationId: "conv", receipts: new GatewayReceipts(root), signal: new AbortController().signal });
+  const sendArtifactBatch = vi.fn(async () => ({ messageId: "should-not-send" }));
+  const tools = createAppPlatformTools({ channel: { sendArtifact, sendArtifactBatch }, stateDir: root, conversationId: "conv", receipts: new GatewayReceipts(root), signal: new AbortController().signal });
   const call = () => tools.call({ name: "app_send_file", arguments: { path: file, kind: "file" }, callId: "file", sessionId: "session", abortSignal: new AbortController().signal });
   const result = await call(), receipt = JSON.parse(result.text);
   expect(result.isError).toBe(true);

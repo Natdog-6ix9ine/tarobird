@@ -184,7 +184,9 @@ describe("discussion start", () => {
     const quote = await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "quoted-context", text: "Original context", attachments: [] });
     const body = { requestId: "quoted-start", revision: saved.revision, text: "Discuss this", replyTo: quote.message.id };
     const started = await service.start("owner", chat.id, body);
-    expect(await hub.store.messageForUser("owner", started.run!.topicMessageId)).toMatchObject({ replyTo: quote.message.id });
+    const topicMessageId = started.run!.topicMessageId;
+    expect(topicMessageId).toBeDefined();
+    expect(await hub.store.messageForUser("owner", topicMessageId!)).toMatchObject({ replyTo: quote.message.id });
     await expect(service.start("owner", chat.id, body)).resolves.toEqual(started);
     await expect(service.start("owner", chat.id, { ...body, replyTo: "missing" })).rejects.toThrow("idempotency_conflict");
   });

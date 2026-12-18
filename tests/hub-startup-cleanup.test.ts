@@ -29,7 +29,7 @@ it("closes a corrupt database without replacing its bytes or opening WAL sidecar
 
 it("closes after chmod failure and preserves that error even if cleanup reports another error", async () => {
   const originalClose = HubDatabase.prototype.close;
-  const close = vi.spyOn(HubDatabase.prototype, "close").mockImplementation(async function () {
+  const close = vi.spyOn(HubDatabase.prototype, "close").mockImplementation(async function (this: HubDatabase) {
     await originalClose.call(this);
     throw new Error("synthetic close failure");
   });
@@ -41,7 +41,7 @@ it("closes after chmod failure and preserves that error even if cleanup reports 
 it("closes the database if initial owner insertion fails, then permits a fresh startup", async () => {
   const originalRun = HubDatabase.prototype.run;
   const failure = Object.assign(new Error("synthetic full disk"), { code: "SQLITE_FULL" });
-  const run = vi.spyOn(HubDatabase.prototype, "run").mockImplementation(function (sql, params) {
+  const run = vi.spyOn(HubDatabase.prototype, "run").mockImplementation(function (this: HubDatabase, sql, params) {
     if (sql.startsWith("INSERT OR IGNORE INTO users")) return Promise.reject(failure);
     return originalRun.call(this, sql, params);
   });

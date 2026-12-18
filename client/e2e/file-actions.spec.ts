@@ -50,16 +50,16 @@ test("document cards group file details and actions across desktop and narrow pa
       expect(Math.abs(a.y - b.y)).toBeLessThanOrEqual(1);
       expect(b.x - a.x - a.width).toBeLessThanOrEqual(8);
       if (viewport > 760) {
-        const toolbar = page.locator('.file-card-toolbar'), preview = toolbar.getByRole('button', { name: english ? 'Preview' : '预览', exact: true });
+        const toolbar = page.locator('.artifact-actions'), preview = toolbar.getByRole('button', { name: english ? 'Preview' : '预览', exact: true });
         await expect(preview).toBeVisible();
         expect(await saved.evaluate(node => getComputedStyle(node).color)).toBe(await page.locator('.file-status-message>svg').evaluate(node => getComputedStyle(node).color));
-        expect(await page.locator('.file-card-identity').evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        expect(await page.locator('.artifact-card').evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
         if (width === 440) {
-          const statusBox = (await page.locator('.file-status-message').boundingBox())!, sizeBox = (await page.locator('.file-card-meta>small').boundingBox())!, previewBox = (await preview.boundingBox())!;
-          expect(Math.abs(statusBox.y + statusBox.height / 2 - sizeBox.y - sizeBox.height / 2)).toBeLessThanOrEqual(1);
-          expect(statusBox.x - sizeBox.x - sizeBox.width).toBeGreaterThanOrEqual(0);
-          expect(statusBox.x - sizeBox.x - sizeBox.width).toBeLessThanOrEqual(8);
-          expect(Math.abs(previewBox.y - a.y)).toBeLessThanOrEqual(1);
+          const statusBox = (await page.locator('.file-status-message').boundingBox())!, cardBox = (await page.locator('.artifact-card').boundingBox())!, previewBox = (await preview.boundingBox())!;
+          expect(statusBox.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height);
+          expect(Math.abs(statusBox.y + statusBox.height / 2 - a.y - a.height / 2)).toBeLessThanOrEqual(1);
+          expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(a.x);
+          expect(previewBox.y + previewBox.height).toBeLessThanOrEqual(a.y);
           expect(previewBox.x).toBe(initialPreview!.x);
           expect(previewBox.y).toBe(initialPreview!.y);
         }
@@ -81,7 +81,7 @@ test("document cards group file details and actions across desktop and narrow pa
         await expect(page.getByRole("button", { name: "重试", exact: true })).toBeVisible();
         await expect(open).toBeEnabled(); await expect(reveal).toBeEnabled();
         expect(await page.locator(".file-status").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-        expect(await page.locator(".file-card-identity").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        expect(await page.locator(".artifact-card").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
         await page.locator('.file-delivery').screenshot({ path: info.outputPath('document-error-narrow.png') });
       }
     }

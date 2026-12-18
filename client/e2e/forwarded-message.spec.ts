@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HubServer } from '../../src/hub/server.js';
 import { showDisconnectedBots, selectConversation, waitForClientOnline } from './fixtures/mobile.js';
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 const cases = [
   { width: 1360, kind: 'image', text: '为什么', adhd: false },
@@ -45,7 +46,7 @@ for (const config of cases) test(`forward source and content share one bubble ($
     await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' });
     await waitForClientOnline(page); await showDisconnectedBots(page);
     if (config.adhd) {
-      await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+      await openAdhdBoard(page);
       for (const chat of [target, ...others]) await page.getByRole('checkbox', { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
       await page.getByLabel('ADHD 每行窗口数').selectOption('4');
       await page.getByLabel('ADHD 窗口字号').selectOption('12');

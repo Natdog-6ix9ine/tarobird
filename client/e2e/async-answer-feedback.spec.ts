@@ -10,6 +10,7 @@ import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { enterMobileChat, waitForClientOnline } from "./fixtures/mobile.js";
 import type { CoreBridgeLike } from "../../src/core/types.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 for (const layout of ["desktop", "phone", "adhd"] as const) for (const cancel of [false, true]) test(`async answer ${layout}: same receipt follows queue, execution and reply (cancel=${cancel})`, async ({ browser }, info) => {
   const phone = layout === "phone";
@@ -45,7 +46,7 @@ for (const layout of ["desktop", "phone", "adhd"] as const) for (const cancel of
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page); await enterMobileChat(page, chat.title);
     if (layout === "adhd") {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: /加入面板：.*排队补答$/ }).check();
       await page.getByLabel("ADHD 每行窗口数").selectOption("4");
     }

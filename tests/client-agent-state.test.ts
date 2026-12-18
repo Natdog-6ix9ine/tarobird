@@ -89,9 +89,14 @@ describe('projectReply', () => {
 });
 
 describe('agentSignal', () => {
-  const activity = (replies: BotReply[], unread: string[] = [], attention = false) => ({
+  type Activity = {
+    unread: Record<string, number>;
+    attention?: Record<string, { kind: 'question' | 'approval'; at: number }>;
+    replies: Record<string, BotReply>;
+  };
+  const activity = (replies: BotReply[], unread: string[] = [], attention = false): Activity => ({
     unread: Object.fromEntries(unread.map((id, i) => [id, i + 1])),
-    attention: attention ? { ask: { kind: 'question' as const, at: 50 } } : {},
+    attention: attention ? { ask: { kind: 'question', at: 50 } } : {},
     replies: Object.fromEntries(replies.map((r, i) => [`bot${i}`, r])),
   });
 

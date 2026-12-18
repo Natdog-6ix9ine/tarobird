@@ -3,6 +3,10 @@ import { SteeringNotDeliveredError, sendSteering, clearNativeInputDraft, hasNati
 import { controlNativeInput } from "../client/src/native-input-request.js";
 import type { HubConnection } from "../client/src/connection.js";
 
+function httpMock(implementation: (route: string, init?: RequestInit) => Promise<unknown>): HubConnection["http"] {
+  return vi.fn(implementation) as unknown as HubConnection["http"];
+}
+
 function fixture() {
   const saved = new Map<string, string>(), bodies: any[] = [];
   const cache = { operationRecord: async (key: string) => saved.get(key) ?? "", saveDraft: async (key: string, text: string) => { saved.set(key, text); },
@@ -69,12 +73,12 @@ describe("native input reconnect identity", () => {
   });
   it("checks native send-now support before writing a fresh immediate input", async () => {
     const f = fixture(); f.restore(); const connection = f.reload();
-    connection.http = vi.fn(async () => ({ supported: true, targetId: "turn", sendBehavior: "steer", nativeInput: { sendNow: false, cancel: true, modelReceipt: true } }));
+    connection.http = httpMock(async () => ({ supported: true, targetId: "turn", sendBehavior: "steer", nativeInput: { sendNow: false, cancel: true, modelReceipt: true } }));
     const error = await sendSteering(connection, "chat", "bot", "Immediate", () => true, true, true).catch(error => error);
     expect(error).toBeInstanceOf(SteeringNotDeliveredError); expect(error.reason).toBe("unsupported");
     expect(f.saved.size).toBe(0); expect(f.bodies).toHaveLength(0); expect(connection.http).toHaveBeenCalledTimes(1);
     // A genuinely idle CLI is a separate branch, before capability gating.
-    connection.http = vi.fn(async () => ({ supported: true, reason: "idle", sendBehavior: "steer" }));
+    connection.http = httpMock(async () => ({ supported: true, reason: "idle", sendBehavior: "steer" }));
     const idle = await sendSteering(connection, "chat", "bot", "Initial", () => true, true, true).catch(error => error);
     expect(idle.reason).toBe("idle"); expect(f.saved.size).toBe(0);
     f.saved.set("native-input:chat:bot", JSON.stringify({ botId: "bot", requestId: "legacy", targetId: "turn", text: "Legacy" }));
@@ -113,11 +117,11 @@ describe("native input reconnect identity", () => {
   it("starts a fresh manual control attempt after a confirmed rejection, but keeps unknown identities", async () => {
     const f = fixture(); f.restore(); const connection = f.reload(), http = connection.http;
     let first = true;
-    connection.http = async (...args) => {
-      const value = await http(...args);
+    connection.http = httpMock(async (route, init) => {
+      const value = await http(route, init);
       if (first) { first = false; return { outcome: "rejected", reason: "stale" }; }
       return value;
-    };
+    });
     expect(await controlNativeInput(connection, "chat", "message", "cancel")).toEqual({ outcome: "rejected", reason: "stale" });
     expect(await controlNativeInput(connection, "chat", "message", "cancel")).toEqual({ outcome: "accepted", result: "cancelled" });
     expect(f.bodies[1].requestId).not.toBe(f.bodies[0].requestId);

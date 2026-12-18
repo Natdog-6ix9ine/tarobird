@@ -11,6 +11,7 @@ import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { codexSubagentActivity } from "../../src/codex/subagent-activity.js";
 import { enterMobileChat, waitForClientOnline } from "./fixtures/mobile.js";
 import type { CoreBridgeLike } from "../../src/core/types.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 for (const layout of ["desktop", "phone", "adhd"] as const) test(`${layout}: Codex child receipts survive long runs, paging, search and export`, async ({ browser }, info) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "codex-activity-ui-")), stateDir = path.join(root, "bot");
@@ -31,7 +32,7 @@ for (const layout of ["desktop", "phone", "adhd"] as const) test(`${layout}: Cod
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page); await enterMobileChat(page, chat.title);
     if (layout === "adhd") {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: /加入面板：.*审阅过程$/ }).check();
       await page.getByLabel("ADHD 每行窗口数").selectOption("4");
     }
@@ -54,7 +55,7 @@ for (const layout of ["desktop", "phone", "adhd"] as const) test(`${layout}: Cod
     await expect(run.locator(".native-run-status")).not.toContainText("已完成");
     await expect(run.locator(".run-stop")).toBeVisible();
     await run.getByRole("button", { name: "查看运行过程", exact: true }).click();
-    const panel = page.getByRole("dialog", { name: "运行过程", exact: true });
+    const panel = page.getByRole("region", { name: "运行过程", exact: true });
     await expect(panel.locator(".run-step")).toHaveCount(40);
     await panel.getByRole("button", { name: "跳到最新记录", exact: true }).click();
     await expect(panel).toContainText("子代理已完成 · reviewer");

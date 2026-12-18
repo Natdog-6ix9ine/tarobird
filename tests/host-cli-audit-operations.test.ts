@@ -119,7 +119,7 @@ it("resolves relative Bot workspaces in the invoking terminal, before sending to
 
 it("leaves an existing shared route intact when pairing through another local interface", () => {
   const existing = [{ name: "Direct" as const, url: "https://custom.example", label: "Public endpoint" }, { name: "VPS" as const, url: "https://relay.example" }];
-  for (const selected of [{ name: "Direct" as const, url: "https://192.168.1.2:8788" }, { name: "Tailscale" as const, url: "https://100.64.1.2:8788" }]) expect(pairingSharedRoutes(existing, selected)).toEqual(existing);
+  for (const selected of [{ name: "Direct" as const, url: "https://192.168.1.2:8788" }, { name: "Tailscale" as const, url: "https://100.64.0.1:8788" }]) expect(pairingSharedRoutes(existing, selected)).toEqual(existing);
   expect(pairingSharedRoutes(existing.slice(1), { name: "Direct", url: "https://192.168.1.2:8788" })).toEqual([{ name: "Direct", url: "https://192.168.1.2:8788" }, existing[1]]);
   expect(pairingSharedRoutes(existing, { name: "Direct", url: "https://custom.example", certificateAuthority: "A".repeat(100) })[0]).toMatchObject({ label: "Public endpoint", certificateAuthority: "A".repeat(100) });
 });
@@ -132,7 +132,7 @@ it("returns a usable enrollment instruction when resetting a missing controller 
 
 it("does not lower the desktop flag ahead of the manager's guarded stop", async () => {
   const f = await fixture(), flag = path.join(f.directory, "desktop-enabled.json"); await writeFile(flag, "true\n");
-  vi.spyOn(manager, "managedServiceStatus").mockResolvedValue({ configured: true, enabled: true, running: true, directory: f.directory, limitations: [] });
+  vi.spyOn(manager, "managedServiceStatus").mockResolvedValue({ configured: true, registered: true, enabled: true, running: true, directory: f.directory, limitations: [] });
   vi.spyOn(service, "inspectHubService").mockResolvedValue({ running: false });
   const stop = vi.spyOn(service, "hubServiceCommand").mockImplementation(async () => { expect(await readFile(flag, "utf8")).toBe("true\n"); return { running: false }; });
   await desktop.desktopHost("stop", f.directory, "/entry.js", { requireDrained: true });
@@ -141,7 +141,7 @@ it("does not lower the desktop flag ahead of the manager's guarded stop", async 
 
 it("does not resume while manager intent is stopped even if the legacy desktop flag is still true", async () => {
   const f = await fixture(); await writeFile(path.join(f.directory, "desktop-enabled.json"), "true\n");
-  vi.spyOn(manager, "managedServiceStatus").mockResolvedValue({ configured: true, enabled: false, running: false, directory: f.directory, limitations: [] });
+  vi.spyOn(manager, "managedServiceStatus").mockResolvedValue({ configured: true, registered: true, enabled: false, running: false, directory: f.directory, limitations: [] });
   vi.spyOn(service, "inspectHubService").mockResolvedValue({ running: false }); const start = vi.spyOn(service, "hubServiceCommand");
   expect(await desktop.desktopHost("resume", f.directory, "/entry.js")).toMatchObject({ running: false }); expect(start).not.toHaveBeenCalled();
 });

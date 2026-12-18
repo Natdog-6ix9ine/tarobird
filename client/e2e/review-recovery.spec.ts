@@ -184,7 +184,13 @@ test("group session controls target one Bot and keep the composer recipient cons
       gateways.push(await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: id, secret, runtime: createCoreServiceRuntime(), bridge: { handleAuthorizedMessage: async () => ({ text: id }) } }));
     }
     const c = await hub.store.createConversation("owner", ["alpha", "beta"], "共同项目", "group", { type: "group" });
-    await pair(page, hub); await showDisconnectedBots(page); const botOrder = await page.locator(".bot-tree").evaluateAll((items) => items.map((e) => e.getAttribute("data-bot-id")));
+    const direct = await hub.store.createConversation("owner", ["alpha"], "在线状态", "presence");
+    await pair(page, hub); await showDisconnectedBots(page);
+    const rows = page.locator(".conversation-inbox .conversation-row");
+    const order = () => rows.evaluateAll(items => items.map(item => item.getAttribute("data-conversation-id")));
+    const groupRow = rows.filter({ hasText: c.title }), directRow = rows.filter({ hasText: direct.title });
+    await groupRow.click();
+    await expect(directRow.locator("i.online")).toHaveCount(1);
     await clickAppAction(page, "对话设置", page.getByRole("button", { name: "对话设置", exact: true })); await page.getByLabel("操作的 Bot", { exact: true }).selectOption("beta");
     await expect(page.getByText("当前操作对象：此对话中的 代码助手", { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath("target-bot-controls.png") });
@@ -195,10 +201,13 @@ test("group session controls target one Bot and keep the composer recipient cons
     await send(page, "选择后的下一条消息");
     await expect(page.locator(".message-blocks").getByText("beta", { exact: true })).toBeVisible();
     expect((await hub.store.snapshot("owner", c.id)).messages.some((m) => m.authorType === "bot" && m.authorId === "alpha")).toBe(false);
+    const before = await order();
+    expect(before).toEqual([c.id, direct.id]);
     await gateways[0]!.disconnect();
-    await expect(page.locator('.bot-tree[data-bot-id="alpha"] i.online')).toHaveCount(0);
-    await expect(page.locator(".group-tree .conversation-row i.online")).toHaveCount(1);
-    expect(await page.locator(".bot-tree").evaluateAll((items) => items.map((e) => e.getAttribute("data-bot-id")))).toEqual(botOrder);
+    await expect(directRow).toBeVisible();
+    await expect(directRow.locator("i.online")).toHaveCount(0);
+    await expect(groupRow.locator("i.online")).toHaveCount(1);
+    expect(await order()).toEqual(before);
     await clickAppAction(page, "对话设置", page.getByRole("button", { name: "对话设置", exact: true })); await page.getByLabel("操作的 Bot", { exact: true }).selectOption("beta");
     await page.getByRole("button", { name: "新建独立对话", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "新建对话", exact: true });

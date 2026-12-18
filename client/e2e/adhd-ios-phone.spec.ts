@@ -8,6 +8,7 @@ import { hashSecret } from "../../src/hub/auth.js";
 import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
+import { adhdEntry, openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // An unfolded iPhone (Duo) runs the desktop layout. Browsers cannot be native
 // iOS, so the board-state chunks answer their platform checks as iOS. Native
@@ -79,20 +80,15 @@ async function setup(page: Page) {
   return { hub, chats, close };
 }
 async function openBoard(page: Page, titles: string[]) {
-  await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+  await openAdhdBoard(page);
   for (const title of titles) await page.getByRole("checkbox", { name: new RegExp(`^加入面板：.*${title}$`) }).check();
   await expect(page.locator(".adhd-card")).toHaveCount(titles.length);
 }
-const layout = (page: Page) => page.evaluate(() => new Promise<string | undefined>((resolve, reject) => {
-  const open = indexedDB.open("tarocub-hosts-v1"); open.onerror = () => reject(open.error);
-  open.onsuccess = () => { const get = open.result.transaction("meta").objectStore("meta").get("preferences"); get.onsuccess = () => { open.result.close(); resolve(get.result ? JSON.parse(get.result).sidebarLayout : undefined); }; };
-}));
-
 test('ordinary iPhone rotation keeps ADHD hidden; expanding and reducing height updates the entry', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const { close } = await setup(page);
   try {
-    const entry = page.getByRole('button', { name: '打开 ADHD 模式', exact: true });
+    const entry = adhdEntry(page);
     for (const [width, height] of [[390, 844], [844, 390], [430, 932], [932, 430], [440, 956], [956, 440]]) {
       await page.setViewportSize({ width: width!, height: height! });
       await expect(entry).toHaveCount(0);
@@ -137,7 +133,7 @@ for (const width of [880, 1000]) test(`unfolded iPhone at ${width}px: two tall p
   } finally { await close(); }
 });
 
-test("folding shut opens the focused panel's conversation in 按对话; unfolding in time keeps the board", async ({ page }, info) => {
+test("folding shut opens the focused panel's conversation in the inbox; unfolding in time keeps the board", async ({ page }, info) => {
   await page.setViewportSize({ width: 1000, height: 687 });
   const { close } = await setup(page);
   try {
@@ -168,8 +164,9 @@ test("folding shut opens the focused panel's conversation in 按对话; unfoldin
     await expect(page.locator("[data-adhd-mode]")).toHaveCount(0, { timeout: 10000 });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: /重构重试逻辑/ })).toBeVisible();
-    expect(await layout(page)).toBe("conversations");
+    await expect(page.locator(".conversation-overview:visible")).toHaveCount(0);
     await page.setViewportSize({ width: 1000, height: 687 });
+    await expect(page.locator(".sidebar:visible .conversation-inbox .conversation-row.selected")).toContainText("重构重试逻辑");
     await page.waitForTimeout(800);
     await expect(page.locator("[data-adhd-mode]")).toHaveCount(0);
   } finally { await close(); }
@@ -239,7 +236,7 @@ test("restoring an older three-pane phone layout keeps conversations and saved d
         tx.oncomplete = () => { db.close(); resolve(); }; tx.onerror = () => reject(tx.error);
       };
     }), chats[2]!.id);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(page.locator(".adhd-card")).toHaveCount(2);
     await expect(page.locator(".adhd-notice")).toContainText("已恢复前 2 个");
     await expect(toggle("明天北京天气")).not.toBeChecked();

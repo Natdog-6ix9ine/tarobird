@@ -33,6 +33,13 @@ async function waitFor<T>(fn: () => Promise<T> | T, predicate: (value: T) => boo
   throw new Error(`waitFor timed out; last=${JSON.stringify(last)}`);
 }
 
+/** WebSocket frames are untyped JSON; assert an id field is a real string before binding it as an SQL value. */
+function sqlId(value: unknown): string {
+  expect(typeof value).toBe("string");
+  if (typeof value !== "string") throw new Error("expected a string id on the frame");
+  return value;
+}
+
 async function openOwnerSession(
   hub: HubServer,
   deviceId = "dev_owner",
@@ -1195,7 +1202,9 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     expect(savedHistory).not.toContain(prompt);
     expect(savedHistory.some(text => text.startsWith("old history 0 "))).toBe(false);
     const inbox = await b.hub.store.db.get<{ delivered_message_id: string }>("SELECT delivered_message_id FROM group_mail_inbox WHERE request_id=?", [result.requestId]);
-    const row = await b.hub.store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=? AND conversation_id=?", [inbox?.delivered_message_id, remote.sessionId]);
+    expect(inbox).toBeDefined();
+    if (!inbox) throw new Error("missing group mail inbox row");
+    const row = await b.hub.store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=? AND conversation_id=?", [inbox.delivered_message_id, remote.sessionId]);
     const parsed = messageSchema.shape.blocks.parse(JSON.parse(row!.blocks_json));
     expect(blocksText(parsed)).toContain(recent);
     expect(blocksText(parsed).endsWith(prompt)).toBe(true);
@@ -1792,7 +1801,7 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     await waitFor(() => inbox(b.hub), rows => rows.length > 0);
     expect(await inbox(b.hub)).toEqual([{ bot_id: "shared_bot", session_id: memberB.sessionId }]);
     expect(await inbox(c.hub)).toEqual([]);
-    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [accepted!.messageId])).toEqual([]);
+    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [sqlId(accepted!.messageId)])).toEqual([]);
 
     const headers = { Authorization: `Bearer ${owner.token}` };
     const rosterResponse = await fetch(`${a.hub.url}/api/conversations/${group.id}/discussion?brief=1`, { headers });
@@ -1861,7 +1870,7 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     send("example_legacy_bare_id", ["shared_bot"]);
     const legacyLocal = await ack("example_legacy_bare_id");
     expect(legacyLocal?.type).toBe("message.ack");
-    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [legacyLocal!.messageId])).toEqual([{ bot_id: "shared_bot" }]);
+    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [sqlId(legacyLocal!.messageId)])).toEqual([{ bot_id: "shared_bot" }]);
     for (const hostId of ["example_b", "example_c"]) {
       await a.hub.crossHostGroups.addMember("owner", other.id, { hostId, botId: "shared_bot" });
     }
@@ -1870,7 +1879,7 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     send("example_local_id", ["local:shared_bot"]);
     const local = await ack("example_local_id");
     expect(local?.type).toBe("message.ack");
-    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [local!.messageId])).toEqual([{ bot_id: "shared_bot" }]);
+    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [sqlId(local!.messageId)])).toEqual([{ bot_id: "shared_bot" }]);
 
     send("example_route_c", [memberC.memberKey, memberC.memberKey]);
     expect((await ack("example_route_c"))?.type).toBe("message.ack");
@@ -1881,7 +1890,7 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     send("example_legacy_local_route", ["shared_bot"], topic.id, guard);
     const localTopic = await ack("example_legacy_local_route");
     expect(localTopic?.type).toBe("message.ack");
-    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [localTopic!.messageId])).toEqual([{ bot_id: "shared_bot" }]);
+    expect(await a.hub.store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [sqlId(localTopic!.messageId)])).toEqual([{ bot_id: "shared_bot" }]);
 
     const question = (await a.hub.crossHostGroups.getState("owner", group.id, false)).questions.find(q => q.sourceMessageId === roomAck!.messageId)!;
     const peer = { hostId: "example_b", hostName: "example-b", publicKey: b.hub.auth.publicKey, url: b.hub.url };
@@ -1954,8 +1963,8 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
       owner.ws.send(JSON.stringify(request(id, extra)));
       return waitFor(() => owner.frames.find(frame => frame.clientMsgId === id || frame.requestId === id), Boolean);
     };
-    const localTargets = (id: unknown) => store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [id]);
-    const remoteTargets = (id: unknown) => store.db.all("SELECT member_key FROM group_remote_questions WHERE conversation_id=? AND source_message_id=?", [group.id, id]);
+    const localTargets = (id: unknown) => store.db.all("SELECT bot_id FROM deliveries WHERE message_id=?", [sqlId(id)]);
+    const remoteTargets = (id: unknown) => store.db.all("SELECT member_key FROM group_remote_questions WHERE conversation_id=? AND source_message_id=?", [group.id, sqlId(id)]);
     const initial = await send("designated_original");
     expect(initial?.type).toBe("message.ack");
     expect(await localTargets(initial!.messageId)).toEqual([{ bot_id: "shared_bot" }]);
@@ -1972,7 +1981,7 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     }
     const originalRemote = await send("remote_original", { mentions: [member.memberKey] });
     expect(originalRemote?.type).toBe("message.ack");
-    await store.db.run("UPDATE messages SET group_recipient_keys_json=NULL WHERE id IN (?,?)", [initial!.messageId, originalRemote!.messageId]);
+    await store.db.run("UPDATE messages SET group_recipient_keys_json=NULL WHERE id IN (?,?)", [sqlId(initial!.messageId), sqlId(originalRemote!.messageId)]);
     await local.hub.crossHostGroups.setDesignatedMember("owner", group.id, { memberKey: member.memberKey });
 
     const localRetry = await send("retry_local", { retryOf: initial!.messageId });
@@ -2013,7 +2022,7 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
     await local.hub.crossHostGroups.setDesignatedMember("owner", group.id, { memberKey: "local:shared_bot" });
     expect.soft(await send("retry_removed", { retryOf: originalRemote!.messageId })).toMatchObject({ type: "error", code: "mention_forbidden" });
 
-    await store.db.run("DELETE FROM deliveries WHERE message_id=?", [initial!.messageId]);
+    await store.db.run("DELETE FROM deliveries WHERE message_id=?", [sqlId(initial!.messageId)]);
     expect.soft(await send("retry_unknown", { retryOf: initial!.messageId })).toMatchObject({ type: "error", code: "group_retry_recipients_unknown" });
     expect(await inbound()).toHaveLength(2);
   }, 20_000);

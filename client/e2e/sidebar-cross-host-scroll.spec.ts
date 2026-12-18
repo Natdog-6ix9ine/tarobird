@@ -43,14 +43,18 @@ test("opening a chat on another Host keeps its row where it was in the shared li
     await pair(page, a, "macmini");
     await pair(page, b, "studio-b", true);
     await pair(page, c, "studio-c", true);
-    // Replies interleave the two Hosts in the shared 按对话 list.
+    // Replies interleave the two Hosts in the shared inbox.
     for (let i = 0; i < 15; i++) for (const chat of [chats[i]!, chats[i + 15]!]) await chat.hub.store.publishBotMessage(chat.bot, { conversationId: chat.id, blocks: [{ type: "text", text: `回复 ${i}` }] });
-    await workspace(page).getByRole("button", { name: "按对话", exact: true }).click();
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     const list = () => page.locator(".host-workspace:not([hidden]) .host-directory");
+    await expect(list().locator(".conversation-row").filter({ hasText: /回复 \d+/ })).toHaveCount(30);
     const first = list().locator(`[data-conversation-id="${chats[0]!.id}"]`).first();
     await first.scrollIntoViewIfNeeded(); await first.click();
     await expect(workspace(page).getByRole("heading", { name: "对话 A1", exact: true })).toBeVisible();
-    await list().evaluate(node => { node.scrollTop = 500; });
+    await list().evaluate(async node => {
+      for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
+      node.scrollTop = 500;
+    });
     // The studio-b row nearest the middle of the visible list, clicked where it is (no scrolling to it first).
     const target = await list().evaluate((node, ids) => {
       const box = node.getBoundingClientRect(), middle = box.top + box.height / 2;

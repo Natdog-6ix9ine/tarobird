@@ -74,6 +74,34 @@ describe("durable host prompt queue", () => {
   async function waitItems(count: number) { return until(async () => { const snapshot = await read(); return snapshot.items.length === count ? snapshot : undefined; }); }
   async function waitSent(peer: Peer, count: number) { return until(() => peer.messages.length >= count ? peer.messages : undefined); }
 
+  it.each([true, false])("P1f V4-A/V3-C: isolate addressed and targetless controls and advance ordinary work (pull=%s)", async pull => {
+    const queue = new HubPromptQueue(hub.store);
+    const ready = new Set<string>();
+    const claim = async () => (await queue.claim("bot", true, false, undefined, true, true, true, pull ? { ready } : undefined)).map(message => message.id);
+    const advance = async (id: string) => {
+      expect(await claim()).toEqual(pull ? [] : [id]);
+      if (pull) {
+        expect(ready.delete(chatId)).toBe(true);
+        expect((await queue.take("bot", chatId, () => true))?.id).toBe(id);
+      }
+    };
+    for (const text of ["/approve", "/deny"]) {
+      const control = await send(text);
+      const work = await send("First ordinary prompt");
+      expect(await claim()).toEqual([control.id]);
+      await hub.store.acknowledgeDelivery("bot", control.id);
+      await advance(work.id);
+      const editable = await send("Keep editable");
+      const addressed = await send(text + "@Bot");
+      expect(await claim()).toEqual([addressed.id]);
+      await hub.store.acknowledgeDelivery("bot", addressed.id);
+      expect(await claim()).toEqual([]);
+      await hub.store.acknowledgeDelivery("bot", work.id);
+      await advance(editable.id);
+      await hub.store.acknowledgeDelivery("bot", editable.id);
+    }
+  });
+
   it("keeps personal deletion separate from cancellation without exposing hidden queue text", async () => {
     const peer = await worker(); const active = await send("Running"); await waitSent(peer, 1);
     const hidden = await send("Private deleted input"), before = await read();
@@ -554,7 +582,7 @@ describe("durable host prompt queue", () => {
   it("appends forwards behind existing inputs and preserves unique positions when moved in both directions", async () => {
     const peer = await worker(), a = await send("Running"); await waitSent(peer, 1);
     const b = await send("Second"), c = await send("Third");
-    const forwarded = (await hub.store.forwardMessage("owner", { conversationId: chatId, sourceMessageId: b.id, clientMsgId: "forward_queue", mentions: ["bot"] }, async () => {})).message;
+    const forwarded = (await hub.store.forwardMessage("owner", { v: 1, type: "message.forward", conversationId: chatId, sourceMessageId: b.id, clientMsgId: "forward_queue", mentions: ["bot"] }, async () => {})).message;
     const assertOrder = async (ids: string[]) => {
       expect((await read()).items.map(item => item.message.id)).toEqual(ids);
       expect(await hub.store.db.all("SELECT bot_id,queue_position,COUNT(*) AS count FROM deliveries WHERE status='pending' GROUP BY bot_id,queue_position HAVING COUNT(*)>1")).toEqual([]);

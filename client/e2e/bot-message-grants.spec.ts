@@ -1,3 +1,4 @@
+import { openBotSettings } from "./fixtures/bot-settings.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
 import { randomBytes } from "node:crypto";
@@ -291,8 +292,10 @@ for (const width of [320, 390, 1360]) test(`Bot settings opens permissions for i
       await mobileHome(page).getByRole("navigation").getByRole("button", { name: "Bot", exact: true }).click();
       await mobileHome(page).getByRole("button", { name: "复核助手 的 Bot 设置", exact: true }).click();
     } else {
-      await page.locator('.host-workspace:not([hidden]) [data-bot-id="beta"] .bot-identity').click({ button: "right" });
-      await page.getByRole("menuitem", { name: "Bot 设置", exact: true }).click();
+      await f.hub.store.createConversation("owner", ["beta"], "离线授权验收", "offline-grants");
+      await page.reload(); await waitForClientOnline(page);
+      await page.locator('.conversation-inbox .conversation-row').filter({ hasText: "离线授权验收" }).click();
+      await openBotSettings(page);
     }
     const settings = page.getByRole("dialog", { name: "Bot 设置", exact: true });
     const entry = settings.getByRole("button", { name: "Bot 消息授权", exact: true });

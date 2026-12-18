@@ -6,6 +6,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { HubPromptQueue } from "../../src/hub/prompt-queue.js";
 import { showDisconnectedBots, selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 for (const width of [390, 1360]) test(`late replies identify their original prompt while newer prompts stay queued (${width})`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 900 });
@@ -87,7 +88,7 @@ test("reply sources stay left aligned, bound click targets and ellipsize in ordi
     await showDisconnectedBots(page); await waitForClientOnline(page); await selectConversation(page, chat.title);
     for (const mode of ["ordinary", "adhd", "phone"] as const) {
       if (mode === "adhd") {
-        await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+        await openAdhdBoard(page);
         for (const item of [chat, ...others]) await page.getByRole("checkbox", { name: new RegExp(`加入面板：.* · ${item.title}$`) }).check();
         await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("3");
       } else if (mode === "phone") {

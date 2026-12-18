@@ -11,6 +11,7 @@ import { startGatewayBus } from "../../src/gateway/bus.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import type { CoreBridgeLike } from "../../src/core/types.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // Real production UI -> Hub API -> queue -> Gateway -> local Bus HTTP ->
 // durable stage records. Only the model is scripted; no Bus API route mocks.
@@ -69,7 +70,7 @@ test("real runtime: create, reopen, chain repeated Bots, fail, stop and return t
   test.setTimeout(120_000);
   const f = await setup(page);
   try {
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("真实链路验收");
@@ -128,7 +129,7 @@ test("real Hub: choosing a default record repairs an archived binding and preser
     const saved = await f.hub.agentBuses.create("owner", { requestId: "archived-record", config: { name: "修复记录对话", mode: "ask", coordinator: { botId: "alpha" }, members: [{ botId: "beta", instruction: "保存这份分工" }] } });
     await f.hub.store.updateConversation("owner", saved.members[0]!.conversationId, { archived: true });
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流：修复记录对话", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
@@ -159,7 +160,7 @@ test("real Hub: lost create and save replies reconcile without duplicate workspa
       const response = await route.fetch(); expect(response.ok()).toBe(true);
       await route.abort("failed");
     });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("待修正的名称");
@@ -217,7 +218,7 @@ test("real Hub: a default-record draft cannot acknowledge another device's expli
     const saved = await f.hub.agentBuses.create("owner", { requestId: "binding-conflict", config: { name: "绑定冲突验收", mode: "ask", coordinator: { botId: "alpha" }, members: [{ botId: "beta" }] } });
     const ordinary = await f.hub.store.createConversation("owner", ["beta"], "另一设备选择的普通对话", "ordinary-record");
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流：绑定冲突验收", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();
@@ -243,7 +244,7 @@ test("real Hub: recovering a lost create cannot overwrite later edits from anoth
       const response = await route.fetch(); expect(response.ok()).toBe(true);
       await route.abort("failed");
     });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("创建恢复竞争");
@@ -287,7 +288,7 @@ test("real Hub: retrying an uncertain create after deletion never creates anothe
       const response = await route.fetch(); expect(response.ok()).toBe(true);
       await route.abort("failed");
     });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("丢失创建结果");
@@ -329,7 +330,7 @@ test("real Hub: a rejected initial create can be corrected without retrying the 
   try {
     const record = await f.hub.store.createConversation("owner", ["beta"], "将归档的记录", "retiring-record");
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流", exact: true }).click();
     const editor = panel(page);
     await editor.getByLabel("Bus 名称", { exact: true }).fill("修正被拒的创建");
@@ -358,7 +359,7 @@ for (const [id, role] of [["alpha", "发起者"], ["beta", "成员 1"]] as const
     const saved = await f.hub.agentBuses.create("owner", { requestId: "deleted-bot", config: { name: "成员变更验收", mode: "ask", coordinator: { botId: "alpha" }, members: [{ botId: "beta", instruction: "保留这份任务" }] } });
     await f.hub.store.deleteBot("owner", id, id === "alpha" ? "研究助手" : "复核助手");
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流：成员变更验收", exact: true }).click();
     const editor = panel(page);
     await expect(editor.getByText(`${role} Bot 已不可用，请在配置中重新选择。`, { exact: true }).first()).toBeVisible();
@@ -387,7 +388,7 @@ test("real Hub: unsaved role changes cannot prepare grants and switching back re
   try {
     const saved = await f.hub.agentBuses.create("owner", { requestId: "round-trip-role", config: { name: "角色记录切换", mode: "ask", coordinator: { botId: "alpha" }, members: [{ botId: "beta", instruction: "保留角色任务" }] } });
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("button", { name: "打开工作流：角色记录切换", exact: true }).click();
     const editor = panel(page);
     await editor.getByRole("tab", { name: "配置", exact: true }).click();

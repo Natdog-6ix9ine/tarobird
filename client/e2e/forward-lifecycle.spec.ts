@@ -58,7 +58,7 @@ for (const width of [1360, 390]) {
       await dialog.getByRole("button", { name: group.title, exact: true }).click();
       await dialog.getByRole("checkbox", { name: "让 Bot 回复这条转发", exact: true }).check();
       await expect(dialog.getByRole("checkbox", { name: "研究助手", exact: true })).toBeChecked();
-      await editor.locator(".group-tree-heading .conversation-row").click({ button: "right" });
+      await editor.locator(`.conversation-row[data-conversation-id="${group.id}"]`).click({ button: "right" });
       await editor.getByRole("menuitem", { name: "群组设置", exact: true }).click();
       const settings = editor.getByRole("dialog", { name: "群组设置", exact: true });
       await settings.getByRole("checkbox", { name: "研究助手", exact: true }).uncheck();

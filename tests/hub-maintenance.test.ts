@@ -135,7 +135,7 @@ it("controls only the Hub through its private local socket", async () => {
 
 it("removes crash-leftover chunks only for completed attachments", async () => {
   await store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('fixture','Fixture','synthetic')");
-  const conversation = await store.createConversation("owner", ["fixture"], "fixture");
+  const conversation = await store.createConversation("owner", ["fixture"], "fixture", "fixture");
   const attachments = new HubAttachments(store, root); await attachments.initialize();
   const { createHash } = await import("node:crypto"); const bytes = Buffer.from("fixture"), sha256 = createHash("sha256").update(bytes).digest("hex");
   const make = (name: string) => attachments.create("owner", { conversationId: conversation.id, name, size: bytes.length, sha256, mime: "text/plain" });

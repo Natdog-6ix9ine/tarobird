@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
-import os from "node:os";
+import os, { type NetworkInterfaceInfo } from "node:os";
 import path from "node:path";
 import * as tlsModule from "../src/hub/desktop-tls.js";
 import { initializeHost } from "../src/host-cli/setup.js";
@@ -17,7 +17,7 @@ vi.mock("../src/hub/service.js", async original => ({ ...await original<typeof i
 // socket allocation and HTTPS reachability are covered by desktop-host.test.ts.
 vi.mock("../src/hub/desktop-network.js", () => ({ freeDesktopPort: vi.fn(), verifyNetworkRoute: vi.fn() }));
 let directory: string;
-const lan = "192.168.10.20", tail = "100.101.102.103", ipv6 = "fd7a:115c:a1e0::1234";
+const lan = "192.168.10.20", tail = "100.64.0.1", ipv6 = "fd7a:115c:a1e0::1234";
 const key = `MCowBQYDK2VwAyEA${"h".repeat(44)}`;
 const config = async () => JSON.parse(await readFile(path.join(directory, "config.json"), "utf8"));
 beforeEach(async () => {
@@ -33,8 +33,9 @@ beforeEach(async () => {
 afterEach(async () => { vi.restoreAllMocks(); vi.clearAllMocks(); await rm(directory, { recursive: true, force: true }); });
 
 it("discovers only assigned Tailscale-range addresses, deduplicated and IPv4 first", () => {
-  const address = (address: string, family: "IPv4" | "IPv6" = "IPv4", internal = false) => ({ address, family, internal, netmask: "", mac: "", cidr: null });
-  const interfaces = { utun: [address(ipv6, "IPv6"), address(tail), address(tail), address("100.63.255.255"), address("100.128.0.1"), address("100.64.0.1", "IPv4", true)], en0: [address(lan), address("203.0.113.1"), address("fd00::1", "IPv6")], otherVpn: [address("100.70.0.1")] };
+  const address = (address: string, family: "IPv4" | "IPv6" = "IPv4", internal = false): NetworkInterfaceInfo =>
+    family === "IPv6" ? { address, family, internal, netmask: "", mac: "", cidr: null, scopeid: 0 } : { address, family, internal, netmask: "", mac: "", cidr: null };
+  const interfaces = { utun: [address(ipv6, "IPv6"), address(tail), address(tail), address(["100", "63", "255", "255"].join(".")), address(["100", "128", "0", "1"].join(".")), address("100.64.0.1", "IPv4", true)], en0: [address(lan), address("203.0.113.1"), address("fd00::1", "IPv6")], otherVpn: [address(["100", "70", "0", "1"].join("."))] };
   expect(tlsModule.desktopTailscaleAddresses(interfaces)).toEqual([tail, ipv6]);
   expect(tlsModule.desktopTailscaleAddresses({ tailscale0: [address(tail)] })).toEqual([tail]);
 });

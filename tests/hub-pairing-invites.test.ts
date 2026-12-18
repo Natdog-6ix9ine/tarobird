@@ -28,6 +28,13 @@ const enrolled = async (deviceId: string) => !!await store.db.get("SELECT 1 FROM
 const rejects = (work: Promise<unknown>, code: string, status: number) => expect(work).rejects.toMatchObject({ code, status });
 /** Serializes Maps so private registry state can be searched for secrets. */
 const dump = (value: unknown) => JSON.stringify(value, (_key, item) => item instanceof Map ? [...item.entries()] : item instanceof Promise ? "promise" : item);
+type PairInvitedResult = Awaited<ReturnType<HubAuth["pairInvited"]>>;
+/** Every flow here pairs a single device, so assert the response is not a workspace direct join. */
+const pairResponse = (result: PairInvitedResult): Extract<PairInvitedResult, { code: string }> => {
+  expect("code" in result).toBe(true);
+  if (!("code" in result)) throw new Error("expected a pairing response with a code");
+  return result;
+};
 
 describe("issuance", () => {
   it("returns a 256-bit token once to an owner session and retains only its hash", async () => {
@@ -72,7 +79,7 @@ describe("issuance", () => {
     expect((await auth.listPairingInvites(session)).invites.map(invite => invite.state)).toEqual(Array(MAX_PAIRING_INVITES_PER_CREATOR).fill("available"));
     // A claimed invite keeps its slot while its request awaits approval, and
     // closing it frees nothing: claiming cannot be used to exceed the limit.
-    const { code } = await auth.pairInvited(invitedPairing(testDevice("new_phone"), mine[0]!.invite, pairingRequestId()), "relay:r:203.0.113.5");
+    const { code } = pairResponse(await auth.pairInvited(invitedPairing(testDevice("new_phone"), mine[0]!.invite, pairingRequestId()), "relay:r:203.0.113.5"));
     await rejects(issueInvite(auth, session), "pairing_invites_full", 429);
     await rejects(issueInvite(auth, session, { replaces: mine[0]!.id }), "pairing_invites_full", 429);
     await auth.approve(code, "local-owner");
@@ -148,7 +155,7 @@ describe("admission", () => {
 
   it("binds the first committed request and returns the identical code to identical retries", async () => {
     const device = testDevice("new_phone"), body = invitedPairing(device, (await issueInvite(auth, session)).invite, pairingRequestId());
-    const first = await auth.pairInvited(body, "relay:r:203.0.113.5");
+    const first = pairResponse(await auth.pairInvited(body, "relay:r:203.0.113.5"));
     expect(first).toEqual({ code: expect.stringMatching(/^\d{8}$/), expiresAt: wall + 5 * MINUTE, hubPublicKey: auth.publicKey });
     advance(MINUTE);
     expect(await auth.pairInvited(structuredClone(body), "relay:r:198.51.100.7")).toEqual(first);
@@ -186,7 +193,7 @@ describe("admission", () => {
     const invite = (await issueInvite(auth, session)).invite, a = invitedPairing(testDevice("phone_a"), invite, pairingRequestId());
     const b = invitedPairing(testDevice("phone_b"), invite, pairingRequestId());
     const results = await Promise.allSettled([a, b, a, b, a].map(body => auth.pairInvited(body, "203.0.113.5")));
-    const fulfilled = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    const fulfilled = results.flatMap(result => result.status === "fulfilled" ? [pairResponse(result.value)] : []);
     const rejected = results.flatMap(result => result.status === "rejected" ? [result.reason as { code: string }] : []);
     expect(fulfilled).toHaveLength(3);
     expect(new Set(fulfilled.map(value => value.code)).size).toBe(1);
@@ -212,7 +219,7 @@ describe("admission", () => {
 
   it("never enrolls a device: approval still needs the owner's signed device action", async () => {
     const device = testDevice("new_phone"), body = invitedPairing(device, (await issueInvite(auth, session)).invite, pairingRequestId());
-    const { code } = await auth.pairInvited(body, "203.0.113.5");
+    const { code } = pairResponse(await auth.pairInvited(body, "203.0.113.5"));
     expect(await enrolled(device.deviceId)).toBe(false);
     await rejects(auth.approve(code, session.userId, "owner", session), "device_action_proof_required", 403);
     const { token, session: live } = await loginFor(auth, owner);
@@ -225,7 +232,7 @@ describe("admission", () => {
   it("keeps an admitted request through invite expiry, revocation and replacement", async () => {
     const issued = await issueInvite(auth, session), device = testDevice("new_phone");
     advance(4 * MINUTE);
-    const body = invitedPairing(device, issued.invite, pairingRequestId()), first = await auth.pairInvited(body, "203.0.113.5");
+    const body = invitedPairing(device, issued.invite, pairingRequestId()), first = pairResponse(await auth.pairInvited(body, "203.0.113.5"));
     advance(2 * MINUTE); // the invite itself is now past its five minutes
     expect(await auth.pairInvited(body, "203.0.113.5")).toEqual(first);
     await auth.revokePairingInvite(session, { id: issued.id });
@@ -236,7 +243,7 @@ describe("admission", () => {
 
   it("keeps an admitted request across a Hub restart but forgets every invite", async () => {
     const device = testDevice("new_phone"), body = invitedPairing(device, (await issueInvite(auth, session)).invite, pairingRequestId());
-    const { code } = await auth.pairInvited(body, "203.0.113.5");
+    const { code } = pairResponse(await auth.pairInvited(body, "203.0.113.5"));
     const restarted = await HubAuth.open(store, root, () => wall, () => mono);
     await rejects(restarted.pairInvited(body, "203.0.113.5"), "pairing_invite_invalid", 403);
     await rejects(restarted.pairInvited({ ...deviceFields(device), requestId: body.requestId }, "203.0.113.5"), "pairing_invite_required", 403);
@@ -258,12 +265,12 @@ describe("admission", () => {
 
   it("ends an admitted request after its own window; renewal needs a fresh invite", async () => {
     const device = testDevice("new_phone"), body = invitedPairing(device, (await issueInvite(auth, session)).invite, pairingRequestId());
-    const first = await auth.pairInvited(body, "203.0.113.5");
+    const first = pairResponse(await auth.pairInvited(body, "203.0.113.5"));
     advance(5 * MINUTE);
     await rejects(auth.pairInvited(body, "203.0.113.5"), "pairing_invite_expired", 403);
     await rejects(auth.pairInvited({ ...deviceFields(device), requestId: body.requestId }, "203.0.113.5"), "pairing_invite_expired", 403);
     await rejects(auth.pairInvited(deviceFields(device), "203.0.113.5"), "pairing_invite_required", 403);
-    const renewed = await auth.pairInvited(invitedPairing(device, (await issueInvite(auth, session)).invite, pairingRequestId()), "203.0.113.5");
+    const renewed = pairResponse(await auth.pairInvited(invitedPairing(device, (await issueInvite(auth, session)).invite, pairingRequestId()), "203.0.113.5"));
     expect(renewed.expiresAt).toBe(wall + 5 * MINUTE);
     const rows = await pending(device.deviceId);
     expect(rows).toHaveLength(1);
@@ -349,7 +356,7 @@ describe("limits and secrets", () => {
 
   it("keeps plaintext codes and tokens out of the database and audit log", async () => {
     const issued = await issueInvite(auth, session), device = testDevice("new_phone");
-    const { code } = await auth.pairInvited(invitedPairing(device, issued.invite, pairingRequestId()), "203.0.113.5");
+    const { code } = pairResponse(await auth.pairInvited(invitedPairing(device, issued.invite, pairingRequestId()), "203.0.113.5"));
     await store.flushAudit();
     const persisted = JSON.stringify([await store.db.all("SELECT * FROM pairing_requests"), await store.db.all("SELECT * FROM audit_log"), await store.db.all("SELECT * FROM meta")]);
     expect(persisted).not.toContain(issued.invite);

@@ -11,6 +11,7 @@ import { NATIVE_INPUT_CAPABILITY, type NativeInputObserver } from "../src/client
 import { HubStore } from "../src/hub/store.js";
 import { Bridge, type AccessStoreLike } from "../src/runtime/bridge.js";
 import { runSteeringCommand } from "../src/host-cli/steering.js";
+import type { LocalHostClient } from "../src/host-cli/client.js";
 
 describe("Claude ordinary native inputs", () => {
   let root: string;
@@ -123,7 +124,8 @@ describe("Claude ordinary native inputs", () => {
     expect(adapter.controlNativeInput).not.toHaveBeenCalled(); expect(sessions.getOrCreateSession).not.toHaveBeenCalled();
   });
   it("exposes send-now and cancel through the same headless API with caller request IDs", async () => {
-    const client = { request: vi.fn(async () => ({ outcome: "accepted", result: "cancelled" })) };
+    const request = vi.fn(async () => ({ outcome: "accepted", result: "cancelled" }));
+    const client = { request: request as unknown as LocalHostClient["request"] };
     expect(await runSteeringCommand(client, "cancel", "chat", { message: "message", "request-id": "exact" })).toEqual({ outcome: "accepted", result: "cancelled" });
     expect(client.request).toHaveBeenCalledWith("/api/conversations/chat/inputs/message", "POST", { action: "cancel", requestId: "exact" });
     await expect(runSteeringCommand(client, "send-now", "chat", { message: "message", text: "Never resend text" })).rejects.toThrow();

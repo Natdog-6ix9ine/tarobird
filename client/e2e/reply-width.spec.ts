@@ -1,3 +1,4 @@
+import { settleReadingLayout } from "./fixtures/reading-position.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { test, expect, type Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -6,6 +7,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import { closeSettings, openSettings } from "./fixtures/settings.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // Synthetic content only: a reply whose seven-column table needs more than the
 // 760px reading width, and filler replies tall enough to virtualize.
@@ -65,6 +67,41 @@ const wheel = async (page: Page, delta: number) => {
 const scrollToTop = async (page: Page) => { await expect.poll(async () => { await wheel(page, -6000); return (await layout(page)).scrollTop; }, { timeout: 15_000 }).toBeLessThanOrEqual(0); };
 const scrollToBottom = async (page: Page) => { await expect.poll(async () => { await wheel(page, 6000); return (await layout(page)).fromBottom; }, { timeout: 15_000 }).toBeLessThanOrEqual(2); };
 
+test("centered desktop transcript and composer share a reading column in both themes", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  const fixture = await start();
+  try {
+    const chat = await fixture.chat("工作流设计");
+    const prompt = await fixture.ask(chat.id, "怎么安排前后端并行开发和代码评审？");
+    await fixture.reply(chat.id, "plan", [
+      "先确认接口，再让前端和后端各自实现。两边都完成后，统一进入代码评审。",
+      "### 建议的工作流",
+      "1. **需求梳理与调研**：明确验收标准，列出需要验证的技术问题。\n2. **方案设计**：约定接口字段、错误处理和测试样例。\n3. **并行开发**：前端按样例实现交互，后端实现接口和数据校验。",
+      "### 评审与验收",
+      "评审通过后进入测试。如果发现接口设计有问题，就带着评审意见回到方案设计，再执行受影响的步骤。",
+    ].join("\n\n"));
+    await pair(page, fixture.hub);
+    await selectConversation(page, chat.title);
+    await expect(toggle(page, "plan")).toBeVisible();
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      const geometry = await layout(page);
+      const composer = await page.locator(".conversation-main > .composer-wrap .composer").first().boundingBox();
+      const bubble = await row(page, prompt.id).locator(".message-blocks").boundingBox();
+      expect(bubble!.x + bubble!.width).toBeCloseTo(geometry.rows[prompt.id]!.right, 0);
+      for (const id of [prompt.id, "plan"]) {
+        const box = geometry.rows[id]!;
+        expect(box.width).toBeCloseTo(760, 0);
+        expect(box.left - geometry.viewport.left).toBeCloseTo(geometry.viewport.right - box.right, 0);
+        expect(composer!.width).toBeCloseTo(box.width, 0);
+        expect(composer!.x).toBeCloseTo(box.left, 0);
+      }
+      await page.screenshot({ path: info.outputPath("u1-centered-" + theme + ".png"), animations: "disabled" });
+    }
+  } finally { await page.close(); await fixture.close(); }
+});
+
 test("a desktop reply widens to its chat area alone, restores, and keeps its table behaviour", async ({ page }, info) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   const f = await start(), errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
@@ -80,6 +117,11 @@ test("a desktop reply widens to its chat area alone, restores, and keeps its tab
     const before = await layout(page);
     expect(before.room).toBe(true); expect(before.list.width).toBeGreaterThan(856);
     for (const id of ["table", "wide", "short"]) expect(before.rows[id]!.width).toBeCloseTo(760, 0);
+    for (const id of [prompt.id, "table"]) {
+      const bounds = before.rows[id]!;
+      expect(bounds.width).toBeCloseTo(760, 0);
+      expect(bounds.left - before.list.left).toBeCloseTo(before.list.right - bounds.right, 0);
+    }
     // The 28px target must not make an unwidened card taller than its status line.
     expect(await row(page, "short").locator(".native-run-heading").evaluate(node => node.getBoundingClientRect().height - node.querySelector(".native-run-status")!.getBoundingClientRect().height)).toBeCloseTo(0, 0);
     const scrolls = (id: string) => row(page, id).locator(".table-scroll").evaluate(node => node.scrollWidth - node.clientWidth);
@@ -109,6 +151,7 @@ test("a desktop reply widens to its chat area alone, restores, and keeps its tab
     await expect(row(page, "table").locator(".markdown-table-tools")).toHaveCount(0);
     const wide = await layout(page);
     expect(wide.rows.table!.width).toBeCloseTo(wide.list.width, 0);
+    expect(before.rows.table!.left - wide.rows.table!.left).toBeCloseTo(wide.rows.table!.right - before.rows.table!.right, 0);
     expect(wide.rows.table!.right).toBeLessThanOrEqual(wide.list.right + 0.5); expect(wide.overflow).toBeLessThanOrEqual(0);
     for (const id of ["wide", "short"]) { expect(wide.rows[id]!.width).toBeCloseTo(760, 0); expect(wide.rows[id]!.pressed).toBe("false"); }
     expect(wide.rows[prompt.id]).toMatchObject({ left: before.rows[prompt.id]!.left, right: before.rows[prompt.id]!.right, width: before.rows[prompt.id]!.width });
@@ -200,6 +243,10 @@ test("widening stops at the chat area, withdraws when the area is narrow and ret
     await page.setViewportSize({ width: 1040, height: 1000 });
     await expect(toggle(page, "table")).toBeHidden(); await expect(toggle(page, "short")).toBeHidden();
     await expect.poll(async () => { const now = await layout(page); return [now.room, now.list.width < 856, Math.round(now.rows.table!.width) === Math.round(now.rows.short!.width), now.rows.table!.right <= now.list.right + 0.5, now.overflow <= 0, now.seam < 1]; }).toEqual([false, true, true, true, true, true]);
+    const narrow = await layout(page);
+    const composer = await page.locator(".conversation-main > .composer-wrap .composer").first().boundingBox();
+    expect(composer!.width).toBeCloseTo(narrow.rows.table!.width, 0);
+    expect(composer!.x).toBeCloseTo(narrow.rows.table!.left, 0);
     await page.screenshot({ path: info.outputPath("desktop-narrow-window.png"), animations: "disabled" });
     // The choice was kept; it applies again as soon as the area has room.
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -230,10 +277,12 @@ test("toggling keeps the reader's place in history and at the tail, through a st
 
     // Reading history: the toggled reply keeps its top edge; nothing jumps to the latest message.
     await wheel(page, -2600);
+    await settleReadingLayout(page.locator(".message-scroll:visible").first());
     const latest = page.getByRole("button", { name: "回到最新消息", exact: true }); await expect(latest).toBeVisible();
     // A reply whose heading, and so its control, is on screen with rows below it.
     const target = await page.evaluate(() => { const view = document.querySelector(".message-scroll")!.getBoundingClientRect(); return [...document.querySelectorAll<HTMLElement>("article[data-message-id]")].find(node => { const top = node.getBoundingClientRect().top; return top > view.top + 20 && top < view.top + view.height / 2; })!.dataset.messageId!; });
     for (const pressed of ["true", "false"]) {
+      await settleReadingLayout(page.locator(".message-scroll:visible").first());
       const was = await layout(page);
       await toggle(page, target).click(); await expect(toggle(page, target)).toHaveAttribute("aria-pressed", pressed);
       await expect.poll(async () => { const now = await layout(page); return [Math.abs(now.rows[target]!.top - was.rows[target]!.top) <= 1, Math.abs(now.scrollTop - was.scrollTop) <= 1, now.fromBottom > 200, now.seam < 1, Math.abs(now.rows[target]!.height - was.rows[target]!.height) > 20]; }).toEqual([true, true, true, true, true]);
@@ -301,7 +350,7 @@ test("the control is offered only for main replies in the desktop main chat", as
     await page.reload(); await waitForClientOnline(page); await selectConversation(page, chat.title);
     await expect(toggle(page, "main")).toBeVisible(); await expect(page.locator(".native-run-width")).toHaveCount(1);
     // The ADHD board renders the same replies in panes, at any width.
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: `加入面板：演示主机 · ${chat.title}`, exact: true }).check();
     await expect(page.locator(".adhd-card .native-run").first()).toBeVisible();
     await expect(page.locator(".adhd-card .native-run-width")).toHaveCount(0);
@@ -325,14 +374,18 @@ test("the control reads in English and keeps its place in dark and CLI appearanc
     });
     for (const id of ["table", "live"]) expect(await heading(id)).toMatchObject({ inside: true, labelClipped: false, background: "rgba(0, 0, 0, 0)" });
     expect((await heading("table")).afterTime).toBeGreaterThanOrEqual(2);
+    await row(page, "live").hover();
+    await expect(toggle(page, "table")).toHaveCSS("opacity", "0");
+    await row(page, "table").locator(".native-run").hover();
+    await expect(toggle(page, "table")).toHaveCSS("opacity", "1");
     await toggle(page, "table").click();
     await expect(toggle(page, "table")).toHaveAccessibleName("Restore width");
     const pressed = await heading("table");
-    expect(pressed.inside).toBe(true); expect(pressed.afterTime).toBeGreaterThanOrEqual(2); expect(pressed.background).not.toBe("rgba(0, 0, 0, 0)");
+    expect(pressed.inside).toBe(true); expect(pressed.afterTime).toBeGreaterThanOrEqual(2); await expect(toggle(page, "table")).toHaveAttribute("aria-pressed", "true");
     await page.screenshot({ path: info.outputPath("desktop-dark-english.png"), animations: "disabled" });
     for (const appearance of [{ palette: "mono", theme: "light" }, { palette: "cli", theme: "dark" }, { palette: "white-blue", theme: "light" }]) {
       await page.evaluate(({ palette, theme }) => { document.documentElement.dataset.palette = palette; document.documentElement.dataset.theme = theme; }, appearance);
-      await expect.poll(async () => { const now = await heading("table"), geometry = await layout(page); return [now.inside, now.afterTime >= 2, now.background !== "rgba(0, 0, 0, 0)", Math.round(geometry.rows.table!.width) === Math.round(geometry.list.width), geometry.seam < 1]; }).toEqual([true, true, true, true, true]);
+      await expect.poll(async () => { const now = await heading("table"), geometry = await layout(page); return [now.inside, now.afterTime >= 2, await toggle(page, "table").isVisible(), Math.round(geometry.rows.table!.width) === Math.round(geometry.list.width), geometry.seam < 1]; }).toEqual([true, true, true, true, true]);
       await page.screenshot({ path: info.outputPath(`desktop-${appearance.palette}-${appearance.theme}.png`), animations: "disabled" });
     }
   } finally { await page.close(); await f.close(); }

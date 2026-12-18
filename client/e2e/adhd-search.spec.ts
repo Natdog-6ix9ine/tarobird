@@ -8,6 +8,7 @@ import { HubServer } from "../../src/hub/server.js";
 import { hashSecret } from "../../src/hub/auth.js";
 import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 const pane = (page: Page, id: string) => page.locator(`.adhd-card[data-pane-conversation="${id}"]`);
@@ -49,7 +50,7 @@ async function setup(page: Page, long = false, count = 2) {
   await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
   await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
   await expect(page.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeVisible();
-  await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+  await openAdhdBoard(page);
   for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
   return { hub, chats, oldest, received, release, close: async () => { release(); await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); } };
 }
@@ -213,7 +214,8 @@ test("located search highlights split code tokens and a member of a merged backg
     await expect.poll(() => ranges(a)).toContain("const answer");
     await expect(a.locator(".focused-message code")).toContainText("const answer = 42;");
     await a.locator(".composer textarea").fill("安排子代理"); await a.locator(".composer textarea").press("Enter");
-    await expect(a.locator(".background-task-row")).toHaveCount(2);
+    await expect(a.locator(".background-group-heading")).toContainText("2 个后台任务");
+    await expect(a.locator(".background-group-heading")).toHaveAttribute("aria-expanded", "false");
     await expect.poll(async () => (await s.hub.store.searchPage("owner", "检查注释", { conversationId: s.chats[0]!.id })).items.length).toBe(1);
     await search(a, "检查注释"); await expect(hits(a)).toHaveCount(1); await hits(a).first().click();
     await expect(a.locator(".focused-message .background-task-name").filter({ hasText: "检查注释" })).toBeVisible();

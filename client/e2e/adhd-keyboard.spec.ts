@@ -9,6 +9,7 @@ import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { createServer } from "./fixtures/vite.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 const IPAD = IPHONE.replace("(iPhone; CPU iPhone OS", "(iPad; CPU OS");
@@ -49,7 +50,7 @@ async function setup(page: Page, count: number) {
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
     await page.evaluate(() => document.documentElement.dataset.platform = "ios");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (let i = 1; i <= count; i++) await page.getByRole("checkbox", { name: new RegExp(`^加入面板：.*对话 ${i}$`) }).check();
     await expect(page.locator(".adhd-card")).toHaveCount(count);
     return close;

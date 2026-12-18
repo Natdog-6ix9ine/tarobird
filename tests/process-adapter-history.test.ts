@@ -151,7 +151,7 @@ it("waits for helper exit during destroy and permits a later independent history
   const f = historyPeer("thread/turns/list"); f.delayExit();
   const pending = f.process.getHistoryState("source");
   await vi.waitFor(() => expect(f.requests.some(r => r.method === "thread/turns/list")).toBe(true));
-  let destroyed = false; const destruction = f.history.destroy!().then(() => { destroyed = true; });
+  let destroyed = false; const destruction = Promise.resolve(f.history.destroy!()).then(() => { destroyed = true; });
   await new Promise(resolve => setTimeout(resolve, 10)); expect(destroyed).toBe(false); expect(f.history.hasPendingNativeWork!()).toBe(true);
   f.releaseExits(); await destruction; expect((await pending).head).toBeNull();
   const next = f.process.getHistoryState("source");

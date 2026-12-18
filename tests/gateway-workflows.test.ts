@@ -96,7 +96,7 @@ it("keeps an immediately approved command in its original card while the send re
     request: { engine: "claude", toolName: "Bash", toolInput: { command: "echo approval-fixture" } } });
   let card!: Message;
   await until(async () => { card = (await hub.store.snapshot("owner", conversation.id)).messages.find(message => buttons(message).length > 0)!; return !!card; });
-  const allow = buttons(card).find(button => button.value?.decision === "allow_once")!;
+  const allow = buttons(card).find(button => buttonValue(button).decision === "allow_once")!;
   const submitted = tap(card, allow, "approval_receipt_submit");
   await new Promise(resolve => setTimeout(resolve, 50));
   releaseReceipt();
@@ -118,6 +118,7 @@ const until = async (check: () => Promise<boolean>) => { const end = Date.now() 
 const options = () => ({ stateDir, botId: "alpha", secret, engine: "codex" as const, url: hub.instanceUrl.replace("http", "ws") + "/instance" });
 async function send(conversationId: string, text: string, clientMsgId: string) { await hub.store.sendMessage("owner", { conversationId, clientMsgId, text, attachments: [], mentions: ["alpha"] }); await until(async () => (await hub.store.pendingForBot("alpha")).length === 0); }
 function buttons(message: Message): CardElement[] { const walk = (elements: CardElement[]): CardElement[] => elements.flatMap((item) => [item, ...walk(item.children ?? [])]); return message.blocks.flatMap((block) => block.type === "card" ? walk(block.elements).filter((element) => element.type === "button") : []); }
+function buttonValue(button: CardElement): Record<string, unknown> { const value = button.value; return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {}; }
 async function tap(message: Message, button: CardElement, receiptId: string, values: Record<string, string> = {}) { return gateway!.transport.onCall!("interaction", { receiptId, conversationId: message.conversationId, messageId: message.id, userId: "owner", actionId: button.actionId!, value: button.value ?? {}, values }); }
 
 it.each(["confirm", "cancel", "unsupported"] as const)("honors restart decision %s and preserves queued messages", async decision => {

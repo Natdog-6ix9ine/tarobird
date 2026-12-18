@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { blocksText, type Block } from "../src/client-protocol/index.js";
+import type { SnapshotFrame } from "../src/client-protocol/snapshot.js";
 import { EventHistoryRetention } from "../src/hub/event-history.js";
 import { HubStore } from "../src/hub/store.js";
 
@@ -63,7 +64,11 @@ it("repairs historical cards, search and replay and preserves other old content"
   await store.db.run("DELETE FROM meta WHERE key='agy_goal_cancellation_repaired'");
   await store.db.run("INSERT INTO devices(id,user_id,name,platform,public_key,created_at,last_seen,push_json) VALUES('test','owner','Fixture','ios','fixture',0,0,'{}')");
   const head = (await store.syncHead("owner", scope.conversationId)).seq;
-  const frames = async (after: number, incremental = false) => Array.fromAsync(store.snapshotFrames("owner", scope.conversationId, after, { incremental }));
+  const frames = async (after: number, incremental = false): Promise<SnapshotFrame[]> => {
+    const collected: SnapshotFrame[] = [];
+    for await (const frame of store.snapshotFrames("owner", scope.conversationId, after, { incremental })) collected.push(frame);
+    return collected;
+  };
   const originalFrames = await frames(0);
   const originalGoal = originalFrames.find(frame => frame.type === "snapshot.message" && frame.message.id === old.id);
   if (originalGoal?.type !== "snapshot.message") throw new Error("Missing original goal reply");

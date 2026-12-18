@@ -9,6 +9,7 @@ import { HubPromptQueue } from "../../src/hub/prompt-queue.js";
 import { blocksText } from "../../src/client-protocol/index.js";
 import { selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 import { closeSettings, openSettings } from "./fixtures/settings.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // One journey rewrites queue reads. WebKit service-worker fetches bypass page.route.
 test.use({ serviceWorkers: "block" });
@@ -70,7 +71,7 @@ for (const adhd of [false, true]) test(`visible source buttons locate exact orig
   const f = await fixture(page, 60);
   try {
     if (adhd) {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: `加入面板：原消息测试主机 · ${f.chat.title}`, exact: true }).check();
     }
     const composer = page.locator(".composer textarea").filter({ visible: true }); await composer.fill("未发送的主输入框草稿");

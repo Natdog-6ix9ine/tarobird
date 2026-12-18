@@ -10,6 +10,7 @@ import { ConversationHistoryController } from "../../src/runtime/conversation-hi
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import { holdMessage } from "./fixtures/message-actions.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // Actual built App and durable synthetic Hub. The history endpoint is a fake:
 // no Gateway, native CLI or model is started by this test.
@@ -64,7 +65,7 @@ test("App desktop, phone and ADHD menus open the fork while preserving source an
     await point.getByRole("button", { name: "取消", exact: true }).scrollIntoViewIfNeeded(); await expect(point.getByRole("button", { name: "取消", exact: true })).toBeEnabled();
     await page.screenshot({ path: info.outputPath("history-app-phone-point.png") }); await point.getByRole("button", { name: "取消", exact: true }).click();
     await expect(composer).toHaveValue("源对话里未发送的草稿"); expect(requests).toHaveLength(1);
-    await page.setViewportSize({ width: 1360, height: 900 }); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.setViewportSize({ width: 1360, height: 900 }); await openAdhdBoard(page);
     for (const title of [source.title, other.title]) await page.getByRole("checkbox", { name: new RegExp(`加入面板：.* · ${title}$`) }).check();
     const sourcePane = page.locator(`.adhd-card[data-pane-conversation="${source.id}"]`), otherPane = page.locator(`.adhd-card[data-pane-conversation="${other.id}"]`);
     await otherPane.getByRole("textbox").fill("另一个面板的草稿");

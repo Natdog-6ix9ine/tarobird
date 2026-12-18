@@ -9,6 +9,7 @@ import { preparePairing } from "./fixtures/pairing-invite.js";
 import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import type { PairingProps } from "../src/HostApp.js";
 import type { HubConnection } from "../src/connection.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 declare global {
   interface Window {
@@ -248,7 +249,7 @@ test("ADHD board panes do not duplicate actionable route diagnoses across offlin
     await expect(page.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeVisible();
     await showDisconnectedBots(page);
     await selectConversation(page, chat.title);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: "加入面板：macmini · 面板诊断" }).check();
     const card = page.locator(`.adhd-card[data-pane-conversation="${chat.id}"]`);
     await expect(card).toBeVisible();

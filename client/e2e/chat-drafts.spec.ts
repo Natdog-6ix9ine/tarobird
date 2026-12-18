@@ -66,12 +66,7 @@ for (const phone of [false, true]) test(`conversation list previews unsent text,
     expect((await hub.store.snapshot("owner", two.id)).messages).toHaveLength(0);
     await selectConversation(page, topic.title, group.title);
     await input.fill("话题里写了一半"); await openMobileHome(page);
-    if (phone) await expect(row(group.id)).toContainText("草稿：预算话题：话题里写了一半");
-    else {
-      await expect(row(topic.id)).toContainText("草稿：话题里写了一半");
-      await page.getByRole("button", { name: "按对话", exact: true }).click();
-      await expect(row(group.id)).toContainText("草稿：预算话题：话题里写了一半");
-    }
+    await expect(row(group.id)).toContainText("草稿：预算话题：话题里写了一半");
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 

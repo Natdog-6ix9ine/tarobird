@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubError } from "../../src/hub/store.js";
 import { HubServer } from "../../src/hub/server.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1EAAAAASUVORK5CYII=", "base64");
 test("desktop files drop onto the conversation body and only into the targeted ADHD pane", async ({ page }, info) => {
@@ -84,7 +85,7 @@ test("desktop files drop onto the conversation body and only into the targeted A
     await expect(main.getByRole("region", { name: "待发送的附件", exact: true })).toHaveCount(0);
     const messages = (await hub.store.snapshot("owner", first.id)).messages;
     expect(messages).toHaveLength(1); expect(messages[0]!.blocks.filter(block => block.type === "file")).toHaveLength(1);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of [first, second]) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     const left = page.locator(`.adhd-card[data-pane-conversation="${first.id}"]`), right = page.locator(`.adhd-card[data-pane-conversation="${second.id}"]`);
     await expect(right.locator(".composer textarea")).toBeEnabled();

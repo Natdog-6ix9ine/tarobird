@@ -155,7 +155,8 @@ describe("temporary side lifecycle", () => {
     const f = fixture();
     for (let i = 0; i < 1100; i++) {
       const owner = { ...scope, deviceId: `cli-${i % 3}` }, opened = f.manager.open(owner, `cycle-${i}`, capability);
-      await f.manager.close(owner, opened.view!.id);
+      if (!opened.ok || !opened.view) throw new Error("open failed");
+      await f.manager.close(owner, opened.view.id);
     }
     expect(f.manager.activeCount()).toBe(0);
     expect(f.manager.open({ ...scope, userId: "guest" }, "fresh", capability).ok).toBe(true);

@@ -42,7 +42,7 @@ const connection = {
 // A schema-complete message: run cards read their own message's blocks (e.g. the
 // changes trigger), exactly as every real Hub message provides them.
 const message: Message = { id: "message", conversationId: "chat", authorId: "alpha", authorType: "bot", status: "streaming", version: 1, createdAt: 1, blocks: [{ type: "card", elements: [{ type: "markdown", text: "Running" }] }] };
-const initial: RunSummary = { version: 1, id: "run", revision: thinkingRace ? 2 : 1, phase: thinkingRace || params.has("empty") ? "thinking" : "working", count: rowCount, completed: 0, failed: 0, startedAt: 1, updatedAt: 1, truncated: false };
+const initial: RunSummary = { version: 1, id: "run", revision: thinkingRace ? 2 : 1, phase: thinkingRace || params.has("empty") ? "thinking" : "working", count: Number(params.get("count")) || rowCount, completed: 0, failed: 0, startedAt: 1, updatedAt: 1, truncated: false };
 function Fixture() {
   const [run, setRun] = useState(initial);
   Object.assign(window, { showRunEntries: () => { rowCount = 1; setRun(value => ({ ...value, count: 1, phase: "working", revision: value.revision + 1, updatedAt: Date.now() })); } });

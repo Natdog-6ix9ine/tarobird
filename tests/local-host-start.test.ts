@@ -21,13 +21,13 @@ it("reports a stopped host without ever asking the native side to start it", asy
 
 it("the recovery watcher only resumes, even repeatedly while the host stays stopped", async () => {
   vi.useFakeTimers();
-  const request = vi.fn(async () => ({ available: true, running: false, hostEnabled: false }));
+  const request = vi.fn(async (_args: { action: string }) => ({ available: true, running: false, hostEnabled: false }));
   const target = new EventTarget();
   const stop = watchLocalHostRecovery(request, [target]);
   for (let minute = 0; minute < 3; minute++) { await vi.advanceTimersByTimeAsync(61_000); target.dispatchEvent(new Event("focus")); }
   stop();
   expect(request.mock.calls.length).toBeGreaterThan(0);
-  expect(request.mock.calls.every(([args]) => (args as { action: string }).action === "resume")).toBe(true);
+  expect(request.mock.calls.every(([args]) => args.action === "resume")).toBe(true);
 });
 
 it("starts through the same native start action as the welcome page", async () => {

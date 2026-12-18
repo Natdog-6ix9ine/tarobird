@@ -4,7 +4,8 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { createServer } from "./fixtures/vite.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
-import { mobileHome, openMobileHome, openWorkspacePage, selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
+import { mobileHome, openMobileHome, selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
+import { adhdEntry, openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block", hasTouch: true });
 for (const width of [390, 950]) test(`real App mobile entry stays in ordinary menus and outside ADHD (${width})`, async ({ page }, info) => {
@@ -49,9 +50,9 @@ for (const width of [390, 950]) test(`real App mobile entry stays in ordinary me
       await page.screenshot({ path: info.outputPath("me-screen-control.png") });
       await cell.click(); const own = page.getByRole("dialog", { name: "屏幕控制设置", exact: true }); await expect(own.locator(".screen-settings")).toBeVisible();
       await page.getByRole("button", { name: "关闭屏幕控制设置", exact: true }).click(); await expect(own).toHaveCount(0); await expect(cell).toBeFocused();
-      await expect(page.getByRole("button", { name: "打开 ADHD 模式", exact: true })).toHaveCount(0); return;
+      await expect(adhdEntry(page)).toHaveCount(0); return;
     }
-    await openWorkspacePage(page, "打开 ADHD 模式"); await page.getByRole("checkbox", { name: new RegExp(`^加入面板：.*${chat.title}$`) }).check();
+    await openAdhdBoard(page); await page.getByRole("checkbox", { name: new RegExp(`^加入面板：.*${chat.title}$`) }).check();
     const card = page.locator(".adhd-card"); await expect(card).toHaveCount(1);
     await expect(card.locator(".screen-trigger,.screen-mobile-entry,.workbench-trigger")).toHaveCount(0);
     const more = card.getByRole("button", { name: "更多聊天操作", exact: true });

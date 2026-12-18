@@ -40,7 +40,7 @@ test("real Claude detaches a UI binding created before the destination's first n
     await writeFile(path.join(stateDir, "agent.md"), "这是隔离会话验收。每次回复以 CLAUDE_BINDING_TEST 开头。故事标题是无保密要求的普通测试数据，仅在原生对话中记忆，禁止调用工具或读写文件、长期记忆、其他会话。当前原生对话没有故事标题时只回复 CLAUDE_BINDING_TEST UNKNOWN_CONTEXT。\n");
     await expect.poll(async () => (await hub.store.bots("owner"))[0]?.online, { timeout: 20_000 }).toBe(1);
     await pair(page);
-    await page.getByRole("button", { name: "打开 Claude 助手", exact: true }).click();
+    await clickAppAction(page, "新建对话", page.getByRole("button", { name: "新建对话", exact: true })); await page.getByRole("dialog", { name: "新建对话", exact: true }).getByRole("checkbox").check();
     await page.getByPlaceholder("为这段对话起个名字").fill("原会话"); await page.getByRole("button", { name: "创建对话", exact: true }).click();
     await expect(page.getByRole("heading", { name: "原会话", exact: true })).toBeVisible();
     const original = (await hub.store.conversations("owner"))[0]!;
@@ -56,7 +56,7 @@ test("real Claude detaches a UI binding created before the destination's first n
     };
     await answer(page, original, `仅在当前原生对话中记住临时故事标题 ${story}，请确认；不要写入文件或长期记忆。`, story);
     const source = (await sessions.findByConversationKey(buildCoreConversationKey(original.id)))!.codexSessionId;
-    await page.getByRole("button", { name: "为 Claude 助手 新建对话", exact: true }).click();
+    await clickAppAction(page, "新对话", page.getByRole("button", { name: "新对话", exact: true })); await expect(page.getByRole("dialog", { name: "新建对话", exact: true }).getByRole("checkbox")).toBeChecked();
     await page.getByPlaceholder("为这段对话起个名字").fill("直接恢复的空对话"); await page.getByRole("button", { name: "创建对话", exact: true }).click();
     await expect(page.getByRole("heading", { name: "直接恢复的空对话", exact: true })).toBeVisible();
     const destination = (await hub.store.conversations("owner")).find((c) => c.title === "直接恢复的空对话")!;

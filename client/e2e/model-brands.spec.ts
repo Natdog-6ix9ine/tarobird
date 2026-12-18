@@ -64,7 +64,8 @@ test("model logos follow real Gateway configuration updates on desktop and phone
         const name = page === phone ? mobileHome(phone).locator('[data-bot-name="agy"]').first() : desktop.locator('.header-bot-name [data-bot-name="agy"]');
         if (brand) await expect(name).toHaveAttribute("data-model-brand", brand); else await expect(name.locator(".bot-brand-icon")).toHaveCount(0);
       }
-      const sidebarName = desktop.locator('.bot-tree[data-bot-id="agy"] [data-bot-name="agy"]');
+      const sidebarName = desktop.locator('.sidebar .conversation-row').filter({ has: desktop.getByText('Aa1 的日常对话', { exact: true }) }).locator('.inbox-row-bot [data-bot-name="agy"]');
+      await expect(sidebarName).toBeVisible();
       if (brand) await expect(sidebarName).toHaveAttribute('data-model-brand', brand); else await expect(sidebarName.locator('.bot-brand-icon')).toHaveCount(0);
     }
     await selectConversation(phone, 'Aa1 的日常对话');

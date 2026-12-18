@@ -13,6 +13,7 @@ import type { GatewayChannel } from "../../src/gateway/channel.js";
 import { nativeRun } from "../../src/client-protocol/run.js";
 import { waitForClientOnline, enterMobileChat } from "./fixtures/mobile.js";
 import { expectOneDisclosure } from "./fixtures/disclosure-assertions.js";
+import { settleReadingLayout } from "./fixtures/reading-position.js";
 
 async function expectPausedThinking(preview: ReturnType<Page["locator"]>, text: string) {
   await expect(preview).toContainText(text);
@@ -56,6 +57,11 @@ for (const width of [390, 1360]) test(`live foreground thinking preview updates 
     const preview = page.locator(".run-thinking-preview");
     await expect(preview).toHaveCount(0);
     await emit({ type: "thinking", text: "先检查归档位置。", delta: false });
+    const process = page.locator(".run-process-trigger");
+    await expect(process).toHaveAttribute("aria-expanded", "false");
+    await expect(preview).toContainText("先检查归档位置。");
+    await expect(page.locator(".run-inline-details")).toHaveCount(0);
+    await process.click();
     await expect(preview).toContainText("先检查归档位置。");
     await expect(preview.locator(".run-thinking-label")).toHaveText("思考中");
     await expect(preview.locator(".run-thinking-dots")).toHaveCount(1);
@@ -76,6 +82,7 @@ for (const width of [390, 1360]) test(`live foreground thinking preview updates 
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: info.outputPath(`thinking-${width}.png`), animations: "disabled" });
     await page.reload(); await waitForClientOnline(page); await enterMobileChat(page, chat.title);
+    await process.click();
     await expect(preview).toContainText("已找到归档记录");
     await emit({ type: "thinking", text: "较长公开摘要".repeat(7000), delta: false });
     await emit({ type: "thinking", text: "长摘要之后仍能看到最新进展。", delta: true });
@@ -95,7 +102,8 @@ for (const width of [390, 1360]) test(`live foreground thinking preview updates 
     for (const [toolName, phase] of [["Bash", "waiting_approval"], ["AskUserQuestion", "waiting_answer"]] as const) {
       await emit({ type: "permission_request", toolName, toolUseId: toolName });
       await expect(run).toHaveAttribute("data-phase", phase);
-      await expectPausedThinking(preview, lastThought);
+      await expect(process).toContainText(phase === "waiting_approval" ? "等待授权" : "等待回答");
+      await expect(preview).toHaveCount(0);
       await emit({ type: "tool_result", toolUseId: toolName });
     }
     await emit({ type: "assistant_text", text: "开始整理结论。" });
@@ -103,7 +111,10 @@ for (const width of [390, 1360]) test(`live foreground thinking preview updates 
     await expectPausedThinking(preview, lastThought);
     finish!(); await expect(page.locator(".native-run-status")).toContainText("已完成");
     await expect(preview).toHaveCount(0); await expect(page.locator(".native-run-prose")).toContainText("核对完成。");
-    await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
+    await expect(process).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(".run-inline-details")).toHaveCount(0);
+    await process.click();
+    await expect(process).toHaveAttribute("aria-expanded", "true");
     const thoughts = page.locator(".run-step").filter({ hasText: "公开思考摘要" });
     await expect(thoughts).toHaveCount(3);
     for (const thought of await thoughts.all()) await thought.locator("summary").click();
@@ -184,6 +195,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     }
     if (hasThinking) {
       await emit({ type: "thinking", text: "公开摘要".repeat(600) });
+      await page.locator(".run-process-trigger").click();
       await expect(page.locator(".run-thinking-preview")).toContainText("公开摘要");
       await emit({ type: "thinking", text: "最新进展：已找到归档记录，接下来核对文件对应关系。", delta: true });
       await expect(page.locator(".run-thinking-preview")).toContainText("最新进展：已找到归档记录，接下来核对文件对应关系。");
@@ -192,6 +204,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await emit({ type: "tool_use", toolName: native.read, toolUseId: "read", toolInput: native.readInput });
     await expect(page.locator(".native-run-status")).toContainText("读取文件 · report.md");
     if (hasThinking) await expect(page.locator(".run-thinking-preview")).toContainText("最新进展：");
+    if (hasThinking) await page.locator(".run-process-trigger").click();
     await expect(page.locator(".native-run-prose")).toContainText("先检查文件，再核对来源。");
     await expect(page.locator(".native-run-prose")).not.toContainText("正在调用工具");
     await expect(page.locator(".native-run-prose .markdown p")).toHaveCount(2);
@@ -230,7 +243,10 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await gateway.transport.connect();
     await expect(page.locator(".native-run-status")).toContainText("读取文件 · report.md");
     await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
-    const panel = page.getByRole("dialog", { name: "运行过程", exact: true }); await expect(panel).toBeVisible();
+    const panel = page.getByRole("region", { name: "运行过程", exact: true }); await expect(panel).toBeVisible();
+    await expect(panel.locator(".run-step")).toHaveCount((hasThinking ? 3 : 2) + 1);
+    await page.locator(".run-disclosure").evaluate(async node => { await Promise.allSettled(node.getAnimations().map(animation => animation.finished)); });
+    await settleReadingLayout(page.locator(".message-scroll"));
     if (hasThinking) await panel.locator(".run-step").filter({ hasText: "公开思考摘要" }).locator("summary").first().click();
     if (hasThinking) await expect(panel.locator(".run-step").filter({ hasText: "公开思考摘要" }).locator(".run-step-detail")).toContainText("公开摘要".repeat(600));
     await emit({ type: "tool_result", toolUseId: "read", output: "READ_ATTEMPT_FAILED", isError: true });
@@ -249,7 +265,8 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await expect(command).toContainText("END_OF_OUTPUT"); if (engine === "codex" || engine === "kimi") await expect(command).toContainText("退出状态：0"); else await expect(command).not.toContainText("退出状态：");
     const edit = panel.locator(".run-step").filter({ hasText: "修改文件 · report.md" }); await edit.locator("summary").first().click(); await expect(edit.locator(".run-diff")).toContainText("+ after");
     const search = panel.locator(".run-step").filter({ hasText: "搜索资料 · 可靠来源" }); await search.locator("summary").first().click(); await expect(search.getByRole("link")).toHaveAttribute("href", "https://example.com/source");
-    if (phone) { const rect = await panel.boundingBox(); expect(rect!.x).toBe(0); expect(rect!.width).toBe(390); expect(rect!.height).toBe(844); const header = await panel.locator("header").boundingBox(); expect(header!.y).toBeGreaterThanOrEqual(30); }
+    await expect(page.getByRole("dialog", { name: "运行过程" })).toHaveCount(0);
+    if (phone) expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth)).toBe(true);
     await panel.getByRole("textbox", { name: "搜索过程记录" }).fill("END_OF_OUTPUT"); await panel.getByRole("button", { name: "搜索", exact: true }).click(); await expect(panel.locator(".run-step")).toHaveCount(1);
     await panel.getByRole("textbox", { name: "搜索过程记录" }).fill(""); await panel.getByRole("button", { name: "搜索", exact: true }).click(); await expect(panel.locator(".run-step")).toHaveCount((hasThinking ? 7 : 6) + 1);
     if (hasThinking) await panel.locator(".run-step").filter({ hasText: "公开思考摘要" }).locator("summary").first().click();
@@ -264,8 +281,20 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     finish(); await expect(page.locator(".native-run-status")).toContainText("已完成");
     await expect(page.locator(".run-thinking-preview")).toHaveCount(0);
     await expect(page.locator(".message.user [data-reply-state=done]")).toHaveText("已回复"); await expect(page.locator(".native-run-prose")).toContainText("报告已检查完成。");
-    await expect(page.getByRole("button", { name: "查看运行过程", exact: true })).toHaveText("过程 · 5 个动作");
+    const summary = page.getByRole("button", { name: "查看运行过程", exact: true });
+    await expect(summary).toHaveAttribute("aria-expanded", "false");
+    await expect(summary.locator(".run-phase-label")).toHaveText("已完成");
+    const elapsed = await summary.locator("time").innerText();
+    expect(elapsed).toMatch(/\d+s$/);
+    await expect(summary).toHaveText(`已完成 · ${elapsed}`);
+    await expect(summary).toHaveAttribute("aria-description", `已完成 · 5 个动作 · ${elapsed}`);
+    await expect(page.locator(".native-run")).toHaveCSS("border-top-width", "0px");
+    await expect(page.locator(".native-run")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(inputBox).toHaveValue("中文输入保持稳定");
+    const observed = observer.getByRole("button", { name: "查看运行过程", exact: true });
+    await expect(observed).toHaveAttribute("aria-expanded", "false");
+    await expect(observer.locator(".run-inline-details")).toHaveCount(0);
+    await observed.click();
     await expect(observer.locator(".run-details-meta")).toContainText("已完成");
     await expect(observer.locator(".run-step")).toHaveCount((hasThinking ? 7 : 6) + 1);
     await page.reload(); await waitForClientOnline(page); await enterMobileChat(page, chat.title); await expect(page.locator(".native-run-status")).toContainText("已完成");
@@ -278,7 +307,10 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await expect(panel.locator(".run-step.is-done").filter({ hasText: "读取文件 · report.md" })).toHaveCount(1);
     await panel.getByRole("button", { name: "预览 report.txt", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "文件预览", exact: true }).locator("pre")).toHaveText("Verified report contents");
-    await page.keyboard.press("Escape"); await page.getByRole("button", { name: "关闭运行过程" }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "文件预览", exact: true })).toHaveCount(0);
+    await expect(panel).toBeVisible();
+    await panel.getByRole("button", { name: "关闭运行过程" }).click();
     delayStop = true; const previous = input;
     await inputBox.fill("测试停止回执"); await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await expect.poll(() => input !== previous).toBe(true);
@@ -286,6 +318,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     const last = page.locator(".native-run").last(); await expect(last).toContainText("执行慢速任务");
     if (engine === "claude") {
       await emit({ type: "thinking", text: "正在检查慢速任务。", delta: false });
+      await last.locator(".run-process-trigger").click();
       await expect(last.locator(".run-thinking-label")).toHaveText("思考中");
     }
     await last.getByRole("button", { name: "停止", exact: true }).click();
@@ -296,7 +329,8 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
       // stop reaches is unverified: nothing is sent, and the card does not
       // wait, until the user confirms.
       await expect(stopWarning).toContainText("后台任务列表暂时无法核对");
-      await expect(last.locator(".run-stop")).toHaveText("停止"); await expect(last).toHaveAttribute("data-phase", "thinking");
+      await expect(last.locator(".run-stop")).toHaveText("停止");
+      await expect(last).toHaveAttribute("data-phase", engine === "claude" ? "thinking" : "working");
       expect(input.abortSignal?.aborted).toBe(false);
       await stopWarning.getByRole("button", { name: "确认停止", exact: true }).click();
     }
@@ -408,6 +442,8 @@ for (const { width, engine } of [
     await expect(planCard.locator(".run-plan-count")).toHaveText("1/5");
     finish!();
     await expect(page.locator(".native-run-status")).toContainText("已完成");
+    await expect(planCard).toHaveCount(0);
+    await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
     await header.click();
     await expect(header).toHaveAttribute("aria-expanded", "true");
     await expect(planCard.locator(".run-plan-item.is-awaiting-confirmation")).toContainText("完成未确认");
@@ -425,6 +461,8 @@ for (const { width, engine } of [
 
     // Reload the already-persisted legacy TodoWrite preview from conversation history.
     await page.reload(); await waitForClientOnline(page); await enterMobileChat(page, chat.title);
+    await expect(planCard).toHaveCount(0);
+    await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
     await expect(header).toHaveAttribute("aria-expanded", "false");
     await header.click();
     await expect(planCard.locator(".run-plan-item.is-awaiting-confirmation")).toContainText("完成未确认");
@@ -493,6 +531,8 @@ for (const { width, engine } of [
       await expect(page.locator(".native-run-status")).toContainText("已完成");
       await expect(page.locator(".native-run-prose")).toContainText("任务完成。");
       await page.reload(); await waitForClientOnline(page); await enterMobileChat(page, chat.title);
+      await expect(planCard).toHaveCount(0);
+      await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
       await expect(planCard.locator(".run-plan-count")).toHaveText("5/5");
       await expect(planCard).toHaveClass(/is-complete/);
       expect(await activity()).toEqual(reportActivity);
@@ -511,6 +551,8 @@ for (const { width, engine } of [
     await emit({ type: "plan_update", todos: todos.map(content => ({ content, status: "completed" })) });
     finish!();
     await expect(page.locator(".native-run-status").last()).toContainText("已完成");
+    await expect(page.locator(".native-run").last().locator(".run-plan-card")).toHaveCount(0);
+    await page.getByRole("button", { name: "查看运行过程", exact: true }).last().click();
     await expect(doneCard).toHaveClass(/is-complete/);
     await expect(doneCard.locator(".run-plan-count")).toHaveText("5/5");
     await doneCard.locator(".run-plan-header").click();
@@ -524,8 +566,14 @@ for (const { width, engine } of [
     expect(colors.countColor).toBe("rgb(134, 239, 172)");
     expect(colors.markerColor).toBe("rgb(134, 239, 172)");
     await page.reload(); await waitForClientOnline(page); await enterMobileChat(page, chat.title);
+    const reloadedRun = page.locator(".native-run").last();
+    await expect(page.locator(".native-run")).toHaveCount(2);
+    await expect(reloadedRun.locator(".run-plan-card")).toHaveCount(0);
+    await reloadedRun.getByRole("button", { name: "查看运行过程", exact: true }).click();
     await expect(doneCard.locator(".run-plan-count")).toHaveText("5/5");
     await expect(doneCard).toHaveClass(/is-complete/);
+    await doneCard.locator(".run-plan-header").click();
+    await expect(doneCard.locator(".run-plan-item.is-completed")).toHaveCount(5);
     expect(errors).toEqual([]);
   } finally { finish?.(); await context.close(); await gateway?.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });

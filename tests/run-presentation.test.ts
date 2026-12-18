@@ -353,7 +353,7 @@ it("publishes a stop request while delivery is pending without prematurely endin
   const cards: any[] = [], abort = new AbortController();
   const channel = { profile: "gateway" as const, stream: async () => { throw new Error("Unexpected legacy streaming path"); }, downloadResource: async () => Buffer.alloc(0), send: async (_to: string, content: any) => { if (content.card) cards.push(content.card); return { messageId: "delivery" }; }, updateCard: async (_id: string, card: unknown) => { cards.push(card); } };
   await withChannelProfile("gateway", async () => {
-    const controller = (await createCoreRunCardController({ channel, chatId: "gw_delivery", conversationKey: "lark:gw_delivery", locale: "zh", abortSignal: abort.signal }))!;
+    const controller = (await createCoreRunCardController({ channel, chatId: "gw_delivery", conversationKey: "lark:gw_delivery", bridgeChatType: "private", locale: "zh", abortSignal: abort.signal }))!;
     await controller.beginDelivery("Files are being delivered");
     expect(cards.at(-1).appRun.summary.phase).toBe("delivering");
     abort.abort();
@@ -368,6 +368,7 @@ it.each(["stopped", "error", "partial"] as const)("does not amend a %s reply fro
   const updates: unknown[] = [];
   const channel = {
     profile: "gateway" as const,
+    stream: async () => { throw new Error("Unexpected legacy streaming path"); },
     downloadResource: async () => Buffer.alloc(0),
     send: async () => ({ messageId: "stopped-checklist" }),
     updateCard: async (_id: string, card: unknown) => { updates.push(card); },

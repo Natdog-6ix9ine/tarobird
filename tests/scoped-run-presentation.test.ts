@@ -301,7 +301,7 @@ describe("scoped run ownership and publication", () => {
   it("marks a legacy background report when its attachment cannot be delivered", async () => {
     const f = fixture(), temp = await mkdtemp(path.join(os.tmpdir(), "background-static-delivery-"));
     const send = f.channel.send;
-    f.channel.send = async (to, raw, options) => { if (raw.file) throw new Error("upload unavailable"); return send(to, raw, options); };
+    f.channel.send = async (to, raw, options) => { if (typeof raw === "object" && raw !== null && "file" in raw && raw.file) throw new Error("upload unavailable"); return send(to, raw, options); };
     try {
       const artifact = path.join(temp, "report.txt"); await writeFile(artifact, "artifact");
       const text = `Final legacy report\n[send-file:${artifact}]`;

@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { test, expect, type Page } from '@playwright/test';
 import { sendChoiceFixture } from './fixtures/claude-send-choice.js';
 import { enterMobileChat, mobileHome } from './fixtures/mobile.js';
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: 'block' });
 async function open(page: Page, fixture: Awaited<ReturnType<typeof sendChoiceFixture>>, phone = false) {
@@ -246,7 +247,7 @@ for (const { width, board } of [{ width:1360, board:false }, { width:900, board:
     if (board) f.chats.push(await f.hub.store.createConversation('owner',['bot'],'第三项工作','toolbar-third'));
     await open(page, f);
     if (board) {
-      await page.getByRole('button',{name:'打开 ADHD 模式',exact:true}).click();
+      await openAdhdBoard(page);
       for (const chat of f.chats) await page.getByRole('checkbox',{name:`加入面板：演示主机 · ${chat.title}`,exact:true}).check();
       await page.getByLabel('ADHD 每行窗口数',{exact:true}).selectOption('3');
     }

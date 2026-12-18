@@ -1,4 +1,4 @@
-import { setListOption } from "./fixtures/mobile.js";
+import { mobileHome, openMobileHome, showDisconnectedBots } from "./fixtures/mobile.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
@@ -30,37 +30,56 @@ async function seed(hub: HubServer, root: string, name: string) {
   return attachGateway({stateDir,botId:"alpha",secret,url:hub.instanceUrl.replace("http","ws")+"/instance",engine:"codex",model:"gpt-5.5",effort:"high",runtime:createCoreServiceRuntime(),bridge:{handleAuthorizedMessage:async()=>{throw new Error("must_not_invoke_engine");}}});
 }
 
-test("Bot right-click settings work before a first chat, preserve drafts and route tools/new chats to that Bot",async({page},info)=>{
+async function botDirectory(page: Page) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMobileHome(page);
+  await mobileHome(page).getByRole("navigation").getByRole("button", { name: "Bot", exact: true }).click();
+  return mobileHome(page);
+}
+
+test("Bot settings work before a first chat, preserve drafts and route tools/new chats to that Bot",async({page},info)=>{
   const root=await mkdtemp(path.join(os.tmpdir(),"bot-menu-")),hub=await HubServer.start({stateDir:path.join(root,"hub"),clientDir:path.resolve("dist")});
   const gateway=await seed(hub,root,"研究助手");const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));
   try {
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('other','其他助手','fixture')");
     const current=await hub.store.createConversation("owner",["other"],"保留的对话","existing");
-    await pair(page,hub,"本机验收");
+    await pair(page,hub,"本机验收"); await showDisconnectedBots(page);
     const composer=workspace(page).getByLabel("消息",{exact:true});await composer.fill("不要丢失这份草稿");
-    const bot=workspace(page).getByRole("button",{name:"打开 研究助手",exact:true}),menu=page.getByRole("menu",{name:"Bot 操作",exact:true});
-    await bot.locator(".avatar").click({button:"right"});await expect(menu.getByRole("menuitem")).toHaveText(["Bot 设置","新建对话","Skills & MCP","运行状态"]);
-    await page.screenshot({path:info.outputPath("bot-context-menu.png")});await menu.getByRole("menuitem",{name:"Bot 设置",exact:true}).click();
+    const directory = await botDirectory(page);
+    const bot = directory.getByRole("button", { name: "研究助手 的 Bot 设置", exact: true });
+    await expect(directory.getByRole("button", { name: "与 研究助手 新建对话", exact: true })).toBeEnabled();
+    await page.screenshot({ path: info.outputPath("bot-directory.png") });
+    await bot.click();
     const settings=page.getByRole("dialog",{name:"Bot 设置",exact:true});await expect(settings).toContainText("研究助手");await expect(settings).toContainText("gpt-5.5");
     await expect(settings.getByRole("button",{name:"设置Bot 头像",exact:true})).toBeEnabled();
     await settings.getByRole("button",{name:"调整 Bot 思考强度",exact:true}).click();await page.getByLabel("模型思考强度",{exact:true}).selectOption("low");
     await page.getByRole("button",{name:"保存到此 Bot",exact:true}).click();await expect(page.getByRole("dialog",{name:"模型设置",exact:true}).getByRole("status")).toContainText("已保存为 low");
     await page.getByRole("button",{name:"关闭模型设置",exact:true}).click();await expect(settings.getByRole("button",{name:"调整 Bot 思考强度",exact:true})).toContainText("low");
-    await page.getByRole("button",{name:"关闭 Bot 设置",exact:true}).click();await expect(bot).toBeFocused();await expect(composer).toHaveValue("不要丢失这份草稿");
+    await page.getByRole("button", { name: "关闭 Bot 设置", exact: true }).click();
+    await expect(bot).toBeFocused();
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await expect(composer).toHaveValue("不要丢失这份草稿");
     expect((await hub.store.conversations("owner")).map(c=>c.id)).toEqual([current.id]);
     expect(JSON.parse(await readFile(path.join(root,"bot/config.json"),"utf8"))).toMatchObject({effort:"low",model:"gpt-5.5"});
     expect(await readFile(path.join(root,"bot/session.json"),"utf8")).toBe(JSON.stringify({chats:[]}));
-    await bot.press("Shift+F10");await expect(menu.getByRole("menuitem",{name:"Bot 设置",exact:true})).toBeFocused();await page.keyboard.press("Escape");await expect(bot).toBeFocused();
-    for (const [label,dialog,url] of [["Skills & MCP","Skills 与 MCP","/capabilities"],["运行状态","运行状态","/dashboard"]]) {
-      const request=page.waitForRequest(r=>r.url().startsWith(hub.url+"/api/bots/alpha"+url));
-      await bot.click({button:"right"});await menu.getByRole("menuitem",{name:label,exact:true}).click();await request;
-      await expect(page.getByRole("dialog",{name:dialog,exact:true})).toBeVisible();await page.keyboard.press("Escape");
-    }
-    await bot.click({button:"right"});await menu.getByRole("menuitem",{name:"新建对话",exact:true}).click();
+    const row = workspace(page).locator(`.conversation-row[data-conversation-id="${current.id}"]`);
+    await row.press("Shift+F10");
+    await expect(page.getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press("Escape"); await expect(row).toBeFocused();
+    await botDirectory(page);
+    await directory.getByRole("button", { name: "与 研究助手 新建对话", exact: true }).click();
     const create=page.getByRole("dialog",{name:"新建对话",exact:true});await expect(create.getByRole("checkbox",{name:/研究助手/})).toBeChecked();
-    await create.getByPlaceholder("为这段对话起个名字").fill("右键新对话");await create.getByRole("button",{name:"创建对话",exact:true}).click();
-    await expect(workspace(page).getByRole("heading",{name:"右键新对话",exact:true})).toBeVisible();
-    expect((await hub.store.conversations("owner")).find(c=>c.title==="右键新对话")?.botIds).toEqual(["alpha"]);
+    await create.getByPlaceholder("为这段对话起个名字").fill("指定 Bot 新对话");await create.getByRole("button",{name:"创建对话",exact:true}).click();
+    await expect(workspace(page).getByRole("heading",{name:"指定 Bot 新对话",exact:true})).toBeVisible();
+    expect((await hub.store.conversations("owner")).find(c=>c.title==="指定 Bot 新对话")?.botIds).toEqual(["alpha"]);
+    await page.setViewportSize({ width: 1360, height: 900 });
+    for (const [label, url] of [["Skills 与 MCP", "/capabilities"], ["运行状态", "/dashboard"]]) {
+      const request = page.waitForRequest(request => request.url().startsWith(hub.url + "/api/bots/alpha" + url));
+      await clickAppAction(page, label);
+      if (url === "/dashboard") await page.getByRole("dialog", { name: label, exact: true }).getByRole("article").filter({ has: page.getByText("研究助手", { exact: true }) }).getByRole("button", { name: "详细概览", exact: true }).click();
+      await request;
+      await expect(page.getByRole("dialog", { name: label, exact: true })).toBeVisible(); await page.keyboard.press("Escape");
+    }
     expect(await hub.store.db.get("SELECT COUNT(*) AS count FROM messages")).toEqual({count:0});expect(errors).toEqual([]);
   } finally {await gateway.disconnect();await hub.close();await rm(root,{recursive:true,force:true});}
 });
@@ -71,15 +90,19 @@ test("Bot settings stay on the clicked host even when Bot IDs collide and anothe
   const ga=await seed(a,path.join(root,"a"),"甲助手"),gb=await seed(b,path.join(root,"b"),"乙助手");
   try {
     await pair(page,a,"主机甲");await pair(page,b,"主机乙",true);
-    await setListOption(page, '按主机分组', true);
-    const row=workspace(page).getByRole("region",{name:"主机：主机甲",exact:true}).getByRole("button",{name:"打开 甲助手",exact:true});
-    await row.click({button:"right"});await page.getByRole("menuitem",{name:"Bot 设置",exact:true}).click();
+    const directory = await botDirectory(page);
+    const row = directory.getByRole("button", { name: "甲助手 的 Bot 设置", exact: true });
+    await expect(directory.getByRole("button", { name: "乙助手 的 Bot 设置", exact: true })).toBeVisible();
+    await row.click();
     const dialog=page.getByRole("dialog",{name:"Bot 设置",exact:true});await expect(dialog).toContainText("运行于 主机甲");await expect(dialog).toContainText("甲助手");
     await dialog.getByRole("button",{name:"调整 Bot 思考强度",exact:true}).click();await page.getByLabel("模型思考强度",{exact:true}).selectOption("low");
     await page.getByRole("button",{name:"保存到此 Bot",exact:true}).click();await expect(page.getByRole("dialog",{name:"模型设置",exact:true}).getByRole("status")).toContainText("已保存为 low");
     expect(JSON.parse(await readFile(path.join(root,"a/bot/config.json"),"utf8")).effort).toBe("low");expect(JSON.parse(await readFile(path.join(root,"b/bot/config.json"),"utf8")).effort).toBe("high");
     await page.getByRole("button",{name:"关闭模型设置",exact:true}).click();await page.getByRole("button",{name:"关闭 Bot 设置",exact:true}).click();
-    await row.click({button:"right"});await page.setViewportSize({width:390,height:844});await expect(page.getByRole("menu",{name:"Bot 操作",exact:true})).toHaveCount(0);
+    await expect(row).toBeFocused();
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await expect(dialog).toHaveCount(0);
+    await expect(workspace(page).locator(".conversation-inbox")).toBeVisible();
     expect(await a.store.conversations("owner")).toEqual([]);expect(await b.store.conversations("owner")).toEqual([]);
   } finally {await ga.disconnect();await gb.disconnect();await a.close();await b.close();await rm(root,{recursive:true,force:true});}
 });

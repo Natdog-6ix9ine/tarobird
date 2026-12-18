@@ -18,6 +18,7 @@ import { GatewayChannel } from "../src/gateway/channel.js";
 import { renderCoreQueueWaitCard, renderCoreQueueLifecycleCard, renderCoreQueueCancelledCard } from "../src/core/card-renderer.js";
 import { translateCard } from "../src/gateway/card-translator.js";
 import type { GatewayTransport } from "../src/gateway/transport.js";
+import type { Json } from "../src/client-protocol/index.js";
 
 let root: string; let store: HubStore; let conversation: string; let now: number;
 const subscription = { provider: "fcm", token: "test_registration_token_" + "x".repeat(40) };
@@ -361,8 +362,10 @@ test.each([false, true])("an ongoing static background notice never announces co
 
 
 test.each(["cancelled", "malformed", "native"] as const)("Bus cancellation notification respects validated markers and foreground evidence: %s", async kind => {
-  const marker = kind === "malformed" ? { status: "cancelled" } : { runId: "abr_test", workspaceId: "ab_test", stageId: "s1", status: "cancelled" };
-  const foreground = kind === "native" ? { nativeRun: { version: 1, id: "run_one", revision: 2, phase: "done", startedAt: 1, updatedAt: 2, endedAt: 2, count: 1, completed: 1, failed: 0, truncated: false } } : {};
-  await store.publishBotMessage("alpha", { conversationId: conversation, status: "complete", blocks: [{ type: "card", elements: [{ type: "markdown", text: "已停止" }], extra: { agentBusStage: marker, ...foreground } }] });
+  const marker: Record<string, string> = kind === "malformed" ? { status: "cancelled" } : { runId: "abr_test", workspaceId: "ab_test", stageId: "s1", status: "cancelled" };
+  const extra: Record<string, Json> = kind === "native"
+    ? { agentBusStage: marker, nativeRun: { version: 1, id: "run_one", revision: 2, phase: "done", startedAt: 1, updatedAt: 2, endedAt: 2, count: 1, completed: 1, failed: 0, truncated: false } }
+    : { agentBusStage: marker };
+  await store.publishBotMessage("alpha", { conversationId: conversation, status: "complete", blocks: [{ type: "card", elements: [{ type: "markdown", text: "已停止" }], extra }] });
   expect(await store.db.all("SELECT id FROM push_outbox")).toHaveLength(kind === "cancelled" ? 0 : 1);
 });

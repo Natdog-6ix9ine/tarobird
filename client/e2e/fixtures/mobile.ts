@@ -40,11 +40,12 @@ export async function selectConversation(page: Page, title: string, parentTitle?
     await openMobileHome(page);
     await mobileHome(page).getByRole('navigation', {name:'主导航'}).getByRole('button', {name:/^消息/}).click();
     await mobileHome(page).locator('.mh-row').filter({has:page.getByText(parentTitle ?? title,{exact:true})}).click();
-    if (parentTitle) {
-      await page.getByRole('button', {name:'全部话题',exact:true}).click();
-      await page.getByRole('dialog', {name:'群内话题',exact:true}).locator('.topic-directory-row').filter({has:page.getByText(title,{exact:true})}).click();
-    }
-  } else await page.locator('.conversation-row').filter({has:page.getByText(title,{exact:true})}).click();
+  } else await page.locator('.conversation-row').filter({has:page.getByText(parentTitle ?? title,{exact:true})}).click();
+  if (parentTitle) {
+    if (isPhone(page)) await page.getByRole('button', {name:'全部话题',exact:true}).click();
+    else await page.locator('.header-topic:visible').click();
+    await page.getByRole('dialog', {name:'群内话题',exact:true}).locator('.topic-directory-row').filter({has:page.getByText(title,{exact:true})}).click();
+  }
   await expect(page.getByRole('heading', {name:title,exact:true,level:1})).toBeVisible();
 }
 export async function openWorkspacePage(page: Page, name: string) {

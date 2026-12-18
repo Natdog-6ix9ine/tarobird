@@ -7,6 +7,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { showDisconnectedBots, selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 import { singleHostCacheName } from "./fixtures/cache.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 async function fixture(page: Page) {
   const root = await mkdtemp(path.join(os.tmpdir(), "image-gestures-"));
@@ -125,7 +126,7 @@ for (const layout of ["desktop", "phone", "adhd"] as const) {
         messageId = (await env.hub.store.publishBotMessage("photo", { conversationId: env.chat.id, blocks: [{ type: "file", attachmentId: id, name: "audit.txt", mime: "text/plain", size: bytes.length }] })).id;
       }
       if (layout === "adhd") {
-        await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+        await openAdhdBoard(page);
         await page.getByRole("checkbox", { name: /加入面板：.*图片手势$/ }).check();
       }
       const row = page.locator(`[data-message-id="${messageId}"]`);

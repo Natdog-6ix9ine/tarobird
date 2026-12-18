@@ -11,6 +11,7 @@ import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 import type { InstanceEngine } from "../../src/state/instance-config.js";
 import { DEFAULT_PALETTE } from "../src/palettes.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 async function fixture(page: Page, alpha: { engine: InstanceEngine; model: string; effort: string } = { engine: "codex", model: "gpt-6.1-sol", effort: "high" }, respond?: (turn: { text: string; turnInstructions?: string }) => string, managed = false) {
@@ -82,20 +83,26 @@ test("Bot creation settles the originating draft after switching conversations",
       await respond.promise;
       await route.fulfill({ status: 201, json: { id: "new-bot", engine: "codex", name: "Draft Test", model: "gpt-6.2-sol", effort: "", online: 0, managed: 1 } });
     });
-    await selectConversation(page, setup.direct.title);
+    await page.getByRole("group", { name: "切换视图", exact: true }).getByRole("button", { name: "全览", exact: true }).click();
+    const openChat = async (title: string) => {
+      const overview = page.getByRole("region", { name: "测试主机", exact: true });
+      await overview.getByRole("button").filter({ has: page.getByText(title, { exact: true }) }).click();
+      await expect(page.getByRole("heading", { name: title, level: 1, exact: true })).toBeVisible();
+    };
+    await openChat(setup.direct.title);
     const input = page.getByLabel("消息", { exact: true });
     await input.fill('/create-bot codex "Draft Test" gpt-6.2-sol');
     page.once("dialog", dialog => dialog.accept());
     await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await received.promise;
-    await selectConversation(page, setup.other.title);
+    await openChat(setup.other.title);
     await input.fill("keep the other draft");
     const response = page.waitForResponse(result => result.url().endsWith("/create-bot"));
     respond.resolve();
     await response;
     await expect(input).not.toHaveAttribute("aria-busy", "true");
     await expect(input).toHaveValue("keep the other draft");
-    await selectConversation(page, setup.direct.title);
+    await openChat(setup.direct.title);
     await expect(input).toHaveValue("");
   } finally { respond.resolve(); await setup.dispose(); }
 });
@@ -159,11 +166,11 @@ test("a chat Bot draft prefills the creation form without submitting until confi
   } finally { await setup.dispose(); }
 });
 
-test("skill selection preserves text around the caret and does not consume slash commands or IME", async ({ page }) => {
-  const setup = await fixture(page);
+for (const engine of ["codex", "claude", "deepseek"] as const) test(engine + " skill selection preserves text around the caret and does not consume slash commands or IME", async ({ page }) => {
+  const setup = await fixture(page, { engine, model: { codex: "gpt-6.1-sol", claude: "sonnet", deepseek: "deepseek-flash" }[engine], effort: "" });
   try {
     const entries = ["explain", "grill", "hidden"].map(name => ({ id: name, kind: "skill", name, description: "", scope: "user", source: "test", status: name === "hidden" ? "disabled" : "discovered" }));
-    await page.route("**/api/bots/alpha/capabilities", route => route.fulfill({ json: { generatedAt: new Date().toISOString(), engine: "codex", workspace: null, runtime: "unverified", coverage: "partial", entries, sources: [], warnings: [] } }));
+    await page.route(`**/api/bots/alpha/capabilities?conversationId=${setup.direct.id}`, route => route.fulfill({ json: { generatedAt: new Date().toISOString(), engine, workspace: null, runtime: "unverified", coverage: "partial", entries, sources: [], warnings: [] } }));
     await selectConversation(page, setup.direct.title);
     const input = page.getByLabel("消息", { exact: true });
     const menu = page.getByRole("listbox", { name: "选择技能" });
@@ -198,10 +205,31 @@ test("skill selection preserves text around the caret and does not consume slash
   } finally { await setup.dispose(); }
 });
 
+test("skill picker uses the conversation engine and project rather than the Bot defaults", async ({ page }) => {
+  const setup = await fixture(page);
+  try {
+    const workspacePath = path.join(setup.root, "project");
+    const folder = path.join(workspacePath, ".claude/skills/switch-proof");
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, "SKILL.md"), "---\nname: switch-proof\ndescription: Local test skill\n---\nTest body\n");
+    const direct = await setup.hub.store.createConversation("owner", ["alpha"], "Claude project", "project-chat", { execution: { engine: "claude" }, workspacePath });
+    await page.reload();
+    await waitForClientOnline(page);
+    await selectConversation(page, direct.title);
+    const input = page.getByLabel("消息", { exact: true });
+    await input.fill("$switch");
+    const option = page.getByRole("option", { name: "$switch-proof", exact: true });
+    await expect(option).toBeVisible();
+    await option.click();
+    await expect(input).toHaveValue("$switch-proof ");
+    expect(setup.calls()).toBe(0);
+  } finally { await setup.dispose(); }
+});
+
 test("a hidden skill picker does not consume Enter", async ({ page }) => {
   const setup = await fixture(page);
   try {
-    await page.route("**/api/bots/alpha/capabilities", route => route.fulfill({ json: {
+    await page.route(`**/api/bots/alpha/capabilities?conversationId=${setup.direct.id}`, route => route.fulfill({ json: {
       generatedAt: new Date().toISOString(), engine: "codex", workspace: null, runtime: "unverified", coverage: "partial",
       entries: [{ id: "grill", kind: "skill", name: "grill", description: "", scope: "user", source: "test", status: "discovered" }], sources: [], warnings: [],
     } }));
@@ -313,7 +341,7 @@ test("group controls target the chosen Bot and ADHD omits composer model control
     const panes=[f.direct,f.other];
     for(let i=0;i<4;i++)panes.push(await f.hub.store.createConversation("owner",["alpha"],`布局窗口 ${i+1}`,`layout-${i}`));
     await page.reload();await waitForClientOnline(page);
-    await page.getByRole("button",{name:"打开 ADHD 模式",exact:true}).click();
+    await openAdhdBoard(page);
     for(const chat of panes)await page.getByRole("checkbox",{name:`加入面板：测试主机 · ${chat.title}`,exact:true}).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("6");
     const first=page.locator(`.adhd-card[data-pane-conversation="${f.direct.id}"]`),second=page.locator(`.adhd-card[data-pane-conversation="${f.other.id}"]`);

@@ -6,6 +6,7 @@ import { HubServer } from "../../src/hub/server.js";
 import { HubPromptQueue } from "../../src/hub/prompt-queue.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 async function pair(page: Page, hub: HubServer, title: string) {
@@ -40,7 +41,7 @@ for (const layout of ["desktop", "phone", "adhd"] as const) test.describe(layout
     await page.setViewportSize({ width: layout === "phone" ? 320 : 1500, height: 900 });
     await pair(page, hub, chat.title); await pair(second, hub, chat.title);
     if (layout === "adhd") {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: `加入面板：暂停测试主机 · ${chat.title}`, exact: true }).check();
     }
     const composer = page.locator(".composer textarea").filter({ visible: true }); await composer.fill("保留聊天草稿");

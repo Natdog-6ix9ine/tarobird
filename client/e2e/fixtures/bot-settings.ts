@@ -1,4 +1,12 @@
-import { type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+
+export async function openHistoryChat(page: Page, title: string) {
+  await page.locator(".prj-tabs:visible").getByRole("button", { name: "历史对话", exact: true }).click();
+  const group = page.locator(".prj-history:visible details").filter({ has: page.getByText(title, { exact: true }) });
+  if (!await group.evaluate(node => node.hasAttribute("open"))) await group.locator("summary").click();
+  await group.getByRole("button", { name: title, exact: true }).click();
+  await expect(page.getByRole("heading", { name: title, exact: true, level: 1 })).toBeVisible();
+}
 
 /** Bot configuration lives beside conversation settings in the details page. */
 export async function openBotSettings(page: Page) {

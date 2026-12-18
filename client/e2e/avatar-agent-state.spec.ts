@@ -45,22 +45,21 @@ for (const [width, platform] of [[1360, "web"], [390, "ios"], [412, "android"]] 
       await page.locator(`.conversation-row[data-conversation-id="${quiet.id}"]`).filter({ visible: true }).click();
       await expect(page.getByRole("heading", { name: "安静对话", exact: true })).toBeVisible();
     }
-    // Desktop defaults to Bot rows; the phone home lists conversations.
-    const avatar = (bot: string, chat: string): Locator => phone
+    const avatar = (chat: string): Locator => phone
       ? mobileHome(page).locator(`.mh-row[data-conversation-id="${chat}"] .mh-avatar`)
-      : page.locator(`.bot-tree[data-bot-id="${bot}"] .bot-identity > .avatar`);
-    await expect(avatar("alpha", fox.id)).toBeVisible();
-    await expect(avatar("idle", quiet.id)).not.toHaveAttribute("data-agent-state", /.+/);
+      : page.locator(`.conversation-row[data-conversation-id="${chat}"] > .avatar`);
+    await expect(avatar(fox.id)).toBeVisible();
+    await expect(avatar(quiet.id)).not.toHaveAttribute("data-agent-state", /.+/);
 
     const reply = await hub.store.publishBotMessage("alpha", { conversationId: fox.id, blocks: [{ type: "text", text: "正在整理" }], status: "streaming" });
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-state", "working");
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("agent-sway");
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-state", "working");
+    await expect.poll(() => motion(avatar(fox.id))).toBe("agent-sway");
     // Working reads as typing, not as a jump: a bubble with three dots takes turns.
-    await expect(avatar("alpha", fox.id).locator(".agent-typing .agent-typing-dot")).toHaveCount(3);
-    await expect(avatar("alpha", fox.id).locator(".agent-typing")).toBeVisible();
+    await expect(avatar(fox.id).locator(".agent-typing .agent-typing-dot")).toHaveCount(3);
+    await expect(avatar(fox.id).locator(".agent-typing")).toBeVisible();
     // The fox's own eyes are found and redrawn; other rows stay untouched.
-    await expect(avatar("alpha", fox.id).locator(".agent-face ellipse.agent-eye")).toHaveCount(2);
-    await expect(avatar("idle", quiet.id).locator(".agent-face")).toHaveCount(0);
+    await expect(avatar(fox.id).locator(".agent-face ellipse.agent-eye")).toHaveCount(2);
+    await expect(avatar(quiet.id).locator(".agent-face")).toHaveCount(0);
 
     // The actual shared setting stops a live avatar without hiding its status.
     await openSettings(page);
@@ -68,56 +67,56 @@ for (const [width, platform] of [[1360, "web"], [390, "ios"], [412, "android"]] 
     await expect(toggle).toBeChecked(); await toggle.click();
     await expect(toggle).not.toBeChecked();
     await closeAvatarSettings();
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-state", "working");
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("none");
-    await expect(avatar("alpha", fox.id).locator(".agent-face")).toHaveCount(0);
-    await expect(avatar("alpha", fox.id).locator(".agent-typing")).toHaveCount(0);
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-state", "working");
+    await expect.poll(() => motion(avatar(fox.id))).toBe("none");
+    await expect(avatar(fox.id).locator(".agent-face")).toHaveCount(0);
+    await expect(avatar(fox.id).locator(".agent-typing")).toHaveCount(0);
     await openSettings(page); await toggle.click(); await closeAvatarSettings();
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("agent-sway");
+    await expect.poll(() => motion(avatar(fox.id))).toBe("agent-sway");
 
     // Rows ignore transitions in their first 1.2 s, so a cold start cannot replay a burst.
     await page.waitForTimeout(1300);
     await hub.store.publishBotMessage("alpha", { id: reply.id, conversationId: fox.id, blocks: [{ type: "text", text: "发布计划整理好了" }], status: "complete" });
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-state", "done");
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-enter", "done");
-    await expect(avatar("alpha", fox.id).locator(".agent-badge[data-kind=done]")).toBeVisible();
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("agent-cheer");
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-state", "done");
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-enter", "done");
+    await expect(avatar(fox.id).locator(".agent-badge[data-kind=done]")).toBeVisible();
+    await expect.poll(() => motion(avatar(fox.id))).toBe("agent-cheer");
     // After it plays, the row rests so reordering cannot restart the one-shot,
     // but the smile stays until the reply is read.
-    await expect(avatar("alpha", fox.id)).not.toHaveAttribute("data-agent-enter", /.+/);
-    await expect(avatar("alpha", fox.id).locator(".agent-badge[data-kind=done]")).toBeVisible();
-    await expect.poll(() => shownEyes(avatar("alpha", fox.id))).toEqual(["happy"]);
+    await expect(avatar(fox.id)).not.toHaveAttribute("data-agent-enter", /.+/);
+    await expect(avatar(fox.id).locator(".agent-badge[data-kind=done]")).toBeVisible();
+    await expect.poll(() => shownEyes(avatar(fox.id))).toEqual(["happy"]);
     // Then it keeps two small happy hops, offset by stable row identity.
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("agent-bounce");
-    expect(await avatar("alpha", fox.id).evaluate(node => getComputedStyle(node).getPropertyValue("--agent-phase").trim())).toMatch(/^-?\d+ms$/);
+    await expect.poll(() => motion(avatar(fox.id))).toBe("agent-bounce");
+    expect(await avatar(fox.id).evaluate(node => getComputedStyle(node).getPropertyValue("--agent-phase").trim())).toMatch(/^-?\d+ms$/);
 
     await hub.store.publishBotMessage("beta", { conversationId: octopus.id, blocks: [{ type: "text", text: "网络连接超时" }], status: "error" });
-    await expect(avatar("beta", octopus.id)).toHaveAttribute("data-agent-state", "failed");
-    await expect(avatar("beta", octopus.id).locator(".agent-badge[data-kind=failed]")).toBeVisible();
-    await expect.poll(() => shownEyes(avatar("beta", octopus.id))).toEqual(["pain"]);
+    await expect(avatar(octopus.id)).toHaveAttribute("data-agent-state", "failed");
+    await expect(avatar(octopus.id).locator(".agent-badge[data-kind=failed]")).toBeVisible();
+    await expect.poll(() => shownEyes(avatar(octopus.id))).toEqual(["pain"]);
 
     await hub.store.publishBotMessage("gamma", { conversationId: cat.id, blocks: question, status: "complete" });
-    await expect(avatar("gamma", cat.id)).toHaveAttribute("data-agent-state", "ask");
-    await expect.poll(() => motion(avatar("gamma", cat.id))).toBe("agent-tilt");
-    await expect(avatar("gamma", cat.id).locator(".agent-badge[data-kind=ask]")).toHaveAttribute("title", "待处理");
+    await expect(avatar(cat.id)).toHaveAttribute("data-agent-state", "ask");
+    await expect.poll(() => motion(avatar(cat.id))).toBe("agent-tilt");
+    await expect(avatar(cat.id).locator(".agent-badge[data-kind=ask]")).toHaveAttribute("title", "待处理");
     // The overlay adds no second picture element and no extra accessible name.
-    await expect(avatar("alpha", fox.id).locator("img")).toHaveCount(1);
-    await expect(avatar("gamma", cat.id).locator(".agent-badge")).toHaveAttribute("aria-hidden", "true");
+    await expect(avatar(fox.id).locator("img")).toHaveCount(1);
+    await expect(avatar(cat.id).locator(".agent-badge")).toHaveAttribute("aria-hidden", "true");
 
     // Turning off persists across reload; status badges remain, and turning on
     // does not replay old completion/failure gestures.
     await openSettings(page); await toggle.click(); await closeAvatarSettings();
-    await expect(avatar("gamma", cat.id).locator(".agent-badge[data-kind=ask]")).toBeVisible();
-    await expect.poll(() => motion(avatar("gamma", cat.id))).toBe("none");
+    await expect(avatar(cat.id).locator(".agent-badge[data-kind=ask]")).toBeVisible();
+    await expect.poll(() => motion(avatar(cat.id))).toBe("none");
     await page.reload(); await waitForClientOnline(page);
     if (phone) await page.evaluate(() => window.dispatchEvent(new Event("tarocub-native-back", { cancelable: true })));
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-state", "done");
-    await expect(avatar("alpha", fox.id)).not.toHaveAttribute("data-agent-enter", /.+/);
-    await expect(avatar("beta", octopus.id)).toHaveAttribute("data-agent-state", "failed");
-    await expect(avatar("alpha", fox.id).locator(".agent-typing")).toHaveCount(0);
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("none");
-    await expect.poll(() => motion(avatar("gamma", cat.id))).toBe("none");
-    await expect(avatar("gamma", cat.id).locator(".agent-face")).toHaveCount(0);
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-state", "done");
+    await expect(avatar(fox.id)).not.toHaveAttribute("data-agent-enter", /.+/);
+    await expect(avatar(octopus.id)).toHaveAttribute("data-agent-state", "failed");
+    await expect(avatar(fox.id).locator(".agent-typing")).toHaveCount(0);
+    await expect.poll(() => motion(avatar(fox.id))).toBe("none");
+    await expect.poll(() => motion(avatar(cat.id))).toBe("none");
+    await expect(avatar(cat.id).locator(".agent-face")).toHaveCount(0);
     await openSettings(page); await expect(toggle).not.toBeChecked();
     await toggle.scrollIntoViewIfNeeded();
     const bounds = await toggle.boundingBox();
@@ -125,42 +124,42 @@ for (const [width, platform] of [[1360, "web"], [390, "ios"], [412, "android"]] 
     expect(bounds!.x).toBeGreaterThanOrEqual(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width + 1);
     await page.screenshot({ path: test.info().outputPath(`animated-avatars-off-${platform}.png`) });
     await toggle.click(); await closeAvatarSettings();
-    await expect.poll(() => motion(avatar("gamma", cat.id))).toBe("agent-tilt");
-    await expect(avatar("alpha", fox.id)).not.toHaveAttribute("data-agent-enter", /.+/);
-    await expect(avatar("beta", octopus.id)).not.toHaveAttribute("data-agent-enter", /.+/);
+    await expect.poll(() => motion(avatar(cat.id))).toBe("agent-tilt");
+    await expect(avatar(fox.id)).not.toHaveAttribute("data-agent-enter", /.+/);
+    await expect(avatar(octopus.id)).not.toHaveAttribute("data-agent-enter", /.+/);
     // Restored finished states show their held expressions without replaying
     // the cheer; done goes straight to its resting hops.
-    await expect.poll(() => shownEyes(avatar("alpha", fox.id))).toEqual(["happy"]);
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("agent-bounce");
-    await expect.poll(() => shownEyes(avatar("beta", octopus.id))).toEqual(["pain"]);
+    await expect.poll(() => shownEyes(avatar(fox.id))).toEqual(["happy"]);
+    await expect.poll(() => motion(avatar(fox.id))).toBe("agent-bounce");
+    await expect.poll(() => shownEyes(avatar(octopus.id))).toEqual(["pain"]);
 
     // Reading the finished reply (from any device) returns the avatar to rest.
     const head = await hub.store.db.get<{ seq: number }>("SELECT MAX(seq) AS seq FROM events WHERE conversation_id=?", [fox.id]);
     await hub.store.markRead("owner", fox.id, head!.seq);
-    await expect(avatar("alpha", fox.id)).not.toHaveAttribute("data-agent-state", /.+/);
-    await expect(avatar("alpha", fox.id).locator(".agent-badge")).toHaveCount(0);
+    await expect(avatar(fox.id)).not.toHaveAttribute("data-agent-state", /.+/);
+    await expect(avatar(fox.id).locator(".agent-badge")).toHaveCount(0);
 
     // A newer separate question/receipt used to replace the running reply.
     // Resolving and reading it must resume work on desktop and both phones.
     const running = await hub.store.publishBotMessage("alpha", { conversationId: fox.id, blocks: [{ type: "text", text: "继续处理" }], status: "streaming" });
     const ask = await hub.store.publishBotMessage("alpha", { conversationId: fox.id, blocks: question, status: "complete" });
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-state", "ask");
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-state", "ask");
     await hub.store.publishBotMessage("alpha", { id: ask.id, conversationId: fox.id, blocks: [{ type: "card", title: "已提交", elements: [{ type: "markdown", text: "答案已送达当前任务" }] }], status: "complete" });
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-state", "working");
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-state", "working");
     const receipt = await hub.store.publishBotMessage("alpha", { conversationId: fox.id, blocks: [{ type: "text", text: "文件已经送达，继续整理正文" }], status: "complete" });
     const received = await hub.store.db.get<{ seq: number }>("SELECT MAX(seq) AS seq FROM events WHERE conversation_id=?", [fox.id]);
     await hub.store.markRead("owner", fox.id, received!.seq);
-    await expect(avatar("alpha", fox.id)).toHaveAttribute("data-agent-state", "working");
+    await expect(avatar(fox.id)).toHaveAttribute("data-agent-state", "working");
     await page.reload(); await waitForClientOnline(page);
     if (phone) await page.evaluate(() => window.dispatchEvent(new Event("tarocub-native-back", { cancelable: true })));
-    await expect.poll(() => motion(avatar("alpha", fox.id))).toBe("agent-sway");
-    await expect(avatar("alpha", fox.id).locator(".agent-typing-dot")).toHaveCount(3);
-    const firstTransform = await avatar("alpha", fox.id).locator(":scope > .profile-avatar").evaluate(el => getComputedStyle(el).transform);
-    await expect.poll(() => avatar("alpha", fox.id).locator(":scope > .profile-avatar").evaluate(el => getComputedStyle(el).transform)).not.toBe(firstTransform);
+    await expect.poll(() => motion(avatar(fox.id))).toBe("agent-sway");
+    await expect(avatar(fox.id).locator(".agent-typing-dot")).toHaveCount(3);
+    const firstTransform = await avatar(fox.id).locator(":scope > .profile-avatar").evaluate(el => getComputedStyle(el).transform);
+    await expect.poll(() => avatar(fox.id).locator(":scope > .profile-avatar").evaluate(el => getComputedStyle(el).transform)).not.toBe(firstTransform);
     // Finishing the matching run removes its active marker even when another
     // message is newer. The receipt is already read; no stale work survives.
     await hub.store.publishBotMessage("alpha", { id: running.id, conversationId: fox.id, blocks: [{ type: "text", text: "处理结束" }], status: "complete" });
-    await expect(avatar("alpha", fox.id)).not.toHaveAttribute("data-agent-state", "working");
+    await expect(avatar(fox.id)).not.toHaveAttribute("data-agent-state", "working");
     expect(receipt.id).not.toBe(running.id);
   } finally {
     await context.close(); await hub.close(); await rm(root, { recursive: true, force: true });

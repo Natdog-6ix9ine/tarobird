@@ -130,7 +130,7 @@ describe('atomic conversation organization', () => {
     await expect(batch.apply('owner', { ...input, revision: 0 })).rejects.toThrow('conversation_not_available');
     expect(await folders.read('owner')).toEqual({ revision: 0, folders: [], assignments: [] });
   });
-  it.each([[], ['a', 'a'], ['../a'], Array.from({ length: 101 }, (_, i) => `c${i}`)])('rejects malformed or oversized selection %j', ids => {
+  it.each<[string[]]>([[[]], [['a', 'a']], [['../a']], [Array.from({ length: 101 }, (_, i) => `c${i}`)]])('rejects malformed or oversized selection %j', ids => {
     expect(conversationBatchSchema.safeParse(archive(ids)).success).toBe(false);
   });
 });

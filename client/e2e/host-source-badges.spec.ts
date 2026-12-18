@@ -62,18 +62,16 @@ test("source hosts stay on the right and same-name rows keep their owner across 
     await pair(page, b, hostNames[1]!, origin, true);
     for (const [index, name] of hostNames.entries()) {
       const side = workspace(page).locator(".sidebar");
-      const tree = side.locator('.bot-tree').filter({ has: page.locator(".host-source-badge", { hasText: name }) });
-      const row = tree.locator('.conversation-row[data-conversation-id="same"]');
-      const bot = side.locator('.bot-tree-heading').filter({ has: page.locator(".host-source-badge", { hasText: name }) });
-      await bounded(bot, bot.locator(".host-source-badge"));
-      await expect(row.locator(".host-source-badge")).toHaveCount(0);
+      const row = side.locator('.conversation-row[data-conversation-id="same"]').filter({ has: page.locator(".host-source-badge", { hasText: name }) });
+      await expect(row.locator(".host-source-badge")).toHaveCount(1);
+      await bounded(row, row.locator(".host-source-badge"));
       await row.click();
       await expect(workspace(page).locator(".message-blocks").filter({ hasText: `${index ? "B" : "A"} 主机的回复` })).toHaveCount(1);
       const header = workspace(page).locator(".conversation-header");
       await expect(header.locator(".host-source-badge")).toHaveAttribute("title", `运行于 ${name}`);
       await bounded(header, header.locator(".host-source-badge"));
     }
-    await workspace(page).getByRole("button", { name: "按对话", exact: true }).click();
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     const divider = workspace(page).getByRole("separator", { name: "调整侧栏宽度" });
     await divider.focus(); await page.keyboard.press("Home");
     // Add unread activity to the inactive chat while the other chat is selected.

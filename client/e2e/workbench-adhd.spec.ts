@@ -9,6 +9,7 @@ import type { WorkbenchBroker } from '../../src/hub/workbench.js';
 import { preparePairing } from './fixtures/pairing-invite.js';
 import { showDisconnectedBots, selectConversation, waitForClientOnline } from './fixtures/mobile.js';
 import { openSettings, closeSettings } from './fixtures/settings.js';
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: 'block' });
 const card = (page: Page, id: string) => page.locator(`.adhd-card[data-pane-conversation="${id}"]`);
@@ -51,7 +52,7 @@ async function fixture(page: Page, adhd = true) {
   });
   // Install the native boundary before mounting ADHD panes and their browser dock.
   if (adhd) {
-    await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+    await openAdhdBoard(page);
     for (const conversation of [a,b]) await page.getByRole('checkbox', { name: `加入面板：测试主机 · ${conversation.title}`, exact: true }).check();
     await expect(card(page, a.id).locator('.composer textarea')).toBeVisible();
   }
@@ -91,7 +92,7 @@ test('ADHD hides workbench and screen shortcuts in overview and expanded panes, 
     await header.getByRole('button', {name:'工作台', exact:true}).click();
     await expect(workbench(page)).toBeVisible();
     await workbench(page).getByRole('button', {name:'返回聊天', exact:true}).click();
-    await page.getByRole('button', {name:'打开 ADHD 模式', exact:true}).click();
+    await openAdhdBoard(page);
     await expect(card(page, f.a.id).locator('.composer textarea')).toHaveValue('Keep the pane draft');
     await expect(shortcuts).toHaveCount(0);
   } finally { await f.close(); }
@@ -431,7 +432,7 @@ test('ADHD personal browser opens beside the board, keeps pages across conversat
     await page.getByRole('button',{name:'返回聊天',exact:true}).click();
     await expect(page.locator('.adhd-shell')).toHaveCount(0);
     await expect.poll(()=>nativeViews(page)).toEqual([]);
-    await page.getByRole('button',{name:'打开 ADHD 模式',exact:true}).click();
+    await openAdhdBoard(page);
     await toggle.click();await expect(dock.getByRole('tab')).toHaveCount(2);
     await expect.poll(()=>nativeViews(page)).toEqual([first]);
   } finally {await f.close();}
@@ -513,7 +514,7 @@ test('CLI sidebar portraits have the same compact size in conversation and ADHD 
     await expect(avatars.first()).toHaveCSS('width','26px');
     await expect(avatars.first().locator(':scope>.profile-avatar')).toHaveCSS('width','26px');
     await page.locator('.adhd-shell .sidebar').screenshot({path:info.outputPath('cli-adhd-avatars.png')});
-    await page.locator('.adhd-shell .sidebar').getByRole('button',{name:'按对话',exact:true}).click();
+    await page.locator('.adhd-shell').getByRole('button',{name:'返回聊天',exact:true}).click();
     await expect(page.locator('html')).toHaveAttribute('data-palette','cli');
     const row=page.locator('.app-shell:not([hidden]) .sidebar .conversation-row>.avatar').first();
     await expect(row).toHaveCSS('width','26px');

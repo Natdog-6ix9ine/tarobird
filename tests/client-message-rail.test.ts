@@ -25,6 +25,24 @@ function msg(overrides: Partial<Message> & { id: string; authorType: Message["au
 }
 
 describe("message-rail pure helpers", () => {
+  it("reuses unaffected turns, but refreshes edited replies, labels and reassigned targets", () => {
+    const first = msg({ id: "first", authorType: "user", blocks: [] });
+    const second = msg({ id: "second", authorType: "user" });
+    const reply = msg({ id: "reply", authorType: "bot", replyTo: second.id });
+    const before = buildMessageRailItems([first, second, reply], { isGroup: true, botName: () => "A" });
+    const edited = { ...reply, version: 2, blocks: [{ type: "card" as const, elements: [{ type: "markdown" as const, text: "  line\n \t" + "z".repeat(10000) }] }] };
+    const after = buildMessageRailItems([first, second, edited], { isGroup: true, botName: () => "B" });
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toMatchObject({ replyAuthor: "B", replyPreview: "line " + "z".repeat(114) + "…" });
+    const renamed = buildMessageRailItems([first, second, edited], { isGroup: true, botName: () => "C", cardFallback: "missing" });
+    expect(renamed[0]?.prompt).toBe("missing");
+    expect(renamed[1]?.replyAuthor).toBe("C");
+    const moved = buildMessageRailItems([first, second, { ...edited, replyTo: first.id }]);
+    expect(moved[0]?.replyPreview).toBe(after[1]?.replyPreview);
+    expect(moved[1]?.replyPreview).toBeUndefined();
+    expect(buildMessageRailItems([first, second, { ...edited, status: "deleted" }])[1]?.replyPreview).toBeUndefined();
+  });
+
   it("builds one rail item per non-deleted user turn with reply previews and excludes internal discussion inputs", () => {
     const messages: Message[] = [
       msg({ id: "u1", authorType: "user", blocks: [{ type: "text", text: "First question\nwith newline" }], createdAt: 1000 }),

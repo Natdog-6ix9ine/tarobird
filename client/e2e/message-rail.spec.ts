@@ -54,7 +54,6 @@ test("desktop message rail jumps to unrendered earlier messages in a long conver
     }
 
     await pairClient(page, hub);
-    await page.locator(".sidebar").getByRole("button", { name: "按对话", exact: true }).click();
     await page.locator(`[data-conversation-id="${chat.id}"]`).click();
 
     const rail = page.getByRole("navigation", { name: "消息刻度条", exact: true });
@@ -201,7 +200,6 @@ test("desktop message rail works in group conversations and stays hidden on phon
     await hub.store.publishBotMessage("bot_b", { conversationId: group.id, replyTo: u2.message.id, status: "complete", blocks: [{ type: "text", text: "P95 stays under 20 ms." }] });
 
     await pairClient(page, hub);
-    await page.locator(".sidebar").getByRole("button", { name: "按对话", exact: true }).click();
     await page.locator(`[data-conversation-id="${group.id}"]`).click();
 
     const rail = page.getByRole("navigation", { name: "消息刻度条", exact: true });
@@ -279,7 +277,6 @@ test("message rail handles short early turns, non-scrolling chats, unanswered ta
 
     const page = await desktopContext.newPage();
     await pairClient(page, hub);
-    await page.locator(".sidebar").getByRole("button", { name: "按对话", exact: true }).click();
 
     // 1. Short early turns on 1280x900: clicking Tick #1 keeps Turn 1 active even while streaming updates arrive.
     await page.locator(`[data-conversation-id="${shortEarlyChat.id}"]`).click();
@@ -373,7 +370,6 @@ test("message rail handles short early turns, non-scrolling chats, unanswered ta
     // 4. Landscape touch phone (>760px wide, coarse pointer): rail must not mount.
     const touchPage = await touchContext.newPage();
     await pairClient(touchPage, hub);
-    await touchPage.locator(".sidebar").getByRole("button", { name: "按对话", exact: true }).click();
     await touchPage.locator(`[data-conversation-id="${shortEarlyChat.id}"]`).click();
     await expect(touchPage.locator(".message-scroll")).toBeVisible();
     await expect(touchPage.getByRole("navigation", { name: "消息刻度条", exact: true })).toHaveCount(0);

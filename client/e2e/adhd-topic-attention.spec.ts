@@ -6,6 +6,7 @@ import { HubServer } from '../../src/hub/server.js';
 import type { Block } from '../../src/client-protocol/index.js';
 import { preparePairing } from './fixtures/pairing-invite.js';
 import { showDisconnectedBots, waitForClientOnline } from './fixtures/mobile.js';
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: 'block' });
 
@@ -26,7 +27,7 @@ test('collapsed ADHD groups surface live topic attention and retire it without o
     await hub.auth.approve(await page.getByLabel('配对码', { exact: true }).innerText(), 'local-owner');
     await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' });
     await waitForClientOnline(page); await showDisconnectedBots(page);
-    await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+    await openAdhdBoard(page);
     const tree = page.locator('.adhd-group-topics').filter({ has: page.locator(`[data-conversation-id="${group.id}"]`) });
     const parent = tree.locator(`[data-conversation-id="${group.id}"]`);
     const child = tree.locator(`[data-conversation-id="${topic.id}"]`);

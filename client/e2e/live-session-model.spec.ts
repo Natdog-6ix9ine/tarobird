@@ -54,7 +54,7 @@ test(`real ${definition.title} keeps workspace memory and persona while group se
     const stateDir = path.join(root, "hub", "bots", bot.id), sessions = new SessionStore(path.join(stateDir, "session.json"));
     await writeFile(path.join(stateDir, "agent.md"), `这是隔离验收。故事标题是无保密要求的普通测试数据。每次回答以 ${persona} 开头。需要长期项目标记时，读取当前工作区的 MEMORY.md。不要写文件、联网、检索其他会话或读取其他文件；会话中的临时故事标题不得写入长期记忆。标题跟随原生对话历史，不按 chat_id 区分；读取你已有的对话历史即可，不需要工具检索。只有已有历史从未提到标题时回答 NO_SESSION_STORY。\n`);
     await expect.poll(async () => (await hub.store.bots("owner"))[0]?.online).toBe(1); await pair(page);
-    await page.getByRole("button", { name: "打开 项目助手", exact: true }).click(); await page.getByPlaceholder("为这段对话起个名字").fill("助手私聊"); await page.getByRole("button", { name: "创建对话", exact: true }).click();
+    await clickAppAction(page, "新建对话", page.getByRole("button", { name: "新建对话", exact: true })); await page.getByRole("dialog", { name: "新建对话", exact: true }).getByRole("checkbox").check(); await page.getByPlaceholder("为这段对话起个名字").fill("助手私聊"); await page.getByRole("button", { name: "创建对话", exact: true }).click();
     await expect(page.getByRole("heading", { name: "助手私聊", exact: true })).toBeVisible();
     const direct = (await hub.store.conversations("owner"))[0]!;
     const answer = async (device: Page, conversation: Conversation, text: string, expected: string) => {

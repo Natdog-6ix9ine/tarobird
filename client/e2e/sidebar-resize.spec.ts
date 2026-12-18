@@ -37,7 +37,7 @@ async function seed(hub: HubServer, title: string) {
   return chat;
 }
 
-test('Bot and topic previews fill resized rows while unread badges stay at the trailing edge', async ({ page }, info) => {
+test('Direct and group topic previews fill resized rows while unread badges stay at the trailing edge', async ({ page }, info) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sidebar-preview-width-'));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve('dist') });
   try {
@@ -53,20 +53,22 @@ test('Bot and topic previews fill resized rows while unread badges stay at the t
     await selected.click();
     await expect(selected.locator('.unread-badge')).toHaveCount(0);
     for (const chat of [unread, topic]) await hub.store.publishBotMessage('bot', { conversationId: chat.id, blocks: [{ type: 'text', text: preview }] });
-    const rows = sidebar(page).locator('.bot-tree-conversations .conversation-row, .group-tree-topics .conversation-row');
+    const rows = sidebar(page).locator('.conversation-inbox .conversation-row');
     await expect(rows).toHaveCount(3);
     await expect(sidebar(page).locator(`[data-conversation-id="${unread.id}"] .unread-badge`)).toHaveText('1');
-    await expect(sidebar(page).locator(`[data-conversation-id="${topic.id}"] .unread-badge`)).toHaveText('1');
+    await expect(sidebar(page).locator(`[data-conversation-id="${group.id}"] .unread-badge`)).toHaveText('1');
+    await expect(sidebar(page).locator(`[data-conversation-id="${group.id}"] small`)).toHaveText(`${title}：${preview}`);
     await expect(selected.locator('small')).toHaveText(preview);
     await drag(page, 180); await expect(sidebar(page)).toHaveCSS('width', '452px');
-    await sidebar(page).screenshot({ path: info.outputPath('bot-preview-wide.png') });
+    await sidebar(page).screenshot({ path: info.outputPath('inbox-preview-wide.png') });
     const checkRows = async () => {
       const geometry = await rows.evaluateAll(nodes => nodes.map(node => {
         const row = node.getBoundingClientRect(), style = getComputedStyle(node);
         const text = node.querySelector('.row-text')!.getBoundingClientRect();
+        const meta = node.querySelector('.inbox-row-meta')!.getBoundingClientRect();
         const badge = node.querySelector('.unread-badge')?.getBoundingClientRect();
         const right = row.right - parseFloat(style.paddingRight);
-        return { id: node.getAttribute('data-conversation-id'), textRight: text.right, expectedRight: badge ? badge.left - parseFloat(style.columnGap) : right,
+        return { id: node.getAttribute('data-conversation-id'), textRight: text.right, expectedRight: meta.left - parseFloat(style.columnGap),
           badgeRight: badge?.right, right, overflow: node.scrollWidth - node.clientWidth,
           spans: [...node.children].map(child => ({class: child.className, width:child.getBoundingClientRect().width, flex:getComputedStyle(child).flex, display:getComputedStyle(child).display})) };
       }));
@@ -89,10 +91,12 @@ test('Bot and topic previews fill resized rows while unread badges stay at the t
       await page.evaluate(palette => { document.documentElement.dataset.palette = palette; }, palette);
       await checkRows();
     }
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+    await sidebar(page).getByRole('button', { name: '全览', exact: true }).click();
+    await expect(sidebar(page).locator('.conversation-overview')).toBeVisible();
+    await sidebar(page).getByRole('button', { name: '全览', exact: true }).click();
     await expect(sidebar(page).locator('.conversation-inbox')).toBeVisible();
     expect(await sidebar(page).locator('.conversation-list').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-    await sidebar(page).getByRole('button', { name: '按 Bot', exact: true }).click();
+    await expect(selected).toHaveAttribute('aria-current', 'page');
     await checkRows();
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -165,10 +169,10 @@ test('sidebar width follows this window across host and conversation switches', 
     await drag(page, 100); await expect(sidebar(page)).toHaveCSS('width', '372px');
     await pair(page, b, '主机 B', true); await expect(sidebar(page)).toHaveCSS('width', '372px');
     await setListOption(page, '按主机分组', true);
-    await workspace(page).getByRole('region', { name: '主机：主机 A', exact: true }).getByRole('button', { name: /^A 对话/ }).click();
+    await workspace(page).getByRole('region', { name: '主机：主机 A', exact: true }).locator('.conversation-row').filter({ has: page.getByText('A 对话', { exact: true }) }).click();
     await expect(sidebar(page)).toHaveCSS('width', '372px');
     await separator(page).dblclick(); await expect(sidebar(page)).toHaveCSS('width', '272px');
-    await workspace(page).getByRole('region', { name: '主机：主机 B', exact: true }).getByRole('button', { name: /^B 对话/ }).click();
+    await workspace(page).getByRole('region', { name: '主机：主机 B', exact: true }).locator('.conversation-row').filter({ has: page.getByText('B 对话', { exact: true }) }).click();
     await expect(sidebar(page)).toHaveCSS('width', '272px');
   } finally { await page.close(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });

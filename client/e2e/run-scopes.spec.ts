@@ -16,7 +16,7 @@ for (const phone of [false, true]) test(`${phone ? "phone" : "desktop"} scopes s
   await expect(page.locator(".native-run").last().getByRole("button", { name: "停止", exact: true })).toHaveCount(1);
   await expect(background).not.toContainText("1 个动作失败");
   await background.getByRole("button", { name: "查看运行过程", exact: true }).click();
-  const panel = page.getByRole("dialog", { name: "运行过程", exact: true });
+  const panel = page.getByRole("region", { name: "运行过程", exact: true });
   await expect(panel.locator(".run-step")).toHaveCount(40);
   await expect(panel.locator(".run-details-meta")).toContainText("1 个动作失败");
   const first = panel.locator(".run-step").first();
@@ -77,11 +77,11 @@ test("a confirmed final scope-write failure shows incomplete details while keepi
   await expect(page.locator(".run-step")).toHaveCount(40);
   await page.evaluate(() => (window as any).runScopesFixture.fail());
   await expect(page.locator(".run-step")).toHaveCount(0);
-  await expect(page.getByRole("dialog", { name: "运行过程", exact: true })).toContainText("部分过程尚未同步，回复不受影响。");
+  await expect(page.getByRole("region", { name: "运行过程", exact: true })).toContainText("部分过程尚未同步，回复不受影响。");
   await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
   const background = page.locator(".native-run").first();
   await expect(background).toContainText("后台公开正文");
-  await expect(background.locator(".native-run-status")).toContainText("已完成");
+  await expect(background.locator(".background-chip")).toContainText("后台任务完成");
   await expect(background.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
 });
 
@@ -96,7 +96,7 @@ test("a healthy scoped drain beyond the polling window stays pending and refresh
   const settled = await page.evaluate(() => (window as any).runScopesFixture.urls.length);
   await page.clock.runFor(15000);
   expect(await page.evaluate(() => (window as any).runScopesFixture.urls.length)).toBe(settled);
-  const panel = page.getByRole("dialog", { name: "运行过程", exact: true });
+  const panel = page.getByRole("region", { name: "运行过程", exact: true });
   await expect(panel).toContainText("过程记录正在同步，回复已可查看。");
   await expect(panel).not.toContainText("部分过程尚未同步，回复不受影响。");
   await page.evaluate(() => (window as any).runScopesFixture.confirm());

@@ -1,3 +1,4 @@
+import { openBotSettings } from "./fixtures/bot-settings.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { test, expect, type Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -6,7 +7,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { saveDispatcherSettingsInTransaction } from "../../src/hub/dispatch.js";
 import type { DispatcherSettings } from "../../src/client-protocol/dispatch.js";
-import { isPhone, mobileHome, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
+import { isPhone, mobileHome, selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block" });
 const clientDir = () => path.resolve(process.env.TAROBOT_E2E_CLIENT_DIR ?? "dist");
@@ -18,9 +19,10 @@ async function pair(page: Page, hub: HubServer) {
 /** Codex and Claude are installed on the Host; Kimi, DeepSeek and Antigravity are not. */
 async function start(settings: DispatcherSettings) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dispatcher-allowlist-")), missing = path.join(root, "missing-cli");
-  const hub = await HubServer.start({ stateDir: root, clientDir: clientDir(), managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"),
+  const hub = await HubServer.start({ stateDir: root, clientDir: clientDir(), trustedBotCollaboration: false, managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"),
     env: { ...process.env, CODEX_EXECUTABLE: process.execPath, CLAUDE_EXECUTABLE: process.execPath, KIMI_EXECUTABLE: missing, DSH_EXECUTABLE: missing, ANTIGRAVITY_EXECUTABLE: missing } } });
   await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine,role) VALUES('disp','调度员','fixture','codex','dispatcher')");
+  await hub.store.createConversation("owner", ["disp"], "调度台", "home");
   await saveDispatcherSettingsInTransaction(hub.store.db, "disp", settings);
   return { root, hub };
 }
@@ -29,8 +31,8 @@ async function openSettings(page: Page) {
     await mobileHome(page).getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "Bot", exact: true }).click();
     await page.getByRole("button", { name: "调度员 的 Bot 设置", exact: true }).click();
   } else {
-    await page.locator('.bot-tree[data-bot-id="disp"] .bot-identity').click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Bot 设置", exact: true }).click();
+    await selectConversation(page, "调度台");
+    await openBotSettings(page);
   }
   await page.getByRole("button", { name: "设置幕僚长", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "幕僚长设置", exact: true });

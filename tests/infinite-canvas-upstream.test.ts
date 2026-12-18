@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { decodeStoredValue, encodeStoredValue, makeCollection } from "../integrations/infinite-canvas/overlay/collection";
-import { providerFetch, setAllowedDomains } from "../integrations/infinite-canvas/overlay/provider";
+import { decodeStoredValue, encodeStoredValue, makeCollection } from "../integrations/infinite-canvas/overlay/collection.js";
+import { providerFetch, setAllowedDomains } from "../integrations/infinite-canvas/overlay/provider.js";
 
 afterEach(() => {
   setAllowedDomains({});
@@ -28,7 +28,7 @@ it("keeps upstream stores distinct while listing and clearing through the scoped
   const preferences = makeCollection("preferences", host);
   await projects.setItem("shared-key", { nodes: [] });
   await preferences.setItem("shared-key", "dark");
-  expect(await projects.iterate((value, key) => ({ value, key }))).toEqual({ value: { nodes: [] }, key: "shared-key" });
+  expect(await projects.iterate((value: { nodes: unknown[] }, key) => ({ value, key }))).toEqual({ value: { nodes: [] }, key: "shared-key" });
   await projects.clear();
   expect(await projects.getItem("shared-key")).toBeNull();
   expect(await preferences.getItem("shared-key")).toBe("dark");
@@ -77,7 +77,7 @@ it("passes only bounded provider fields through the Canvas broker and restores t
 });
 
 it("keeps prompt-source requests restricted to approved JSON without sharing provider headers", async () => {
-  const { fetchApprovedPromptSource } = await import("../integrations/infinite-canvas/overlay/provider");
+  const { fetchApprovedPromptSource } = await import("../integrations/infinite-canvas/overlay/provider.js");
   const official = "https://raw.githubusercontent.com/yukkcat/image-prompts/main/dist/sources/awesome-gpt-image.json";
   await expect(fetchApprovedPromptSource(official)).rejects.toThrow("PROMPT_SOURCE_DENIED");
   setAllowedDomains({ grantedDomains: ["raw.githubusercontent.com"] });
@@ -87,7 +87,7 @@ it("keeps prompt-source requests restricted to approved JSON without sharing pro
 });
 
 it("uses the five native v12 node types for Agent calls while keeping UI plugin types separate", async () => {
-  const { CANVAS_AGENT_PROTOCOL_VERSION, canvasToolInputSchemas } = await import("../src/client-protocol/infinite-canvas");
+  const { CANVAS_AGENT_PROTOCOL_VERSION, canvasToolInputSchemas } = await import("../src/client-protocol/infinite-canvas.js");
   const native = ["image", "text", "video", "audio", "group"];
   expect(CANVAS_AGENT_PROTOCOL_VERSION).toBe(12);
   expect(canvasToolInputSchemas.canvas_get_state.safeParse({ types: native }).success).toBe(true);
@@ -107,7 +107,7 @@ it("uses the five native v12 node types for Agent calls while keeping UI plugin 
 });
 
 it("offers only immutable GitHub Raw JS sources for third-party node confirmation", async () => {
-  const { approvedNodeSource } = await import("../integrations/infinite-canvas/overlay/node-addons-api");
+  const { approvedNodeSource } = await import("../integrations/infinite-canvas/overlay/node-addons-api.js");
   const commit = "a".repeat(40);
   const url = `https://raw.githubusercontent.com/fixture/renderer/${commit}/nodes/render.js`;
   expect(approvedNodeSource(`  ${url}  `)).toBe(url);
@@ -120,7 +120,7 @@ it("offers only immutable GitHub Raw JS sources for third-party node confirmatio
 });
 
 it("limits third-party output to text and a CSS-safe hex color", async () => {
-  const { NODE_TEXT_LIMIT, safeNodeOutput } = await import("../integrations/infinite-canvas/overlay/node-addons-api");
+  const { NODE_TEXT_LIMIT, safeNodeOutput } = await import("../integrations/infinite-canvas/overlay/node-addons-api.js");
   const text = "<img src=remote>";
   expect(safeNodeOutput({ text, color: "url(https://example.invalid/image)" })).toEqual({ text, color: undefined });
   expect(safeNodeOutput({ text: "a".repeat(NODE_TEXT_LIMIT + 1), color: "#ABC129" })).toEqual({
@@ -130,7 +130,7 @@ it("limits third-party output to text and a CSS-safe hex color", async () => {
 
 it("routes node actions to the host and only sends bounded text and title for rendering", async () => {
   vi.resetModules();
-  const { nodeAddonsApi, NODE_TEXT_LIMIT, NODE_TITLE_LIMIT } = await import("../integrations/infinite-canvas/overlay/node-addons-api");
+  const { nodeAddonsApi, NODE_TEXT_LIMIT, NODE_TITLE_LIMIT } = await import("../integrations/infinite-canvas/overlay/node-addons-api.js");
   let receive!: (message: { source: unknown; data: unknown }) => void;
   const requests: Array<Record<string, unknown>> = [];
   const parent = {

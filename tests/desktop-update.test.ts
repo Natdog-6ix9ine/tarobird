@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -11,7 +11,7 @@ import { HubStore } from "../src/hub/store.js";
 import { desktopUpdateParentCommand, desktopUpdateSession } from "../src/hub/desktop-update.js";
 
 let root: string, directory: string, entrypoint: string, running: boolean, restarted: boolean, count: number;
-let ready: ReturnType<typeof vi.fn>, signal: AbortSignal;
+let ready: Mock<() => void>, signal: AbortSignal;
 const key = "retained-public-identity";
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "tarobot-desktop-update-"));
@@ -20,7 +20,7 @@ beforeEach(async () => {
   await writeFile(path.join(root, "runtime/package.json"), JSON.stringify({ version: "1.2.3" }));
   await writeFile(path.join(directory, "identity.json"), "retained identity");
   await writeFile(path.join(directory, "desktop-enabled.json"), "true\n");
-  running = true; restarted = false; count = 4; ready = vi.fn(); signal = new AbortController().signal;
+  running = true; restarted = false; count = 4; ready = vi.fn<() => void>(); signal = new AbortController().signal;
   vi.spyOn(updates, "resolveHostRuntime").mockResolvedValue({ entrypoint, executable: process.execPath });
   vi.spyOn(manager, "managedServiceStatus").mockResolvedValue({ configured: false } as never);
   vi.spyOn(service, "inspectHubService").mockImplementation(async () => running ? { running: true, pid: restarted ? 2000000002 : 2000000001, publicKey: key, version: restarted ? "1.2.3" : "1.2.2", url: "http://127.0.0.1:1" } : { running: false });

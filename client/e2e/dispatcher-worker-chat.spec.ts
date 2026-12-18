@@ -25,7 +25,7 @@ test("a ticket's worker conversation offers no new chat with its hidden engine w
     const attempts = JSON.stringify([{ id: "a_work", botId: "w_codex", engine: "codex", model: "", effort: "", conversationId: worker.id, inputMessageId: "m_work", startedAt: Date.now() }]);
     await hub.store.db.run("INSERT INTO dispatch_tickets(id,dispatcher_bot_id,conversation_id,request_id,title,request,status,paused,attempts_json,created_at,updated_at) VALUES('t_work','disp',?,'r_work','整理资料','整理资料','working',0,?,?,?)", [home.id, attempts, Date.now(), Date.now()]);
     await pair(page, hub); await showDisconnectedBots(page); await waitForClientOnline(page);
-    await page.getByRole("button", { name: "打开 调度员", exact: true }).click();
+    await page.locator('.sidebar .conversation-row').filter({ has: page.getByText('调度台', { exact: true }) }).click();
     await page.locator(".host-workspace:not([hidden]) .dispatch-tickets-trigger").click();
     await page.locator('[data-ticket-id="t_work"]').getByRole("button", { name: "打开", exact: true }).click();
     await expect(page.getByRole("heading", { name: "工单：整理资料", exact: true, level: 1 })).toBeVisible();

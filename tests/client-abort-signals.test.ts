@@ -1,9 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { anySignal, timeoutSignal } from "../client/src/abort-signals.js";
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+type AbortSignalStatics = { any?: typeof AbortSignal.any; timeout?: typeof AbortSignal.timeout };
+const abortStatics: AbortSignalStatics = AbortSignal;
+const nativeAbortStatics = { any: abortStatics.any, timeout: abortStatics.timeout };
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  abortStatics.any = nativeAbortStatics.any;
+  abortStatics.timeout = nativeAbortStatics.timeout;
+});
 it("falls back on old WebKit and retains timeout reason", async () => {
-  vi.spyOn(AbortSignal, "any", "get").mockReturnValue(undefined as never);
-  vi.spyOn(AbortSignal, "timeout", "get").mockReturnValue(undefined as never);
+  abortStatics.any = undefined;
+  abortStatics.timeout = undefined;
   vi.useFakeTimers();
   const source = new AbortController(), signal = anySignal([source.signal, timeoutSignal(20)]);
   await vi.advanceTimersByTimeAsync(20);

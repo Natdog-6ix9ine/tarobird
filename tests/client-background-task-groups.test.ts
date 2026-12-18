@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "../src/client-protocol/index.js";
 import type { RunSummary } from "../src/client-protocol/run.js";
-import { groupBackgroundTasks, groupElapsed, taskCounts, visibleTaskIds } from "../client/src/background-task-groups.js";
+import { groupBackgroundTasks, groupElapsed, taskCounts } from "../client/src/background-task-groups.js";
 function task(id: string, phase: RunSummary["phase"] = "working", groupId = "round_a"): Message {
   return { id, conversationId: "chat", authorType: "bot", authorId: "bot", replyTo: "prompt", version: 1, createdAt: 1000, status: "complete", blocks: [{ type: "card", elements: [{ type: "markdown", text: "独立公开内容" }], extra: {
     backgroundTask: { version: 1, origin: "bound" }, backgroundTaskGroup: { version: 1, groupId, scopeId: id, runId: `run_${id}` },
@@ -9,10 +9,17 @@ function task(id: string, phase: RunSummary["phase"] = "working", groupId = "rou
   } }] };
 }
 describe("background task presentation projection", () => {
-  it("keeps late running members in the bounded five-row preview", () => {
-    const group = groupBackgroundTasks([...Array.from({ length: 5 }, (_, i) => task(String(i), "done")), task("late")]).groups[0]!;
-    expect(visibleTaskIds(group).size).toBe(5);
-    expect(visibleTaskIds(group).has("late")).toBe(true);
+  it("attaches all six members to the unique originating run without changing message identity", () => {
+    const parent = task("parent", "done");
+    const block = parent.blocks[0]!;
+    if (block.type !== "card") throw new Error("fixture");
+    block.extra = { nativeRun: block.extra!.scopedRun };
+    const children = [...Array.from({ length: 5 }, (_, index) => task(String(index), "done")), task("late")];
+    const result = groupBackgroundTasks([parent, ...children]);
+    expect(result.messages).toEqual([parent]);
+    expect(result.anchors.get("late")).toBe(parent.id);
+    expect(result.byTurn.get(parent.id)?.[0]?.tasks).toHaveLength(6);
+    expect(groupBackgroundTasks([parent, { ...parent, id: "retry" }, ...children]).byTurn.size).toBe(0);
   });
   it("merges one parent turn without changing durable messages or their contents", () => {
     const original = [task("a"), task("b"), task("c", "done")], copy = structuredClone(original);

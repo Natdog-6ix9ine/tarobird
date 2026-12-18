@@ -4,7 +4,9 @@ import { diffReviewNotesSchema, diffReviewPendingSchema, storedDiffReviewDraftSc
 
 const scope = { conversationId: "conversation", botId: "bot" };
 const note = (id = "first", overrides: Partial<DiffReviewNote> = {}): DiffReviewNote => ({ id, path: "src/example.ts", head: "a".repeat(40), side: "new", start: 10, end: 11, excerpt: "const first = 1;\nreturn first;", comment: "请补充错误处理。", ...overrides });
-const ids = () => { let id = 0; return () => `revision-${++id}`; };
+type DraftNewId = NonNullable<Parameters<typeof reviseDiffReviewDraft>[4]>;
+// The draft id factory only needs unique, UUID-shaped ids; the fixture keeps them deterministic.
+const ids = (): DraftNewId => { let id = 0; return () => `revision-${++id}-0000-0000-0000`; };
 
 describe("local diff review drafts", () => {
   it("persists incomplete comments but rejects invalid note ranges, duplicate IDs and size overflow", () => {

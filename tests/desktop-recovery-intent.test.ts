@@ -26,7 +26,9 @@ it("a manual stop wins against an automatic resume already waiting for the deskt
   await initializeHost(root, "Fixture"); await fs.writeFile(path.join(root, "desktop-enabled.json"), "true\n");
   vi.mocked(managedServiceStatus).mockResolvedValue({ configured: false } as Awaited<ReturnType<typeof managedServiceStatus>>);
   let running = false;
-  vi.mocked(inspectHubService).mockImplementation(async () => ({ running }));
+  vi.mocked(inspectHubService).mockImplementation(async () => running
+    ? { running: true, pid: process.pid, url: "http://127.0.0.1:8788", publicKey: "fixture" }
+    : { running: false });
   vi.mocked(hubServiceCommand).mockImplementation(async action => { running = action === "start"; });
   let release!: () => void, entered!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; }), ready = new Promise<void>(resolve => { entered = resolve; });
@@ -61,8 +63,8 @@ it("automatic desktop recovery never rearms an installed OS supervisor", async (
 it("persists legacy network opt-in before replacing listeners, including a flag write failure", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-network-intent-"));
   try {
-    const files = await tls.desktopTls(root, ["127.0.0.1", "100.101.102.103"]);
-    const config = { host: "127.0.0.1", port: 8788, tlsListeners: ["127.0.0.1", "100.101.102.103"].map(host => ({ host, port: 9876, exposure: "private", tls: { cert: files.cert, key: files.key } })) };
+    const files = await tls.desktopTls(root, ["127.0.0.1", "100.64.0.1"]);
+    const config = { host: "127.0.0.1", port: 8788, tlsListeners: ["127.0.0.1", "100.64.0.1"].map(host => ({ host, port: 9876, exposure: "private", tls: { cert: files.cert, key: files.key } })) };
     await fs.writeFile(path.join(root, "config.json"), JSON.stringify(config));
     vi.spyOn(tls, "desktopLanAddresses").mockReturnValue(["127.0.0.1"]); vi.spyOn(tls, "desktopTailscaleAddresses").mockReturnValue([]);
     const native = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");

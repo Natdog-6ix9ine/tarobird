@@ -4,6 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HubServer } from "../src/hub/server.js";
+import type { SqlValue } from "../src/hub/database.js";
 import { HubGroupDiscussions } from "../src/hub/group-discussions.js";
 import { groupDiscussionInstructions, groupDiscussionReference } from "../src/gateway/group-discussion.js";
 import { CAPABILITIES, type Block, type Conversation } from "../src/client-protocol/index.js";
@@ -50,7 +51,7 @@ async function speak(conversationId: string, step: GroupDiscussionStep, text: st
   await hub.store.acknowledgeDelivery(step.botId, step.inputMessageId!); await service.settleInput(step.botId, step.inputMessageId!);
 }
 const note = (conversationId: string, runId: string, text: string, extra: object = {}) => service.note("owner", conversationId, runId, { requestId: rid("note"), text, ...extra });
-const count = async (sql: string, params: unknown[] = []) => (await hub.store.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${sql}`, params))!.n;
+const count = async (sql: string, params: SqlValue[] = []) => (await hub.store.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${sql}`, params))!.n;
 const notesOf = async (step: GroupDiscussionStep) => (await service.dispatch(step.botId, step.inputMessageId!))!.notes;
 
 describe("audit: held discussion inputs and forwarding", () => {
@@ -261,7 +262,9 @@ describe("owner-reported Stop / resend path", () => {
     const replaced = (await service.start("owner", chat.id, { requestId: rid(), revision, text: "New", supersedes: { runId: running.id } })).run!;
     expect(replaced.status).toBe("running");
     expect(stop).not.toHaveBeenCalled();
-    expect(await hub.store.db.get("SELECT status FROM deliveries WHERE message_id=?", [running.steps[0]!.inputMessageId])).toEqual({ status: "cancelled" });
+    const inputMessageId = running.steps[0]?.inputMessageId;
+    if (!inputMessageId) throw new Error("Expected the running step to have an input message");
+    expect(await hub.store.db.get("SELECT status FROM deliveries WHERE message_id=?", [inputMessageId])).toEqual({ status: "cancelled" });
   });
 
   it("adds a note and continues in one decision, or stores nothing", async () => {

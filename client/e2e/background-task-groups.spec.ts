@@ -1,4 +1,6 @@
 import { preparePairing } from "./fixtures/pairing-invite.js";
+import { openCompletedTurn, taskMember } from "./fixtures/background-task-groups.js";
+import { settleReadingLayout } from "./fixtures/reading-position.js";
 import { test, expect } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -45,14 +47,41 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     const composer = page.getByRole("textbox", { name: "消息", exact: true });
     await composer.fill("把帖子、回帖和 GitHub 视频整理成素材。"); await page.getByRole("button", { name: "发送消息", exact: true }).click();
     const card = page.locator(".background-task-group").first(), rows = card.locator(".background-task-row:visible");
+    const heading = card.locator(".background-group-heading");
+    await expect(heading).toHaveAttribute("aria-expanded", "false");
+    await expect(heading).toContainText("3 个后台任务 · 2 运行中 · 1 完成");
+    await expect(heading.locator(".spin")).toBeVisible();
+    await expect(rows).toHaveCount(0);
+    await heading.click();
     await expect(rows).toHaveCount(3); await expect(card).toContainText("2 运行中"); await expect(card).toContainText("1 完成");
-    await expect(card).not.toContainText("正在继续处理"); await expect(card.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
+    await expect(card.locator(".background-task-state .spin")).toHaveCount(2);
+    await expect(card.getByRole("button", { name: "停止", exact: true })).toHaveCount(0);
     await card.scrollIntoViewIfNeeded(); await expect(page.locator(".background-task-dock")).toHaveCount(0);
+    const first = taskMember(card, names[0]!), video = taskMember(card, names[1]!);
+    const compactHeight = await card.locator(".background-group-heading, .background-task-row").evaluateAll(buttons =>
+      buttons.reduce((height, button) => height + button.getBoundingClientRect().height, 0));
+    expect(compactHeight).toBeLessThan(185);
+    for (const member of [first, video]) {
+      await expect(member.row).toHaveAttribute("aria-expanded", "true");
+      await expect(member.progress).toBeVisible();
+      await member.row.click();
+      await expect(member.row).toHaveAttribute("aria-expanded", "false");
+    }
+    await expect(card.locator('.background-task-row[aria-expanded="false"]')).toHaveCount(3);
+    await settleReadingLayout(page.locator(".message-scroll"));
     expect((await card.boundingBox())!.height).toBeLessThan(185);
     await page.screenshot({ path: info.outputPath(`${width}-${theme}-running.png`) });
-    await rows.nth(1).click(); await expect(page.getByRole("dialog", { name: "运行过程", exact: true })).toBeVisible();
-    await expect(page.getByRole("dialog")).toContainText("素材_1.md");
-    await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+    await video.row.click();
+    await expect(video.row).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(video.progress).toBeVisible();
+    await video.trigger.click();
+    await expect(video.reader).toBeVisible();
+    await expect(video.reader).toContainText("素材_1.md");
+    await video.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+    await expect(video.trigger).toBeFocused();
+    await video.row.click();
+    await expect(video.row).toHaveAttribute("aria-expanded", "false");
     // New ordinary messages move the original card outside the virtual viewport.
     for (let i = 0; i < 12; i++) await gateway.send(chat.id, { text: `素材检查 ${i + 1}：原始记录、来源和时间戳均已保留。\n\n下一步继续核对视频片段与项目说明。` });
     await page.locator(".message-scroll").evaluate(node => { node.scrollTop = node.scrollHeight; });
@@ -61,12 +90,22 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await page.screenshot({ path: info.outputPath(`${width}-${theme}-dock.png`) });
     await dock.click(); await expect(card).toBeInViewport(); await expect(dock).toHaveCount(0);
     // Finish while its process reader is open; folding must not unmount it.
-    await rows.first().click();
+    await expect(first.row).toBeFocused();
+    if (await first.row.getAttribute("aria-expanded") === "false") await first.row.click();
+    await expect(first.row).toHaveAttribute("aria-expanded", "true");
+    await first.trigger.click();
+    await expect(first.reader).toContainText("素材_0.md");
     for (const i of [0, 1]) { await emitters[0]!(event(0, i, { type: "tool_result", toolUseId: `read_${i}`, output: `完成 ${names[i]}`, exitCode: 0 })); await emitters[0]!(event(0, i, { type: "scope_status", status: "done" })); }
-    await expect(page.getByRole("dialog", { name: "运行过程", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
-    await expect(card).toHaveClass(/is-collapsed/); await expect(card).toContainText("3 个后台任务已完成"); await expect(rows).toHaveCount(0); await expect(dock).toHaveCount(0);
-    await card.getByRole("button", { name: /3 个后台任务已完成/ }).click(); await expect(rows).toHaveCount(3);
+    await expect(heading).toContainText("3 个后台任务 · 3 完成");
+    await expect(first.reader).toBeVisible();
+    await expect(first.reader).toContainText("素材_0.md");
+    await first.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+    await expect(first.trigger).toBeFocused();
+    await expect(heading).toHaveAttribute("aria-expanded", "true");
+    await expect(heading).toContainText("3 个后台任务 · 3 完成");
+    await expect(heading.locator(".spin")).toHaveCount(0);
+    await expect(rows).toHaveCount(3); await expect(dock).toHaveCount(0);
+    await heading.click(); await expect(rows).toHaveCount(0);
     const originalIds = (await hub.store.snapshot("owner", chat.id)).messages.filter(m => m.blocks.some(b => b.type === "card" && b.extra?.backgroundTaskGroup)).map(m => m.id);
     expect(originalIds).toHaveLength(3);
     await page.reload(); if (width === 390) { await expect(mobileHome(page)).toBeVisible(); await enterMobileChat(page, chat.title); }
@@ -76,7 +115,9 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     // After reload the list re-pins to the latest message while rows measure.
     // A wheel inside that settle window can be overridden; scroll once it is stable.
     await expect.poll(() => page.locator(".message-scroll").evaluate(n => new Promise<boolean>(resolve => { const top = n.scrollTop; requestAnimationFrame(() => requestAnimationFrame(() => resolve(n.scrollTop === top && n.scrollTop + n.clientHeight >= n.scrollHeight - 2))); }))).toBe(true);
-    await page.locator(".message-scroll").hover(); await page.mouse.wheel(0, -10000); await expect(card).toContainText("3 个后台任务已完成");
+    await page.locator(".message-scroll").hover(); await page.mouse.wheel(0, -10000);
+    await openCompletedTurn(page);
+    await expect(card).toContainText("3 个后台任务 · 3 完成");
     expect((await hub.store.snapshot("owner", chat.id)).messages.filter(m => originalIds.includes(m.id))).toHaveLength(3);
     await expect(card).toHaveClass(/is-collapsed/);
     await page.screenshot({ path: info.outputPath(`${width}-${theme}-complete.png`) });
@@ -84,9 +125,20 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await expect.poll(() => emitters.length).toBe(2);
     await expect.poll(async () => (await hub.store.snapshot("owner", chat.id)).messages.filter(m => m.blocks.some(b => b.type === "card" && b.extra?.backgroundTaskGroup)).length).toBe(9);
     await page.getByRole("button", { name: "回到最新消息", exact: true }).click();
-    const latest = page.locator(".background-task-group").last(); await expect(latest).toContainText("后台任务 6");
-    await expect(latest.locator(".background-task-row:visible")).toHaveCount(5); await latest.getByRole("button", { name: "还有 1 个", exact: true }).click(); await expect(latest.locator(".background-task-row:visible")).toHaveCount(6);
+    const latest = page.locator(".background-task-group").last();
+    await expect(latest.locator(".background-group-heading")).toContainText("6 个后台任务");
+    await expect(latest.locator(".background-group-heading")).toHaveAttribute("aria-expanded", "false");
+    await latest.locator(".background-group-heading").click();
+    await expect(latest.locator(".background-task-row:visible")).toHaveCount(6);
+    await expect(latest.locator('.background-task-row[aria-expanded="true"]')).toHaveCount(5);
+    await expect(latest.locator('.background-task-row[aria-expanded="false"]')).toHaveCount(1);
+    await expect(latest.getByRole("button", { name: "查看运行过程", exact: true, expanded: false })).toHaveCount(5);
+    await expect(latest.getByRole("button", { expanded: false })).toHaveCount(6);
     for (const i of [0, 1, 3, 4, 5]) await emitters[1]!(event(1, i, { type: "scope_status", status: i === 0 ? "error" : i === 1 ? "stopped" : "done" }));
+    await expect(latest.locator(".background-group-heading")).toContainText("4 完成 · 1 失败 · 1 中断");
+    await expect(latest).toHaveClass(/is-expanded/);
+    await latest.locator(".background-group-heading").click();
+    await expect(latest.locator(".background-group-heading .is-error")).toHaveText("1 失败");
     await expect(latest).toHaveClass(/is-collapsed/); await expect(latest).toContainText("4 完成"); await expect(latest).toContainText("1 失败"); await expect(latest).toContainText("1 中断");
     expect((await hub.store.snapshot("owner", chat.id)).messages.filter(m => m.blocks.some(b => b.type === "card" && b.extra?.backgroundTaskGroup))).toHaveLength(9);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

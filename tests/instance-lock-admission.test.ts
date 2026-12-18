@@ -8,7 +8,8 @@ vi.mock("node:fs/promises", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return { ...fs, writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
     const [file, data, options] = args;
-    if (String(file).endsWith("/instance.lock.json") && typeof options === "object" && options?.flag === "wx" && firstWrite.pause) {
+    const isPath = typeof file === "string" || Buffer.isBuffer(file) || file instanceof URL;
+    if (isPath && String(file).endsWith("/instance.lock.json") && typeof options === "object" && options?.flag === "wx" && firstWrite.pause) {
       const pause = firstWrite.pause; firstWrite.pause = undefined;
       const handle = await fs.open(file, "wx", options.mode);
       try { await pause(); await handle.writeFile(data, options); } finally { await handle.close(); }

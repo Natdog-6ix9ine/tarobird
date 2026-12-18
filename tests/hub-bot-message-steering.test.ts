@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { HubServer } from "../src/hub/server.js";
 import { BotMessages } from "../src/hub/bot-messages.js";
 import { HubError } from "../src/hub/store.js";
@@ -16,7 +16,7 @@ import type { BotMessageSteeringHooks } from "../src/hub/bot-message-steering.js
 
 let root: string, a: HubServer, b: HubServer, source: BotMessages, bodies: Record<string, unknown>[];
 const guard = async () => undefined;
-type Fake = { capable: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; steer: ReturnType<typeof vi.fn>; reconcile: ReturnType<typeof vi.fn>; dispatch: ReturnType<typeof vi.fn> };
+type Fake = { [K in keyof BotMessageSteeringHooks]: Mock<BotMessageSteeringHooks[K]> };
 let fake: Fake;
 /** One live run per conversation, as a Gateway reports it. */
 let runs: Map<string, { targetId: string; sourceMessageId: string }>;
@@ -39,23 +39,23 @@ beforeEach(async () => {
   await b.botMessages.grant({ sourceHost: "Mac", sourceBot: "source", targetBot: "target" }, guard);
   runs = new Map();
   fake = {
-    capable: vi.fn(() => true),
-    status: vi.fn(async (_bot: string, conversationId: string) => { const run = runs.get(conversationId); return run ? { supported: true, ...run, receiptEpoch: "epoch_1" } : { supported: true, reason: "no_active_turn" }; }),
-    steer: vi.fn(async (_bot: string, call: { targetId: string; conversationId: string }) => {
+    capable: vi.fn<BotMessageSteeringHooks["capable"]>(() => true),
+    status: vi.fn<BotMessageSteeringHooks["status"]>(async (_bot: string, conversationId: string) => { const run = runs.get(conversationId); return run ? { supported: true, ...run, receiptEpoch: "epoch_1" } : { supported: true, reason: "no_active_turn" }; }),
+    steer: vi.fn<BotMessageSteeringHooks["steer"]>(async (_bot: string, call: { targetId: string; conversationId: string }) => {
       const run = runs.get(call.conversationId);
       return run?.targetId === call.targetId ? { outcome: "accepted", sourceMessageId: run.sourceMessageId } : { outcome: "rejected", reason: "stale" };
     }),
-    reconcile: vi.fn(async () => ({ outcome: "unknown", reason: "uncertain" })),
-    dispatch: vi.fn(),
+    reconcile: vi.fn<BotMessageSteeringHooks["reconcile"]>(async () => ({ outcome: "unknown", reason: "uncertain" })),
+    dispatch: vi.fn<BotMessageSteeringHooks["dispatch"]>(),
   };
   b.botMessages.steering = fake as unknown as BotMessageSteeringHooks;
 });
 afterEach(async () => { vi.restoreAllMocks(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); });
 
-const input = (operation: BotLocalRequest["operation"], data: Record<string, unknown> = {}, conversation?: string, requestId = randomUUID()): BotLocalRequest => ({ operation, host: "Windows", bot: "target", requestId, data, ...(conversation ? { conversation } : {}) });
+const input = (operation: BotLocalRequest["operation"], data: Record<string, unknown> = {}, conversation?: string, requestId: string = randomUUID()): BotLocalRequest => ({ operation, host: "Windows", bot: "target", requestId, data, ...(conversation ? { conversation } : {}) });
 const call = (request: BotLocalRequest) => source.local(request, "source", guard, true) as Promise<any>;
 const resolve = async () => call(input("resolve"));
-const send = (conversation: string, text: string, data: Record<string, unknown> = {}, requestId = randomUUID()) => call(input("send", { text, attachments: [], ...data }, conversation, requestId));
+const send = (conversation: string, text: string, data: Record<string, unknown> = {}, requestId: string = randomUUID()) => call(input("send", { text, attachments: [], ...data }, conversation, requestId));
 const wait = (conversation: string, messageId: string) => call(input("wait", { messageId }, conversation));
 const deliveries = (messageId: string) => b.store.db.all<{ status: string; dispatched: number }>("SELECT status,dispatched FROM deliveries WHERE message_id=?", [messageId]);
 /** A queued task from the source, claimed by the target's worker: a live run. */

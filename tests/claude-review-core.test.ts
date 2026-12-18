@@ -34,7 +34,7 @@ describe("Claude review input through shared Core and Bridge", () => {
     expect(result).toBe(true); expect(bridge.handleAuthorizedMessage).toHaveBeenCalledTimes(1);
     expect(channel.recallMessage).toHaveBeenCalledWith("sent_1"); expect(runtime.activeRuns.size).toBe(0);
     // No delivery-repair turn, generic failure text, or phantom active reply.
-    expect(channel.send.mock.calls.filter(([,input]) => "markdown" in input)).toEqual([]);
+    expect(channel.send.mock.calls.filter(([,input]) => typeof input === "object" && input !== null && "markdown" in input)).toEqual([]);
   });
   it("uses one trusted owner for target reads and writes; no target read creates a session", async () => {
     const access: AccessStoreLike = { load: vi.fn().mockResolvedValue({ policy: "allowlist", allowlist: [84], pairedUsers: [], pendingPairs: [] }), issuePairingCode: vi.fn() };

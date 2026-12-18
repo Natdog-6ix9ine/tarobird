@@ -1,10 +1,10 @@
 import { expect, it, vi } from "vitest";
-import { hostBridge } from "../integrations/infinite-canvas/overlay/host-bridge";
+import { hostBridge } from "../integrations/infinite-canvas/overlay/host-bridge.js";
 import {
   getCanvasMessages,
   initializeCanvasLocale,
   subscribeCanvasLocale,
-} from "../integrations/infinite-canvas/overlay/locale";
+} from "../integrations/infinite-canvas/overlay/locale.js";
 
 it("uses the trusted initial and live Host locales for its Japanese, English and Chinese overlay", async () => {
   const protocol = "tarobird.plugin.v1";

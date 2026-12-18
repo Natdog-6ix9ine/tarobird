@@ -7,6 +7,7 @@ import { HubServer } from '../../src/hub/server.js';
 import { ConversationFolders } from '../../src/hub/conversation-folders.js';
 import { showDisconnectedBots, waitForClientOnline, mobileHome, openMobileHome } from './fixtures/mobile.js';
 import { clickAppAction } from './fixtures/desktop-actions.js';
+import { openAdhdBoard } from './fixtures/adhd-entry.js';
 
 test.use({ serviceWorkers: 'block' });
 const workspace = (page: Page) => page.locator('.host-workspace:not([hidden])');
@@ -82,10 +83,8 @@ test('desktop multi-select does not navigate, cancel preserves drafts, and movin
     expect(saved.revision).toBe(3);
     expect(saved.assignments.filter(item => item.folderId === folderId).map(item => item.conversationId).sort()).toEqual(['same', 'second']);
     expect(await f.hub.store.db.get('SELECT COUNT(*) AS n FROM conversation_batch_requests')).toEqual({ n: 1 });
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await expect(sidebar(page).locator(`[data-folder-id="${folderId}"]`)).toContainText('旅行计划');
     await page.reload(); await waitForClientOnline(page);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await expect(sidebar(page).locator(`[data-folder-id="${folderId}"]`)).toContainText('产品讨论');
   } finally { await f.close(); }
 });
@@ -119,7 +118,10 @@ test('deleting a group and selected topic only archives the group; currently ope
   const f = await fixture();
   try {
     await pair(page, f.hub); await row(page, 'same').click();
-    await selectMultiple(page, f.topic.id); await row(page, f.group.id).click();
+    await selectMultiple(page, 'same');
+    await row(page, f.topic.id).click(); await row(page, 'same').click();
+    await expect(row(page, f.topic.id)).toHaveAttribute('aria-checked', 'true');
+    await row(page, f.group.id).click();
     await expect(toolbar(page)).toContainText('已选 1 项');
     await expect(row(page, f.topic.id)).toBeDisabled();
     await row(page, 'same').click();
@@ -230,7 +232,7 @@ test('phone deletion keeps the list visible and replaces its archived current se
 test('ADHD multi-select leaves pane membership and input drafts intact', async ({ page }, info) => {
   const f = await fixture();
   try {
-    await pair(page, f.hub); await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+    await pair(page, f.hub); await openAdhdBoard(page);
     const pick = page.getByRole('checkbox', { name: '加入面板：整理测试主机 · 旅行计划', exact: true });
     await pick.check();
     const panes = page.locator('.adhd-pane'); const before = await panes.count();
@@ -398,9 +400,11 @@ for (const width of [1360, 390, 320]) test(`selection guidance never moves rows 
     await f.hub.store.db.run("INSERT INTO users VALUES('other','Other','member')");
     await f.hub.store.db.run("UPDATE conversations SET owner_id='other' WHERE id='second'");
     await pair(page, f.hub); await selectMultiple(page, 'same');
+    await row(page, 'same').scrollIntoViewIfNeeded();
     const original = (await row(page, 'same').boundingBox())!;
     const height = (await toolbar(page).boundingBox())!.height;
     const x = original.x + original.width / 2, y = original.y + original.height / 2;
+    expect(await row(page, 'same').evaluate((node, point) => node.contains(document.elementFromPoint(point.x, point.y)), { x, y })).toBe(true);
     await page.mouse.click(x, y);
     await expect(toolbar(page)).toContainText('已选 0 项');
     expect((await row(page, 'same').boundingBox())!.y).toBe(original.y);

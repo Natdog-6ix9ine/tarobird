@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { deviceCapabilityMarkerKey, DEVICE_CAPABILITIES_MIGRATED_KEY, migrateLegacyDeviceCapabilitiesInTransaction, resolveInteractiveDecisionDeviceInTransaction } from "../../src/hub/local-controller.js";
 import { parsePairingLink } from "../src/pairing-link.js";
 import { noviceNetworkFixture } from "./fixtures/novice-network.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
@@ -214,6 +215,29 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await expect(network.getByRole("button", { name: "扫码加入", exact: true })).toHaveCount(0);
     await expect(network.getByRole("button", { name: "输入配对码确认", exact: true })).toHaveCount(0);
     await expect(network.getByRole("button", { name: /^(访问设备|此设备的连接)$/ })).toHaveCount(0);
+    const db = coordinator.store.db;
+    const phone = await db.get<{ id: string; user_id: string }>("SELECT id,user_id FROM devices WHERE name=?", ["第一台手机"]);
+    expect(phone).toBeDefined();
+    await db.serial(async () => {
+      await db.run("DELETE FROM meta WHERE key IN (?,?)", [deviceCapabilityMarkerKey(phone!.id), DEVICE_CAPABILITIES_MIGRATED_KEY]);
+      await migrateLegacyDeviceCapabilitiesInTransaction(db, Date.now());
+    });
+    const eligible = () => db.serial(() => resolveInteractiveDecisionDeviceInTransaction(db, phone!.id, phone!.user_id));
+    expect(await eligible()).toBeUndefined();
+    await network.getByRole("button", { name: "验证此设备的审批权限", exact: true }).click({ timeout: 6000 });
+    const decisionCode = network.getByLabel("审批验证码", { exact: true });
+    await expect(decisionCode).toHaveText(/^\d{8}$/);
+    expect(await eligible()).toBeUndefined();
+    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: /^(完成|返回网络与连接)$/ }).click();
+    await clickAppAction(page, "网络与连接");
+    await quick.getByRole("button", { name: "全部网络设置", exact: true }).click();
+    await desktopNetwork.getByRole("button", { name: "为其他设备验证审批权限", exact: true }).click();
+    await desktopNetwork.getByLabel("其他设备的审批验证码", { exact: true }).fill(await decisionCode.innerText());
+    await desktopNetwork.getByRole("button", { name: "确认授予审批权限", exact: true }).click();
+    await expect(desktopNetwork.getByText("已恢复该设备的审批权限。", { exact: true })).toBeVisible();
+    expect(await eligible()).toMatchObject({ deviceId: phone!.id });
+    await desktopSettings.getByRole("button", { name: "关闭设置", exact: true }).click();
+
     const devices = network.getByRole("region", { name: "设备", exact: true });
     const firstDevice = devices.getByRole("button", { name: /第一台手机/ });
     await expect(firstDevice.getByText("已连接", { exact: true })).toHaveAttribute("data-tone", "ok");
@@ -250,7 +274,6 @@ test("the desktop and first phone can both invite after the phone joins a worksp
     await expect(phoneInvite.getByRole("img", { name: "连接二维码", exact: true })).toBeVisible();
     await phoneInvite.getByRole("button", { name: "返回网络与连接", exact: true }).click();
 
-    await page.getByRole("dialog", { name: "邀请设备", exact: true }).getByRole("button", { name: /^(完成|返回网络与连接)$/ }).click();
     await clickAppAction(page, "网络与连接");
     await quick.getByRole("button", { name: "邀请设备", exact: true }).click();
     await enroll(page, second!, "第二台手机");

@@ -5,27 +5,30 @@ let server: ViteDevServer;
 test.beforeAll(async () => { server = await createServer({ server: { host: '127.0.0.1', port: 0 } }); await server.listen(); });
 test.afterAll(async () => { await server?.close(); });
 test.beforeEach(async ({ page }) => { await page.goto(server.resolvedUrls!.local[0] + 'e2e/fixtures/background-run.html'); });
-for (const width of [320, 390, 1360]) test(`background reports stay compact and preserve the full report and source at ${width}px`, async ({ page }, info) => {
+for (const width of [320, 390, 1360]) test(`background reports render Markdown and expand in place at ${width}px`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 900 });
   const card = page.locator('[data-test=background]'), foreground = page.locator('[data-test=foreground]');
   await expect(card.locator('.native-run')).toBeVisible();
   await page.screenshot({ path: info.outputPath(`initial-${width}.png`) });
-  await expect(card.getByRole('button', { name: '查看完整回复', exact: true })).toBeVisible();
-  expect((await card.boundingBox())!.height).toBeLessThan(270);
+  await expect(card.locator('.run-report-preview,.run-report-trigger')).toHaveCount(0);
+  await expect(card.getByRole('heading', { name: '视频检查记录' })).toBeVisible();
+  expect(await card.locator('.background-report').evaluate(node => getComputedStyle(node).borderTopWidth)).toBe('0px');
   expect((await foreground.boundingBox())!.height).toBeGreaterThan(600);
   await expect(card.getByRole('button', { name: '查看关联请求', exact: true })).toBeVisible();
   await expect(card).not.toContainText('这是关联请求的后续通知');
   await expect(foreground).toContainText('最后一段：成片与四个封面已交付。');
   expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-  await page.screenshot({ path: info.outputPath(`compact-${width}.png`), fullPage: false });
-  await card.getByRole('button', { name: '查看完整回复', exact: true }).click();
-  const report = page.getByRole('dialog', { name: '后台任务结果', exact: true });
-  await expect(report).toContainText('第 1 段'); await expect(report).toContainText('最后一段：成片与四个封面已交付。');
+  const expand = card.getByRole('button', { name: '展开全文', exact: true });
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
+  const height = (await card.boundingBox())!.height;
+  await expand.click();
+  await expect(card.getByRole('button', { name: '收起全文' })).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => (await card.boundingBox())!.height).toBeGreaterThan(height + 20);
+  await expect(card).toContainText('最后一段：成片与四个封面已交付。');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).backgroundRun.urls)).toEqual([]);
-  await report.getByRole('button', { name: '关闭完整回复', exact: true }).click();
-  await expect(card.getByRole('button', { name: '查看完整回复', exact: true })).toBeFocused();
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '运行过程', exact: true })).toContainText('Bot 说明');
+  await expect(page.getByRole('region', { name: '运行过程', exact: true })).toContainText('Bot 说明');
   await page.getByRole('button', { name: '关闭运行过程', exact: true }).click();
   await card.getByRole('button', { name: '查看关联请求', exact: true }).click();
   expect(await page.evaluate(() => (window as any).backgroundRun.located)).toBe(1);
@@ -36,9 +39,8 @@ test('artifact delivery remains visibly unconfirmed in both scoped and static re
   for (const legacy of [false, true]) {
     await page.evaluate(legacy => { const fixture = (window as any).backgroundRun; fixture.setStatic(legacy); fixture.setDeliveryFailed(true); fixture.setPhase('partial'); }, legacy);
     await expect(card).toContainText('交付未确认');
-    await card.getByRole('button', { name: '查看完整回复', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: '后台任务结果', exact: true })).toContainText('交付未确认');
-    await page.getByRole('button', { name: '关闭完整回复', exact: true }).click();
+    await expect(card.locator('.background-chip .is-unconfirmed')).toHaveText('交付未确认');
+    await expect(card.locator('.native-run-prose')).toContainText('最后一段');
   }
 });
 
@@ -46,9 +48,9 @@ test('failed, waiting and disconnected background states stay visible without ga
   const card = page.locator('[data-test=background]');
   for (const [phase, label] of [['error', '运行失败'], ['partial', '最终状态未确认'], ['waiting_answer', '等待回答'], ['waiting_approval', '等待授权'], ['interrupted', '运行已中断']]) {
     await page.evaluate(phase => (window as any).backgroundRun.setPhase(phase), phase);
-    await expect(card.locator('.native-run-status')).toContainText(label);
+    await expect(card.locator('.native-run-status,.background-chip')).toContainText(label);
     await expect(card.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
-    expect((await card.boundingBox())!.height).toBeLessThan(270);
+    if (phase.startsWith('waiting')) expect((await card.boundingBox())!.height).toBeLessThan(270);
   }
   await page.evaluate(() => { (window as any).backgroundRun.setPhase('working'); (window as any).backgroundRun.offline(); });
   await expect(card).toContainText('连接中断，当前状态待确认');
@@ -119,7 +121,7 @@ for (const width of [320, 1360]) test(`quiet background work keeps its card stab
   await page.evaluate(() => (window as any).backgroundRun.setLocale('zh'));
   await page.evaluate(() => (window as any).backgroundRun.setPhase('done'));
   await expect(page.locator('.run-update-explanation')).toHaveCount(0);
-  await expect(card).toContainText('已完成');
+  await expect(card.locator('.background-chip')).toContainText('后台任务完成');
   await expect(report).not.toContainText('刚刚');
   await expect(report.locator('.run-update-relative')).toHaveCount(0);
   await expect(report.locator('time')).toBeVisible();
@@ -234,14 +236,13 @@ test('short reports remain fully visible and legacy reports retain their complet
   await expect(card.locator('.background-report')).toBeVisible();
   await expect(card.getByRole('button', { name: '查看关联请求', exact: true })).toBeVisible();
   await expect(card.getByRole('button', { name: '查看运行过程', exact: true })).toHaveCount(0);
-  await card.getByRole('button', { name: '查看完整回复', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '后台任务结果', exact: true })).toContainText('最后一段。');
+  await expect(card.locator('.native-run-prose')).toContainText('最后一段。');
+  await expect(card.locator('.run-report-trigger')).toHaveCount(0);
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { (window as any).copiedReport = text; } } }));
-  await page.getByRole('button', { name: '复制回复', exact: true }).click();
+  await card.getByRole('button', { name: '复制回复', exact: true }).click();
   expect(await page.evaluate(() => (window as any).copiedReport)).toBe('## 完整回报\n\n' + '原文不丢失。'.repeat(200) + '\n\n最后一段。');
   expect(await page.evaluate(() => (window as any).backgroundRun.urls)).toEqual([]);
-  await page.getByRole('button', { name: '关闭完整回复', exact: true }).click();
-  await expect(card.getByRole('button', { name: '查看完整回复', exact: true })).toBeFocused();
+  await expect(card.getByRole('button', { name: '复制回复', exact: true })).toBeFocused();
 });
 
 test('finishing with a short result while its reader is open still restores keyboard focus', async ({ page }) => {
@@ -262,33 +263,31 @@ test('long current actions cannot grow an active card and an unavailable process
   await page.evaluate(() => (window as any).backgroundRun.setCurrent({ seq: 1, revision: 1, at: 1, kind: 'tool', status: 'running', name: 'Bash', input: JSON.stringify({ command: 'a-very-long-command-'.repeat(100) }) }));
   expect(Math.abs((await card.boundingBox())!.height - before)).toBeLessThanOrEqual(1);
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(card.getByRole('region', { name: '运行过程' })).toBeVisible();
   await page.evaluate(() => (window as any).backgroundRun.rollback());
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(card.getByRole('region', { name: '运行过程' })).toHaveCount(0);
   await page.evaluate(() => (window as any).backgroundRun.restore());
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(card.getByRole('region', { name: '运行过程' })).toHaveCount(0);
 });
 
 for (const staticReport of [false, true]) test(`${staticReport ? 'legacy' : 'scoped'} short links, images and formulas remain reachable`, async ({ page }) => {
   const card = page.locator('[data-test=background]');
   for (const text of ['[查看成片](https://example.com/final.mp4)', 'https://example.com/final.mp4', '![封面](https://example.com/cover.png)', '$x^2$']) {
     await page.evaluate(([text, legacy]) => { (window as any).backgroundRun.setStatic(legacy); (window as any).backgroundRun.setBody(text); }, [text, staticReport] as const);
-    if (staticReport) await card.getByRole('button', { name: '查看完整回复', exact: true }).click();
-    else await expect(card.getByRole('button', { name: '查看完整回复', exact: true })).toHaveCount(0);
-    const reader = staticReport ? page.getByRole('dialog', { name: '后台任务结果', exact: true }) : card.locator('.native-run-prose');
+    await expect(card.getByRole('button', { name: '查看完整回复', exact: true })).toHaveCount(0);
+    const reader = card.locator('.native-run-prose');
     if (text.includes('final.mp4')) await expect(reader.locator('a[href="https://example.com/final.mp4"]')).toHaveCount(1);
     else if (text.startsWith('!')) await expect(reader.locator('a.markdown-image-link[href="https://example.com/cover.png"]')).toHaveCount(1);
     else await expect(reader.locator('.katex')).toHaveCount(1);
-    if (staticReport) await reader.getByRole('button', { name: '关闭完整回复', exact: true }).click();
   }
 });
 
 test('unknown final state remains neutral in both the report card and its process reader', async ({ page }) => {
   await page.evaluate(() => (window as any).backgroundRun.setPhase('partial'));
   const card = page.locator('[data-test=background]');
-  await expect(card.locator('.native-run-status')).toContainText('最终状态未确认');
+  await expect(card.locator('.background-chip')).toContainText('最终状态未确认');
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '运行过程', exact: true });
+  const dialog = page.getByRole('region', { name: '运行过程', exact: true });
   await expect(dialog.locator('.run-details-meta')).toContainText('最终状态未确认');
   await expect(dialog.locator('.run-details-meta')).not.toContainText('部分完成');
 });
@@ -313,9 +312,8 @@ for (const width of [390, 1360]) for (const theme of ['light', 'dark'] as const)
   const card = page.locator('[data-test=background]');
   const label = card.locator('.scoped-task-label, .scoped-task-description');
   await expect(label).toBeVisible();
-  const paint = await card.locator('.native-run').evaluate(node => getComputedStyle(node).backgroundColor);
-  const brightness = paint.match(/\d+/g)!.slice(0, 3).reduce((sum, value) => sum + Number(value), 0) / 3;
-  expect(theme === 'dark' ? brightness < 90 : brightness > 180).toBe(true);
+  await expect(card.locator('.native-run')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(card.locator('.native-run')).toHaveCSS('border-top-width', '0px');
   // This reproduces the reported defect on the pre-fix renderer (550 and a
   // card taller than a phone), independently of the new disclosure markup.
   expect(Number(await label.evaluate(node => getComputedStyle(node).fontWeight))).toBeLessThanOrEqual(400);
@@ -338,12 +336,13 @@ for (const width of [390, 1360]) for (const theme of ['light', 'dark'] as const)
   await expect(card.getByRole('button', { name: '展开任务说明', exact: true })).toBeFocused();
   await expect(card.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
-  await page.getByRole('dialog', { name: '运行过程', exact: true }).locator('.run-step summary').click();
-  await expect(page.getByRole('dialog', { name: '运行过程', exact: true })).toContainText('保留的公开过程');
+  await page.getByRole('region', { name: '运行过程', exact: true }).locator('.run-step summary').click();
+  await expect(page.getByRole('region', { name: '运行过程', exact: true })).toContainText('保留的公开过程');
   expect(await page.evaluate(() => (window as any).backgroundRun.sent)).toEqual([]);
 });
 
 test('task description disclosure follows overflow and resets for a different stored label', async ({ page }) => {
+  await page.evaluate(() => (window as any).backgroundRun.setPhase('working'));
   const card = page.locator('[data-test=background]');
   const description = card.locator('.scoped-task-description');
   for (const label of ['修复预览问题', 'Fix #123', 'review foo_bar.ts', 'A & B', '**Review PR**']) {

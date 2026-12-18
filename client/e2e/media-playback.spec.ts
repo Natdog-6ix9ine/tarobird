@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { showDisconnectedBots, selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 const formats = [
   { name: "tone.wav", mime: "audio/wav" },
@@ -157,7 +158,7 @@ for (const layout of ["desktop", "phone", "adhd"] as const) test(`inline audio r
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await showDisconnectedBots(page);
     await waitForClientOnline(page); await selectConversation(page, chat.title);
     if (layout === "adhd") {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: /加入面板：.*行内音频保留$/ }).check();
     }
     const scope = layout === "adhd" ? page.locator(".adhd-card").first() : page.locator(".host-workspace:not([hidden])");

@@ -7,6 +7,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { ConversationFolders } from "../../src/hub/conversation-folders.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 import { mobileHome, openMobileHome, openMobileSearch, setListOption, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import { closeSettings, openSettings } from "./fixtures/settings.js";
 import { createServer } from "./fixtures/vite.js";
@@ -18,7 +19,6 @@ import type { multipleHosts } from "./fixtures/multiple-hosts.js";
 test.use({ serviceWorkers: "block" });
 const workspace = (page: Page) => page.locator(".host-workspace:not([hidden])");
 const sidebar = (page: Page) => workspace(page).locator(".sidebar");
-const mode = (page: Page, name: string) => sidebar(page).getByRole("button", { name, exact: true });
 // The section is named by its state; 全局置顶 remains the action label.
 const globalRegion = (scope: Page | Locator) => scope.getByRole("region", { name: "已全局置顶", exact: true });
 const menu = (page: Page) => page.getByRole("menu", { name: /^(对话|群组)操作$/ });
@@ -84,7 +84,7 @@ function layout(page: Page, aliases: Record<string, string>, phone = false): Pro
     const seen = new Set<string>(), duplicates = rows.map(name).filter(key => seen.has(key) || !seen.add(key));
     const firstOrdinary = inGlobal.indexOf(false), lastGlobal = inGlobal.lastIndexOf(true);
     const section = sections[0];
-    const headings = [...root.querySelectorAll(".conversation-folder, .host-heading, .host-directory-section, .mh-folder-host, .sidebar-label, .bot-tree, .group-tree, .adhd-group-topics")].filter(node => !section?.contains(node));
+    const headings = [...root.querySelectorAll(".conversation-folder, .host-heading, .host-directory-section, .mh-folder-host, .sidebar-label, .adhd-group-topics")].filter(node => !section?.contains(node));
     const groups: Record<string, string[]> = {};
     rows.forEach((row, i) => {
       if (inGlobal[i]) return;
@@ -190,7 +190,7 @@ test("phone folders keep group and global pins independent, including an otherwi
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("one cross-host global section precedes every host and folder in combined, grouped, filtered, Bot and phone lists, with same IDs isolated", async ({ page }, info) => {
+test("one cross-host global section precedes every host and folder in combined, grouped, filtered and phone lists, with same IDs isolated", async ({ page }, info) => {
   test.setTimeout(180_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "global-pins-hosts-"));
   const a = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist") });
@@ -199,8 +199,7 @@ test("one cross-host global section precedes every host and folder in combined, 
     for (const hub of [a, b]) { await bot(hub, "bot", "同名助手"); await direct(hub, "same", "同名对话", 30); }
     await direct(a, "a_note", "甲笔记", 20); await direct(b, "b_note", "乙笔记", 10);
     await new ConversationFolders(a.store.db).change("owner", { type: "create", id: "work", name: "工作", conversationId: "same", revision: 0 });
-    await pair(page, a, "主机甲"); await mode(page, "按对话").click(); await pair(page, b, "主机乙", true);
-    await expect(mode(page, "按对话")).toHaveAttribute("aria-pressed", "true");
+    await pair(page, a, "主机甲"); await pair(page, b, "主机乙", true);
     const aliases = { [hostKey(a)]: "A", [hostKey(b)]: "B" };
     const expectLayout = (global: string[], groups: Record<string, string[]>, phone = false) => expect.poll(() => layout(page, aliases, phone)).toEqual(placed(global, groups));
     const region = globalRegion(sidebar(page));
@@ -225,30 +224,12 @@ test("one cross-host global section precedes every host and folder in combined, 
     await filter.selectOption(hostKey(b));
     await expectLayout(["B/b_note"], { "B:-": ["same"] });
     await filter.selectOption("");
-
-    await mode(page, "按 Bot").click();
-    await expectLayout(["A/same", "B/b_note"], { "A:-": ["a_note"], "B:-": ["same"] });
-    await expect(sidebar(page).getByText("分组置顶", { exact: true })).toHaveCount(0);
     await setListOption(page, "按主机分组", false);
-    await expectLayout(["A/same", "B/b_note"], { "A:-": ["a_note"], "B:-": ["same"] });
-    await page.screenshot({ path: info.outputPath("desktop-bots-combined.png") });
-    // In the Bot list a group pin orders the row inside its own Bot; leaving the
-    // global section returns it there (first, although older), not to a second
-    // pinned section.
-    await desktopAction(page, desktopRow(page, b, "b_note"), "分组置顶");
-    await expectLayout(["A/same", "B/b_note"], { "A:-": ["a_note"], "B:-": ["same"] });
-    await desktopAction(page, desktopRow(page, b, "b_note"), "取消全局置顶");
-    await expectLayout(["A/same"], { "A:-": ["a_note"], "B:-": ["b_note", "same"] });
-    await expect(sidebar(page).getByText("分组置顶", { exact: true })).toHaveCount(0);
-    await desktopAction(page, desktopRow(page, b, "b_note"), "全局置顶");
-    await desktopAction(page, desktopRow(page, b, "b_note"), "取消分组置顶");
-    await expectLayout(["A/same", "B/b_note"], { "A:-": ["a_note"], "B:-": ["same"] });
-    await mode(page, "按对话").click();
 
     await desktopAction(page, desktopRow(page, a, "same"), "取消全局置顶", true);
     await expectLayout(["B/b_note"], { "A:work": ["same"], "A:unfiled": ["a_note"], "B:unfiled": ["same"] });
     await expect.soft(desktopRow(page, a, "same"), "keyboard focus follows the row back into its folder").toBeFocused();
-    await page.reload(); await expect(mode(page, "按对话")).toHaveAttribute("aria-pressed", "true");
+    await page.reload(); await waitForClientOnline(page);
     await expectLayout(["B/b_note"], { "A:work": ["same"], "A:unfiled": ["a_note"], "B:unfiled": ["same"] });
 
     await page.setViewportSize({ width: 390, height: 844 }); await openMobileHome(page);
@@ -263,7 +244,7 @@ test("one cross-host global section precedes every host and folder in combined, 
   } finally { await page.close(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("a globally pinned topic leaves its parent without double-counted unread and returns on unpin in Bot, inbox, phone and ADHD lists", async ({ page }, info) => {
+test("a globally pinned topic leaves its parent without double-counted unread and returns on unpin in inbox, phone and ADHD lists", async ({ page }, info) => {
   test.setTimeout(150_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "global-pins-topic-"));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
@@ -278,23 +259,40 @@ test("a globally pinned topic leaves its parent without double-counted unread an
       await hub.store.publishBotMessage("bot", { conversationId: id, blocks: [{ type: "text", text }], status: "complete" });
     }
     const H = { [hostKey(hub)]: "H" }, row = (id: string) => desktopRow(page, hub, id), region = globalRegion(sidebar(page));
-    await mode(page, "按对话").click();
     await expect(row(parent.id).locator(".unread-badge")).toHaveText("3");
     await expect(row(release.id)).toHaveCount(0);
 
-    await mode(page, "按 Bot").click();
-    await expect(row(release.id)).toBeVisible();
-    await desktopAction(page, row(release.id), "全局置顶");
+    // The conversation list shows no topic rows; the ADHD picker's topic tree reaches them.
+    await openAdhdBoard(page);
+    const adhd = page.locator(".adhd-shell > .sidebar"), adhdRegion = globalRegion(adhd);
+    const tree = adhd.locator(".adhd-group-topics").filter({ has: page.locator(`[data-conversation-id="${parent.id}"]`) });
+    const toggle = tree.locator(".adhd-topic-toggle"), child = tree.locator(`.conversation-row[data-conversation-id="${release.id}"]`);
+    await expect(toggle).toHaveText("2 个话题");
+    await toggle.click(); await expect(child).toBeVisible();
+    await desktopAction(page, child, "全局置顶");
+    await expect(adhdRegion.locator(`.conversation-row[data-conversation-id="${release.id}"]`)).toBeVisible();
+    await expect(adhd.locator(`.conversation-row[data-conversation-id="${release.id}"]`)).toHaveCount(1);
+    await expect(adhdRegion).toContainText("产品群");
+    await expect(toggle).toHaveText("1 个话题");
+    await page.screenshot({ path: info.outputPath("adhd-topic-extracted.png") });
+    await desktopAction(page, adhdRegion.locator(`.conversation-row[data-conversation-id="${release.id}"]`), "取消全局置顶");
+    await expect(adhdRegion).toHaveCount(0);
+    await expect(toggle).toHaveText("2 个话题");
+    await expect(child).toBeVisible();
+    await expect(adhd.locator(`.conversation-row[data-conversation-id="${release.id}"]`)).toHaveCount(1);
+    // Pin it again and leave ADHD: the conversation list shows the extracted topic.
+    await desktopAction(page, child, "全局置顶");
+    await expect(adhdRegion.locator(`.conversation-row[data-conversation-id="${release.id}"]`)).toBeVisible();
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+    await expect(page.locator(".adhd-shell")).toHaveCount(0);
+
     await expect(region.locator(rowCss(hub, release.id))).toBeVisible();
     await expect(row(release.id)).toHaveCount(1);
     await expect(region).toContainText("产品群");
-    await expect.poll(() => layout(page, H).then(value => ({ ...value, groups: {} }))).toEqual(placed(["H/" + release.id], {}));
-
-    await mode(page, "按对话").click();
     await expect.poll(() => layout(page, H)).toEqual(placed(["H/" + release.id], { "H:-": [parent.id, "other"] }));
     await expect(row(release.id).locator(".unread-badge")).toHaveText("2");
     await expect(row(parent.id).locator(".unread-badge")).toHaveText("1");
-    await page.reload(); await expect(mode(page, "按对话")).toHaveAttribute("aria-pressed", "true");
+    await page.reload(); await waitForClientOnline(page);
     await expect.poll(() => layout(page, H)).toEqual(placed(["H/" + release.id], { "H:-": [parent.id, "other"] }));
     await page.screenshot({ path: info.outputPath("desktop-topic-extracted.png") });
 
@@ -314,23 +312,6 @@ test("a globally pinned topic leaves its parent without double-counted unread an
     await expect(region).toHaveCount(0);
     await expect(row(release.id)).toHaveCount(0);
     await expect(row(parent.id).locator(".unread-badge")).toHaveText("3");
-
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    const adhd = page.locator(".adhd-shell > .sidebar"), adhdRegion = globalRegion(adhd);
-    const tree = adhd.locator(".adhd-group-topics").filter({ has: page.locator(`[data-conversation-id="${parent.id}"]`) });
-    const toggle = tree.locator(".adhd-topic-toggle"), child = tree.locator(`.conversation-row[data-conversation-id="${release.id}"]`);
-    await expect(toggle).toHaveText("2 个话题");
-    await toggle.click(); await expect(child).toBeVisible();
-    await desktopAction(page, child, "全局置顶");
-    await expect(adhdRegion.locator(`.conversation-row[data-conversation-id="${release.id}"]`)).toBeVisible();
-    await expect(adhd.locator(`.conversation-row[data-conversation-id="${release.id}"]`)).toHaveCount(1);
-    await expect(toggle).toHaveText("1 个话题");
-    await page.screenshot({ path: info.outputPath("adhd-topic-extracted.png") });
-    await desktopAction(page, adhdRegion.locator(`.conversation-row[data-conversation-id="${release.id}"]`), "取消全局置顶");
-    await expect(adhdRegion).toHaveCount(0);
-    await expect(toggle).toHaveText("2 个话题");
-    await expect(child).toBeVisible();
-    await expect(adhd.locator(`.conversation-row[data-conversation-id="${release.id}"]`)).toHaveCount(1);
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -359,7 +340,7 @@ test("global pin focus follows the moved row even when the local directory refre
     await bot(hub, "bot", "助手");
     await direct(hub, "focus", "焦点对话", 30); await direct(hub, "peer", "同组对话", 20);
     await new ConversationFolders(hub.store.db).change("owner", { type: "create", id: "work", name: "工作", conversationId: "focus", revision: 0 });
-    await pair(page, hub, "焦点主机"); await mode(page, "按对话").click();
+    await pair(page, hub, "焦点主机");
     const row = desktopRow(page, hub, "focus"), region = globalRegion(sidebar(page));
     const work = sidebar(page).locator('.conversation-folder[data-folder-id="work"]'), heading = work.locator(".folder-heading");
     // GLOBAL_PIN_READ_DELAY=0 runs the same journey at native speed as a control.
@@ -413,7 +394,7 @@ test("English narrow desktop menu and phone sheet keep both pin labels readable 
     await bot(hub, "bot", "Helper");
     await direct(hub, "weekly", "Weekly planning notes for the release review", 30); await direct(hub, "errands", "Errands", 20);
     await new ConversationFolders(hub.store.db).change("owner", { type: "create", id: "work", name: "Work", conversationId: "weekly", revision: 0 });
-    await pair(page, hub, "English host"); await mode(page, "按对话").click();
+    await pair(page, hub, "English host");
     await openSettings(page, "general"); await page.locator("#language").selectOption("en");
     await expect(page.locator("html")).toHaveAttribute("lang", "en"); await closeSettings(page, true);
     await page.setViewportSize({ width: 800, height: 720 });

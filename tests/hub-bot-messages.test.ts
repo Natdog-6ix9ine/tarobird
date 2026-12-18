@@ -11,6 +11,7 @@ import WebSocket from "ws";
 import { nodeFrameReader } from "../src/client-protocol/fragments-node.js";
 import { CONVERSATION_SYNC_CAPABILITY } from "../src/client-protocol/snapshot.js";
 import { bootstrapTrusted } from "./helpers/pairing-invite.js";
+import { splitReply } from "./helpers/turn-output.js";
 import { networkId } from "../src/hub/private-network.js";
 import { networkCanonical, networkManifestSchema } from "../src/client-protocol/private-network.js";
 import { parseBotDestination, resolveBotTarget, type BotLocalRequest, type BotPassport } from "../src/client-protocol/bot-messages.js";
@@ -35,10 +36,10 @@ beforeEach(async () => {
   await b.botMessages.grant({ sourceHost: "Mac", sourceBot: "source", targetBot: "target" }, guard);
 });
 afterEach(async () => { vi.restoreAllMocks(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); });
-const input = (operation: BotLocalRequest["operation"], data: Record<string, unknown> = {}, conversation?: string, requestId = randomUUID()): BotLocalRequest => ({ operation, host: "Windows", bot: "target", requestId, data, ...(conversation ? { conversation } : {}) });
+const input = (operation: BotLocalRequest["operation"], data: Record<string, unknown> = {}, conversation?: string, requestId: string = randomUUID()): BotLocalRequest => ({ operation, host: "Windows", bot: "target", requestId, data, ...(conversation ? { conversation } : {}) });
 const call = (request: BotLocalRequest) => source.local(request, "source", guard, true) as Promise<any>;
 const target = async () => call(input("resolve"));
-const send = async (conversation: string, text = "Task", requestId = randomUUID(), attachments: string[] = []) => call(input("send", { text, attachments }, conversation, requestId));
+const send = async (conversation: string, text = "Task", requestId: string = randomUUID(), attachments: string[] = []) => call(input("send", { text, attachments }, conversation, requestId));
 
 it("hands off a text task across Hosts, recovers a lost receipt, and polls only the original reply", async () => {
   const receiver = new BotMessages(b.store, b.auth, b.network, b.attachments, undefined, undefined, undefined, undefined, true);
@@ -63,9 +64,25 @@ it("hands off a text task across Hosts, recovers a lost receipt, and polls only 
   await expect(source.waitHandoff("owner", other.id, task, guard)).rejects.toThrow("agent_handoff_not_found");
   expect(await source.waitHandoff("owner", origin.id, task, guard)).toMatchObject({ status: "pending" });
   await b.store.publishBotMessage("target", { conversationId: receipt.conversationId, blocks: [{ type: "text", text: "Unrelated" }] });
-  await b.store.publishBotMessage("target", { conversationId: receipt.conversationId, replyTo: receipt.messageId, blocks: [{ type: "text", text: "Review complete" }] });
+  await b.store.publishBotMessage("target", { conversationId: receipt.conversationId, replyTo: receipt.messageId, blocks: [splitReply("Review complete", "Evidence")] });
   await b.store.db.run("UPDATE deliveries SET status='accepted' WHERE message_id=? AND bot_id='target'", [receipt.messageId]);
-  expect(await source.waitHandoff("owner", origin.id, task, guard)).toEqual({ status: "completed", text: "Review complete" });
+  expect(await source.waitHandoff("owner", origin.id, task, guard)).toEqual({ status: "completed", text: "Review complete\n\nEvidence" });
+  const bytes = Buffer.from("data"), sha256 = createHash("sha256").update(bytes).digest("hex");
+  const upload = await call(input("upload", { name: "name.txt", mime: "text/plain", size: bytes.length, sha256 }, receipt.conversationId));
+  await call(input("chunk", { uploadId: upload.id, index: 0, bytes: bytes.toString("base64") }, receipt.conversationId));
+  await call(input("complete", { uploadId: upload.id }, receipt.conversationId));
+  await b.store.publishBotMessage("target", { conversationId: receipt.conversationId, replyTo: receipt.messageId,
+    blocks: [{ type: "text", text: "Delivery" }, { type: "file", attachmentId: upload.id, name: "name.txt", mime: "text/plain", size: bytes.length }] });
+  expect(await source.waitHandoff("owner", origin.id, task, guard, true)).toEqual({ status: "completed", text: "Review complete\n\nEvidence" });
+  expect((await source.waitHandoff("owner", origin.id, task, guard)).text).toContain("name.txt");
+  const reply = { conversationId: receipt.conversationId, replyTo: receipt.messageId };
+  await b.store.publishBotMessage("target", { ...reply, blocks: [{ type: "text", text: "continued" }] });
+  expect(await source.waitHandoff("owner", origin.id, task, guard, true)).toEqual({ status: "completed", text: "Review complete\n\nEvidence\n\ncontinued" });
+  const answer = "IF\n" + "x".repeat(31992);
+  await b.store.publishBotMessage("target", { ...reply, blocks: [{ type: "card", extra: { nativeRun: { phase: "done" } },
+    elements: [{ type: "markdown", text: answer }] }] });
+  await b.store.publishBotMessage("target", { ...reply, blocks: [{ type: "file", attachmentId: upload.id, name: "name.txt", mime: "text/plain", size: bytes.length }] });
+  expect((await source.waitHandoff("owner", origin.id, task, guard, true)).text).toBe(answer);
 });
 
 it("admits ordinary collaboration without a grant but preserves network and private-chat isolation", async () => {
@@ -133,7 +150,7 @@ it("retains the full allowed text size even when JSON escaping expands its wire 
   const chat = await target();
   vi.spyOn(source, "exchange").mockImplementation(async (_host, signed, body) => {
     expect(body.length).toBeGreaterThan(1024 * 1024);
-    const response = await fetch(b.url + signed.passport.path, { method: signed.passport.method, headers: { "x-tarobot-message-passport": Buffer.from(JSON.stringify(signed)).toString("base64url") }, body });
+    const response = await fetch(b.url + signed.passport.path, { method: signed.passport.method, headers: { "x-tarobot-message-passport": Buffer.from(JSON.stringify(signed)).toString("base64url") }, body: new Uint8Array(body) });
     expect(response.status).toBe(200);
     return (await response.json() as any).result;
   });
@@ -662,7 +679,12 @@ describe("cross-Bot input and active group discussions", () => {
       policy: { mode, botOrder: settings.policy.botOrder, maxRounds: 2 }, expectedRevision: settings.revision });
     return conversation;
   };
-  const start = async (conversationId: string) => (await b.groupDiscussions.start("owner", conversationId, { requestId: randomUUID(), revision: (await b.store.groupSettings("owner", conversationId)).revision, text: "Pick a database" })).run;
+  const start = async (conversationId: string) => {
+    const view = await b.groupDiscussions.start("owner", conversationId, { requestId: randomUUID(), revision: (await b.store.groupSettings("owner", conversationId)).revision, text: "Pick a database" });
+    expect(view.run).not.toBeNull();
+    if (!view.run) throw new Error("group discussion start returned no run");
+    return view.run;
+  };
   const delegated = async (conversationId: string) => (await b.store.db.all("SELECT id FROM messages WHERE conversation_id=? AND bot_source_json IS NOT NULL", [conversationId])).length;
 
   it.each(["independent", "sequential"] as const)("rejects delegated input into a %s discussion and records nothing", async mode => {

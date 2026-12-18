@@ -13,6 +13,10 @@ import { hashSecret } from "../src/hub/auth.js";
 
 let root: string, hub: HubServer, control: (() => Promise<void>) | undefined;
 const secret = "secret-".repeat(8), receipt = () => undefined;
+function hostCliError(value: unknown): HostCliError {
+  if (!(value instanceof HostCliError)) throw new Error(`expected HostCliError, received ${String(value)}`);
+  return value;
+}
 beforeEach(async () => {
   for (const key of ["TAROBOT_ACTIVE_INSTANCE", "TAROBOT_INSTANCE", "TAROBOT_ACTIVE_STATE_DIR", "TAROBOT_STATE_DIR", "TAROBOT_MESSAGE_ID"]) vi.stubEnv(key, undefined);
   root = await mkdtemp(path.join(os.tmpdir(), "tickets-cli-")); await initializeHost(root, "Local"); hub = await HubServer.start({ stateDir: root });
@@ -63,14 +67,14 @@ it("explains missing and rejected contexts without guessing a turn, retrying or 
   vi.stubEnv("TAROBOT_ACTIVE_INSTANCE", "planner"); vi.stubEnv("TAROBOT_ACTIVE_STATE_DIR", state);
   const notified = vi.fn();
   // Even with a live turn, the CLI must not infer its authority or read the file.
-  const missing = await runTicketsCommand(root, "create", undefined, { title: "T", "text-file": "/missing/request.md" }, notified).catch(error => error);
+  const missing = hostCliError(await runTicketsCommand(root, "create", undefined, { title: "T", "text-file": "/missing/request.md" }, notified).catch(error => error));
   expect(missing).toMatchObject({ code: "dispatch_context_not_active", message: expect.stringContaining("--context-message") });
   expect(missing.message).toContain("未发送");
   expect(notified).not.toHaveBeenCalled();
   expect(await runTicketsCommand(root, "targets", undefined, {}, notified)).toMatchObject({ targets: [{ engine: "codex", installed: true }] });
 
   const options = { title: "T", text: "R", "request-id": "recover-context" };
-  const rejected = await runTicketsCommand(root, "create", undefined, { ...options, "context-message": "msg_other" }, notified).catch(error => error);
+  const rejected = hostCliError(await runTicketsCommand(root, "create", undefined, { ...options, "context-message": "msg_other" }, notified).catch(error => error));
   expect(rejected).toMatchObject({ code: "dispatch_context_not_active", status: 403, message: expect.stringContaining("--context-message") });
   expect(rejected.message).toContain("不是工单接口未启用");
   expect(rejected.message).toContain("不要直接启动引擎 CLI");

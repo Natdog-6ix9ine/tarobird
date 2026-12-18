@@ -121,7 +121,7 @@ test("default group portraits track members across devices, topics and offline r
     };
     await members(bots.slice(0, 3));
     for (const ids of [1, 2, 4, 5, 8, 10].map(count => bots.slice(0, count)).concat([bots.slice(1), bots.slice(0, 3)])) {
-      await desktop.locator(".group-tree-heading .conversation-row").filter({ hasText: group.title }).click({ button: "right" });
+      await desktop.locator(".conversation-inbox .conversation-row:has(.avatar.group)").filter({ hasText: group.title }).click({ button: "right" });
       await desktop.getByRole("menuitem", { name: "群组设置", exact: true }).click();
       const settings = desktop.getByRole("dialog", { name: "群组设置", exact: true });
       for (const id of bots) await settings.getByRole("checkbox", { name: `助手 ${id}`, exact: true }).setChecked(ids.includes(id));

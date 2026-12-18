@@ -13,6 +13,7 @@ import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import type { CoreBridgeLike } from "../../src/core/types.js";
 import { selectConversation, waitForClientOnline, mobileHome, openMobileHome } from "./fixtures/mobile.js";
 import { revealReplyBots, dismissReplyBots } from "./fixtures/desktop-actions.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // Real UI -> Hub -> durable queue -> Gateway/Core. Only model output is scripted.
 // No Agent Bus listener/configuration is used by these journeys.
@@ -25,7 +26,7 @@ const stance = (text: string, position: object) => `${text}\n\n\`\`\`group_stanc
 function gate() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { promise, release }; }
 async function setup(page: Page) {
   const root = await mkdtemp(path.join(os.tmpdir(), "group-discussion-ui-"));
-  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), managedBots: { entrypoint: path.join(root, "no-model-worker.js") } });
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), trustedBotCollaboration: false, managedBots: { entrypoint: path.join(root, "no-model-worker.js") } });
   await hub.store.db.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [HOST_PROFILE_KEY, JSON.stringify({ name: "群组验收主机", revision: 1 })]);
   const calls: { id: string; turn: Turn }[] = [], channels: Awaited<ReturnType<typeof attachGateway>>[] = [], errors: string[] = [];
   let respond: (id: string, turn: Turn) => Promise<Answer> = async id => ({ text: `${id} 的回复` });
@@ -342,7 +343,7 @@ test("ordinary group only addresses selected Bots; mode changes save without exe
     await page.getByLabel("消息", { exact: true }).fill("仅研究助手回复"); await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await expect.poll(() => f.calls.map(call => call.id)).toEqual(["alpha"]);
     await expect(page.locator(".message-scroll")).toContainText("alpha 的回复");
-    await page.locator(".group-tree-heading .conversation-row").click({ button: "right" });
+    await page.locator(".conversation-inbox .conversation-row:has(.avatar.group)").click({ button: "right" });
     await page.getByRole("menuitem", { name: "群组设置", exact: true }).click();
     await settings(page).getByRole("radio", { name: /^轮流讨论/ }).check();
     await settings(page).getByLabel("最多讨论轮数", { exact: true }).selectOption("2");
@@ -762,12 +763,12 @@ test("older host keeps normal group settings without automatic discussion contro
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page);
     await selectConversation(page, "旧主机群组");
     await expect(page.getByRole("region", { name: "群聊方式与讨论状态" })).toHaveCount(0);
-    await page.locator(".group-tree-heading .conversation-row").click({ button: "right" }); await page.getByRole("menuitem", { name: "群组设置", exact: true }).click();
+    await page.locator(".conversation-inbox .conversation-row:has(.avatar.group)").click({ button: "right" }); await page.getByRole("menuitem", { name: "群组设置", exact: true }).click();
     await expect(settings(page)).toContainText("更新主机后，可设置轮流讨论和独立评议。");
     await expect(settings(page).getByRole("radio")).toHaveCount(0);
     await settings(page).getByLabel("群组名称", { exact: true }).fill("仍可改名");
     await settings(page).getByRole("button", { name: "保存", exact: true }).click(); await expect(settings(page)).toHaveCount(0);
-    await expect(page.locator(".group-tree-heading")).toContainText("仍可改名");
+    await expect(page.locator(".conversation-inbox .conversation-row:has(.avatar.group)")).toContainText("仍可改名");
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -775,7 +776,7 @@ test("group discussion strip fits an ADHD pane and restores chat after closing s
   const f = await setup(page);
   try {
     await configure(page, "轮流讨论");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: "加入面板：群组验收主机 · 产品讨论组", exact: true }).check();
     const pane = page.locator(`.adhd-card[data-pane-conversation="${f.group.id}"]`);
     await expect(pane.getByRole("region", { name: "群聊方式与讨论状态" })).toBeVisible();

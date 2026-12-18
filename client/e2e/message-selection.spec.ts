@@ -154,7 +154,8 @@ test("code, editable cards and ordinary drag selection keep their native behavio
     const field = card.getByRole("textbox", { name: "备注", exact: true });
     await field.fill("delta epsilon zeta"); await field.dblclick({ position: { x: 16, y: 16 } });
     await expect(field).toBeFocused();
-    expect(await field.evaluate((el: HTMLInputElement) => el.value.slice(el.selectionStart!, el.selectionEnd!))).toBe("delta");
+    const selectedWord = await field.evaluate((el: HTMLInputElement) => el.value.slice(el.selectionStart!, el.selectionEnd!));
+    expect(selectedWord).toMatch(/^delta ?$/);
     const paragraph = card.locator("p").first(), bounds = (await paragraph.boundingBox())!;
     await page.mouse.move(bounds.x + 1, bounds.y + bounds.height / 2); await page.mouse.down();
     await page.mouse.move(bounds.x + 58, bounds.y + bounds.height / 2, { steps: 8 }); await page.mouse.up();

@@ -225,7 +225,7 @@ describe("withFileMutex stale-lock recovery", () => {
 
 const oldBoot = "darwin:11111111-1111-1111-1111-111111111111";
 const currentBoot = "darwin:22222222-2222-2222-2222-222222222222";
-async function seedTicket(lockPath: string, pid: number, epoch: string, number?: string, hostname = os.hostname()): Promise<string> {
+async function seedTicket(lockPath: string, pid: number, epoch: string | undefined, number?: string, hostname = os.hostname()): Promise<string> {
   const host = createHash("sha256").update(hostname).digest("hex").slice(0, 16);
   const name = `ticket-v1.${pid}.${host}.${epoch ? Buffer.from(epoch).toString("base64url") : "-"}.${randomUUID()}`;
   const directory = path.join(lockPath, name);

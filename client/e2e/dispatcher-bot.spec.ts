@@ -31,7 +31,7 @@ async function expectStar(wrapper: Locator) {
 
 test("create a dispatcher Bot from New Bot; it gets a star and supports multiple conversations", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "dispatcher-create-")), missing = path.join(root, "missing-cli");
-  const hub = await HubServer.start({ stateDir: root, clientDir: clientDir(), managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath, CLAUDE_EXECUTABLE: process.execPath, KIMI_EXECUTABLE: missing, DSH_EXECUTABLE: missing, ANTIGRAVITY_EXECUTABLE: missing } } });
+  const hub = await HubServer.start({ stateDir: root, clientDir: clientDir(), trustedBotCollaboration: false, managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath, CLAUDE_EXECUTABLE: process.execPath, KIMI_EXECUTABLE: missing, DSH_EXECUTABLE: missing, ANTIGRAVITY_EXECUTABLE: missing } } });
   try {
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('alpha','研究助手','fixture'),('beta','写作助手','fixture')");
     await pair(page, hub); await waitForClientOnline(page);
@@ -72,12 +72,12 @@ test("create a dispatcher Bot from New Bot; it gets a star and supports multiple
     await page.getByRole("button", { name: "开始对话", exact: true }).click();
     await expect(page.getByRole("heading", { name: "与 调度员 的新对话", exact: true })).toBeVisible();
     await expect(page.locator(".chat-identity > .profile-avatar[data-role=dispatcher] > .role-star")).toBeVisible();
-    await expectStar(page.locator(`.bot-tree[data-bot-id="${created.id}"] .bot-identity > .avatar`));
-    await expect(page.getByRole("button", { name: "为 调度员 新建对话", exact: true })).toBeVisible();
-    // Bot settings edit the same settings with the Host revision.
-    await page.locator(`.bot-tree[data-bot-id="${created.id}"] .bot-identity`).click({ button: "right" });
-    await expect(page.getByRole("menuitem", { name: "新建对话", exact: true })).toBeVisible();
-    await page.getByRole("menuitem", { name: "Bot 设置", exact: true }).click();
+    const row = page.locator(".conversation-inbox .conversation-row").filter({ hasText: "与 调度员 的新对话" });
+    await expectStar(row.locator(".avatar"));
+    await page.getByRole("button", { name: "查看对话详情", exact: true }).click();
+    await expect(page.getByRole("button", { name: "新建独立对话", exact: true })).toBeEnabled();
+    await expect(page.locator(".details-identity")).toContainText("调度员");
+    await page.getByRole("button", { name: "Bot 设置", exact: true }).click();
     await page.getByRole("button", { name: "设置幕僚长", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "幕僚长设置", exact: true });
     await expect(editor.getByLabel("派活方式", { exact: true })).toHaveValue("auto");
@@ -154,17 +154,18 @@ for (const [width, platform] of [[1360, "web"], [390, "ios"], [412, "android"]] 
       await expect(page.getByRole("button", { name: "与 调度员 新建对话", exact: true })).toBeVisible();
       await mobileHome(page).locator(`.mh-row[data-conversation-id="${home.id}"]`).click();
     } else {
-      await expectStar(page.locator('.bot-tree[data-bot-id="disp"] .bot-identity > .avatar'));
-      // Its Bot-level avatar shows the aggregate state across its conversations; group row shows its own ticket state.
-      await expect(page.locator('.bot-tree[data-bot-id="disp"] .bot-identity > .avatar')).toHaveAttribute("data-agent-state", "working");
-      await expect(page.locator(`.conversation-row[data-conversation-id="${squad.id}"] .avatar`)).toHaveAttribute("data-agent-state", "done");
-      await expect(page.locator('.bot-tree[data-bot-id="alpha"] .role-star')).toHaveCount(0);
-      await expect(page.locator('.bot-tree[data-bot-id="w_codex"]')).toHaveCount(0);
-      await expect(page.locator(`.conversation-row[data-conversation-id="${worker.id}"]`)).toHaveCount(0);
-      await expect(page.locator('.bot-tree[data-bot-id="alpha"] .conversation-row')).toHaveCount(1);
-      await expect(page.locator('.bot-tree[data-bot-id="alpha"] .bot-identity > .avatar')).toHaveAttribute("data-agent-state", "done");
-      await expect(page.getByRole("button", { name: "为 调度员 新建对话", exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "为 研究助手 新建对话", exact: true })).toBeVisible();
+      const row = (id: string) => page.locator(`.sidebar .conversation-row[data-conversation-id="${id}"]`);
+      await expectStar(row(home.id).locator(".avatar"));
+      await expect(row(home.id).locator(".avatar")).toHaveAttribute("data-agent-state", "working");
+      await expect(row(secondHome.id).locator(".avatar")).not.toHaveAttribute("data-agent-state", "working");
+      await expect(row(squad.id).locator(".avatar")).toHaveAttribute("data-agent-state", "done");
+      await expect(row(research.id).locator(".role-star")).toHaveCount(0);
+      await expect(page.locator(".sidebar .inbox-row-bot").filter({ hasText: "调度员 · Codex" })).toHaveCount(0);
+      await expect(row(worker.id)).toHaveCount(0);
+      await expect(row(research.id)).toHaveCount(1);
+      await expect(row(research.id).locator(".avatar")).toHaveAttribute("data-agent-state", "done");
+      await expect(row(home.id).locator(".inbox-row-bot")).toHaveText("调度员");
+      await expect(row(research.id).locator(".inbox-row-bot")).toHaveText("研究助手");
       await page.getByRole("button", { name: "更多聊天操作", exact: true }).filter({ visible: true }).click();
       await expect(page.getByRole("button", { name: "对话详情", exact: true }).filter({ visible: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "新对话", exact: true }).filter({ visible: true })).toBeVisible();
@@ -287,15 +288,15 @@ for (const [width, platform] of [[1360, "web"], [390, "ios"], [412, "android"]] 
       await expect(mobileHome(page).locator(`.mh-row[data-conversation-id="${research.id}"] .mh-avatar`)).toHaveAttribute("data-agent-motion", "off");
       await expectStar(mobileHome(page).locator(`.mh-row[data-conversation-id="${home.id}"] .mh-avatar`));
     } else {
-      await page.getByRole("button", { name: "按对话", exact: true }).click();
+      await expect(page.locator(".sidebar .conversation-inbox")).toBeVisible();
       await expect(page.locator(`.conversation-row[data-conversation-id="${worker.id}"]`)).toBeVisible();
       // Direct conversation rows in inbox layout keep per-conversation ticket signals without cross-chat bleed.
       await expect(page.locator(`.conversation-row[data-conversation-id="${secondHome.id}"] .avatar`)).not.toHaveAttribute("data-agent-state", "working");
       await expect(page.locator(`.conversation-row[data-conversation-id="${squad.id}"] .avatar`)).toHaveAttribute("data-agent-state", "done");
-      await expect(page.locator('.bot-tree[data-bot-id="w_codex"]')).toHaveCount(0);
-      await page.getByRole("button", { name: "按 Bot", exact: true }).click();
-      await expect(page.locator('.bot-tree[data-bot-id="disp"] .bot-identity > .avatar')).toHaveAttribute("data-agent-motion", "off");
-      await expectStar(page.locator('.bot-tree[data-bot-id="disp"] .bot-identity > .avatar'));
+      await expect(page.locator(`.sidebar [data-conversation-id="${worker.id}"] .role-star`)).toHaveCount(0);
+      const dispatcher = page.locator(`.sidebar [data-conversation-id="${home.id}"] .avatar`);
+      await expect(dispatcher).toHaveAttribute("data-agent-motion", "off");
+      await expectStar(dispatcher);
     }
   } finally { await context.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });

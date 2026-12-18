@@ -8,6 +8,7 @@ import type { WorkbenchRequest, WorkbenchTarget } from "../../src/client-protoco
 import { openSettings, closeSettings } from "./fixtures/settings.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 const panel = (page: Page) => page.getByRole("complementary", { name: "工作台", exact: true });
@@ -195,7 +196,7 @@ test("ADHD retires Design requests and hides optional shortcuts until returning 
   try {
     await f.hub.profile.update({ name: "测试主机", revision: (await f.hub.profile.read()).revision });
     const old = await f.source();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const conversation of [f.a, f.b]) {
       await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${conversation.title}`, exact: true }).check();
     }

@@ -8,7 +8,7 @@ import type { GatewayChannel } from "../src/gateway/channel.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import { CoreGoalRunController } from "../src/core/bus.js";
 import { buildCoreConversationKey } from "../src/core/message-normalizer.js";
-import { STEERING_OUTCOME_CAPABILITY } from "../src/client-protocol/steering-outcome.js";
+import { STEERING_OUTCOME_CAPABILITY, type SteeringApplication } from "../src/client-protocol/steering-outcome.js";
 
 const source = { hostId: "hub_source", hostName: "Mac", botId: "coordinator", botName: "Coordinator \"A\"", requestId: "req_1", hops: 1 };
 
@@ -19,7 +19,7 @@ describe("Gateway Bot-message steering (#62)", () => {
   function fixture(engine = "codex") {
     const runtime = createCoreServiceRuntime(), key = buildCoreConversationKey("gw_chat");
     runtime.activeRuns.set(key, { abortController: new AbortController(), startedAt: Date.now() - 100_000, sourceMessageId: "msg_turn" });
-    const bridge = { supportsSteering: vi.fn(() => true), steerActiveTurn: vi.fn(async (_input: { text: string; onOutcome?: (outcome: unknown) => void }) => true), handleAuthorizedMessage: vi.fn(async () => ({ text: "" })) };
+    const bridge = { supportsSteering: vi.fn(() => true), steerActiveTurn: vi.fn(async (_input: { text: string; onOutcome?: (outcome: SteeringApplication) => void }) => true), handleAuthorizedMessage: vi.fn(async () => ({ text: "" })) };
     const requests: { method: string; params: unknown }[] = [];
     const channel = { canSteerConversation: vi.fn(async () => true), transport: { capabilities: [STEERING_OUTCOME_CAPABILITY], options: {}, request: vi.fn(async (method: string, params: unknown) => { requests.push({ method, params }); return null; }) } };
     const create = () => gatewaySteering(bridge, runtime, channel as unknown as GatewayChannel, root, engine);
@@ -60,7 +60,7 @@ describe("Gateway Bot-message steering (#62)", () => {
     expect(results).toEqual([{ outcome: "accepted", sourceMessageId: "msg_turn" }, { outcome: "accepted", sourceMessageId: "msg_turn" }]);
     expect(await f.create()("botMessage.steer", request)).toEqual({ outcome: "accepted", sourceMessageId: "msg_turn" });
     expect(f.bridge.steerActiveTurn).toHaveBeenCalledTimes(1);
-    const sent = f.bridge.steerActiveTurn.mock.calls[0]![0] as { text: string; nativeInput?: unknown; throwOnError?: boolean; onOutcome?: (o: unknown) => void };
+    const sent = f.bridge.steerActiveTurn.mock.calls[0]![0] as { text: string; nativeInput?: unknown; throwOnError?: boolean; onOutcome?: (o: SteeringApplication) => void };
     const lines = sent.text.split("\n"), [header, open, ...rest] = lines, close = rest.pop();
     expect(open).toMatch(/^BOT-TEXT-[0-9a-f]{24}$/); expect(close).toBe(open); expect(rest).toEqual(["Use staging"]);
     // One English line in the queued path's words, with the authenticated identifiers.
@@ -213,7 +213,7 @@ describe("Gateway Bot-message steering (#62)", () => {
     const runtime = createCoreServiceRuntime(), key = buildCoreConversationKey("gw_chat");
     const bridge = {
       supportsSteering: vi.fn(() => true), steerActiveTurn: vi.fn(async () => true), handleAuthorizedMessage: vi.fn(async () => ({ text: "" })),
-      inFlightSendBehavior: vi.fn(async () => "steer" as const), nativeInputCapability: vi.fn(async () => ({ sendNow: true, withdraw: true })),
+      inFlightSendBehavior: vi.fn(async () => "steer" as const), nativeInputCapability: vi.fn(async () => ({ sendNow: true, cancel: true, modelReceipt: true })),
       backgroundInputTarget: vi.fn(async () => "review_target"),
     };
     const reviewInput = { id: "msg_review_input", conversationId: "gw_chat", authorId: "owner", authorType: "user", clientMsgId: "owner_req", status: "complete", version: 1, createdAt: 1,

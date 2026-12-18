@@ -106,7 +106,7 @@ it("does not guess DeepSeek Harness state or claim managed search from Host cred
 it("handles FIFO, oversized and symlinked user files safely without creating or changing anything", async () => {
   const f = await host(), skills = path.join(f.home, ".codex/skills");
   await save(path.join(skills, "real/SKILL.md"), skill("real"));
-  await mkdir(path.join(f.home, ".agents"), { recursive: true }); await symlink(skills, path.join(f.home, ".agents/skills"));
+  await mkdir(path.join(f.home, ".agents"), { recursive: true }); await symlink(skills, path.join(f.home, ".agents/skills"), process.platform === "win32" ? "junction" : "dir");
   await save(path.join(f.home, ".codex/config.toml"), "x".repeat(2 * 1024 * 1024 + 1));
   if (process.platform !== "win32") { await mkdir(path.join(skills, "pipe"), { recursive: true }); execFileSync("mkfifo", [path.join(skills, "pipe/SKILL.md")]); }
   const before = await tree(f.root);

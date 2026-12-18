@@ -58,6 +58,40 @@ async function instrument(page: Page, mode: Mode) {
   return () => intercepted;
 }
 
+test("bounds failed highlighting across section transitions and resets on changed code", async ({ page }) => {
+  const server = await createServer({ server: { port: 0, host: "127.0.0.1" } }); await server.listen();
+  try {
+    await page.addInitScript(() => {
+      const Native = window.Worker;
+      Object.assign(window, { highlightAttempts: 0 });
+      window.Worker = class extends Native {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          if (String(url).includes("code-highlight.worker")) {
+            (window as any).highlightAttempts++;
+            throw new Error("highlight chunk missing");
+          }
+          super(url, options);
+        }
+      };
+    });
+    await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/markdown.html");
+    const source = "const literal = '<example>';\n".repeat(650);
+    const display = (code: string) => page.evaluate(text => (window as any).setMarkdown("```js\n" + text + "```"), code);
+    const attempts = () => page.evaluate(() => (window as any).highlightAttempts as number);
+    await display(source);
+    const sections = page.locator("code > [data-section]");
+    await expect.poll(attempts).toBe(1);
+    for (const index of [4, 8, 12, 16, 0]) {
+      await sections.nth(index).scrollIntoViewIfNeeded();
+      await page.waitForTimeout(200);
+    }
+    expect(await attempts()).toBe(2);
+    expect(await page.locator("pre code").textContent()).toBe(source);
+    await display("// changed\n" + source);
+    await expect.poll(attempts).toBe(3);
+  } finally { await page.close(); await server.close(); }
+});
+
 for (const mode of ["native", "missing", "reject"] as const) test(`Unicode output fingerprints remain exact with ${mode} WebCrypto`, async ({ page }) => {
   const server = await createServer({ server: { port: 0, host: "127.0.0.1" } }); await server.listen();
   try {

@@ -54,10 +54,10 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     await a.store.publishBotMessage("beta", { conversationId: done.id, blocks: [{ type: "text", text: "已整理完。" }] });
     await b.store.publishBotMessage("gamma", { conversationId: remote.id, blocks: [{ type: "text", text: "部署完成" }] });
 
-    const views = sidebar(page).getByRole("group", { name: "列表排列方式", exact: true });
+    const views = sidebar(page).getByRole("group", { name: "切换视图", exact: true });
     await views.getByRole("button", { name: "全览", exact: true }).click();
     await expect(views.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await expect(views.getByRole("button", { name: "按 Bot", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await expect(views.getByRole("button", { name: "ADHD", exact: true })).toHaveAttribute("aria-pressed", "false");
     // Its own grouping replaces the 全部 / 未读 / 待处理 filters.
     await expect(sidebar(page).getByRole("group", { name: "筛选会话", exact: true })).toHaveCount(0);
     const group = (host: string, name: string) => sidebar(page).getByRole("group", { name: `${host} · ${name}`, exact: true });
@@ -110,7 +110,7 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     // No title or description above the cards (owner, 2026-11-29); the first Host card starts level with the view switch.
     await expect(board.locator("h1")).toHaveCount(0);
     await expect(board).not.toContainText("按主机分组");
-    const tops = await page.evaluate(() => [document.querySelector('.overview-shell [role=group][aria-label="列表排列方式"]')!, document.querySelector(".is-board .overview-host")!].map(node => Math.round(node.getBoundingClientRect().top)));
+    const tops = await page.evaluate(() => [document.querySelector('.overview-shell [role=group][aria-label="切换视图"]')!, document.querySelector(".is-board .overview-host")!].map(node => Math.round(node.getBoundingClientRect().top)));
     expect(tops[1]).toBe(tops[0]);
     await expect(workspace(page)).toHaveCount(0);
     await expect(page.locator(".overview-summary")).toContainText("studio-b");
@@ -142,34 +142,35 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
 
     // The choice is remembered; the board is not.
     await page.reload();
-    await expect(sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: 20_000 });
+    await expect(sidebar(page).getByRole("group", { name: "切换视图", exact: true }).getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: 20_000 });
     await expect(page.getByRole("main", { name: "对话全览", exact: true })).toHaveCount(0);
-    // Four views share the switch at the default and the narrowest sidebar width.
+    // Both actions fit at the default and the narrowest sidebar width.
     for (const width of [272, 200]) {
       await page.evaluate(value => document.documentElement.style.setProperty("--desktop-sidebar-width", `${value}px`), width);
-      expect(await sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).evaluate(node => [...node.children].every(button => button.scrollWidth <= button.clientWidth + 1) && node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+      expect(await sidebar(page).getByRole("group", { name: "切换视图", exact: true }).evaluate(node => [...node.children].every(button => button.scrollWidth <= button.clientWidth + 1) && node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     }
-    // ADHD offers 全览 too: its guarded exit opens 全览, and 按对话 there leaves 全览 (owner, 2026-11-29).
-    const adhdShell = page.locator(".adhd-shell"), boardViews = adhdShell.getByRole("group", { name: "列表排列方式", exact: true });
-    await views.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await expect(boardViews.getByRole("button")).toHaveText(["按 Bot", "按对话", "ADHD", "全览"]);
+    // The guarded board exit can open overview or return directly to the inbox.
+    const adhdShell = page.locator(".adhd-shell"), boardViews = adhdShell.getByRole("group", { name: "切换视图", exact: true });
+    await views.getByRole("button", { name: "ADHD", exact: true }).click();
+    await expect(boardViews.getByRole("button")).toHaveText(["ADHD", "全览"]);
     await expect(boardViews.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "false");
     await boardViews.getByRole("button", { name: "全览", exact: true }).click();
     await expect(adhdShell).toHaveCount(0);
     await expect(views.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(sidebar(page).locator(".conversation-overview")).toBeVisible();
-    await views.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
-    await boardViews.getByRole("button", { name: "按对话", exact: true }).click();
+    await views.getByRole("button", { name: "ADHD", exact: true }).click();
+    await adhdShell.getByRole("button", { name: "返回聊天", exact: true }).click();
     await expect(adhdShell).toHaveCount(0);
-    await expect(views.getByRole("button", { name: "按对话", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(views.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await expect(sidebar(page).locator(".conversation-inbox")).toBeVisible();
     await expect(sidebar(page).locator(".conversation-overview")).toHaveCount(0);
     await views.getByRole("button", { name: "全览", exact: true }).click();
     await expect(sidebar(page).locator(".conversation-overview")).toBeVisible();
-    // Another view leaves 全览 and brings the filters back.
-    await sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).getByRole("button", { name: "按对话", exact: true }).click();
+    // Toggling 全览 off restores the inbox and brings the filters back.
+    await sidebar(page).getByRole("group", { name: "切换视图", exact: true }).getByRole("button", { name: "全览", exact: true }).click();
     await expect(sidebar(page).getByRole("group", { name: "筛选会话", exact: true })).toBeVisible();
     await expect(sidebar(page).locator(".conversation-overview")).toHaveCount(0);
-    await expect(sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).getByRole("button", { name: "按对话", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(views.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "false");
     // The hidden inbox filter must not narrow overview. Restore it when leaving.
     await sidebar(page).getByRole("button", { name: "本主机", exact: true }).click();
     await views.getByRole("button", { name: "全览", exact: true }).click();
@@ -188,7 +189,7 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     await expect(page.locator(".overview-collapse")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(expand).toBeFocused();
-    await views.getByRole("button", { name: "按对话", exact: true }).click();
+    await views.getByRole("button", { name: "全览", exact: true }).click();
     await expect(sidebar(page).getByRole("button", { name: "本主机", exact: true })).toHaveAttribute("aria-pressed", "true");
     await views.getByRole("button", { name: "全览", exact: true }).click();
     await expand.click();

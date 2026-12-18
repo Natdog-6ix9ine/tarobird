@@ -81,9 +81,10 @@ test("an offline page starts its cached Markdown worker after the Hub is stopped
     await expect(page.locator(".markdown code .hljs-keyword")).toHaveText("const");
     await expect(page.locator(".markdown-pending")).toHaveCount(0);
     await expect(page.locator(".offline-banner")).toBeVisible();
-    await expect(page.getByRole("button", { name: "打开 离线排版助手", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "打开 alpha", exact: true })).toHaveCount(0);
-    await expect(page.locator(".bot-tree-heading .online")).toHaveCount(0);
+    const cachedRow = page.locator(".sidebar .conversation-row").filter({ hasText: "离线阅读" });
+    await expect(cachedRow.locator(".inbox-row-bot")).toContainText("离线排版助手");
+    await expect(cachedRow.locator(".inbox-row-bot")).not.toContainText("alpha");
+    await expect(page.locator(".sidebar .conversation-row i.online")).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally { await page.close(); if (!stopped) await hub.close(); await rm(root, { recursive: true, force: true }); }
 });

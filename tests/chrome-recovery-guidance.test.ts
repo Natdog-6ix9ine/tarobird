@@ -71,7 +71,7 @@ describe("Claude Chrome recovery guidance", () => {
       for (const enabled of [true, false]) {
         const signal = new AbortController().signal;
         const tools = createAppPlatformTools({
-          channel: { sendArtifact: async () => { throw new Error("No artifacts may be sent"); } },
+          channel: { sendArtifact: async () => { throw new Error("No artifacts may be sent"); }, sendArtifactBatch: async () => { throw new Error("No artifacts may be sent"); } },
           stateDir, conversationId: "gw_recovery", signal, receipts: new GatewayReceipts(stateDir),
           options: { engine: "claude", claudeChrome: enabled }, turnText: "继续",
         });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Message } from "../src/client-protocol/index.js";
+import type { Block, Message } from "../src/client-protocol/index.js";
 import type { RunSummary } from "../src/client-protocol/run.js";
 import { userReplyStatuses } from "../client/src/user-reply-status.js";
 
@@ -32,7 +32,7 @@ describe("per-prompt reply status", () => {
     }
   });
   it("ignores background/subagent, forged forwarded cards and absent/cross-conversation/deleted targets", () => {
-    const card = (extra: Record<string, unknown>) => [{ type: "card" as const, elements: [], extra }];
+    const card = (extra: Extract<Block, { type: "card" }>["extra"]) => [{ type: "card" as const, elements: [], extra }];
     const ignored = [
       reply("done", { blocks: card({ scopedRun: summary("done") }) }),
       reply("error", { status: "error", blocks: card({ nativeRun: summary("error"), backgroundTask: { version: 1, origin: "bound" } }) }),

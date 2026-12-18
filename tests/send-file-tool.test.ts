@@ -3,32 +3,35 @@ import os from "node:os";
 import path from "node:path";
 import { removeTempRoot } from "./helpers/temp-files.js";
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { executeCoreTool } from "../src/tools/tool-executor.js";
+import type { ReplyChannel } from "../src/runtime/reply-channel.js";
+
+type MockedDeliveryApi = {
+  sendMessage: Mock<ReplyChannel["sendMessage"]>;
+  sendDocument: Mock<ReplyChannel["sendDocument"]>;
+  sendPhoto: Mock<ReplyChannel["sendPhoto"]>;
+  sendVoice: Mock<ReplyChannel["sendVoice"]>;
+};
 
 async function withDeliveryContext<T>(
   fn: (ctx: {
     root: string;
     inboxDir: string;
     workspaceDir: string;
-    api: {
-      sendMessage: ReturnType<typeof vi.fn>;
-      sendDocument: ReturnType<typeof vi.fn>;
-      sendPhoto: ReturnType<typeof vi.fn>;
-      sendVoice: ReturnType<typeof vi.fn>;
-    };
+    api: MockedDeliveryApi;
   }) => Promise<T>,
 ): Promise<T> {
   const rawRoot = await mkdtemp(path.join(os.tmpdir(), "cctb-send-tool-"));
   const root = await realpath(rawRoot);
   const inboxDir = path.join(root, "instance", "inbox");
   const workspaceDir = path.join(root, "instance", "workspace");
-  const api = {
-    sendMessage: vi.fn().mockResolvedValue({ message_id: 1 }),
-    sendDocument: vi.fn().mockResolvedValue({ message_id: 2 }),
-    sendPhoto: vi.fn().mockResolvedValue({ message_id: 3 }),
-    sendVoice: vi.fn().mockResolvedValue({ message_id: 4 }),
+  const api: MockedDeliveryApi = {
+    sendMessage: vi.fn<ReplyChannel["sendMessage"]>().mockResolvedValue({ message_id: 1 }),
+    sendDocument: vi.fn<ReplyChannel["sendDocument"]>().mockResolvedValue({ message_id: 2 }),
+    sendPhoto: vi.fn<ReplyChannel["sendPhoto"]>().mockResolvedValue({ message_id: 3 }),
+    sendVoice: vi.fn<ReplyChannel["sendVoice"]>().mockResolvedValue({ message_id: 4 }),
   };
   try {
     await mkdir(workspaceDir, { recursive: true });

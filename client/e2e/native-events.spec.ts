@@ -223,10 +223,10 @@ for (const app of ["HostApp", "Workspace"] as const) test(`${app} closes native 
 test("cached conversations without Bot members remain readable without phantom Bot actions", async ({ page }) => {
   await page.evaluate(async () => { const f = window.nativeEventsFixture; f.configure("web"); await f.mountWorkspace(); });
   await expect(page.locator(".sidebar .conversation-row")).toHaveCount(2);
-  await expect(page.locator(".sidebar .bot-identity")).toHaveCount(0);
-  await page.locator(".sidebar").getByRole("button", { name: /^chosen/ }).click();
+  await expect(page.locator(".sidebar .inbox-row-bot")).toHaveCount(0);
+  await page.locator(".sidebar").locator(".conversation-row").filter({ has: page.getByText("chosen", { exact: true }) }).click();
   await expect(page.getByRole("heading", { name: "chosen", exact: true })).toBeVisible();
-  await page.locator(".sidebar").getByRole("button", { name: /^chosen/ }).click({ button: "right" });
+  await page.locator(".sidebar").locator(".conversation-row").filter({ has: page.getByText("chosen", { exact: true }) }).click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "分组置顶", exact: true })).toBeVisible();
   expect((await snap(page)).errors).toEqual([]);
 });
@@ -234,7 +234,7 @@ test("cached conversations without Bot members remain readable without phantom B
 test("late startup link cannot take the user away from a manually chosen conversation", async ({ page }) => {
   await page.evaluate(async () => { const f = window.nativeEventsFixture; f.configure("ios", { launch: { hold: true } }, "tarocub://conversation/old"); await f.mountWorkspace(); });
   await expect.poll(async () => (await snap(page)).calls).toContain("launch");
-  await page.locator(".sidebar").getByRole("button", { name: /^chosen/ }).click();
+  await page.locator(".sidebar").locator(".conversation-row").filter({ has: page.getByText("chosen", { exact: true }) }).click();
   await expect(page.getByRole("heading", { name: "chosen", exact: true })).toBeVisible();
   await page.evaluate(() => window.nativeEventsFixture.release("launch"));
   expect((await snap(page)).navigations).toEqual([]);

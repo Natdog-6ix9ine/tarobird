@@ -114,7 +114,7 @@ it("preempts a Claude history snapshot and lets the next turn through only after
   });
   const adapter = new ClaudeStreamAdapter("fixture", {
     workspacePath: directory, childEnv: { HOME: directory }, idleWorkerTtlMs: 0,
-    historyHelper: spawnClaudeHistoryHelper("fixture", { spawnFn: spawnReader }),
+    historyHelper: spawnClaudeHistoryHelper("fixture", { spawnFn: spawnReader as unknown as typeof import("node:child_process").spawn }),
   });
   const turn = vi.spyOn(adapter, "sendUserMessage").mockImplementation(async id => {
     expect(readerClosed).toBe(true);

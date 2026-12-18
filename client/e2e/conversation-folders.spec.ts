@@ -17,8 +17,8 @@ const workspace = (page: Page) => page.locator('.host-workspace:not([hidden])');
 const sidebar = (page: Page) => workspace(page).locator('.sidebar');
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
 const hostId = (hub: HubServer) => `hub_${createHash('sha256').update(Buffer.from(hub.auth.publicKey, 'base64')).digest('hex')}`;
-async function navigate(page: Page, hub: HubServer) {
-  await page.evaluate(detail => window.dispatchEvent(new CustomEvent('tarocub-navigate', { detail })), { hostId: hostId(hub), conversationId: 'same' });
+async function navigate(page: Page, hub: HubServer, conversationId = 'same') {
+  await page.evaluate(detail => window.dispatchEvent(new CustomEvent('tarocub-navigate', { detail })), { hostId: hostId(hub), conversationId });
   await expect(workspace(page)).toHaveAttribute('data-active-host', hostId(hub));
 }
 async function pair(page: Page, hub: HubServer, name = '测试主机', add = false) {
@@ -65,7 +65,6 @@ for (const width of [390, 1360]) test(`new folder stays before trailing Unfiled 
     await folders.change('owner', { type: 'reorder', folderIds: ['work', null, 'life'], revision: 2 });
     await folders.change('owner', { type: 'pin', id: 'life', pinned: true, revision: 3 });
     await pair(page, hub);
-    if (width > 600) await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await createFolder(page, '新分组');
     const headings = (width > 600 ? sidebar(page) : mobileHome(page)).locator('.folder-heading .folder-name');
     await expect(headings).toHaveText(['生活', '工作', '新分组', '未分组']);
@@ -90,7 +89,6 @@ test('pinned folders sync desktop and phone, survive reload and stay above ordin
     await folders.change('owner', { type: 'create', id: 'life', name: '生活', revision: 1 });
     await folders.change('owner', { type: 'create', id: 'learn', name: '学习', revision: 2 });
     await pair(page, hub); await pair(phone, hub);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await sidebar(page).locator(`[data-conversation-id="${chat.id}"]`).click();
     const composer = workspace(page).getByRole('textbox', { name: '消息', exact: true });
     await composer.fill('置顶时保留草稿');
@@ -164,7 +162,6 @@ for (const width of [390, 1360]) test(`unpin restores the ordinary position and 
     await folders.change('owner', { type: 'create', id: 'life', name: '生活', revision: 1 });
     await folders.change('owner', { type: 'create', id: 'learn', name: '学习', revision: 2 });
     await pair(page, hub);
-    if (width > 760) await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     const list = width > 760 ? sidebar(page) : mobileHome(page);
     const names = list.locator('.folder-heading .folder-name');
     const manager = dialog(page, '管理分组');
@@ -222,7 +219,7 @@ test('folder pin gates older hosts and refreshes lost receipts without replaying
         socket.send(JSON.stringify(frame));
       });
     });
-    await pair(page, hub); await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+    await pair(page, hub);
     const heading = sidebar(page).locator('[data-folder-id="work"] .folder-heading'), menu = page.getByRole('menu', { name: '分组操作', exact: true });
     await heading.click({ button: 'right' });
     await expect(menu.getByRole('button', { name: '置顶分组', exact: true })).toBeDisabled();
@@ -253,7 +250,6 @@ for (const width of [320, 390, 1360]) test(`one folder manager combines creation
     await folders.change('owner', { type: 'create', id: 'work', name: '工作', conversationId: chat.id, revision: 0 });
     await folders.change('owner', { type: 'create', id: 'life', name: '生活', revision: 1 });
     await pair(page, hub);
-    if (width > 760) await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     if (width > 760) await expect(sidebar(page).getByRole('button', { name: '列表选项', exact: true })).toHaveCount(0);
     else await expect(mobileHome(page).getByRole('button', { name: '列表选项', exact: true })).toHaveCount(1);
     await openFolderManager(page);
@@ -306,7 +302,6 @@ test('a retried rename cannot rebase pending order over another device update', 
     await hub.store.createConversation('owner', ['bot'], '对话', 'chat');
     await folders.change('owner', { type: 'create', id: 'work', name: '工作', revision: 0 });
     await pair(page, hub); await pair(phone, hub);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await openFolderManager(phone);
     const manager = dialog(phone, '管理分组');
     await manager.getByRole('button', { name: '拖动排序：未分组', exact: true }).press('Home');
@@ -364,7 +359,6 @@ test('folder order supports phone touch, desktop mouse and keyboard, Unfiled, sy
     await folders.change('owner', { type: 'create', id: 'work', name: '工作', conversationId: chat.id, revision: 0 });
     await folders.change('owner', { type: 'create', id: 'life', name: '生活', revision: 1 });
     await pair(page, hub); await pair(phone, hub);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await sidebar(page).locator(`[data-conversation-id="${chat.id}"]`).click();
     const composer = workspace(page).getByRole('textbox', { name: '消息', exact: true });
     await composer.fill('排序保留草稿');
@@ -429,7 +423,6 @@ test('move the whole 禅修 folder above 项目 from its phone and desktop headi
     await folders.change('owner', { type: 'create', id: 'zen', name: '禅修', conversationId: zen.id, revision: 1 });
     const assignments = (await folders.read('owner')).assignments;
     await pair(page, hub); await pair(phone, hub);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await sidebar(page).locator(`[data-conversation-id="${project.id}"]`).click();
     const composer = workspace(page).getByRole('textbox', { name: '消息', exact: true });
     await composer.fill('项目草稿保留');
@@ -481,7 +474,7 @@ test('folder ordering refuses stale edits, disables offline and gates older host
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('bot','助手','fixture')");
     await hub.store.createConversation('owner', ['bot'], '对话', 'chat');
     await new ConversationFolders(hub.store.db).change('owner', { type: 'create', id: 'work', name: '工作', revision: 0 });
-    await pair(page, hub); await pair(phone, hub); await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+    await pair(page, hub); await pair(phone, hub);
     await openFolderManager(phone);
     const order = dialog(phone, '管理分组');
     await folderOptions(order.page(), '未分组');
@@ -529,7 +522,7 @@ test('long folder lists scroll while dragging and discard unsaved order on layou
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('bot','助手','fixture')");
     await hub.store.createConversation('owner', ['bot'], '对话', 'chat');
     for (let i = 0; i < 18; i++) await folders.change('owner', { type: 'create', id: `folder_${i}`, name: `项目 ${i}`, revision: i });
-    await pair(page, hub); await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+    await pair(page, hub);
     await openFolderManager(page);
     const order = dialog(page, '管理分组'), list = order.locator('.folder-order-list');
     const handle = order.getByRole('button', { name: '拖动排序：项目 0', exact: true });
@@ -556,7 +549,7 @@ test('long folder lists scroll while dragging and discard unsaved order on layou
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('desktop moves chats from the visible header menu and the default Bot layout', async ({ page }, info) => {
+test('desktop moves chats from the visible header menu and the conversation list', async ({ page }, info) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'folder-desktop-entry-'));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve('dist') });
   try {
@@ -584,10 +577,9 @@ test('desktop moves chats from the visible header menu and the default Bot layou
     const folders = new ConversationFolders(hub.store.db);
     const first = (await folders.read('owner')).folders[0]!;
     expect((await folders.read('owner')).assignments).toContainEqual({ conversationId: chat.id, folderId: first.id });
-    // The default Bot tree can organize an unselected chat without navigating.
+    // The conversation list can organize an unselected chat without navigating.
     await desktopMove(page, other.id, '工作');
     await expect(composer).toHaveValue('移动时保留这份草稿');
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     const filed = sidebar(page).locator(`[data-folder-id="${first.id}"]`);
     await expect(filed.locator('[data-conversation-id]')).toHaveCount(2);
     await createFolder(page, '新项目');
@@ -612,8 +604,8 @@ test('desktop moves chats from the visible header menu and the default Bot layou
     await page.setViewportSize({ width: 1360, height: 900 });
     await expect(move).toHaveCount(0);
     // A topic follows its group; it must not gain a separate folder assignment.
-    await sidebar(page).getByRole('button', { name: '按 Bot', exact: true }).click();
-    await sidebar(page).locator(`[data-conversation-id="${topic.id}"]`).click();
+    // Topics fold into their group row in the list; open the topic directly.
+    await navigate(page, hub, topic.id);
     await more.click(); await expect(headerMenu.getByRole('button', { name: '移至分组', exact: true })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await sidebar(page).locator(`[data-conversation-id="${group.id}"]`).click();
@@ -642,7 +634,6 @@ test('phone folder actions rename, synchronizes and preserves tap and scroll beh
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('bot','计划助手','fixture')");
     for (let i = 0; i < 18; i++) await hub.store.createConversation('owner', ['bot'], `项目 ${i}`, `chat_${i}`);
     await pair(page, hub); await pair(phone, hub);
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await createFolder(page, '工作');
     const header = mobileHome(phone).locator('.folder-heading').filter({ hasText: '工作' });
     const form = dialog(phone, '重命名分组'), actions = dialog(phone, '分组操作');
@@ -739,7 +730,6 @@ for (const width of [390, 1360]) test(`folder save labels remain readable before
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('bot','计划助手','fixture')");
     await hub.store.createConversation('owner', ['bot'], '项目设计', 'chat');
     await pair(page, hub);
-    if (width > 760) await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await openFolderManager(page);
     await dialog(page, '管理分组').getByRole('button', { name: '新建分组', exact: true }).click();
     const form = dialog(page, '新建分组'), input = form.getByLabel('分组名称');
@@ -783,7 +773,6 @@ test('desktop and phone share folders, moves, rename and deletion without losing
     await sidebar(page).locator(`[data-conversation-id="${chat.id}"]`).click();
     const composer = workspace(page).getByRole('textbox', { name: '消息', exact: true });
     await composer.fill('草稿要保留');
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await createFolder(page, '工作');
     await expect(mobileHome(phone).getByRole('button', { name: /^工作/ })).toBeVisible();
     await desktopMove(page, chat.id, '工作');
@@ -870,7 +859,7 @@ test('restored Hub folder revisions replace stale cache and conflict refreshes r
     const restored = { revision: 2, folders: [{ id: 'restored', name: '恢复的分组' }], assignments: [] };
     const replaceHub = (value: unknown) => hub.store.db.run("INSERT INTO meta(key,value) VALUES('conversation-folders:owner',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify(value)]);
     await replaceHub(restored);
-    await pair(page, hub); await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+    await pair(page, hub);
     // Cache revision 5 belongs to the same trusted Hub before its backup restore.
     await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -912,7 +901,7 @@ test('a late folder conflict refresh cannot roll back a newer socket update', as
     const folders = (revision: number, name: string) => ({ revision, folders: [{ id: 'folder', name }], assignments: [] });
     const replaceHub = (value: unknown) => hub.store.db.run("INSERT INTO meta(key,value) VALUES('conversation-folders:owner',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify(value)]);
     await replaceHub(folders(1, '初始分组'));
-    await pair(page, hub); await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+    await pair(page, hub);
     await replaceHub(folders(2, '请求开始时的分组'));
     await page.route('**/api/conversation-folders', async route => {
       if (route.request().method() !== 'GET') { await route.continue(); return; }
@@ -946,7 +935,7 @@ test('folder moves with identical conversation IDs stay on their originating hos
       await hub.store.db.run("INSERT INTO conversations(id,type,title,owner_id,created_at,client_action_id) VALUES('same','direct','同名对话','owner',1,'same')");
       await hub.store.db.run("INSERT INTO conversation_members VALUES('same','user','owner',0),('same','bot','bot',0)");
     }
-    await pair(page, a, '主机 A'); await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
+    await pair(page, a, '主机 A');
     await createFolder(page, 'A 分组'); await desktopMove(page, 'same', 'A 分组');
     await pair(page, b, '主机 B', true);
     const hostB = sidebar(page).locator(`[data-host-id="${hostId(b)}"]`);
@@ -983,7 +972,6 @@ for (const width of [1360, 390]) test(`folder dialogs release modal state when n
       await hub.store.db.run("INSERT INTO conversation_members VALUES('same','user','owner',0),('same','bot','bot',0)");
     }
     await pair(page, a, '主机 A');
-    await sidebar(page).getByRole('button', { name: '按对话', exact: true }).click();
     await createFolder(page, '已保存分组');
     await pair(page, b, '主机 B', true);
     await page.setViewportSize({ width, height: 844 });

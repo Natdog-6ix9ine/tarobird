@@ -94,17 +94,12 @@ test("sidebar activity reordering keeps the nested avatar picker modal and setti
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
     await page.locator(".host-workspace:not([hidden]) .conversation-row").filter({ has: page.getByText(a.title, { exact: true }) }).click();
     const composer = page.getByRole("textbox", { name: "消息", exact: true }); await composer.fill("头像设置前的草稿");
-    const bot = page.locator('.host-workspace:not([hidden]) .combined-sidebar .bot-identity').filter({ hasText: "精灵助手" });
-    const firstBot = page.locator('.host-workspace:not([hidden]) .combined-sidebar .bot-tree').first();
-    await expect(firstBot).toHaveAttribute("data-bot-id", "alpha");
-    const openFromSidebar = async () => {
-      await bot.click({ button: "right" });
-      await page.getByRole("menuitem", { name: "Bot 设置", exact: true }).click();
-    };
-    await openFromSidebar(); await edit(page);
+    const firstRow = page.locator('.host-workspace:not([hidden]) .conversation-inbox .conversation-row').first();
+    await expect(firstRow).toHaveAttribute("data-conversation-id", a.id);
+    await openBotSettings(page); await edit(page);
     await editor(page).getByRole("button", { name: "选择星星猫头像", exact: true }).click();
     await hub.store.publishBotMessage("beta", { conversationId: b.id, status: "complete", blocks: [{ type: "text", text: "另一段对话更新，Bot 列表真实重排" }] });
-    await expect(firstBot).toHaveAttribute("data-bot-id", "beta");
+    await expect(firstRow).toHaveAttribute("data-conversation-id", b.id);
     await info.attach("modal-state-after-row-move", { contentType: "application/json", body: JSON.stringify(await page.locator('dialog[open]').evaluateAll(nodes => nodes.map(node => ({ title: node.getAttribute('aria-label'), modal: node.matches(':modal'), inSidebar: !!node.closest('.combined-sidebar') })))) });
     await page.screenshot({ path: info.outputPath("avatar-after-sidebar-update.png"), animations: "disabled" });
     await expect.poll(() => editor(page).evaluate(node => node.matches(":modal"))).toBe(true);
@@ -115,7 +110,7 @@ test("sidebar activity reordering keeps the nested avatar picker modal and setti
     for (const chat of [a, b, a, b]) {
       const botId = chat === a ? "alpha" : "beta";
       await hub.store.publishBotMessage(botId, { conversationId: chat.id, status: "complete", blocks: [{ type: "text", text: "连续更新时保持头像选择和弹窗位置" }] });
-      await expect(firstBot).toHaveAttribute("data-bot-id", botId);
+      await expect(firstRow).toHaveAttribute("data-conversation-id", chat.id);
       await expect.poll(() => editor(page).evaluate(node => node.matches(":modal"))).toBe(true);
       expect(await editor(page).boundingBox()).toEqual(bounds);
       await expect(editor(page).getByRole("button", { name: "选择星星猫头像", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -129,19 +124,20 @@ test("sidebar activity reordering keeps the nested avatar picker modal and setti
     await expect(page.getByRole("button", { name: "设置Bot 头像", exact: true })).toBeFocused();
     await expect.poll(() => page.getByRole("dialog", { name: "Bot 设置", exact: true }).evaluate(node => node.matches(":modal"))).toBe(true);
     await page.getByRole("button", { name: "关闭 Bot 设置", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Bot 设置", exact: true })).toBeFocused();
+    await page.getByRole("button", { name: /^(返回聊天|关闭对话详情)$/ }).click();
     await expect(page.locator("dialog:modal")).toHaveCount(0);
     await expect(composer).toHaveValue("头像设置前的草稿");
-    await expect(bot).toBeFocused();
-    await openFromSidebar(); await edit(page);
+    await openBotSettings(page); await edit(page);
     await editor(page).getByRole("button", { name: "选择橘猫头像", exact: true }).click(); await save(page);
     await expect(page.getByRole("button", { name: "设置Bot 头像", exact: true })).toBeFocused();
-    await page.getByRole("button", { name: "关闭 Bot 设置", exact: true }).click();
+    await closeBotSettings(page);
     await expect(composer).toBeEditable();
     expect((await hub.avatars.list("owner")).find(value => value.id === "alpha")).toMatchObject({ revision: 1, hasImage: true });
     expect(await other.avatars.list("owner")).toEqual([]);
     // Conversation slices move too; an unsaved rename stays modal and editable.
     const sidebar = page.locator(".host-workspace:not([hidden]) .sidebar");
-    await sidebar.getByRole("button", { name: "按对话", exact: true }).click();
+    await expect(sidebar.locator(".conversation-inbox")).toBeVisible();
     await hub.store.publishBotMessage("alpha", { conversationId: a.id, status: "complete", blocks: [{ type: "text", text: "将当前对话移到列表首位" }] });
     const firstChat = sidebar.locator(".conversation-row").first();
     await expect(firstChat).toHaveAttribute("data-conversation-id", a.id);

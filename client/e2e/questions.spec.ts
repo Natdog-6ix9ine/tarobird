@@ -26,6 +26,7 @@ test("native questions preserve edits, custom answers and limits, and resolve ac
   const gateway = await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "alpha", secret, engine: "claude", runtime: createCoreServiceRuntime(), bridge: { handleAuthorizedMessage: async (input) => {
     decisions.push(await input.onApprovalRequest?.({ engine: "claude", toolName: "AskUserQuestion", toolInput: { questions: [
       { header: "连接方式", question: "你希望手机怎样连接主电脑？", options: [{ label: "自动选择（推荐）", description: "在家使用局域网，外出时切换到已配置的远程线路。" }, { label: "只在局域网使用", description: "不需要额外服务器，离开家后暂时无法连接。" }] },
+      { header: "连接方式", question: "你希望手机怎样连接主电脑？", options: [], allowFreeText: true, required: false, input: { kind: "text", placeholder: "例如：手动切换" } },
       { header: "同步内容", question: "请选择两项需要优先同步的内容。", multiSelect: true, minSelections: 2, maxSelections: 2, options: [{ label: "聊天记录", description: "在手机和电脑上继续同一段对话。" }, { label: "附件", description: "从不同设备查看图片和文件。" }, { label: "通知", description: "任务完成时提醒我。" }] },
     ] } }));
     return { text: "已按你的回答继续处理" };
@@ -45,6 +46,8 @@ test("native questions preserve edits, custom answers and limits, and resolve ac
     await desktop.getByRole("textbox", { name: "消息", exact: true }).fill("请确认客户端设置"); await desktop.getByRole("button", { name: "发送消息", exact: true }).click();
     for (const page of [desktop, phone]) {
       await expect(page.getByRole("radio", { name: "自动选择（推荐）", exact: true })).not.toBeChecked();
+      await expect(page.locator(".question-steps button")).toHaveCount(2);
+      await expect(page.locator('textarea[name="q0_other"]')).toHaveAttribute("placeholder", "例如：手动切换");
       await expect(page.getByText("在家使用局域网，外出时切换到已配置的远程线路。", { exact: true })).toBeVisible();
     }
     // Unsubmitted native answers must survive changing chats and a page reload,
@@ -301,6 +304,42 @@ test("async free-text questions show every prompt, retain offline answers and se
     expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await phone.screenshot({ path: info.outputPath("async-question-submitted-phone.png"), animations: "disabled" });
   } finally { await desktopContext.close(); await phoneContext.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("an async choice and its matching custom text share one step and one submitted answer", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paired-question-")), stateDir = path.join(root, "instance");
+  await mkdir(stateDir); await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex", locale: "zh" }));
+  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
+  const secret = randomBytes(32).toString("base64url"), replies: string[] = [], runtime = createCoreServiceRuntime();
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('alpha','整理助手',?)", [hashSecret(secret)]);
+  const title = "用哪种格式展示？";
+  const gateway = await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", botId: "alpha", secret, engine: "codex", runtime, bridge: { handleAuthorizedMessage: async input => {
+    replies.push(input.text);
+    if (replies.length === 1) await input.onEngineEvent?.({ type: "user_input_request", toolName: "request_user_input_async", requestId: "format", toolInput: { questions: [
+      { title, options: ["表格", "清单"] }, { title, options: null },
+    ] } });
+    return { text: "已处理" };
+  } } });
+  try {
+    const chat = await hub.store.createConversation("owner", ["alpha"], "选择格式", "paired-question");
+    await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page); await selectConversation(page, chat.title);
+    await page.getByRole("textbox", { name: "消息", exact: true }).fill("整理资料"); await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    const form = page.getByRole("region", { name: "回答问题", exact: true });
+    await expect(form.getByText(title, { exact: true })).toHaveCount(1);
+    await expect(form.locator(".question-progress, .question-steps")).toHaveCount(0);
+    await expect(form.getByRole("button", { name: "下一题" })).toHaveCount(0);
+    const group = form.getByRole("group", { name: title });
+    const radio = group.getByRole("radio", { name: "表格" }), custom = group.getByRole("textbox");
+    await custom.fill("草稿"); await radio.check(); await expect(custom).toHaveValue("");
+    await custom.fill("图文摘要"); await expect(radio).not.toBeChecked();
+    await expect.poll(() => runtime.chatQueue.isBusy(`lark:${chat.id}`)).toBe(false);
+    await form.getByRole("button", { name: "提交", exact: true }).click();
+    await expect.poll(() => replies.length).toBe(2);
+    expect(JSON.parse(replies[1]!.split("\n")[1]!)).toEqual({ requestId: "format", answers: [{ question: title, answer: "图文摘要" }] });
+    await expect(form).toHaveCount(0);
+  } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("single native question has one heading, no redundant progress, and still submits a custom answer", async ({ page }, info) => {

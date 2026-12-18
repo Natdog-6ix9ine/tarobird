@@ -11,6 +11,12 @@ import { createAppPlatformTools } from '../src/gateway/app-tools.js';
 import { widgetDefinition } from '../src/gateway/app-widget.js';
 import { GatewayReceipts } from '../src/gateway/receipts.js';
 import { runWidgetsCommand } from '../src/host-cli/widgets.js';
+type WidgetsClient = Parameters<typeof runWidgetsCommand>[0];
+function widgetClient(response: unknown) {
+  const request = vi.fn(async (_route: string, _method?: string, _body?: unknown) => response);
+  const client: WidgetsClient = { request: request as unknown as WidgetsClient["request"] };
+  return { request, client };
+}
 const report = {version:1 as const, columns:['Day','Items'],rows:[['Mon',2],['Tue',4],['Wed',null]], chart:{kind:'bar' as const,category:0,values:[1]},metrics:[{label:'Total',column:1,operation:'sum' as const}]};
 const input={title:'Delivery',summary:'Six completed items.',report};
 const roots:string[]=[];
@@ -48,9 +54,9 @@ it('publishes reports once via native tools and preserves the exact v4 contract 
 });
 it('CLI sends the same validated report and rejects conflicting file inputs',async()=>{
  const root=await mkdtemp(path.join(os.tmpdir(),'report-cli-'));roots.push(root);const file=path.join(root,'report.json');await writeFile(file,JSON.stringify(report));
- const request=vi.fn(async()=>({id:'msg_report',conversationId:'chat',authorId:'owner',authorType:'user',blocks:[widgetBlock(input)],status:'complete',version:1,createdAt:1}));
- expect(await runWidgetsCommand({request},'publish','chat',{reportFile:file,title:input.title,summary:input.summary,requestId:'one'})).toMatchObject({delivered:true});
+ const {request,client}=widgetClient({id:'msg_report',conversationId:'chat',authorId:'owner',authorType:'user',blocks:[widgetBlock(input)],status:'complete',version:1,createdAt:1});
+ expect(await runWidgetsCommand(client,'publish','chat',{reportFile:file,title:input.title,summary:input.summary,requestId:'one'})).toMatchObject({delivered:true});
  expect(request).toHaveBeenCalledWith('/api/conversations/chat/widgets','POST',{...input,requestId:'one'});
- await expect(runWidgetsCommand({request},'publish','chat',{reportFile:file,htmlFile:file,requestId:'two'})).rejects.toThrow('choose_html_or_report');
- await writeFile(file,JSON.stringify({...report,rows:[['Tue','bad']]}));await expect(runWidgetsCommand({request},'publish','chat',{reportFile:file,title:input.title,summary:input.summary,requestId:'three'})).rejects.toThrow();expect(request).toHaveBeenCalledTimes(1);
+ await expect(runWidgetsCommand(client,'publish','chat',{reportFile:file,htmlFile:file,requestId:'two'})).rejects.toThrow('choose_html_or_report');
+ await writeFile(file,JSON.stringify({...report,rows:[['Tue','bad']]}));await expect(runWidgetsCommand(client,'publish','chat',{reportFile:file,title:input.title,summary:input.summary,requestId:'three'})).rejects.toThrow();expect(request).toHaveBeenCalledTimes(1);
 });

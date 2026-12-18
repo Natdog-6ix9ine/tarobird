@@ -2,10 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createCoreRunCardController } from "../src/core/message-handler.js";
 import { withChannelProfile } from "../src/gateway/platform-profile.js";
 import type { CoreChannelLike } from "../src/core/types.js";
+import type { ChannelProfile } from "../src/core/channel-profile.js";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-async function fixture(profile: "gateway" | "lark", delay = 0) {
+async function fixture(profile: ChannelProfile, delay = 0) {
   const frames: string[] = [];
   const starts: number[] = [];
   let inFlight = 0, peak = 0;
@@ -71,7 +72,7 @@ it("limits native patch starts even when a queued patch starts after its timer",
   });
 });
 
-it.each(["gateway", "lark"] as const)("keeps %s updates responsive without disabling coalescing", async profile => {
+it.each(["gateway", "feishu"] as const)("keeps %s updates responsive without disabling coalescing", async profile => {
   vi.useFakeTimers();
   await withChannelProfile(profile, async () => {
     const f = await fixture(profile), interval = profile === "gateway" ? 100 : 400;
@@ -357,9 +358,12 @@ it.each([
     expect(f.frames.at(-1)).toContain("末尾增量");
     await f.controller.apply({ type: "assistant_text", text: "更多", delta: true });
     await vi.advanceTimersByTimeAsync(50);
-    f.controller.setPhase("waiting_answer");
+    const setPhase = f.controller.setPhase;
+    expect(setPhase).toBeDefined();
+    if (!setPhase) throw new Error("run card controller is missing setPhase");
+    setPhase("waiting_answer");
     await vi.advanceTimersByTimeAsync(25);
-    f.controller.setPhase("waiting_answer"); // Repeated urgency cannot postpone the first deadline.
+    setPhase("waiting_answer"); // Repeated urgency cannot postpone the first deadline.
     await vi.advanceTimersByTimeAsync(24);
     expect(f.frames).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
@@ -375,7 +379,7 @@ it.each([
 
 it.each([true, false])("uses only full native patches while keeping legacy managed element streaming (native=%s)", async native => {
   vi.useFakeTimers();
-  const profile = native ? "gateway" : "lark";
+  const profile = native ? "gateway" : "feishu";
   await withChannelProfile(profile, async () => {
     const update = vi.fn(async () => true), updateElement = vi.fn(async () => true);
     const channel: CoreChannelLike = {

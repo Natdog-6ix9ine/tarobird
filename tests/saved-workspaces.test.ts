@@ -626,7 +626,7 @@ describe("saved workspaces (#91)", () => {
       conversationKey: "lark:gw_choice",
       bridgeChatType: "private",
       requesterUserId: stableCoreNumericId("user:gwuser_owner"),
-      toolName: "AskUserQuestion",
+      approvalToolName: "AskUserQuestion",
       askUserQuestionInput: {
         questions: [{
           question: "Continue?",
@@ -637,6 +637,7 @@ describe("saved workspaces (#91)", () => {
       },
       asyncQuestion: { nativeRequestId: "native_q_1" },
       resolve: () => {},
+      reject: () => {},
       timer: setTimeout(() => {}, 60_000).unref(),
     });
     await withChannelProfile("gateway", async () => {
@@ -744,15 +745,23 @@ describe("saved workspaces (#91)", () => {
     try {
       const openedPinned = sideReplySchema.parse(await side.call("side.open", { ...pinnedScope, requestId: "open_p" }));
       expect(openedPinned.ok).toBe(true);
+      if (!openedPinned.ok) throw new Error(`side.open failed: ${openedPinned.error}`);
+      expect(openedPinned.view).toBeDefined();
+      if (!openedPinned.view) throw new Error("side.open returned no view");
+      const pinnedId = openedPinned.view.id;
       await vi.waitFor(async () => {
-        const r = sideReplySchema.parse(await side.call("side.read", { ...pinnedScope, sideId: openedPinned.view!.id }));
+        const r = sideReplySchema.parse(await side.call("side.read", { ...pinnedScope, sideId: pinnedId }));
         expect(r.ok && r.view?.phase).toBe("idle");
       });
 
       const openedUnpinned = sideReplySchema.parse(await side.call("side.open", { ...unpinnedScope, requestId: "open_u" }));
       expect(openedUnpinned.ok).toBe(true);
+      if (!openedUnpinned.ok) throw new Error(`side.open failed: ${openedUnpinned.error}`);
+      expect(openedUnpinned.view).toBeDefined();
+      if (!openedUnpinned.view) throw new Error("side.open returned no view");
+      const unpinnedId = openedUnpinned.view.id;
       await vi.waitFor(async () => {
-        const r = sideReplySchema.parse(await side.call("side.read", { ...unpinnedScope, sideId: openedUnpinned.view!.id }));
+        const r = sideReplySchema.parse(await side.call("side.read", { ...unpinnedScope, sideId: unpinnedId }));
         expect(r.ok && r.view?.phase).toBe("idle");
       });
 
@@ -765,15 +774,15 @@ describe("saved workspaces (#91)", () => {
       expect(capabilityWorkspaces).toEqual([folderA]);
 
       // Pinned conversation's side session stays alive and answers follow-up questions!
-      const askPinned = sideReplySchema.parse(await side.call("side.ask", { ...pinnedScope, sideId: openedPinned.view!.id, requestId: "ask_p", text: "still alive?" }));
+      const askPinned = sideReplySchema.parse(await side.call("side.ask", { ...pinnedScope, sideId: pinnedId, requestId: "ask_p", text: "still alive?" }));
       expect(askPinned.ok).toBe(true);
       await vi.waitFor(async () => {
-        const r = sideReplySchema.parse(await side.call("side.read", { ...pinnedScope, sideId: openedPinned.view!.id }));
+        const r = sideReplySchema.parse(await side.call("side.read", { ...pinnedScope, sideId: pinnedId }));
         expect(r.ok && r.view?.exchanges[0]?.status).toBe("complete");
       });
 
       // Unpinned conversation whose effective workspace changed expires cleanly
-      const readUnpinned = sideReplySchema.parse(await side.call("side.read", { ...unpinnedScope, sideId: openedUnpinned.view!.id }));
+      const readUnpinned = sideReplySchema.parse(await side.call("side.read", { ...unpinnedScope, sideId: unpinnedId }));
       expect(readUnpinned).toEqual({ ok: false, error: "expired" });
     } finally {
       await side.close();

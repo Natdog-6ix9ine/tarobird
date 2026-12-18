@@ -62,9 +62,24 @@ test("native and legacy replies share typography and the selected theme in light
   };
   for (const { id } of colorPalettes) for (const theme of ["light", "dark"]) {
     const old = await read("legacy", id, theme), current = await read("native", id, theme);
-    expect(current, `${id}/${theme}`).toEqual(old);
-    if (id.startsWith("white-") && theme === "light") expect(current.background).toBe("rgb(255, 255, 255)");
+    expect(current, `${id}/${theme}`).toEqual({ ...old, background: "rgba(0, 0, 0, 0)", image: "none", shadow: "none" });
   }
+});
+
+async function readClipboard(page: Page) {
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  return process.platform === "win32" ? text.replaceAll("\r\n", "\n") : text;
+}
+
+test("the reply footer copies only authored Markdown, even with the process expanded", async ({ page, context, browserName }) => {
+  await prepareClipboard(page, context, browserName);
+  await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/run-formatting.html");
+  const answer = "**核对完成**\n\n- 第一项\n- 第二项";
+  await page.locator(".run-process-trigger").click();
+  await page.evaluate(text => (window as any).setFormattingReply(text), answer);
+  await expect(page.locator(".native-run-prose")).toContainText("核对完成");
+  await page.getByRole("button", { name: "复制回复", exact: true }).click();
+  expect(await readClipboard(page)).toBe(answer);
 });
 
 test("code copies preserve raw text and report clipboard failures without throwing", async ({ page, context, browserName }) => {
@@ -75,7 +90,7 @@ test("code copies preserve raw text and report clipboard failures without throwi
   const text = await code.locator("pre code").textContent();
   await code.getByRole("button", { name: "复制代码", exact: true }).click();
   await expect(code.getByRole("status")).toHaveText("已复制");
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+  expect(await readClipboard(page)).toBe(text);
   await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error("clipboard denied"); }; });
   await code.getByRole("button", { name: "复制代码", exact: true }).click();
   await expect(code.getByRole("alert")).toHaveText("复制失败，请手动选择内容。");
@@ -91,7 +106,7 @@ test("raw tool parameters and output copy independently without interpreting mar
   for (const [name, selector] of [["复制原始参数", ".run-raw code"], ["复制原始输出", "section code"]]) {
     const expected = await tool.locator(selector).textContent();
     await tool.getByRole("button", { name, exact: true }).click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+    expect(await readClipboard(page)).toBe(expected);
   }
   await expect(tool.locator("script,img")).toHaveCount(0);
   await expect(tool.locator("section code")).toContainText("<script>");

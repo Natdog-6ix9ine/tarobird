@@ -23,7 +23,6 @@ async function select(page: Page, title: string) {
   const menu = page.getByRole("button", { name: "打开会话列表", exact: true }); if (await menu.isVisible()) await menu.click();
   if ((page.viewportSize()?.width ?? 1360) <=760) { await enterMobileChat(page, title); return; }
   const row = page.locator(".conversation-row").filter({ has: page.getByText(title, { exact: true }) });
-  if (!await row.count()) { await page.getByRole("button", { name: `打开 ${title.startsWith("引导") ? "codex" : title.startsWith("agy") ? "antigravity" : title.split(" ")[0]}`, exact: true }).click(); await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible(); return; }
   await row.click();
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
 }

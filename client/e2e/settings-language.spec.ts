@@ -43,14 +43,22 @@ for (const width of [1360, 320]) test(`settings language changes preserve drafts
     }
 
     await expect(page.getByRole("navigation", { name: "Settings categories" }).getByRole("button", { name: /^Connection/ })).toHaveCount(0);
-    await category(/^Devices/, true); await openDevicePairing(page, true);
+    await page.evaluate(() => Object.defineProperty(navigator, "languages", { configurable: true, value: ["en-US"] }));
+    await page.locator("#language").selectOption("system");
+    await category(/^Network & devices/, true); await openDevicePairing(page, true);
     await page.getByRole("textbox", { name: "New device pairing code", exact: true }).fill("1234");
-    await expect(page.getByRole("button", { name: "Approve pairing", exact: true })).toBeDisabled(); await closeDevicePairing(page, true);
-    await category(/^General/, true);
-    await page.locator("#language").selectOption("zh");
+    await expect(page.getByRole("button", { name: "Approve pairing", exact: true })).toBeDisabled();
+    await page.evaluate(() => {
+      Reflect.deleteProperty(navigator, "languages");
+      window.dispatchEvent(new Event("languagechange"));
+    });
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-    await category(/^设备与安全/); await openDevicePairing(page);
-    await expect(page.getByRole("textbox", { name: "新设备配对码", exact: true })).toHaveValue("1234"); await closeDevicePairing(page);
+    const pairingCode = page.getByRole("textbox", { name: "新设备配对码", exact: true });
+    await expect(pairingCode).toHaveValue("1234"); await closeDevicePairing(page);
+    await category(/^通用/);
+    await page.locator("#language").selectOption("zh");
+    await category(/^网络与设备/); await openDevicePairing(page);
+    await expect(pairingCode).toHaveValue(""); await closeDevicePairing(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect(page.getByRole("button", { name: width < 760 ? "返回设置分类" : "关闭设置", exact: true })).toBeInViewport();
 
@@ -71,9 +79,9 @@ for (const width of [1360, 320]) test(`settings language changes preserve drafts
     if (width < 760) await mobileHome(page).getByRole('navigation', { name: 'Main navigation' }).getByRole("button", { name: /^Message/ }).click();
     await expect(page.getByText("用户命名的设计讨论", { exact: true }).filter({ visible: true }).first()).toBeVisible();
     await expect(page.getByText("我的产品助手", { exact: true }).filter({ visible: true }).first()).toBeVisible();
+    if (width < 760) await enterMobileChat(page, '用户命名的设计讨论');
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveValue('语言切换前的草稿');
     if (width < 760) {
-      await enterMobileChat(page, '用户命名的设计讨论');
-      await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveValue('语言切换前的草稿');
       await page.getByRole('button', {name:'More chat actions', exact:true}).click();
       const actions=page.getByRole('dialog',{name:'Chat actions',exact:true});
       await expect(actions.getByRole('button',{name:'Archived chats',exact:true})).toBeVisible();

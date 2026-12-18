@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
-import { showDisconnectedBots } from "./fixtures/mobile.js";
+import { selectConversation, showDisconnectedBots } from "./fixtures/mobile.js";
 
 test.use({ serviceWorkers: "block" });
 // The supported older iPhone WebKit lacks these static methods. Exercise the
@@ -37,7 +37,7 @@ async function seed(hub: HubServer) {
   return hub.store.createConversation("owner", [], "发布话题", "topic", { parentId: "same_group" });
 }
 async function open(page: Page) {
-  await workspace(page).locator(".group-tree-heading .conversation-row").click({ button: "right" });
+  await workspace(page).locator(".conversation-inbox .conversation-row:has(.avatar.group)").click({ button: "right" });
   await menu(page).getByRole("menuitem", { name: "群组设置", exact: true }).click();
 }
 
@@ -46,7 +46,7 @@ test("empty reply recipients remain visibly focusable from the keyboard", async 
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
   try {
     await seed(hub); await pair(page, hub);
-    await workspace(page).locator(".group-tree-heading .conversation-row").click();
+    await workspace(page).locator(".conversation-inbox .conversation-row:has(.avatar.group)").click();
     const chip = workspace(page).locator(".composer-recipients.is-empty");
     await expect(chip).toBeVisible();
     for (const palette of ["mono", "white-violet"]) for (const theme of ["light", "dark"]) {
@@ -77,12 +77,11 @@ test("group menu edits the clicked group, synchronizes topic members and keeps a
     await showDisconnectedBots(page);
     await workspace(page).locator(".conversation-row").filter({ hasText: "草稿对话" }).click();
     await workspace(page).getByLabel("消息", { exact: true }).fill("保留的草稿");
-    const heading = workspace(page).locator(".group-tree-heading");
+    const heading = workspace(page).locator(".conversation-inbox .conversation-row:has(.avatar.group)");
     await heading.locator(".profile-avatar-group").click({ button: "right" });
-    await expect(menu(page).getByRole("menuitem")).toHaveText(["群组设置", "添加 / 移除 Bot", "多选", "全局置顶", "分组置顶", "移至分组", "重命名群组F2", "删除群组"]);
+    await expect(menu(page).getByRole("menuitem")).toHaveText(["群组设置", "添加 / 移除 Bot", "多选", "全局置顶", "分组置顶", "移至分组", "设置群头像", "重命名群组F2", "删除群组"]);
     await page.screenshot({ path: info.outputPath("group-menu-desktop.png") }); await page.keyboard.press("Escape");
-    // The expansion button is part of the same context target, not a native-menu hole.
-    await heading.locator(".group-toggle").click({ button: "right" });
+    await heading.locator(".inbox-row-title").click({ button: "right" });
     await menu(page).getByRole("menuitem", { name: "添加 / 移除 Bot", exact: true }).click();
     await expect(dialog(page).getByRole("group", { name: /群组 Bot/ })).toBeFocused();
     await dialog(page).getByRole("checkbox", { name: "写作助手", exact: true }).check();
@@ -94,7 +93,7 @@ test("group menu edits the clicked group, synchronizes topic members and keeps a
     await expect(workspace(page).getByLabel("消息", { exact: true })).toHaveValue("保留的草稿");
     await open(page); await dialog(page).getByRole("checkbox", { name: "研究助手", exact: true }).uncheck();
     await dialog(page).getByRole("button", { name: "保存", exact: true }).click(); await expect(dialog(page)).toHaveCount(0);
-    await heading.locator(".group-toggle").press("Shift+F10");
+    await heading.press("Shift+F10");
     await menu(page).getByRole("menuitem", { name: "群组设置", exact: true }).click();
     await dialog(page).getByRole("checkbox", { name: "写作助手", exact: true }).uncheck();
     await expect(dialog(page).getByRole("button", { name: "保存", exact: true })).toBeDisabled();
@@ -113,7 +112,7 @@ test("group settings respect cross-host ownership, stale edits, pending work and
   try {
     const topic = await seed(a); await seed(b); await pair(page, a, "主机甲"); await pair(page, b, "主机乙", true);
     await setListOption(page, '按主机分组', true);
-    const target = workspace(page).getByRole("region", { name: "主机：主机甲", exact: true }).locator(".group-tree-heading .conversation-row");
+    const target = workspace(page).getByRole("region", { name: "主机：主机甲", exact: true }).locator(".conversation-inbox .conversation-row:has(.avatar.group)");
     await target.click({ button: "right" }); await menu(page).getByRole("menuitem", { name: "群组设置", exact: true }).click();
     await expect(dialog(page)).toContainText("运行于 主机甲");
     await dialog(page).getByRole("checkbox", { name: "写作助手", exact: true }).check();
@@ -145,7 +144,8 @@ test("phone details offer group settings while inside a topic", async ({ page },
   const root = await mkdtemp(path.join(os.tmpdir(), "group-phone-"));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
   try {
-    await seed(hub); await pair(page, hub); await workspace(page).locator(".conversation-row").filter({ hasText: "发布话题" }).click();
+    await seed(hub); await pair(page, hub);
+    await selectConversation(page, "发布话题", "产品群");
     await page.setViewportSize({ width: 390, height: 844 });
     await workspace(page).getByRole("button", { name: "查看对话详情", exact: true }).click();
     await page.getByRole("button", { name: "群组设置", exact: true }).click();
@@ -167,7 +167,7 @@ test("designated reply mode saves cleanly, displays responder accurately, and Ad
   try {
     await seed(hub);
     await pair(page, hub);
-    await workspace(page).locator(".group-tree-heading .conversation-row").click();
+    await workspace(page).locator(".conversation-inbox .conversation-row:has(.avatar.group)").click();
     await page.route("**/api/groups/same_group/settings", async route => {
       if (route.request().method() !== "GET" || initialSettingsRequested) return route.continue();
       initialSettingsRequested = true;

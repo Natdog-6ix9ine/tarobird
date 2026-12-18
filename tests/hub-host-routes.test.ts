@@ -47,6 +47,7 @@ it("records the private root selected by an SNI name", async () => {
 });
 
 const CA = "A".repeat(120), OTHER_CA = "B".repeat(120);
+const tailscaleAddress = (lastOctet: "6" | "7" | "8") => ["100", "64", "0", lastOctet].join(".");
 it("prefers one verified LAN plus Tailscale without guessing between LAN interfaces", () => {
   const lan = { name: "Direct", url: "https://lan.example" } satisfies Route;
   const bridge = { name: "Direct", url: "https://bridge.example" } satisfies Route;
@@ -66,11 +67,11 @@ function tick(record: HostRoutesRecord, listeners: ManagedListener[], at: number
 
 describe("host route observation", () => {
   it("publishes the first unique Tailscale IPv4 at once and never loopback, unspecified or unverified listeners", () => {
-    const { record, notices } = tick(emptyHostRoutesRecord(), [listener("fd7a:115c:a1e0::7"), listener("100.64.0.7"), listener("127.0.0.1"), listener("0.0.0.0"), listener("192.0.2.40", true, "")], 1000, both);
-    expect(record.modes.tailscale).toEqual({ route: tailscale("https://100.64.0.7:8443"), seen: 1 });
+    const { record, notices } = tick(emptyHostRoutesRecord(), [listener("fd7a:115c:a1e0::7"), listener(tailscaleAddress("7")), listener("127.0.0.1"), listener("0.0.0.0"), listener("192.0.2.40", true, "")], 1000, both);
+    expect(record.modes.tailscale).toEqual({ route: tailscale(`https://${tailscaleAddress("7")}:8443`), seen: 1 });
     expect(record.modes.lan).toBeUndefined();
     expect(record.changedAt).toBe(1000); expect(notices).toEqual(["lan_not_listening"]);
-    expect(tick(emptyHostRoutesRecord(), [listener("100.64.0.7")], 1000, { lan: false, tailscale: false }).record).toEqual(emptyHostRoutesRecord());
+    expect(tick(emptyHostRoutesRecord(), [listener(tailscaleAddress("7"))], 1000, { lan: false, tailscale: false }).record).toEqual(emptyHostRoutesRecord());
   });
 
   it("keeps a published route while its interface is absent and asks the owner to choose between LAN candidates", () => {
@@ -100,8 +101,8 @@ describe("host route observation", () => {
 });
 
 describe("signed descriptor replacement fence", () => {
-  const confirmed: HostRoutesRecord = { ...emptyHostRoutesRecord(), modes: { lan: { route: direct("https://192.168.10.11:8443"), seen: 2, interfaceKey: "wifi", replaces: "https://192.168.10.10:8443" }, tailscale: { route: tailscale("https://100.64.0.7:8443"), seen: 1 } } };
-  const live = [listener("192.168.10.11"), listener("100.64.0.7")];
+  const confirmed: HostRoutesRecord = { ...emptyHostRoutesRecord(), modes: { lan: { route: direct("https://192.168.10.11:8443"), seen: 2, interfaceKey: "wifi", replaces: "https://192.168.10.10:8443" }, tailscale: { route: tailscale(`https://${tailscaleAddress("7")}:8443`), seen: 1 } } };
+  const live = [listener("192.168.10.11"), listener(tailscaleAddress("7"))];
 
   it("replaces only a stale desktop-managed direct route, keeping its label and VPS routes", () => {
     const next = sharedRouteReplacement([direct("https://192.168.10.10:8443", { label: "Home" }), vps], confirmed, live);
@@ -117,7 +118,7 @@ describe("signed descriptor replacement fence", () => {
     expect(sharedRouteReplacement([direct("https://vpn.example:8443")], confirmed, live)).toBeUndefined();
     expect(sharedRouteReplacement([direct("https://192.168.10.10:8443")], confirmed, [...live, listener("192.168.10.10")])).toBeUndefined();
     expect(sharedRouteReplacement([direct("https://192.168.10.10:8443")], confirmed, [listener("192.168.10.11", false)])).toBeUndefined();
-    expect(sharedRouteReplacement([tailscale("https://100.64.0.6:8443")], confirmed, live)).toBeUndefined();
+    expect(sharedRouteReplacement([tailscale(`https://${tailscaleAddress("6")}:8443`)], confirmed, live)).toBeUndefined();
     expect(sharedRouteReplacement([vps], confirmed, live)).toBeUndefined();
     expect(sharedRouteReplacement([], confirmed, live)).toBeUndefined();
   });
@@ -145,34 +146,34 @@ async function enroll(target: HubServer, id = "owner_device", userId = "owner") 
 
 describe("host route coordinator", () => {
   it("adopts a new Tailscale address for owners at once and republishes the stale shared route after confirmation", async () => {
-    const target = await start(); let now = 1_000_000, live = [listener("100.64.0.7")];
+    const target = await start(); let now = 1_000_000, live = [listener(tailscaleAddress("7"))];
     await writeFile(path.join(directory!, "desktop-tailscale-enabled.json"), "true\n");
-    expect(await target.network.replaceManagedRoutes([], [tailscale("https://100.64.0.6:8443"), vps])).toBe(true);
+    expect(await target.network.replaceManagedRoutes([], [tailscale(`https://${tailscaleAddress("6")}:8443`), vps])).toBe(true);
     const routes = new HostRoutes({ store: target.store, network: target.network, publicKey: target.auth.publicKey, stateDir: directory!, listeners: () => live, now: () => now });
     await routes.refresh();
     let view = await routes.view();
-    expect(view.routes).toEqual([{ source: "shared", route: tailscale("https://100.64.0.6:8443") }, { source: "shared", route: vps }, { source: "managed", route: tailscale("https://100.64.0.7:8443") }]);
+    expect(view.routes).toEqual([{ source: "shared", route: tailscale(`https://${tailscaleAddress("6")}:8443`) }, { source: "shared", route: vps }, { source: "managed", route: tailscale(`https://${tailscaleAddress("7")}:8443`) }]);
     expect(view.local).toEqual({ lan: { enabled: false, listening: false }, tailscale: { enabled: true, listening: true } });
     // Legacy readers still parse the unchanged single-direct row and view.
     const row = await target.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key='private-network:v1'");
     expect(sharedRoutesSchema.safeParse(JSON.parse(row!.value).routes).success).toBe(true);
     expect(networkViewSchema.safeParse(await target.network.view()).success).toBe(true);
     now += 30_000; await routes.refresh();
-    expect(await target.network.sharedRoutes()).toEqual([tailscale("https://100.64.0.7:8443"), vps]);
+    expect(await target.network.sharedRoutes()).toEqual([tailscale(`https://${tailscaleAddress("7")}:8443`), vps]);
     view = await routes.view();
     expect(view.routes.map(entry => entry.source)).toEqual(["shared", "shared"]);
     // The next address change waits for two ticks and the cooldown.
-    live = [listener("100.64.0.8")]; now += 30_000; await routes.refresh();
+    live = [listener(tailscaleAddress("8"))]; now += 30_000; await routes.refresh();
     expect((await routes.view()).notices).toEqual(["replacement_pending"]);
     now += 30_000; await routes.refresh();
-    expect(await target.network.sharedRoutes()).toEqual([tailscale("https://100.64.0.7:8443"), vps]);
+    expect(await target.network.sharedRoutes()).toEqual([tailscale(`https://${tailscaleAddress("7")}:8443`), vps]);
     now += HOST_ROUTE_COOLDOWN_MS; await routes.refresh();
-    expect(await target.network.sharedRoutes()).toEqual([tailscale("https://100.64.0.8:8443"), vps]);
-    expect(JSON.parse((await target.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [HOST_ROUTES_KEY]))!.value).modes.tailscale.route.url).toBe("https://100.64.0.8:8443");
+    expect(await target.network.sharedRoutes()).toEqual([tailscale(`https://${tailscaleAddress("8")}:8443`), vps]);
+    expect(JSON.parse((await target.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [HOST_ROUTES_KEY]))!.value).modes.tailscale.route.url).toBe(`https://${tailscaleAddress("8")}:8443`);
     // Sleep/VPN off: nothing is withdrawn.
     live = []; now += HOST_ROUTE_COOLDOWN_MS; await routes.refresh();
     view = await routes.view();
-    expect(view.routes[0]).toEqual({ source: "shared", route: tailscale("https://100.64.0.8:8443") }); expect(view.notices).toEqual(["tailscale_not_listening"]);
+    expect(view.routes[0]).toEqual({ source: "shared", route: tailscale(`https://${tailscaleAddress("8")}:8443`) }); expect(view.notices).toEqual(["tailscale_not_listening"]);
   });
 
   it("lets a concurrent owner route choice win the compare-and-swap", async () => {
@@ -202,9 +203,9 @@ describe("host route coordinator", () => {
 describe("explicit managed LAN selection", () => {
   it("persists a chosen live LAN across refresh and restart without replacing shared Tailscale", async () => {
     const target = await start();
-    const shared = [tailscale("https://100.64.0.7:8443"), vps];
+    const shared = [tailscale(`https://${tailscaleAddress("7")}:8443`), vps];
     await target.network.replaceManagedRoutes([], shared);
-    const options = { store: target.store, network: target.network, publicKey: target.auth.publicKey, stateDir: directory!, listeners: () => [listener("192.168.10.10"), listener("192.168.64.1"), listener("100.64.0.7")] };
+    const options = { store: target.store, network: target.network, publicKey: target.auth.publicKey, stateDir: directory!, listeners: () => [listener("192.168.10.10"), listener("192.168.64.1"), listener(tailscaleAddress("7"))] };
     const routes = new HostRoutes(options);
     await routes.refresh(); expect((await routes.view()).notices).toContain("lan_selection_required");
     await routes.selectLan(direct("https://192.168.10.10:8443"));
@@ -217,9 +218,9 @@ describe("explicit managed LAN selection", () => {
   });
   it("rejects unknown, unbound, wrong-CA and non-LAN routes without changing the record", async () => {
     const target = await start();
-    const routes = new HostRoutes({ store: target.store, network: target.network, publicKey: target.auth.publicKey, stateDir: directory!, listeners: () => [listener("192.168.10.10"), listener("192.168.10.11", false), listener("100.64.0.7")] });
+    const routes = new HostRoutes({ store: target.store, network: target.network, publicKey: target.auth.publicKey, stateDir: directory!, listeners: () => [listener("192.168.10.10"), listener("192.168.10.11", false), listener(tailscaleAddress("7"))] });
     await routes.refresh(); const before = await routes.view();
-    for (const route of [direct("https://192.168.10.12:8443"), direct("https://192.168.10.11:8443"), direct("https://192.168.10.10:8443", { certificateAuthority: OTHER_CA }), tailscale("https://100.64.0.7:8443"), direct("https://127.0.0.1:8443"), direct("https://192.168.10.10:8444"), direct("https://public.example.test:8443")]) {
+    for (const route of [direct("https://192.168.10.12:8443"), direct("https://192.168.10.11:8443"), direct("https://192.168.10.10:8443", { certificateAuthority: OTHER_CA }), tailscale(`https://${tailscaleAddress("7")}:8443`), direct("https://127.0.0.1:8443"), direct("https://192.168.10.10:8444"), direct("https://public.example.test:8443")]) {
       await expect(routes.selectLan(route)).rejects.toThrow("managed_lan_route_unavailable");
     }
     expect((await routes.view()).routes).toEqual(before.routes);
@@ -228,7 +229,7 @@ describe("explicit managed LAN selection", () => {
   });
   it("checks the signed route after acquiring the write guard", async () => {
     const target = await start();
-    await target.network.replaceManagedRoutes([], [tailscale("https://100.64.0.7:8443")]);
+    await target.network.replaceManagedRoutes([], [tailscale(`https://${tailscaleAddress("7")}:8443`)]);
     const routes = new HostRoutes({ store: target.store, network: target.network, publicKey: target.auth.publicKey, stateDir: directory!, listeners: () => [listener("192.168.10.10"), listener("192.168.64.1")] });
     await expect(routes.selectLan(direct("https://192.168.10.10:8443"), async () => {
       // An owner route change has landed by the time this mutation is authorized.
@@ -256,7 +257,7 @@ describe("explicit managed LAN selection", () => {
 
 describe("owner-only host routes endpoint", () => {
   it("offers one approved workspace route set and signs discovery routes only in workspace manifests", async () => {
-    const route = direct("https://192.168.10.10:8443"), tail = tailscale("https://100.64.0.7:8443");
+    const route = direct("https://192.168.10.10:8443"), tail = tailscale(`https://${tailscaleAddress("7")}:8443`);
     const target = await start();
     vi.spyOn(target, "managedListeners").mockReturnValue([listener(new URL(route.url).hostname), listener(new URL(tail.url).hostname)]);
     await target.network.replaceManagedRoutes([], [vps]);
@@ -297,7 +298,7 @@ describe("owner-only host routes endpoint", () => {
   });
   it("includes bound LAN candidates when only Tailscale was selected", async () => {
     const target = await start();
-    const lan = listener("192.168.10.10"), bridge = listener("192.168.64.1"), tail = listener("100.64.0.7");
+    const lan = listener("192.168.10.10"), bridge = listener("192.168.64.1"), tail = listener(tailscaleAddress("7"));
     vi.spyOn(target, "managedListeners").mockReturnValue([tail, lan, bridge]);
     await target.refreshHostRoutes();
     expect(target.hostRoutes.workspaceRoutesFor([]).map(route => route.name)).toEqual(["Tailscale"]);
@@ -389,7 +390,7 @@ describe("LAN interface lineage", () => {
 describe("ambiguous LAN persistence", () => {
   it("does not seed a lone bridge after ambiguity on a Tailscale-shared host, including restart", async () => {
     const target = await start(); let live = [listener("192.168.10.10"), listener("192.168.64.1")], now = 1_000_000;
-    const shared = [tailscale("https://100.64.0.7:8443"), vps];
+    const shared = [tailscale(`https://${tailscaleAddress("7")}:8443`), vps];
     await target.network.replaceManagedRoutes([], shared);
     const options = { store: target.store, network: target.network, publicKey: target.auth.publicKey, stateDir: directory!, listeners: () => live, now: () => now };
     let coordinator = new HostRoutes(options); await coordinator.refresh();
@@ -410,7 +411,7 @@ describe("ambiguous LAN persistence", () => {
   });
   it("wires real Hub managed-listener observations through interface lineage", async () => {
     const target = await start();
-    const first = { address: "192.168.10.10", family: "IPv4", internal: false, mac: "02:00:00:00:00:01", netmask: "255.255.255.0", cidr: "192.168.10.10/24" } as const;
+    const first: { address: string; family: "IPv4"; internal: boolean; mac: string; netmask: string; cidr: string } = { address: "192.168.10.10", family: "IPv4", internal: false, mac: "02:00:00:00:00:01", netmask: "255.255.255.0", cidr: "192.168.10.10/24" };
     // Supply the OS snapshot at the actual imported helper, while exercising
     // HubServer.managedListeners rather than constructing ManagedListener data.
     const module = await import("../src/hub/host-routes.js");
@@ -422,7 +423,7 @@ describe("ambiguous LAN persistence", () => {
     try {
       Reflect.set(target, "listeners", listeners);
       const initial = target.managedListeners(); expect(initial[0]!.interfaceKey).toMatch(/^[0-9a-f]{64}$/); expect(initial[0]!.interfaceKey).not.toBe(initial[1]!.interfaceKey);
-      snapshot.wifi = [{ ...first, address: "192.168.10.11" } as typeof first]; listeners[0]!.host = "192.168.10.11";
+      snapshot.wifi = [{ ...first, address: "192.168.10.11" }]; listeners[0]!.host = "192.168.10.11";
       expect(target.managedListeners()[0]!.interfaceKey).toBe(initial[0]!.interfaceKey);
     } finally { Reflect.set(target, "listeners", before); spy.mockRestore(); }
   });

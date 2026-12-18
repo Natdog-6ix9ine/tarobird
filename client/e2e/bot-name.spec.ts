@@ -1,3 +1,4 @@
+import { openBotSettings } from "./fixtures/bot-settings.js";
 import { setListOption } from "./fixtures/mobile.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { HOST_PROFILE_KEY } from "../../src/hub/host-profile.js";
@@ -28,11 +29,11 @@ async function pair(page: Page, target = hub, name = "测试主机", add = false
   await target.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
   await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await waitForClientOnline(page); await showDisconnectedBots(page);
 }
-async function openDesktop(page: Page, botId = "alpha", host?: string) {
+async function openDesktop(page: Page, host?: string) {
   const workspace = page.locator(".host-workspace:not([hidden])");
   const scope = host ? workspace.getByRole("region", { name: `主机：${host}`, exact: true }) : workspace;
-  await scope.locator(`[data-bot-id="${botId}"] .bot-identity`).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Bot 设置", exact: true }).click();
+  await scope.locator('.conversation-inbox .conversation-row').filter({ hasText: "旅行计划" }).click();
+  await openBotSettings(page);
 }
 async function begin(page: Page, value: string) {
   await settings(page).getByRole("button", { name: "修改 Bot 名称", exact: true }).click();
@@ -77,8 +78,10 @@ test("desktop and phone rename an offline Bot, synchronize names and retain avat
     await expect(settings(page).locator(".bot-name-setting strong")).toHaveText("我的研究伙伴");
     expect((await hub.store.conversations("owner"))[0]!.title).toBe("旅行计划");
     await page.reload(); await waitForClientOnline(page);
-    await expect(page.locator('.host-workspace:not([hidden]) [data-bot-id="alpha"] .bot-identity')).toContainText("我的研究伙伴");
-    await openDesktop(page, "beta"); await begin(page, "写作伙伴"); await save(page);
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-row .inbox-row-bot')).toContainText("我的研究伙伴");
+    await settings(phone).getByRole("button", { name: "关闭 Bot 设置", exact: true }).tap();
+    await mobileHome(phone).getByRole("button", { name: "未建对话的 Bot 的 Bot 设置", exact: true }).tap();
+    await begin(phone, "写作伙伴"); await save(phone);
     expect(await hub.store.botName("owner", "beta")).toEqual({ name: "写作伙伴" });
     expect(await hub.store.conversations("owner")).toHaveLength(1);
   } finally { await phone.close(); }
@@ -110,7 +113,7 @@ test("late save receipts cannot overwrite a newer name or rename the same Bot ID
     await b.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('alpha','研究助手','fixture')");
     await pair(page, hub, "主机甲"); await pair(page, b, "主机乙", true); await pair(other);
     await setListOption(page, '按主机分组', true);
-    await openDesktop(page, "alpha", "主机甲"); await openDesktop(other);
+    await openDesktop(page, "主机甲"); await openDesktop(other);
     await page.route(`${hub.url}/api/bots/alpha/name`, async route => {
       if (route.request().method() !== "PUT") { await route.continue(); return; }
       const response = await route.fetch(); await receipt; await route.fulfill({ response });

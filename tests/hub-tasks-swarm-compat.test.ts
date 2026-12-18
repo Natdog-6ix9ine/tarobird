@@ -228,11 +228,11 @@ describe("Hub and Gateway /tasks Swarm compatibility", () => {
 
     const adapter = new AntigravityAcpAdapter("agy", { brainDir, workspacePath: directory });
     try {
-      const bridge = { handleAuthorizedMessage: async () => {}, listTasks: () => adapter.listTasks(sessionId) };
+      const bridge = { handleAuthorizedMessage: async () => ({ text: "" }), listTasks: () => adapter.listTasks(sessionId) };
       const callGateway = (capabilities: string[], conversationId: string) => gatewayEngineTasks(bridge, {
         canSteerConversation: async () => true,
         transport: { capabilities },
-      } as GatewayChannel, directory)("tasks.list", { conversationId });
+      } as unknown as GatewayChannel, directory)("tasks.list", { conversationId });
 
       const secret = randomBytes(32).toString("base64url");
       await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", ["agy", "agy", hashSecret(secret)]);

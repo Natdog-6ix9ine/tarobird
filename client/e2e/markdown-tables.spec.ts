@@ -7,6 +7,7 @@ import { HubServer } from "../../src/hub/server.js";
 import { showDisconnectedBots, selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 import { messageAction } from "./fixtures/message-actions.js";
 import { openSettings, closeSettings } from "./fixtures/settings.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 const note = "⚠️ 核对提示：若它是退款，账上应有一笔对应的**原始消费**。目前只有另一笔消费记录，需要一起核对，暂时保留在待确认项目中。";
 // Six columns deliberately exceed even the denser desktop table layout.
@@ -104,7 +105,7 @@ test("user-sent tables keep their content width in desktop bubbles, quotes and n
     }
     // The ADHD board renders each conversation in a narrower pane.
     await page.setViewportSize({ width: 1500, height: 900 });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: new RegExp(`^加入面板：.* · ${chat.title}$`) }).check();
     await expect.poll(async () => (await fits(user.id)).fits).toBe(true);
     expect((await fits(user.id)).viewport).toBeGreaterThan(200);

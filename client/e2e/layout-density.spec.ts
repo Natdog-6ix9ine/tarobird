@@ -141,11 +141,11 @@ for (const width of [390, 1360]) test(`density changes layout without changing r
     await page.setViewportSize({ width, height: 844 }); await pair(page, hub);
     await expect(page.locator('html')).toHaveAttribute('data-density', width <= 760 ? 'compact' : 'standard');
     await page.screenshot({ path: info.outputPath('default-density.png'), animations: 'disabled' });
-    if (width > 760) await page.getByRole('button', { name: '按对话', exact: true }).click();
+    if (width > 760) await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     await selectConversation(page, chat.title);
     await page.getByRole('textbox', { name: '消息', exact: true }).fill('切换密度也要保留这份草稿');
     const measurements: Record<string, number> = {};
-    const treeMeasurements: Record<string, number> = {};
+    const groupMeasurements: Record<string, number> = {};
     for (const [density, label] of [['standard', '标准'], ['comfortable', '宽松'], ['compact', '紧凑']]) {
       await openSettings(page);
       const font = page.getByRole('slider', { name: '字号', exact: true });
@@ -182,18 +182,16 @@ for (const width of [390, 1360]) test(`density changes layout without changing r
       })).toBe(true);
       await list.screenshot({ path: info.outputPath(`list-${density}.png`), animations: 'disabled' });
       if (width > 760) {
-        await list.getByRole('button', { name: '按 Bot', exact: true }).click();
-        treeMeasurements[density] = (await row.boundingBox())!.height;
-        await expect(row).toBeVisible();
-        await list.screenshot({ path: info.outputPath(`bot-tree-${density}.png`), animations: 'disabled' });
-        await list.getByRole('button', { name: '按对话', exact: true }).click();
+        const groupHeight = (await list.locator(`[data-conversation-id="${group.id}"]`).boundingBox())!.height;
+        groupMeasurements[density] = groupHeight;
+        expect(groupHeight).toBe(measurements[density]);
       }
     }
     expect(measurements.compact).toBeLessThan(measurements.standard!);
     expect(measurements.comfortable).toBeGreaterThan(measurements.standard!);
     if (width > 760) {
-      expect(treeMeasurements.compact).toBeLessThan(treeMeasurements.standard!);
-      expect(treeMeasurements.comfortable).toBeGreaterThan(treeMeasurements.standard!);
+      expect(groupMeasurements.compact).toBeLessThan(groupMeasurements.standard!);
+      expect(groupMeasurements.comfortable).toBeGreaterThan(groupMeasurements.standard!);
     }
     await page.reload(); await waitForClientOnline(page);
     await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');

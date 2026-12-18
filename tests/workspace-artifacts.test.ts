@@ -18,7 +18,11 @@ it.each(["gateway", "feishu"] as const)("writes %s attachments without moving or
   const stateDir = await fixture(), workspace = path.join(stateDir, "workspace");
   const oldFile = path.join(workspace, ".lark-files", "previous", "input", "notes.txt");
   await mkdir(path.dirname(oldFile), { recursive: true }); await writeFile(oldFile, "old bytes");
-  const channel = { downloadResource: async () => Buffer.from("new bytes") } as CoreChannelLike;
+  const channel: CoreChannelLike = {
+    send: async () => ({ messageId: "sent" }),
+    stream: async () => ({ messageId: "stream" }),
+    downloadResource: async () => Buffer.from("new bytes"),
+  };
   const files = await withChannelProfile(profile, () => downloadCoreAttachments({
     stateDir, channel, messageId: "current", attachments: [{ kind: "file", fileKey: "file", fileName: "notes.txt" }],
   }));

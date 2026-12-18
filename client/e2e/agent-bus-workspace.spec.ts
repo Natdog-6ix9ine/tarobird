@@ -18,6 +18,7 @@ import { clickAppAction } from "./fixtures/desktop-actions.js";
 import { waitForClientOnline } from "./fixtures/mobile.js";
 import { openSettings, closeSettings } from "./fixtures/settings.js";
 import { settleReadingLayout } from "./fixtures/reading-position.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // These are production App/Hub browser journeys. Pairing, directory, history,
 // and ADHD persistence are real; Agent Bus responses are controlled fixtures.
@@ -178,7 +179,7 @@ test("returning from Agent Bus keeps the ADHD viewport free of outer scrollbars"
   try {
     // Exercise classic scrollbars as used by macOS's Always preference.
     await page.addStyleTag({ content: "::-webkit-scrollbar{width:16px;height:16px}::-webkit-scrollbar-thumb{background:#111}" });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const id of ids) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${names[ids.indexOf(id)]}记录`, exact: true }).check();
     const draft = page.locator('.adhd-card[data-pane-conversation="chat_main"] .composer textarea');
     await draft.fill("关闭 Bus 也保留这份草稿");
@@ -251,7 +252,7 @@ for (const deviceScaleFactor of [1, 1.25, 1.5]) test.describe(`ADHD viewport at 
     });
     try {
       await page.addStyleTag({ content: "::-webkit-scrollbar{width:17px;height:17px}::-webkit-scrollbar-thumb{background:#111}" });
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       for (const id of ids) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${names[ids.indexOf(id)]}记录`, exact: true }).check();
       const first = page.locator('.adhd-card[data-pane-conversation="chat_main"]');
       const draft = first.locator(".composer textarea");
@@ -309,9 +310,9 @@ test("Bus is an inline folder group below list modes and shares conversation scr
     await new ConversationFolders(hub.store.db).change("owner", { type: "create", id: "work", name: "工作", conversationId: "chat_main", revision: 0 });
   });
   try {
-    await page.getByRole("button", { name: "按对话", exact: true }).filter({ visible: true }).click();
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     for (const mode of ["chat", "adhd"] as const) {
-      if (mode === "adhd") await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      if (mode === "adhd") await openAdhdBoard(page);
       const sidebar = page.locator(mode === "adhd" ? ".adhd-shell .sidebar" : ".host-workspace:not([hidden]) .sidebar");
       const list = sidebar.locator(mode === "adhd" ? ".adhd-picker-list" : ".host-directory");
       const group = sidebar.locator(".agent-bus-list"), heading = group.locator(".folder-heading");
@@ -322,7 +323,7 @@ test("Bus is an inline folder group below list modes and shares conversation scr
       await expect(group).toHaveCSS("max-height", "none");
       // Folder actions now live in the group context menu; there is no
       // standalone toolbar row. Keep checking the actual list ordering.
-      const modes = await sidebar.getByRole("group", { name: "列表排列方式", exact: true }).boundingBox(), box = await heading.boundingBox();
+      const modes = await sidebar.getByRole("group", { name: "切换视图", exact: true }).boundingBox(), box = await heading.boundingBox();
       expect(box!.y).toBeGreaterThanOrEqual(modes!.y + modes!.height);
       const folderHeading = sidebar.locator('[data-folder-id="work"] > .folder-heading');
       const style = (element: Element) => { const s = getComputedStyle(element); return { font: s.fontSize, padding: s.padding, minHeight: s.minHeight }; };
@@ -360,7 +361,7 @@ test("saved Bus groups collapse across desktop layouts without closing panes or 
     await expect(group().locator(".agent-bus-saved")).toHaveCount(4);
     await expect(group().locator(".agent-bus-list-count")).toHaveText("4");
     const expandedHeight = (await group().boundingBox())!.height;
-    await group().getByRole("button", { name: "收起工作流 列表", exact: true }).click();
+    await group().getByRole("button", { name: "收起 Agent Bus 列表", exact: true }).click();
     await expect(group().getByRole("button", { name: "展开 Agent Bus 列表", exact: true })).toHaveAttribute("aria-expanded", "false");
     await expect(group().getByRole("button", { name: "打开工作流：协作 1", exact: true })).toBeHidden();
     expect((await group().boundingBox())!.height).toBeLessThan(expandedHeight - 80);
@@ -379,7 +380,7 @@ test("saved Bus groups collapse across desktop layouts without closing panes or 
     expect(paneCount).toBeGreaterThan(0);
     const composer = panes.first().locator(".composer textarea");
     await composer.fill("成员窗口的草稿");
-    await group().getByRole("button", { name: "收起工作流 列表", exact: true }).click();
+    await group().getByRole("button", { name: "收起 Agent Bus 列表", exact: true }).click();
     await expect(panes).toHaveCount(paneCount);
     await expect(composer).toHaveValue("成员窗口的草稿");
     await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toHaveValue("尚未发送的协作草稿");
@@ -937,7 +938,7 @@ test("same Bus and conversation IDs stay bound to their host; the phone has no A
     await clickAppAction(page, "网络与连接");
     await page.getByRole("button", { name: "加入网络", exact: true }).click({ timeout: 5000 });
     await pair(page, b, "主机 B");
-    await page.getByRole("button", { name: "按对话", exact: true }).filter({ visible: true }).click();
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     const visibleSidebar = () => page.locator(".host-workspace:not([hidden]) .sidebar");
     for (const grouped of [false, true]) {
       await setListOption(page, '按主机分组', grouped);
@@ -1609,7 +1610,7 @@ test("saving and explicitly revealing a Bus brings its appended panes into view 
     for (let index = 0; index < 8; index++) oldChats.push(await hub.store.createConversation("owner", ["writer"], `原有窗口 ${index + 1}`, `old_${index}`));
   });
   try {
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of oldChats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("2");
     const grid = page.locator(".adhd-grid"), cards = page.locator(".adhd-card"), original = oldChats.map(chat => chat.id);
@@ -1726,7 +1727,7 @@ test("reduced-motion Bus reveal waits for a late column change before correcting
     for (let index = 0; index < 8; index++) oldChats.push(await hub.store.createConversation("owner", ["writer"], `原有窗口 ${index + 1}`, `old_${index}`));
   });
   try {
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of oldChats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("2");
     const grid = page.locator(".adhd-grid");
@@ -1767,7 +1768,7 @@ test("Bus reveal at capacity keeps existing panes and reveals an available membe
     for (let index = 0; index < 11; index++) oldChats.push(await hub.store.createConversation("owner", ["analysis"], `满板窗口 ${index + 1}`, `full_${index}`));
   });
   try {
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of oldChats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     await page.getByRole("checkbox", { name: "加入面板：测试主机 · 写作助手记录", exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("2");
@@ -1943,7 +1944,7 @@ test("ordinary ADHD entry never replays an old or cancelled Bus navigation inten
   const f = await setup(page, [workspace()]);
   const release = () => page.evaluate(() => (window as unknown as { busDraftReceipts: { release: () => void } }).busDraftReceipts.release());
   const enterOrdinary = async () => {
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(page.locator(".adhd-shell")).toBeVisible();
     await expect(panel(page)).not.toBeVisible();
   };
@@ -1981,7 +1982,7 @@ test("ordinary ADHD entry never replays an old or cancelled Bus navigation inten
     await expect(confirm).not.toBeVisible();
     await expect(page.locator(".adhd-shell")).toHaveCount(0);
     await expect(page.getByText("draft-32.txt", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await confirm.getByRole("button", { name: "放弃未保存的修改", exact: true }).click();
     await expect(page.locator(".adhd-shell")).toBeVisible();
     await expect(panel(page)).not.toBeVisible();
@@ -2017,7 +2018,7 @@ test("real Hub Bus stage records keep streaming without taking over ordinary cha
     const row = chat.locator(`[data-message-id="${record.id}"]`);
     await expect(row).toContainText("独立成员仍在执行");
     await idle();
-    await expect(row.locator(".message-avatar")).not.toHaveClass(/is-working|is-pending/);
+    await expect(row.locator(".message-body")).not.toHaveClass(/is-working|is-pending/);
     await expect(row.getByRole("button", { name: "转发消息", exact: true })).toBeDisabled();
     await expect(row.getByRole("button", { name: "转发消息", exact: true })).toHaveAttribute("title", "生成完成后可转发");
     expect((await f.hub.store.snapshot("owner", "chat_research")).messages.find(message => message.id === record.id)?.status).toBe("streaming");

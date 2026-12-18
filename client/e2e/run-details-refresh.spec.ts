@@ -20,7 +20,7 @@ for (const viewport of [
     await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/run-details-refresh.html?empty=1");
     await page.evaluate(() => (window as any).runRefreshFixture.tick());
     await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
-    const panel = page.getByRole("dialog", { name: "运行过程", exact: true });
+    const panel = page.getByRole("region", { name: "运行过程", exact: true });
     const search = panel.getByRole("textbox", { name: "搜索过程记录" });
     await expect(panel.getByText("尚无过程记录", { exact: true })).toBeVisible();
     await expect(panel.getByText("收到过程记录后会自动显示。", { exact: true })).toBeVisible();
@@ -31,8 +31,8 @@ for (const viewport of [
       const box = (await panel.boundingBox())!;
       for (const control of [search, panel.getByRole("button", { name: "搜索", exact: true }), panel.getByRole("button", { name: "刷新过程记录" }), panel.getByRole("button", { name: "导出过程记录" })]) {
         const rect = (await control.boundingBox())!;
-        expect(rect.x).toBeGreaterThanOrEqual(box.x + 16);
-        expect(rect.x + rect.width).toBeLessThanOrEqual(box.x + box.width - 15);
+        expect(rect.x).toBeGreaterThanOrEqual(box.x);
+        expect(rect.x + rect.width).toBeLessThanOrEqual(box.x + box.width + 1);
         expect(rect.y + rect.height).toBeLessThanOrEqual(viewport.height);
         if (viewport.touch && control !== search) expect(rect.height).toBeGreaterThanOrEqual(44);
       }
@@ -60,6 +60,28 @@ for (const viewport of [
     await panel.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await expect(panel).toHaveCount(0);
   } finally { await context.close(); }
+});
+
+for (const count of [50, 51]) test(`inline process and panel threshold at ${count} actions`, async ({ page }) => {
+  await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/run-details-refresh.html?count=" + count);
+  const trigger = page.locator(".run-process-trigger"), link = page.getByRole("button", { name: "在面板中查看全部" });
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(await page.evaluate(() => (window as any).runRefreshFixture.counts().requests)).toBe(0);
+  await trigger.press("Enter");
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "运行过程" })).toBeVisible();
+  if (count > 50) {
+    await link.click();
+    const panel = page.getByRole("dialog", { name: "运行过程" });
+    await expect(panel.locator(".run-step")).toHaveCount(1);
+    await panel.getByRole("button", { name: "关闭运行过程" }).click();
+    await expect(link).toBeFocused();
+  } else await expect(link).toHaveCount(0);
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".run-inline-details")).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 });
 
 for (const width of [390, 1360]) test(`process disclosure has exactly one indicator across theme families at ${width}px`, async ({ page }, info) => {

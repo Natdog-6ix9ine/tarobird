@@ -48,7 +48,6 @@ test("independent conversation avatars sync from phone and desktop without chang
     const second = await hub.store.createConversation("owner", ["alpha"], "工作笔记", "second");
     await hub.store.publishBotMessage("alpha", { conversationId: first.id, blocks: [{ type: "text", text: "我仍然使用自己的 Bot 头像。" }] });
     await pair(desktop, hub); await pair(phone, hub);
-    await desktop.getByRole("button", { name: "按对话", exact: true }).click();
     // Native-style hold opens the phone action sheet without selecting the chat.
     const row = phoneRow(phone, first.id);
     if (info.project.use.browserName !== "webkit") {
@@ -71,7 +70,8 @@ test("independent conversation avatars sync from phone and desktop without chang
     await expect(desktopRow(desktop, second.id).locator('[data-avatar="bot:alpha"]')).toHaveAttribute("data-preset", defaultBotAvatar("alpha").id);
     await selectConversation(phone, first.title);
     await customImage(phone.getByRole("button", { name: "查看对话详情", exact: true }), first.id);
-    await expect(phone.locator('.message-avatar.bot [data-avatar="bot:alpha"]')).toHaveAttribute("data-preset", defaultBotAvatar("alpha").id);
+    await expect(phone.locator('.message.bot .message-meta strong').first()).toBeVisible();
+    await expect(phone.locator('.message-avatar')).toHaveCount(0);
     await selectConversation(desktop, first.title);
     await desktop.getByRole("textbox", { name: "消息", exact: true }).fill("未发送的旅行草稿");
     await desktopEdit(desktop, second.id);
@@ -103,18 +103,7 @@ test("independent conversation avatars sync from phone and desktop without chang
     await expect(desktopRow(desktop, first.id).locator('[data-avatar="bot:alpha"]')).toHaveAttribute("data-preset", defaultBotAvatar("alpha").id);
     await customImage(desktopRow(desktop, second.id), second.id);
     await desktop.reload(); await waitForClientOnline(desktop); await customImage(desktopRow(desktop, second.id), second.id);
-    await desktop.getByRole("button", { name: "按 Bot", exact: true }).click();
-    await desktopRow(desktop, second.id).click({ button: "right" });
-    await expect(desktop.getByRole("menuitem", { name: "设置对话头像", exact: true })).toHaveCount(0);
-    await desktop.keyboard.press("Escape");
-    await desktop.getByRole("button", { name: "按对话", exact: true }).click();
-    // The next reload deliberately stops the Hub; wait for this device-local
-    // layout write as well as the already-persisted offline-Bot preference.
-    await expect.poll(() => desktop.evaluate(async () => {
-      const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open('tarocub-hosts-v1'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-      try { return await new Promise<string | undefined>((resolve, reject) => { const request = db.transaction('meta').objectStore('meta').get('preferences'); request.onsuccess = () => resolve(request.result && JSON.parse(request.result).sidebarLayout); request.onerror = () => reject(request.error); }); }
-      finally { db.close(); }
-    })).toBe('conversations');
+    // The next reload deliberately stops the Hub; the offline-Bot preference was already persisted by pair().
     await desktop.evaluate(async () => { await navigator.serviceWorker.ready; });
     await expect.poll(() => desktop.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
     await hub.close(); await desktop.reload({ waitUntil: "domcontentloaded" }); await customImage(desktopRow(desktop, second.id), second.id);
@@ -129,7 +118,7 @@ test("a missing conversation avatar editor can close without losing the active c
   try {
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('alpha','助手','fixture')");
     const chat = await hub.store.createConversation("owner", ["alpha"], "草稿保留", "draft");
-    await pair(page, hub); await page.getByRole("button", { name: "按对话", exact: true }).click();
+    await pair(page, hub);
     await selectConversation(page, chat.title);
     await page.getByRole("textbox", { name: "消息", exact: true }).fill("不能丢失的草稿");
     await page.route("**/AvatarEditorDialog-*.js", route => route.abort());
@@ -158,7 +147,6 @@ test("conversation avatar menus resolve the clicked host with equal conversation
     await b.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" }); await showDisconnectedBots(page); await waitForClientOnline(page);
     const workspace = page.locator('.host-workspace:not([hidden])');
-    await workspace.getByRole("button", { name: "按对话", exact: true }).click();
     await setListOption(page, '按主机分组', true);
     const first = workspace.getByRole("region", { name: "主机：主机甲", exact: true }).locator('.conversation-row[data-conversation-id="same_chat"]');
     const second = workspace.getByRole("region", { name: "主机：主机乙", exact: true }).locator('.conversation-row[data-conversation-id="same_chat"]');
@@ -202,7 +190,7 @@ test("older hosts keep direct conversation avatar editing disabled without affec
         socket.send(JSON.stringify(frame));
       });
     });
-    await pair(page, hub); await page.getByRole("button", { name: "按对话", exact: true }).click();
+    await pair(page, hub);
     await desktopRow(page, chat.id).click({ button: "right" });
     const action = page.getByRole("menuitem", { name: "设置对话头像", exact: true });
     await expect(action).toBeDisabled(); await expect(action).toHaveAttribute("title", "升级此主机后即可设置对话头像");

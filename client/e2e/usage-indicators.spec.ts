@@ -15,6 +15,7 @@ import { clickAppAction } from "./fixtures/desktop-actions.js";
 import { selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 import { createServer } from "./fixtures/vite.js";
 import type { multipleHosts } from "./fixtures/multiple-hosts.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 type QuotaLimit = { id: "primary" | "secondary"; used: number; period: number } & ({ resetHours: number } | { resetsAt: string });
@@ -197,7 +198,7 @@ test("ADHD panes show no symbols and ask for no readings", async ({ page }) => {
     await selectConversation(page, "有读数");
     await expect(workspace(page).locator(".usage-indicators")).toBeVisible();
     const before = seen.length;
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const title of ["有读数", "只有上下文"]) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${title}`, exact: true }).check();
     await expect(page.locator(".adhd-card")).toHaveCount(2);
     await expect(page.locator(".adhd-card .composer")).toHaveCount(2);

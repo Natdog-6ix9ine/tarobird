@@ -13,6 +13,7 @@ import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { widgetBlock } from "../../src/client-protocol/widget.js";
 import { pairingLink } from "../src/pairing-link.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // Chromium's CDP drag pipeline delivers real disk-backed Files and directory
 // entries, and withholds `drop` while the page leaves dropEffect "none". This is
@@ -278,7 +279,7 @@ test("ADHD: only the exact pane receives files; board space and read-only panes 
   const env = await setup();
   try {
     await pair(page, env.hub); await selectConversation(page, env.first.title);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of [env.first, env.second]) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     const left = pane(page, env.first.id), right = pane(page, env.second.id), drag = await osDrag(page), data = { files: [env.file("notes.txt")] };
     await expect(right.locator(".composer textarea")).toBeEnabled();

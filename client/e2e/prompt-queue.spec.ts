@@ -12,6 +12,7 @@ import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import type { GatewayChannel } from "../../src/gateway/channel.js";
 import { blocksText } from "../../src/client-protocol/index.js";
 import { showDisconnectedBots, selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // These tests deliberately hold HTTP reads. WebKit service-worker fetches bypass
 // page.route, so keep interception deterministic; offline shell has its own suites.
@@ -67,7 +68,7 @@ for (const layout of ["phone", "desktop", "adhd"] as const) test(`move to front 
     await page.setViewportSize({ width: layout === "phone" ? 320 : 1500, height: 900 });
     await pair(page, hub, chat.title);
     if (layout === "adhd") {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: `加入面板：排队测试主机 · ${chat.title}`, exact: true }).check();
     }
     const composer = page.locator(".composer textarea").filter({ visible: true }); await composer.fill("主输入框草稿");
@@ -170,7 +171,7 @@ for (const adhd of [false, true]) test(`queue context menu locates the exact bub
     }
     await page.setViewportSize({ width: 1500, height: 900 }); await pair(page, hub, chat.title);
     if (adhd) {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: `加入面板：定位测试主机 · ${chat.title}`, exact: true }).check();
     }
     const composer = page.locator(".composer textarea").filter({ visible: true }); await composer.fill("未发送的主输入框草稿");
@@ -227,7 +228,7 @@ for (const platform of ["MacIntel", "Win32"]) for (const adhd of [false, true]) 
     const message = (await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "pending", text: "hello 中文", attachments: [] })).message;
     await page.setViewportSize({ width: 1500, height: 850 }); await pair(page, hub, chat.title);
     if (adhd) {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await page.getByRole("checkbox", { name: `加入面板：换行测试主机 · ${chat.title}`, exact: true }).check();
     }
     const composer = page.locator(".composer textarea").filter({ visible: true });
@@ -314,7 +315,7 @@ test("long queues scroll inside their drawer without overflowing ADHD or ordinar
     };
     for (const adhd of [false, true]) {
       if (adhd) {
-        await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+        await openAdhdBoard(page);
         await page.getByRole("checkbox", { name: `加入面板：队列测试主机 · ${chat.title}`, exact: true }).check();
       }
       for (const width of [1500, 1100]) {

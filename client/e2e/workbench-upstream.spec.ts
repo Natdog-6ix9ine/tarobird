@@ -41,7 +41,8 @@ for (const format of ["slides"]) test(`${format} persists active bilingual editi
   const editor = page.frameLocator('.workbench-design-frame');
   const title = editor.getByRole('heading', { level: 1 }).first();
   await expect(title).toHaveText('中文 Editor upgrade', { timeout: 30_000 });
-  await title.dblclick(); await page.keyboard.press('Meta+A'); await page.keyboard.insertText('更新后 中文 English');
+  await title.dblclick(); await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.insertText('更新后 中文 English');
+  await expect(title).toHaveText('更新后 中文 English');
   expect(await page.evaluate(DESIGN_PREPARE_SCRIPT)).toBe(true);
   await page.reload();
   await expect(title).toHaveText('更新后 中文 English', { timeout: 30_000 });

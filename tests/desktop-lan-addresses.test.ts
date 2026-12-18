@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
-import os, { networkInterfaces } from "node:os";
+import os, { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import path from "node:path";
 import { desktopLanAddresses } from "../src/hub/desktop-tls.js";
 import { desktopHost } from "../src/hub/desktop.js";
@@ -15,7 +15,10 @@ vi.mock("../src/hub/service.js", async original => ({ ...await original<typeof i
 // Synthetic interfaces are not assigned to the test machine. Certificate and
 // invite encoding are real; socket admission has separate desktop-host tests.
 vi.mock("../src/hub/desktop-network.js", () => ({ freeDesktopPort: vi.fn(), verifyNetworkRoute: vi.fn() }));
-const address = (address: string, family: "IPv4" | "IPv6" = "IPv4", internal = false) => ({ address, family, internal, netmask: "", mac: "", cidr: null });
+const address = (address: string, family: "IPv4" | "IPv6" = "IPv4", internal = false): NetworkInterfaceInfo =>
+  family === "IPv6"
+    ? { address, family, internal, netmask: "", mac: "", cidr: null, scopeid: 0 }
+    : { address, family, internal, netmask: "", mac: "", cidr: null };
 const wifi = "192.168.10.20";
 const multipleInterfaces = {
   bridge0: [address("192.168.50.2")],
@@ -39,7 +42,7 @@ it("does not hide Wi-Fi behind four bridge or VPN addresses", () => {
 it("keeps both ordinary LAN interfaces, deduplicates, and retains private IPv4 admission", () => {
   vi.mocked(networkInterfaces).mockReturnValue({
     bridge0: [address("192.168.50.2"), address("192.168.50.2")],
-    en0: [address(wifi), address(wifi, "IPv4", true), address("203.0.113.10"), address("169.254.1.2"), address("100.101.102.103"), address("fd00::1", "IPv6")],
+    en0: [address(wifi), address(wifi, "IPv4", true), address("203.0.113.10"), address("169.254.1.2"), address("100.64.0.1"), address("fd00::1", "IPv6")],
     lo0: [address("127.0.0.1", "IPv4", true)],
   });
   expect(desktopLanAddresses()).toEqual(["192.168.50.2", wifi]);

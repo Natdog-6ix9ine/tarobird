@@ -92,3 +92,6 @@ client/src-desktop-native/target.noindex/
 *.noindex/
 
 client/src/generated/
+
+# Generated TypeScript incremental build cache
+client/tsconfig.tsbuildinfo

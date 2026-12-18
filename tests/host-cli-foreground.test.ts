@@ -11,7 +11,7 @@ class Child extends EventEmitter {
 }
 function fixture(platform: NodeJS.Platform) {
   const child = new Child(), signals = new EventEmitter(), setExitCode = vi.fn(), report = vi.fn();
-  const spawn = vi.fn(() => child);
+  const spawn = vi.fn<NonNullable<ForegroundRuntimeOptions["spawn"]>>((_executable, _args, _options) => child as unknown as ReturnType<NonNullable<ForegroundRuntimeOptions["spawn"]>>);
   const inspect = vi.fn<NonNullable<ForegroundRuntimeOptions["inspect"]>>(async () => ({ running: true, pid: child.pid, publicKey: "fixture", controlCapabilities: ["target-stop"], url: "https://localhost:8788" }));
   const options: ForegroundRuntimeOptions = { platform, spawn, signals, inspect, setExitCode, report, retryMs: 1, warnAfterMs: 5 };
   return { child, signals, setExitCode, report, spawn, inspect, options, start: () => runHostRuntime("/node", "/entry.js", ["host", "run"], "/state", options) };

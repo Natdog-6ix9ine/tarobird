@@ -13,8 +13,8 @@ for (const locale of ['zh', 'en']) test(`folder context menus own the correct ho
   const a = await HubServer.start({ stateDir: path.join(root, 'a'), clientDir: path.resolve('dist') });
   const b = await HubServer.start({ stateDir: path.join(root, 'b'), origins: [a.url] });
   const w = locale === 'en'
-    ? { options: 'List options', group: 'Group by host', offline: 'Show disconnected Bots', chats: 'Chats', folders: 'Manage folders', close: 'Close folders', adhd: 'Open ADHD mode' }
-    : { options: '列表选项', group: '按主机分组', offline: '显示未连接 Bot', chats: '按对话', folders: '管理分组', close: '关闭分组', adhd: '打开 ADHD 模式' };
+    ? { options: 'List options', group: 'Group by host', offline: 'Show disconnected Bots', folders: 'Manage folders', close: 'Close folders' }
+    : { options: '列表选项', group: '按主机分组', offline: '显示未连接 Bot', folders: '管理分组', close: '关闭分组' };
   try {
     for (const [i, hub] of [a, b].entries()) {
       await hub.profile.update({ name: `Studio ${i + 1}`, revision: (await hub.profile.read()).revision });
@@ -39,12 +39,11 @@ for (const locale of ['zh', 'en']) test(`folder context menus own the correct ho
     const menu = () => page.getByRole('menu', { name: locale === 'en' ? 'Folder actions' : '分组操作', exact: true });
     const manager = () => page.getByRole('dialog', { name: w.folders, exact: true });
     await expect(sidebar().getByRole('button', { name: w.options, exact: true })).toHaveCount(0);
-    // Bot section labels also retain keyboard access before entering Chats.
-    const botHeading = sidebar().locator('.sidebar-label[role=button]').first();
-    await botHeading.focus(); await page.keyboard.press('Shift+F10');
+    const directory = sidebar().locator('.sidebar-list-context');
+    await directory.focus(); await page.keyboard.press('Shift+F10');
     await expect(page.getByRole('menu', { name: w.options, exact: true })).toBeVisible();
-    await page.keyboard.press('Escape'); await expect(botHeading).toBeFocused();
-    await page.getByRole('button', { name: w.chats, exact: true }).filter({ visible: true }).click();
+    await page.keyboard.press('Escape'); await expect(directory).toBeFocused();
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     await folder(1).click({ button: 'right' });
     await expect(menu()).toBeVisible();
     await expect(menu().getByRole('checkbox', { name: w.group, exact: true })).not.toBeChecked();
@@ -83,7 +82,7 @@ for (const locale of ['zh', 'en']) test(`folder context menus own the correct ho
     await page.reload(); await folder(2).click({ button: 'right' });
     await expect(menu().getByRole('checkbox', { name: w.group, exact: true })).toBeChecked();
     await expect(menu().getByRole('checkbox', { name: w.offline, exact: true })).toBeChecked();
-    await page.keyboard.press('Escape'); await page.getByRole('button', { name: w.adhd, exact: true }).filter({ visible: true }).click();
+    await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'ADHD', exact: true }).filter({ visible: true }).click();
     await folder(1).click({ button: 'right' });
     await expect(menu().getByRole('checkbox', { name: w.group, exact: true })).toBeChecked();
     await menu().getByRole('button', { name: w.folders, exact: true }).click();
@@ -114,7 +113,7 @@ test('empty desktop lists retain context and keyboard access to create the first
     const create = page.getByRole('dialog', { name: '新建分组', exact: true });
     await create.getByLabel('分组名称').fill('First folder'); await create.getByRole('button', { name: '保存', exact: true }).click();
     await manager.getByRole('button', { name: '关闭分组', exact: true }).click();
-    await page.getByRole('button', { name: '按对话', exact: true }).filter({ visible: true }).click();
+    await expect(page.locator('.host-workspace:not([hidden]) .conversation-inbox')).toBeVisible();
     await expect(page.locator('.folder-heading').filter({ visible: true, hasText: 'First folder' })).toBeVisible();
     await page.screenshot({ path: info.outputPath('empty-folder-created.png'), animations: 'disabled' });
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }

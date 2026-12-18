@@ -1,6 +1,6 @@
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
-import { showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
+import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import { enterMobileChat } from "./fixtures/mobile.js";
 import { openSettings } from "./fixtures/settings.js";
 import { test, expect } from "@playwright/test";
@@ -83,12 +83,12 @@ test("group topics stay organized, searchable and recoverable on desktop and pho
     // This history/navigation fixture has no Gateway, including its direct chat.
     await showDisconnectedBots(page);
     await page.locator(".conversation-row").filter({ has: page.getByText(group.title, { exact: true }) }).click();
-    await page.getByRole("button", { name: `收起「${group.title}」的话题`, exact: true }).click();
-    await expect(page.locator(".topic-row")).toHaveCount(0);
-    await page.getByRole("button", { name: `展开「${group.title}」的话题`, exact: true }).click();
-    await expect(page.locator(".topic-row")).toHaveCount(7);
+    await expect(page.locator(".conversation-inbox .conversation-row")).toHaveCount(1);
+    await expect(page.locator(".topic-directory-row")).toHaveCount(0);
     await clickAppAction(page, "全部话题", page.getByRole("button", { name: "全部话题", exact: true }));
     let directory = page.getByRole("dialog", { name: "群内话题", exact: true });
+    await expect(directory.locator(".topic-directory-row")).toHaveCount(7);
+    await expect(directory.getByText("发布准备", { exact: true })).toHaveCount(0);
     await expect(directory.getByText(group.title, { exact: true })).toBeVisible();
     await directory.getByRole("textbox", { name: "搜索群内话题", exact: true }).fill("设计");
     await expect(directory.locator(".topic-directory-row")).toHaveCount(1);
@@ -114,8 +114,7 @@ test("group topics stay organized, searchable and recoverable on desktop and pho
     const direct = await hub.store.createConversation("owner", ["alpha"], "独立私聊", "header-direct");
     await page.reload(); await waitForClientOnline(page);
     for (const target of [group, topics[1]!, direct, group, direct, topics[1]!]) {
-      await page.locator(".conversation-row").filter({ has: page.getByText(target.title, { exact: true }) }).click();
-      await expect(page.getByRole("heading", { name: target.title, exact: true })).toBeVisible();
+      await selectConversation(page, target.title, target.parentId ? group.title : undefined);
       await expect(page.locator(".header-topic")).toHaveCount(target.id === direct.id ? 0 : 1);
       await expect(page.getByRole("button", { name: "查看对话详情", exact: true })).toHaveCount(1);
     }

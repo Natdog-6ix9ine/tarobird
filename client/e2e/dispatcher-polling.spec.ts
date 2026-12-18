@@ -19,7 +19,7 @@ async function pair(page: Page, hub: HubServer) {
 // Older reads (no summary) still count, so each assertion isolates one behaviour.
 const isList = (url: string) => new URL(url).pathname === "/api/bots/disp/tickets";
 const isAvatar = (url: string) => /\/api\/bots\/disp\/tickets\?open=1(&summary=1)?$/.test(url);
-const avatar = (page: Page) => page.locator('.bot-tree[data-bot-id="disp"] .bot-identity > .avatar');
+const avatar = (page: Page) => page.locator('.conversation-row:has([title="调度台"]) > .avatar');
 
 async function dispatcher(page: Page, run: (hub: HubServer, reads: { url: string; at: number }[]) => Promise<void>) {
   const root = await mkdtemp(path.join(os.tmpdir(), "dispatcher-polling-"));
@@ -39,14 +39,14 @@ async function dispatcher(page: Page, run: (hub: HubServer, reads: { url: string
   } finally { await page.unrouteAll({ behavior: "ignoreErrors" }); await hub.close(); await rm(root, { recursive: true, force: true }); }
 }
 const openDispatcher = async (page: Page) => {
-  await page.getByRole("button", { name: "打开 调度员", exact: true }).click();
+  await page.locator('.sidebar .conversation-row').filter({ has: page.getByText('调度台', { exact: true }) }).click();
   const toggle = page.locator(".host-workspace:not([hidden]) .dispatch-tickets-trigger");
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
   await expect(page.locator('.host-workspace:not([hidden]) [data-ticket-id="t_work"]')).toBeVisible();
 };
 // Pairing opens the dispatcher's conversation first; start elsewhere when the avatar must poll alone.
 const openResearch = async (page: Page) => {
-  await page.getByRole("button", { name: "打开 研究助手", exact: true }).click();
+  await page.locator('.sidebar .conversation-row').filter({ hasText: '研究对话' }).click();
   await expect(page.getByRole("heading", { name: "研究对话", exact: true, level: 1 })).toBeVisible();
 };
 const count = (reads: { url: string; at: number }[], match: (url: string) => boolean, since = 0) => reads.filter(read => read.at >= since && match(read.url)).length;
@@ -310,7 +310,7 @@ test("collapsed polling omits excerpts, expanded polling includes excerpts, and 
       "UPDATE dispatch_tickets SET status='working',host_id=?,host_name='studio-b',result='initial output',updated_at=?,attempts_json=? WHERE id=?",
       [remoteHostId, t0, JSON.stringify([{ id: "ta_r1", botId: "w_r", engine: "codex", model: "", effort: "", conversationId: "c_r", inputMessageId: "m_r", hostId: remoteHostId, hostName: "studio-b", remoteTicketId: "rtk_1", startedAt: t0 }]), remoteTicket.id],
     );
-    await page.getByRole("button", { name: "打开 调度员", exact: true }).click();
+    await page.locator('.sidebar .conversation-row').filter({ has: page.getByText('调度台', { exact: true }) }).click();
     const toggle = page.locator(".host-workspace:not([hidden]) .dispatch-tickets-trigger");
     await expect(toggle).toBeVisible({ timeout: 10_000 });
     // While collapsed, reads must NOT include excerpts=1.

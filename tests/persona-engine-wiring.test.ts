@@ -54,7 +54,7 @@ it.each(["codex", "claude", "deepseek", "antigravity"])("%s uses the Bot AGENTS.
 });
 
 it("keeps the exact Bot file reference in ordinary, native and resumed-schema App turns", async () => {
-  const access: AccessStoreLike = { load: vi.fn(async () => ({ policy: "allowlist", pairedUsers: [], allowlist: [84], pendingPairs: [] })), issuePairingCode: vi.fn() };
+  const access: AccessStoreLike = { load: vi.fn<AccessStoreLike["load"]>(async () => ({ multiChat: false, policy: "allowlist", allowlist: [84], pairedUsers: [], pendingPairs: [] })), issuePairingCode: vi.fn() };
   const sessions: SessionManagerLike = { getOrCreateSession: vi.fn(async () => ({ sessionId: "test-session" })), bindSession: vi.fn() };
   const send = vi.fn(async () => ({ text: "done" }));
   const adapter: CodexAdapter = { createSession: vi.fn(), sendUserMessage: send };

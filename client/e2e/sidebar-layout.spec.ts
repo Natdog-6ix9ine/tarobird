@@ -11,11 +11,11 @@ import { HubServer } from "../../src/hub/server.js";
 import type { Block } from "../../src/client-protocol/index.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
 import { openMobileHome, openMobileSearch } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 const workspace = (page: Page) => page.locator('.host-workspace:not([hidden])');
 const sidebar = (page: Page) => workspace(page).locator('.sidebar');
-const mode = (page: Page, name: string) => sidebar(page).getByRole('button', { name, exact: true });
 
 test('empty conversation lists do not mistake hidden Bots for hidden history or remove creation', async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'empty-bot-history-'));
@@ -25,8 +25,7 @@ test('empty conversation lists do not mistake hidden Bots for hidden history or 
     await a.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('on','在线助手','fixture',1),('off','离线助手','fixture',0)");
     await b.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('off','离线助手','fixture',0)");
     await pair(page, a, '主机 A');
-    await mode(page, '按对话').click();
-    await expect(sidebar(page).locator('.empty-sidebar')).toHaveText('选择 Bot 开始新对话，或点击新建群聊。');
+    await expect(sidebar(page).locator('.empty-sidebar')).toHaveText('选择 Bot 开始新对话，或点击新建群组。');
     await pair(page, b, '主机 B', true);
     await expect(sidebar(page).getByText('未连接的 Bot 已隐藏，勾选「显示未连接 Bot」即可查看。', { exact: true })).toHaveCount(0);
     await setListOption(page, '按主机分组', true);
@@ -70,7 +69,7 @@ test('disconnected Bots default hidden across hosts, layouts and phone; presence
     await new ConversationFolders(a.store.db).change('owner', { type: 'create', id: 'work', name: '工作', conversationId: offline.id, revision: 0 });
     await pair(page, a, 'example-mac'); await pair(page, b, '示例电脑', true);
     await expectListOption(page, '显示未连接 Bot', false);
-    await expect(sidebar(page).locator('.bot-tree')).toHaveCount(2);
+    await expect(sidebar(page).locator('.conversation-row')).toHaveCount(3); // both online Bots + participating group
     await expect(sidebar(page).locator(`[data-conversation-id="${offline.id}"]`)).toHaveCount(0);
     await setListOption(page, '显示未连接 Bot', true);
     const offlineRow = sidebar(page).locator(`[data-conversation-id="${offline.id}"]`);
@@ -84,10 +83,8 @@ test('disconnected Bots default hidden across hosts, layouts and phone; presence
     const composer = () => workspace(page).getByRole('textbox', { name: '消息', exact: true });
     await composer().fill('断开时保留的草稿');
     await presence(0);
-    await expect(sidebar(page).locator('.bot-tree')).toHaveCount(1);
-    await expect(composer()).toHaveValue('断开时保留的草稿');
-    await mode(page, '按对话').click();
     await expect(sidebar(page).locator('.conversation-row')).toHaveCount(2); // remote Bot + group
+    await expect(composer()).toHaveValue('断开时保留的草稿');
     await setListOption(page, '按主机分组', true);
     await expect(sidebar(page).locator('.conversation-row')).toHaveCount(2);
     await setListOption(page, '按主机分组', false);
@@ -352,7 +349,6 @@ for (const width of [390, 1360]) test(`mixed folder and folder-free hosts use on
     }
     await new ConversationFolders(a.store.db).change('owner', { type: 'create', id: 'work', name: '工作', conversationId: 'same', revision: 0 });
     await pair(page, a, 'example-mac'); await pair(page, b, '示例电脑', true);
-    await mode(page, '按对话').click();
     await page.setViewportSize({ width, height: 844 });
     if (width < 761) await openMobileHome(page);
     const list = width < 761 ? workspace(page).locator('.mobile-home') : sidebar(page);
@@ -395,26 +391,26 @@ test('recent activity promotes an older Bot reply in combined and host-grouped v
     const aa = await a.store.createConversation('owner', ['aa1'], 'AGY 日常', 'aa');
     await a.store.publishBotMessage('aa1', { conversationId: aa.id, blocks: [{ type: 'text', text: '已完成旧任务' }] });
     await pair(page, a, '主机 A'); await pair(page, b, '主机 B', true);
-    const firstBot = () => sidebar(page).locator('.bot-tree').first();
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'aa1');
+    const firstRow = () => sidebar(page).locator('.conversation-row').first();
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', aa.id);
     await sidebar(page).locator(`[data-conversation-id="${aa.id}"]`).click();
     const composer = () => workspace(page).getByRole('textbox', { name: '消息', exact: true });
     await composer().fill('排序时保留草稿');
     const progress = async (suffix: string) => a.store.publishBotMessage('gg1', { id: running.id, conversationId: gg.id, blocks: [{ type: 'text', text: '正在检查。'.repeat(100) + suffix }], status: 'streaming' });
     await progress('第一轮进展');
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'gg1');
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', gg.id);
     await expect(sidebar(page).locator(`[data-conversation-id="${aa.id}"]`)).toHaveAttribute('aria-current', 'page');
     await expect(composer()).toHaveValue('排序时保留草稿');
     await setListOption(page, '按主机分组', true);
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'gg1');
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', gg.id);
     await a.store.publishBotMessage('aa1', { conversationId: aa.id, blocks: [{ type: 'text', text: 'AA1 这次确实有新消息' }] });
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'aa1');
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', aa.id);
     await progress('第一轮进展，第二轮进展');
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'gg1');
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', gg.id);
     await setListOption(page, '按主机分组', false);
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'gg1');
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', gg.id);
     await page.reload();
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'gg1');
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', gg.id);
     await expect(composer()).toHaveValue('排序时保留草稿');
     await page.goto('about:blank');
     // Force the real offline snapshot path rather than replaying a few events.
@@ -424,15 +420,12 @@ test('recent activity promotes an older Bot reply in combined and host-grouped v
     page.on('websocket', socket => socket.on('framereceived', ({ payload }) => { const frame = JSON.parse(String(payload)); if (frame.type === 'snapshot.message') snapshots.push(frame); }));
     await page.goto(a.url);
     await expect.poll(() => snapshots.length).toBeGreaterThan(0);
-    await expect(firstBot()).toHaveAttribute('data-bot-id', 'gg1');
-    await mode(page, '按对话').click();
-    await expect(sidebar(page).locator('.conversation-row').first()).toHaveAttribute('data-conversation-id', gg.id);
-    await mode(page, '按 Bot').click();
-    await page.screenshot({ path: info.outputPath('bot-recent-activity.png') });
+    await expect(firstRow()).toHaveAttribute('data-conversation-id', gg.id);
+    await page.screenshot({ path: info.outputPath('recent-activity.png') });
   } finally { await page.close(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('desktop defaults to Bots; flat inbox shares phone ordering and keeps selection, draft and saved layout', async ({ page }, info) => {
+test('desktop inbox shares phone ordering and keeps selection and draft', async ({ page }, info) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'sidebar-layout-'));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve('dist') });
   try {
@@ -446,17 +439,13 @@ test('desktop defaults to Bots; flat inbox shares phone ordering and keeps selec
     const archived = await hub.store.createConversation('owner', ['alpha'], '归档讨论', 'archived');
     await hub.store.updateConversation('owner', archived.id, { archived: true });
     await pair(page, hub, '主机 A');
-    await expect(mode(page, '按 Bot')).toHaveAttribute('aria-pressed', 'true');
-    await expect(sidebar(page).locator('.bot-tree')).toHaveCount(2);
     await sidebar(page).locator(`[data-conversation-id="${old.id}"]`).click();
     const composer = workspace(page).getByRole('textbox', { name: '消息', exact: true });
     await composer.fill('切换排列时保留草稿');
     await hub.store.publishBotMessage('beta', { conversationId: direct.id, blocks: [{ type: 'text', text: '研究报告最新进展' }], status: 'complete' });
     await hub.store.publishBotMessage('alpha', { conversationId: topic.id, blocks: [{ type: 'text', text: '群组话题最新消息' }], status: 'complete' });
-    await mode(page, '按对话').click();
     const rows = sidebar(page).locator('.conversation-row');
     const groupRow = sidebar(page).locator(`[data-conversation-id="${group.id}"]`);
-    await expect(sidebar(page).locator('.bot-tree')).toHaveCount(0);
     await expect(rows).toHaveCount(3);
     await expect(rows.first()).toHaveAttribute('data-conversation-id', group.id);
     await expect(rows.nth(1)).toHaveAttribute('data-conversation-id', direct.id);
@@ -494,15 +483,9 @@ test('desktop defaults to Bots; flat inbox shares phone ordering and keeps selec
     await expect(rows.first()).toHaveAttribute('data-conversation-id', old.id);
     await expect(rows.first().getByLabel('已分组置顶', { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
-    await mode(page, '按 Bot').click();
-    await expect(sidebar(page).locator('.bot-tree')).toHaveCount(2);
     await expect(composer).toHaveValue('切换排列时保留草稿');
-    await sidebar(page).locator(`[data-conversation-id="${topic.id}"]`).click();
-    await mode(page, '按对话').click();
-    await expect(groupRow).toHaveAttribute('aria-current', 'page');
     await sidebar(page).locator(`[data-conversation-id="${old.id}"]`).click();
     await page.reload();
-    await expect(mode(page, '按对话')).toHaveAttribute('aria-pressed', 'true');
     await expect(composer).toHaveValue('切换排列时保留草稿');
     await expect(rows.first()).toHaveAttribute('data-conversation-id', old.id);
 
@@ -512,13 +495,10 @@ test('desktop defaults to Bots; flat inbox shares phone ordering and keeps selec
     for (const palette of ['white-teal', 'cli', 'pixel']) {
       await page.evaluate(palette => { document.documentElement.dataset.palette = palette; }, palette);
       expect(await sidebar(page).locator('.conversation-list').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-      expect(await sidebar(page).locator('.sidebar-layout-switch').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-      await expect(mode(page, '按对话')).toBeVisible();
       await expect(sidebar(page).locator('.inbox-row-bot').first()).toBeHidden();
       await page.screenshot({ path: info.outputPath(`narrow-${palette}.png`), animations: 'disabled' });
     }
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(sidebar(page).locator('.sidebar-layout-switch')).toBeHidden();
     await workspace(page).getByRole('button', { name: '打开会话列表', exact: true }).click();
     await expect(workspace(page).locator('.mobile-home')).toBeVisible();
     await expect(workspace(page).locator('.mh-row')).toHaveCount(3);
@@ -572,9 +552,8 @@ test('host grouping defaults off, removes redundant badges and preserves same-ID
       await hub.store.db.run("INSERT INTO conversation_members VALUES('same','user','owner',0)");
       await hub.store.db.run("INSERT INTO conversation_members VALUES('same','bot','bot',0)");
     }
-    await pair(page, a, '主机 A'); await mode(page, '按对话').click();
+    await pair(page, a, '主机 A');
     await pair(page, b, '主机 B', true);
-    await expect(mode(page, '按对话')).toHaveAttribute('aria-pressed', 'true');
     const id = (hub: HubServer) => `hub_${createHash('sha256').update(Buffer.from(hub.auth.publicKey, 'base64')).digest('hex')}`;
     const hostA = () => sidebar(page).locator(`[data-host-id="${id(a)}"]`);
     const hostB = () => sidebar(page).locator(`[data-host-id="${id(b)}"]`);
@@ -601,33 +580,25 @@ test('host grouping defaults off, removes redundant badges and preserves same-ID
     await expect(hostB().locator('.conversation-row')).toContainText('同名对话');
     await hostA().locator('.conversation-row').click();
     await workspace(page).getByRole('textbox', { name: '消息', exact: true }).fill('A 的草稿');
-    await expect(mode(page, '按对话')).toHaveAttribute('aria-pressed', 'true');
-    await mode(page, '按 Bot').click();
-    await expect(sidebar(page).getByRole('region', { name: 'Bot', exact: true })).toHaveCount(1);
-    await expect(sidebar(page).locator('.bot-tree-heading .host-source-badge')).toHaveCount(2);
-    await expect(sidebar(page).locator('.bot-tree-conversations .host-source-badge')).toHaveCount(0);
     await expect(sidebar(page).locator('.conversation-row').first()).toContainText('A 独有名称');
-    await page.screenshot({ path: info.outputPath('combined-bots.png') });
     await hostB().locator('.conversation-row').click();
     await workspace(page).getByRole('textbox', { name: '消息', exact: true }).fill('B 的草稿');
     await hostA().locator('.conversation-row').click();
     await expect(workspace(page).getByRole('textbox', { name: '消息', exact: true })).toHaveValue('A 的草稿');
-    await expect(mode(page, '按 Bot')).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open('tarocub-hosts-v1'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       try { return await new Promise<string>((resolve, reject) => { const request = db.transaction('meta').objectStore('meta').get('selectedHost'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); } finally { db.close(); }
     })).toBe(id(a));
-    await page.reload(); await expect(mode(page, '按 Bot')).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
     await expect(workspace(page)).toHaveAttribute('data-active-host', id(a));
     await expectListOption(page, '按主机分组', false);
     await setListOption(page, '按主机分组', true);
     await expect(sidebar(page).locator('.host-heading')).toHaveCount(2);
     await expect(sidebar(page).locator('.host-source-badge')).toHaveCount(0);
     await expect(workspace(page).getByRole('textbox', { name: '消息', exact: true })).toHaveValue('A 的草稿');
-    await page.screenshot({ path: info.outputPath('grouped-bots.png') });
+    await page.screenshot({ path: info.outputPath('grouped-conversations.png') });
     await expect.poll(savedGrouping).toBe(true);
     await page.reload(); await expectListOption(page, '按主机分组', true);
-    await mode(page, '按对话').click();
     await expect(sidebar(page).locator('.host-heading')).toHaveCount(2);
     await expect(sidebar(page).locator('.host-source-badge')).toHaveCount(0);
     await sidebar(page).getByRole('combobox', { name: '筛选运行主机' }).selectOption(id(b));
@@ -694,7 +665,6 @@ test('inbox titles keep their width ahead of Bot names and host labels at every 
     for (const [hub, bot, chat] of [[a, 'kimi', group], [a, 'plain', pinned], [a, 'kimi', english], [a, 'kimi', short], [b, 'gem', other], [a, 'kimi', long]] as const)
       await hub.store.publishBotMessage(bot, { conversationId: chat.id, blocks: [{ type: 'text', text: `${chat.title} 的最新进展` }], status: 'complete' });
     await pair(page, a, '项目工作室的 Mac mini'); await pair(page, b, '主机 B', true);
-    await mode(page, '按对话').click();
     await sidebar(page).locator(`[data-conversation-id="${pinned.id}"]`).click({ button: 'right' });
     await page.getByRole('menu', { name: '对话操作', exact: true }).getByRole('menuitem', { name: '分组置顶', exact: true }).click();
     await sidebar(page).locator(`[data-conversation-id="${short.id}"]`).click();
@@ -738,7 +708,7 @@ test('inbox titles keep their width ahead of Bot names and host labels at every 
     // ADHD picker rows add a pending marker and a checkbox around the same row.
     const question: Block[] = [{ type: 'card', title: '需要选择', elements: [{ type: 'button', text: '提交', actionId: 'askq_submit', value: { cctb_lark: 'ask_user_question', action: 'form_submit', requestId: 'question' } }] }];
     await a.store.publishBotMessage('kimi', { conversationId: long.id, blocks: question });
-    await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+    await openAdhdBoard(page);
     const picker = page.locator('.adhd-shell > .sidebar');
     await expect(picker.locator(`[data-conversation-id="${long.id}"] .adhd-picker-attention`)).toHaveText('待回答');
     for (const size of [480, 272, 200]) {

@@ -25,7 +25,7 @@ describe("live public thinking preview", () => {
     recordRunEvent(record, { type: "thinking", text: "较长公开摘要".repeat(500), delta: false });
     recordRunEvent(record, { type: "thinking", text: "最新进展：核对归档文件。", delta: true });
     recordRunEvent(record, { type: "tool_use", toolName: "Bash", toolUseId: "tool", toolInput: { command: "DO_NOT_PREVIEW_COMMAND" } });
-    recordRunEvent(record, { type: "scoped", scope: { id: "child", kind: "subagent" }, event: { type: "thinking", text: "DO_NOT_PREVIEW_CHILD" } });
+    recordRunEvent(record, { type: "scoped", scope: { id: "child", kind: "subagent" }, origin: "bound", event: { type: "thinking", text: "DO_NOT_PREVIEW_CHILD" } });
     const run = summarizeRun(record, "running"), preview = publicThinkingPreview(record.entries, run)!;
     expect(preview.text.length).toBeLessThanOrEqual(600);
     expect(preview).toMatchObject({ runId: run.id, revision: run.revision, truncated: true });

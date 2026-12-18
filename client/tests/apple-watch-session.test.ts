@@ -33,6 +33,31 @@ function setup() {
 afterEach(() => vi.restoreAllMocks());
 
 describe("Apple Watch phone session", () => {
+  it("P1g V5-D: binds the displayed question version and explains unavailable versions", async () => {
+    const fixture = setup();
+    const display = (version?: number) => fixture.connection.cache.messages.mockResolvedValue([{
+      id: "question_msg", authorType: "bot", conversationId: "conv_demo", version, status: "complete", blocks: [{ type: "card", elements: [{
+        type: "form", extra: { tarocub_questions: { version: 1, requestId: "ask", questions: [
+          { header: "Plan", question: "Proceed?", options: [{ label: "Yes" }], multiSelect: false, required: true, allowFreeText: false },
+        ] } }, children: [{ name: "askq_submit", actionId: "submit", extra: { form_action_type: "submit" } }],
+      }] }],
+    } as never]);
+    display(7);
+    await fixture.session.setHost(fixture.context);
+    const form = fixture.published.at(-1)!.questions[0]!;
+    const answer = (id: string) => fixture.receive({ version: 1, id, scope: fixture.preferences.scope, kind: "answerQuestion", conversationId: "conv_demo",
+      questionId: form.id, answers: [{ selected: [0], text: "" }], text: "", createdAt: Date.now() });
+    await answer("submit_current");
+    expect(fixture.connection.send).toHaveBeenCalledWith(expect.objectContaining({ type: "interaction.submit", messageVersion: 7 }), undefined, expect.anything());
+    display(8);
+    await answer("submit_old");
+    expect(fixture.connection.send).toHaveBeenCalledTimes(1);
+    display();
+    await fixture.session.setHost(fixture.context);
+    expect(fixture.published.at(-1)!.questions[0]?.phoneOnlyReason).toMatch(/版本.*手机/);
+    await fixture.session.setHost();
+  });
+
   it("marks only the displayed sequence, leaving later messages unread and bypassing the outbox", async () => {
     const f = setup();
     f.connection.cache.activity.mockResolvedValue({ conv_demo: { lastContentSeq: 43, unread: { user_demo: 2 } } });

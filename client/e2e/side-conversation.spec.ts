@@ -10,6 +10,7 @@ import { hashSecret } from "../../src/hub/auth.js";
 import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { selectConversation, enterMobileChat } from "./fixtures/mobile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 async function setup(supported = true, attachments: { images: boolean; files: "any" | "text" } | null = { images: true, files: "any" }, options: { toolAccess?: boolean; delivery?: boolean; citationGates?: [Promise<void>, Promise<void>] } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "side-ui-")), stateDir = path.join(root, "bot"); await mkdir(stateDir);
@@ -76,6 +77,49 @@ async function pair(page: Page, hub: HubServer) {
   await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
   await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
 }
+test("side composer remeasures a same-width switch between loaded fonts", async ({ page }) => {
+  const f = await setup();
+  try {
+    await pair(page, f.hub); await selectConversation(page, f.chat.title);
+    await page.getByRole("button", { name: "侧边对话", exact: true }).click();
+    const panel = page.getByRole("complementary", { name: "侧边对话", exact: true });
+    const input = panel.getByRole("textbox", { name: "侧边问题", exact: true });
+    await expect(input).toBeVisible();
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const choice = page.locator('input[name="app-font"][value="inter"]');
+    await choice.scrollIntoViewIfNeeded();
+    await page.evaluate(async () => {
+      for (const sample of document.querySelectorAll(".app-font-card span")) {
+        await document.fonts.load("16px " + getComputedStyle(sample).fontFamily, "Workflow");
+      }
+      await document.fonts.ready;
+    });
+    const before = await input.evaluate(node => ({ width: node.clientWidth, family: getComputedStyle(node).fontFamily }));
+    await choice.check();
+    await page.getByRole("button", { name: "关闭设置", exact: true }).click();
+    const sample = await input.evaluate((node, prior) => {
+      const style = getComputedStyle(node);
+      if (node.clientWidth !== prior.width || style.fontFamily === prior.family) throw new Error("font switch changed width or not applied");
+      const probe = node.cloneNode() as HTMLTextAreaElement;
+      const width = style.width;
+      node.parentElement!.append(probe);
+      probe.style.cssText = "position:absolute;visibility:hidden;min-height:0;height:0;width:" + width;
+      try {
+        for (let count = 8; count < 150; count++) {
+          probe.value = "ill ".repeat(count);
+          probe.style.fontFamily = prior.family;
+          const previous = probe.scrollHeight;
+          probe.style.fontFamily = style.fontFamily;
+          if (previous > 44 && probe.scrollHeight > 44 && previous !== probe.scrollHeight) return { text: probe.value, height: probe.scrollHeight };
+        }
+        throw new Error("expected a different wrap point");
+      } finally { probe.remove(); }
+    }, before);
+    await input.fill(sample.text);
+    await expect.poll(() => input.evaluate(node => node.clientHeight)).toBe(sample.height);
+  } finally { await page.close(); await f.close(); }
+});
+
 test("main and side composers align at rest and after a multiline draft shrinks", async ({ page }, info) => {
   const f = await setup();
   try {
@@ -443,7 +487,7 @@ test("desktop-only entry is absent on phones, groups and ADHD; slash entry stays
     await desktop.getByRole("button", { name: "关闭侧边对话", exact: true }).click();
     await selectConversation(desktop, group.title); await expect(desktop.getByRole("button", { name: "侧边对话", exact: true })).toHaveCount(0);
     await selectConversation(desktop, f.chat.title);
-    await desktop.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(desktop);
     await expect(desktop.locator(".adhd-grid")).toBeVisible(); await expect(desktop.locator(".side-trigger:visible")).toHaveCount(0); await expect(desktop.locator(".side-conversation")).toHaveCount(0);
     await desktop.screenshot({ animations: "disabled", path: info.outputPath("adhd-without-side-entry.png") });
   } finally { await desktopContext.close(); await phoneContext.close(); await f.close(); }

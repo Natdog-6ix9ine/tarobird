@@ -106,6 +106,19 @@ it("queues and acknowledges a message without invalidating any conversation hist
   expect(others(before, delivered, "live")).toEqual({ history: 0, c3: 0, c4: 0, c5: 0 });
 });
 
+it("V6-F: version drift after enqueue retires only the stale interaction and sends the fresh answer", async () => {
+  const { connection, outbox, receive, ws } = await connected();
+  const answer = (messageVersion: number): ClientFrame => ({ v: 1, type: "interaction.submit", conversationId: "live",
+    messageId: "question", actionId: "answer", messageVersion, values: {}, clientActionId: "answer_" + messageVersion });
+  await connection.send(answer(7));
+  await connection.send(answer(8));
+  expect(ws.send).not.toHaveBeenCalledWith(expect.stringContaining("answer_8"));
+  await receive({ type: "error", code: "project_approval_stale", message: "stale", retryable: false, requestId: "answer_7" });
+  expect(ws.send).toHaveBeenCalledWith(expect.stringContaining("answer_8"));
+  expect(outbox[0]?.error).toBe("project_approval_stale");
+  expect(connection.state.error).toBeFalsy();
+});
+
 it("rejects, retries, and discards queued operations via outboxRevision without invalidating history", async () => {
   const { connection, receive, revisions } = await connected();
   const before = revisions(), cacheBefore = connection.state.cacheRevision, queueBefore = connection.outboxRevision;

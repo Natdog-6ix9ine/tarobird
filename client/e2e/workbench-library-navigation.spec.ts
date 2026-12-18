@@ -6,6 +6,7 @@ import { HubServer } from "../../src/hub/server.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { selectConversation, showDisconnectedBots, waitForClientOnline } from "./fixtures/mobile.js";
 import { openSettings, closeSettings } from "./fixtures/settings.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 const panel = (page: Page) => page.getByRole("complementary", { name: "工作台", exact: true });
 test.use({ serviceWorkers: "block" });
 
@@ -76,7 +77,7 @@ for (const phone of [false, true]) test(`settings and workbench entries reopen t
     expect((await hub.store.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM conversations WHERE id IN (?, ?)", [a.id, b.id]))?.n).toBe(2);
     if (!phone) {
       await closeSettings(page);
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       const bPane = page.locator(`.adhd-card[data-pane-conversation="${b.id}"]`);
       await page.getByRole("checkbox", { name: /加入面板：.* · 方案讨论 B/ }).check();
       await expect(bPane.locator(".composer textarea")).toHaveValue("Keep this unsent draft in B");

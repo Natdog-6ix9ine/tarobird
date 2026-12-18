@@ -9,6 +9,45 @@ import { showDisconnectedBots, selectConversation, openMobileHome } from "./fixt
 import { HubServer } from "../../src/hub/server.js";
 
 test.use({ serviceWorkers: "block" });
+test("desktop refresh failure exposes all retained rows before idle hydration", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "message-refresh-navigation-"));
+  const server = await createServer({ server: { port: 0, host: "127.0.0.1" } }); await server.listen();
+  const url = server.resolvedUrls!.local[0];
+  const hub = await HubServer.start({ stateDir: root, origins: [new URL(url).origin] });
+  try {
+    await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES('bot','切换助手','fixture')");
+    const a = await hub.store.createConversation("owner", ["bot"], "对话甲", "a");
+    for (let index = 0; index < 4; index++) await hub.store.publishBotMessage("bot", {
+      conversationId: a.id, blocks: [{ type: "text", text: "Retained row " + index }],
+    });
+    await page.addInitScript(() => {
+      const idle = window.requestIdleCallback;
+      window.requestIdleCallback = (callback, options) => options?.timeout === 250 ? 0 : idle.call(window, callback, options);
+    });
+    await page.goto(url); await page.getByRole("textbox", { name: "Hub 地址", exact: true }).fill(hub.url);
+    await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+    await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
+    await showDisconnectedBots(page);
+    await selectConversation(page, a.title);
+    const rows = page.locator(".message-blocks").getByText(/^Retained row/);
+    await expect(rows).toHaveCount(2);
+    await page.evaluate(async id => {
+      const { ClientCache } = await import("/src/storage.ts");
+      const original = ClientCache.prototype.messages;
+      ClientCache.prototype.messages = async function(conversationId: string) {
+        if (conversationId === id) throw new DOMException("refresh failed", "AbortError");
+        return original.call(this, conversationId);
+      };
+    }, a.id);
+    await hub.store.publishBotMessage("bot", { conversationId: a.id, blocks: [{ type: "text", text: "Not refreshed" }] });
+    await expect(page.getByRole("alert").filter({ hasText: "消息暂时无法刷新" })).toBeVisible();
+    await expect(rows).toHaveCount(4);
+  } finally {
+    await page.close(); await server.close(); await hub.close(); await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("streaming updates coalesce slow history reads without dropping the final cached content", async ({ page }, info) => {
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   const root = await mkdtemp(path.join(os.tmpdir(), "message-refresh-"));

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import { blocksText, type CardElement, type Message } from "../src/client-protocol/index.js";
 import { attachGateway } from "../src/gateway/service.js";
 import { gatewayActiveWorkCount, gatewayDrainBlockers } from "../src/gateway/activity.js";
@@ -30,6 +30,10 @@ const until = async (check: () => Promise<boolean>) => { const end = Date.now() 
 const options = () => ({ stateDir, botId: "alpha", secret, engine: "codex" as const, url: hub.instanceUrl.replace("http", "ws") + "/instance" });
 async function send(conversationId: string, text: string, clientMsgId: string) { await hub.store.sendMessage("owner", { conversationId, clientMsgId, text, attachments: [], mentions: ["alpha"] }); await until(async () => (await hub.store.pendingForBot("alpha")).length === 0); }
 function buttons(message: Message): CardElement[] { const walk = (elements: CardElement[]): CardElement[] => elements.flatMap((item) => [item, ...walk(item.children ?? [])]); return message.blocks.flatMap((block) => block.type === "card" ? walk(block.elements).filter((element) => element.type === "button") : []); }
+function taskIdOf(button: CardElement): string | undefined {
+  const value = button.value;
+  return value !== undefined && value !== null && typeof value === "object" && !Array.isArray(value) && typeof value.taskId === "string" ? value.taskId : undefined;
+}
 async function tap(message: Message, button: CardElement, receiptId: string, values: Record<string, string> = {}) { return gateway!.transport.onCall!("interaction", { receiptId, conversationId: message.conversationId, messageId: message.id, userId: "owner", actionId: button.actionId!, value: button.value ?? {}, values }); }
 
 const questionEvent = { type: "user_input_request" as const, toolName: "request_user_input_async" as const, requestId: "native_question", toolInput: { questions: [{ title: "How should I group the items?", options: null }, { title: "Choose a format", options: ["Table", "List"] }] } };
@@ -66,7 +70,7 @@ it("cancels only a queued answer from its submitted receipt and retains the answ
     ordinary = runtime.chatQueue.enqueue(key, async () => { ordinaryRan = true; });
     await until(async () => blocksText((await hub.store.messageForUser("owner", first.message.id)).blocks).includes("Answer queued"));
     const receipt = await hub.store.messageForUser("owner", first.message.id);
-    const cancel = buttons(receipt).find(button => typeof button.value?.taskId === "string");
+    const cancel = buttons(receipt).find(button => taskIdOf(button) !== undefined);
     expect(cancel, "a submitted but queued answer must offer scoped cancellation").toBeDefined();
     await tap(receipt, cancel!, "cancel_queued_answer");
     await tap(receipt, cancel!, "cancel_queued_answer_again");
@@ -82,7 +86,7 @@ it("cancels only a queued answer from its submitted receipt and retains the answ
     expect(runtime.cancelledQueueTaskIds.size).toBe(0);
     expect(runtime.queueCards.size).toBe(0);
     const timeline = (await readFile(path.join(stateDir, "timeline.log.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
-    expect(timeline.filter(event => event.type === "turn.completed" && event.metadata?.taskId === cancel!.value!.taskId)).toEqual([
+    expect(timeline.filter(event => event.type === "turn.completed" && event.metadata?.taskId === taskIdOf(cancel!))).toEqual([
       expect.objectContaining({ outcome: "skipped", detail: "queued answer cancelled by user", metadata: expect.objectContaining({ action: "choice", phase: "queue" }) }),
     ]);
   } finally { release(); await blocker; await ordinary; await until(async () => !runtime.chatQueue.isBusy(key)); }
@@ -104,9 +108,9 @@ it("does not stop a running follow-up when an old queued cancel button is clicke
   await until(async () => !!release);
   try {
     await tap(first.message, first.button, "queue_then_run", answers);
-    await until(async () => buttons(await hub.store.messageForUser("owner", first.message.id)).some(b => typeof b.value?.taskId === "string"));
+    await until(async () => buttons(await hub.store.messageForUser("owner", first.message.id)).some(b => taskIdOf(b) !== undefined));
     const receipt = await hub.store.messageForUser("owner", first.message.id);
-    const cancel = buttons(receipt).find(b => typeof b.value?.taskId === "string")!;
+    const cancel = buttons(receipt).find(b => taskIdOf(b) !== undefined)!;
     release(); await blocker; await until(async () => !!finish);
     await tap(receipt, cancel, "stale_cancel");
     expect(activeSignal?.aborted).toBe(false);
@@ -198,7 +202,7 @@ it("keeps a signed Bot task queued and never treats its text as an async questio
 
 it("scopes Bot clarification guidance to the authenticated turn and restores human questions in the same conversation", async () => {
   const guides: string[] = [];
-  const engine = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async input => {
+  const engine: Mock<CoreBridgeLike["handleAuthorizedMessage"]> = vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async input => {
     const capability = await input.appPlatformTools!.call({ name: "app_capability", arguments: { topic: "questions" },
       callId: `question-guide-${engine.mock.calls.length}`, sessionId: "question-guidance", abortSignal: new AbortController().signal });
     guides.push(capability.text);
@@ -477,7 +481,7 @@ it("does not start an answer engine after stop races with run-card publication",
   let release!: () => void, creating = false;
   const held = new Promise<void>(resolve => { release = resolve; }), send = gateway!.send.bind(gateway);
   const spy = vi.spyOn(gateway!, "send").mockImplementation(async (to, body, options) => {
-    if (options?.replyTo === first.message.id && typeof body === "object" && "card" in body) { creating = true; await held; }
+    if (options?.replyTo === first.message.id && body !== null && typeof body === "object" && "card" in body) { creating = true; await held; }
     return send(to, body, options);
   });
   try {
@@ -538,7 +542,7 @@ it.each(["finished", "stopped", "failed", "skipped"])("updates the same queued a
     expect(gatewayActiveWorkCount(runtime)).toBeGreaterThan(0);
     expect(gatewayDrainBlockers(runtime, "alpha")).toContainEqual({ botId: "alpha", type: "queue", count: 1, conversationKey: key });
     expect(buttons(await read())).toHaveLength(1);
-    expect(buttons(await read())[0]!.value?.taskId).toMatch(/^answer:/);
+    expect(taskIdOf(buttons(await read())[0]!)).toMatch(/^answer:/);
     expect(blocksText((await read()).blocks)).toContain(answers.q0_other);
     if (outcome === "skipped") gateway!.canSteerConversation = async () => false;
     finishOther({ text: "Separate task completed" });

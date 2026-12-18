@@ -18,6 +18,7 @@ import type { CoreBridgeLike } from "../../src/core/types.js";
 import { clickAppAction } from "./fixtures/desktop-actions.js";
 import { settleReadingLayout } from "./fixtures/reading-position.js";
 import { selectConversation } from "./fixtures/mobile.js";
+import { adhdEntry, openAdhdBoard } from "./fixtures/adhd-entry.js";
 // Keep route-controlled upload tests independent of service-worker fetch ownership.
 test.use({ serviceWorkers: "block" });
 async function pair(page: Page, hub: HubServer, name: string) {
@@ -42,7 +43,7 @@ test("ADHD display selects keep text clear of chevrons and rings follow input in
   try {
     await hub.store.createConversation("owner", ["alpha"], "布局检查", "selects");
     await page.goto(hub.url); await pair(page, hub, "测试主机");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     const columns = page.getByLabel("ADHD 每行窗口数", { exact: true });
     const font = page.getByLabel("ADHD 窗口字号", { exact: true });
     await expect(columns).toBeEnabled();
@@ -94,7 +95,7 @@ test("ADHD display selects keep text clear of chevrons and rings follow input in
     await expect(page.getByRole("button", { name: "返回聊天", exact: true })).toBeEnabled();
     await page.reload();
     // An empty board reopens in ordinary chat; its display preferences still persist.
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(columns).toHaveValue("3"); await expect(font).toHaveValue("14");
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -117,20 +118,12 @@ test("ADHD removes message portraits without leaving gutters or changing ordinar
     const checkPortraits = async (scope: Locator) => {
       const rows = scope.locator(".message.bot");
       await expect(rows).toHaveCount(2);
-      for (const id of ["alpha", "beta"]) {
-        const avatar = scope.locator(`.message-avatar.bot [data-avatar="bot:${id}"]`);
-        await expect(avatar).toBeVisible();
-        await expect(avatar.locator("img")).toBeVisible();
-        await expect.poll(() => avatar.locator("img").evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0)).toBe(true);
-        if (id === "alpha") await expect(avatar).toHaveAttribute("data-preset");
-        else await expect(avatar.locator("img")).toHaveAttribute("src", /^blob:/);
-      }
-      // Visibility alone misses zero-width gutters and avatars overlapping text.
+      await expect(scope.locator(".message-avatar")).toHaveCount(0);
+      await expect(rows.locator(".message-meta strong")).toHaveText(["研究助手", "设计助手"]);
       expect(await rows.evaluateAll(nodes => nodes.every(row => {
-        const portrait = row.querySelector(".message-avatar")!.getBoundingClientRect();
         const body = row.querySelector(".message-body")!.getBoundingClientRect();
         const bounds = row.getBoundingClientRect();
-        return portrait.width >= 18 && portrait.height >= 18 && portrait.right + 1 <= body.left && body.right <= bounds.right + 1;
+        return Math.abs(body.left - bounds.left) <= 1 && Math.abs(body.right - bounds.right) <= 1;
       }))).toBe(true);
       await expect(scope.locator(".message.user .message-avatar")).toBeHidden();
       expect(await scope.locator(".message-scroll").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
@@ -138,7 +131,7 @@ test("ADHD removes message portraits without leaving gutters or changing ordinar
     const normal = page.locator(".host-workspace:not([hidden])");
     await normal.locator(`.sidebar [data-conversation-id="${group.id}"]`).click();
     await checkPortraits(normal);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数", { exact: true }).selectOption("3");
     const card = pane(page, group.id);
@@ -161,7 +154,7 @@ test("ADHD removes message portraits without leaving gutters or changing ordinar
       expect(await marker()).toMatchObject({ content: '""', display: 'inline-block', width: '3px' });
       if (palette === "mono") await page.screenshot({ path: info.outputPath(`message-text-only-adhd-${theme}.png`) });
     }
-    await expect(card.locator(`.message[data-message-id="${reply.id}"] .message-avatar`)).toHaveClass(/is-working/);
+    await expect(card.locator(`.message[data-message-id="${reply.id}"] .message-body`)).toHaveClass(/is-working/);
     await page.evaluate(() => { document.documentElement.dataset.palette = "mono"; document.documentElement.dataset.theme = "light"; document.documentElement.dataset.monoAccent = "mist"; });
     for (const font of ["11", "16"]) {
       await page.getByLabel("ADHD 窗口字号", { exact: true }).selectOption(font);
@@ -173,9 +166,9 @@ test("ADHD removes message portraits without leaving gutters or changing ordinar
     await checkTextOnly();
     await page.screenshot({ path: info.outputPath('expanded-author-and-activity.png') });
     await page.emulateMedia({ reducedMotion: "reduce" });
-    expect((await marker()).animation).toBe('tc-reply-dots');
+    expect((await marker()).animation).toBe('none');
     await hub.store.publishBotMessage("alpha", { id: reply.id, conversationId: group.id, status: "complete", blocks: [{ type: "text", text: "核对完成，作者名称保留。" }] });
-    await expect(card.locator(`.message[data-message-id="${reply.id}"] .message-avatar`)).not.toHaveClass(/is-working|is-pending/);
+    await expect(card.locator(`.message[data-message-id="${reply.id}"] .message-body`)).not.toHaveClass(/is-working|is-pending/);
     expect((await marker()).content).toBe('none');
     await checkTextOnly();
     await card.getByRole("button", { name: "在单对话中打开", exact: true }).click();
@@ -190,7 +183,7 @@ test("ADHD removes message portraits without leaving gutters or changing ordinar
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("ADHD topics start collapsed on every visit while search, drafts and ordinary folds stay independent", async ({ page }, info) => {
+test("ADHD topics start collapsed on every visit while search and drafts stay independent", async ({ page }, info) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "adhd-topic-fold-"));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
   const gateway = await bot(hub, root, "alpha", "助手", []);
@@ -200,8 +193,11 @@ test("ADHD topics start collapsed on every visit while search, drafts and ordina
     const other = await hub.store.createConversation("owner", ["alpha"], "另一个话题", "other", { parentId: group.id });
     await page.goto(hub.url); await pair(page, hub, "Mac mini");
     const normal = page.locator(".host-workspace:not([hidden])");
-    await normal.locator(`.sidebar [data-conversation-id="${topic.id}"]`).click();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await normal.locator(`.sidebar [data-conversation-id="${group.id}"]`).click();
+    await normal.locator(".header-topic").click();
+    await page.getByRole("dialog", { name: "群内话题", exact: true }).locator(".topic-directory-row").filter({ hasText: topic.title }).click();
+    await expect(normal.locator(".conversation-header h1")).toHaveText(topic.title);
+    await openAdhdBoard(page);
     const initialToggle = page.locator(".adhd-topic-toggle");
     await expect(initialToggle).toHaveAttribute("aria-expanded", "false");
     await initialToggle.click();
@@ -213,17 +209,11 @@ test("ADHD topics start collapsed on every visit while search, drafts and ordina
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(tree.locator(`[data-conversation-id="${topic.id}"]`)).toBeHidden();
-    for (const mode of ["按对话", "按 Bot", "返回聊天"]) {
-      await page.getByRole("button", { name: mode, exact: true }).click();
+    for (let visit = 0; visit < 2; visit++) {
+      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       await expect(normal.locator(".conversation-header h1")).toHaveText(topic.title);
       await expect(normal.locator(".composer textarea")).toHaveValue("折叠和切换模式不能丢失这份草稿");
-      if (mode === "按 Bot") {
-        // ADHD's local choice must not change the ordinary sidebar preference.
-        await expect(normal.getByRole("button", { name: "收起「测试群组」的话题", exact: true })).toHaveAttribute("aria-expanded", "true");
-        await expect(normal.locator(`.sidebar [data-conversation-id="${topic.id}"]`)).toBeVisible();
-        await normal.getByRole("button", { name: "收起「测试群组」的话题", exact: true }).click();
-      }
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       await expect(tree.locator(`[data-conversation-id="${topic.id}"]`)).toBeHidden();
       await input.focus();
@@ -243,7 +233,7 @@ test("ADHD topics start collapsed on every visit while search, drafts and ordina
     await expect(tree.locator(`[data-conversation-id="${group.id}"] .unread-badge`)).toHaveText("1");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await page.reload();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(input).toHaveValue("折叠和切换模式不能丢失这份草稿");
     await tree.screenshot({ path: info.outputPath("topics-stay-folded.png") });
@@ -273,12 +263,10 @@ test("ADHD topics start collapsed on every visit while search, drafts and ordina
       await tree.screenshot({ path: info.outputPath(`topics-${theme}-${accent}.png`) });
     }
     await page.reload();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(tree.locator(`[data-conversation-id="${topic.id}"]`)).toBeHidden();
     await expect(input).toHaveValue("折叠和切换模式不能丢失这份草稿");
-    await page.getByRole("button", { name: "按 Bot", exact: true }).click();
-    await expect(normal.getByRole("button", { name: "展开「测试群组」的话题", exact: true })).toHaveAttribute("aria-expanded", "false");
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -296,7 +284,7 @@ test("group topic folds stay independent for identical IDs on different hosts", 
       }
     }
     await page.goto(a.url); await pair(page, a, "主机 A"); await clickAppAction(page, "连接另一台主机"); await pair(page, b, "主机 B");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     const tree = (name: string) => page.locator(".adhd-group-topics").filter({ has: page.getByRole("checkbox", { name: `加入面板：${name} · 同名群组`, exact: true }) });
     const toggleA = tree("主机 A").locator(".adhd-topic-toggle"), toggleB = tree("主机 B").locator(".adhd-topic-toggle");
     await expect(toggleA).toHaveAttribute("aria-expanded", "false");
@@ -310,19 +298,19 @@ test("group topic folds stay independent for identical IDs on different hosts", 
     await toggleB.click();
     await toggleA.click();
     await expect(toggleB).toHaveAttribute("aria-expanded", "true");
-    await page.getByRole("button", { name: "按对话", exact: true }).click();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(toggleA).toHaveAttribute("aria-expanded", "false");
     await expect(toggleB).toHaveAttribute("aria-expanded", "false");
     await toggleA.click();
     await page.reload();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(toggleA).toHaveAttribute("aria-expanded", "false");
     await expect(toggleB).toHaveAttribute("aria-expanded", "false");
   } finally { await page.close(); await ga.disconnect(); await gb.disconnect(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("ADHD mode switches open the focused chat or topic and retain each draft", async ({ page }) => {
+test("leaving ADHD opens the focused chat or topic and retains each draft", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "adhd-mode-selection-"));
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
   const gateway = await bot(hub, root, "alpha", "助手", []);
@@ -335,12 +323,12 @@ test("ADHD mode switches open the focused chat or topic and retain each draft", 
     const normal = page.locator(".host-workspace:not([hidden])");
     await normal.locator(`.sidebar [data-conversation-id="${old.id}"]`).click();
     await normal.locator(".composer textarea").fill("进入前的草稿");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     // An empty board has no new target and keeps the ordinary chat.
-    await page.getByRole("button", { name: "按对话", exact: true }).click();
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
     await expect(normal.locator(".composer textarea")).toHaveValue("进入前的草稿");
-    for (const [target, mode, focus] of [[chat, "按对话", "pointer"], [topic, "按对话", "sidebar"], [chat, "按 Bot", "keyboard"], [topic, "返回聊天", "pointer"]] as const) {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    for (const [target, focus] of [[chat, "pointer"], [topic, "sidebar"], [chat, "keyboard"], [topic, "pointer"]] as const) {
+      await openAdhdBoard(page);
       await expect(page.getByLabel("ADHD 每行窗口数", { exact: true })).toBeEnabled();
       await page.locator(".adhd-topic-toggle").click();
       for (const item of [old, chat, topic]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${item.title}`, exact: true }).check();
@@ -351,23 +339,22 @@ test("ADHD mode switches open the focused chat or topic and retain each draft", 
       else if (focus === "keyboard") await input.focus();
       else await card.locator(".message-scroll").click();
       await expect(card).toHaveClass(/is-focused/);
-      await page.getByRole("button", { name: mode, exact: true }).click();
+      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       await expect(page.locator(".adhd-shell")).toHaveCount(0);
       await expect(normal.locator(".conversation-header h1")).toHaveText(target.title);
       await expect(normal.locator(".composer textarea")).toHaveValue(`保留草稿：${target.title}`);
       await expect(normal.locator(".composer textarea")).toBeFocused();
-      if (mode !== "返回聊天") await expect(normal.getByRole("button", { name: mode, exact: true })).toHaveAttribute("aria-pressed", "true");
     }
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(pane(page, old.id).locator(".composer textarea")).toHaveValue("进入前的草稿");
     await expect(page.locator(".adhd-card")).toHaveCount(3);
     // Reopening the saved board without selecting a pane keeps the last ordinary chat.
-    await page.getByRole("button", { name: "按对话", exact: true }).click();
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
     await expect(normal.locator(".conversation-header h1")).toHaveText(topic.title);
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("ADHD mode switches preserve the owning host for identical conversation IDs", async ({ page }) => {
+test("leaving ADHD preserves the owning host for identical conversation IDs", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "adhd-mode-host-"));
   const a = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist") });
   const b = await HubServer.start({ stateDir: path.join(root, "b"), origins: [a.url] });
@@ -381,12 +368,12 @@ test("ADHD mode switches preserve the owning host for identical conversation IDs
     }
     await page.goto(a.url); await pair(page, a, "主机 A"); await clickAppAction(page, "连接另一台主机"); await pair(page, b, "主机 B");
     for (const label of ["A", "B"]) {
-      await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+      await openAdhdBoard(page);
       await expect(page.getByLabel("ADHD 每行窗口数", { exact: true })).toBeEnabled();
       for (const name of ["主机 A", "主机 B"]) await page.getByRole("checkbox", { name: `加入面板：${name} · 同名对话`, exact: true }).check();
       const card = page.getByRole("region", { name: `对话面板：主机 ${label} · 同名对话`, exact: true });
       await card.locator(".composer textarea").fill(`${label} 专属草稿`);
-      await page.getByRole("button", { name: "按对话", exact: true }).click();
+      await page.getByRole("button", { name: "返回聊天", exact: true }).click();
       const normal = page.locator(".host-workspace:not([hidden])");
       await expect(normal.locator(".message-blocks").getByText(`主机 ${label} 的记录`, { exact: true })).toBeVisible();
       await expect(normal.locator(".composer textarea")).toHaveValue(`${label} 专属草稿`);
@@ -404,7 +391,7 @@ test("ADHD header blank space previews and settles pane moves without stealing c
     const chats = [];
     for (let i = 0; i < 3; i++) chats.push(await hub.store.createConversation("owner", ["alpha"], `窗口 ${i}`, `motion-${i}`));
     await page.goto(hub.url); await pair(page, hub, "测试主机");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("3");
     const first = pane(page, chats[0]!.id), second = pane(page, chats[1]!.id), grid = page.locator(".adhd-grid");
@@ -549,7 +536,7 @@ test("ADHD reordering preserves every pane's independent history position", asyn
       await hub.store.publishBotMessage("alpha", { conversationId: chat.id, status: "complete", blocks: [{ type: "text", text: Array.from({ length: 50 }, (_, n) => `第 ${n} 段：${"保持每个窗口的独立阅读位置。".repeat(5)}`).join("\n\n") }] });
     }
     await page.goto(hub.url); await pair(page, hub, "测试主机");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("3");
     for (const [i, chat] of chats.entries()) {
@@ -590,7 +577,7 @@ for (const fitAfterExpansion of [true, false]) test(`ADHD expansion ${fitAfterEx
     await hub.store.publishBotMessage("alpha", { conversationId: chat.id, status: "complete", blocks: [{ type: "text", text: Array.from({ length: fitAfterExpansion ? 8 : 35 }, (_, index) => `第 ${index + 1} 段：${paragraph}`).join("\n\n") }] });
     const peers = [];
     for (let index = 0; index < 3; index++) peers.push(await hub.store.createConversation("owner", ["alpha"], `并行对话 ${index + 1}`, `latest-peer-${index}`));
-    await page.goto(hub.url); await pair(page, hub, "测试主机"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "测试主机"); await openAdhdBoard(page);
     for (const item of [chat, ...peers]) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${item.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("4");
     const card = pane(page, chat.id), scroller = card.locator(".message-scroll"), latest = card.getByRole("button", { name: "回到最新消息", exact: true });
@@ -636,7 +623,7 @@ test("ADHD pointer reordering survives native drag interception, cancellation an
     const chats = [];
     for (let i = 0; i < 6; i++) chats.push(await hub.store.createConversation("owner", ["alpha"], `拖动测试 ${i}`, `drag-${i}`));
     await page.goto(hub.url); await pair(page, hub, "测试主机");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：测试主机 · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("3");
     const first = pane(page, chats[0]!.id), second = pane(page, chats[1]!.id), grid = page.locator(".adhd-grid");
@@ -685,7 +672,7 @@ test("ADHD pointer reordering survives native drag interception, cancellation an
     await grid.evaluate(node => { node.scrollTop = 0; });
     await begin(); await over(second); await page.mouse.up();
     await expect(page.getByRole("button", { name: "返回聊天", exact: true })).toBeEnabled();
-    await page.reload(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.reload(); await openAdhdBoard(page);
     await expect.poll(order).toEqual([chats[1]!.id, chats[0]!.id, ...original.slice(2)]);
     await expect(first.locator(".composer textarea")).toHaveValue("拖动时保留这份草稿");
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
@@ -712,7 +699,7 @@ test("background report readers preserve ADHD drafts, focus and geometry through
     // and delaying the next history refresh beyond the assertion window.
     await page.clock.setFixedTime(start);
     await page.goto(hub.url); await pair(page, hub, "Mac mini");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${chat.title}`, exact: true }).check();
     const reader = pane(page, chats[0].id), writer = pane(page, chats[3].id), card = reader.locator(".is-scoped");
     await expect(card.getByRole("button", { name: "查看关联请求", exact: true })).toBeVisible();
@@ -735,7 +722,7 @@ test("background report readers preserve ADHD drafts, focus and geometry through
     expect((await writer.locator(".composer").boundingBox())!.y).toBe(composerBefore!.y);
     await expect(writer.locator(".composer textarea")).toBeFocused();
     await card.getByRole("button", { name: "查看运行过程", exact: true }).click();
-    const process = page.getByRole("dialog", { name: "运行过程", exact: true });
+    const process = page.getByRole("region", { name: "运行过程", exact: true });
     await expect(process.locator(".run-update-relative")).toHaveText("2分钟前");
     await expect(process.locator(".run-update-time time")).toBeVisible();
     await expect(process.locator(".run-update-explanation")).toContainText("不一定代表任务停顿");
@@ -789,7 +776,7 @@ test("ADHD composer actions keep equal sizes and a right anchor across draft and
     // belongs only to this conversation; an engine name alone is insufficient.
     await page.route(`**/api/conversations/${chats[2]!.id}/steer?*`, route => route.fulfill({ json: { supported: true, targetId: "layout-turn" } }));
     await page.goto(hub.url); await pair(page, hub, "example-mac");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：example-mac · ${chat.title}`, exact: true }).check();
     const empty = pane(page, chats[0]!.id), drafted = pane(page, chats[1]!.id), busy = pane(page, chats[2]!.id);
     await drafted.locator(".composer textarea").fill("这个草稿保留在自己的窗口");
@@ -797,7 +784,9 @@ test("ADHD composer actions keep equal sizes and a right anchor across draft and
     // Codex now exposes steering in the shared send-choice control; the
     // toolbar-only steer button is intentionally absent on this path.
     await expect(busy.getByRole("radio", { name: "补充", exact: true })).toBeEnabled();
-    await expect(busy.getByRole("radio", { name: "排队", exact: true })).toBeChecked();
+    const queue = busy.getByRole("radio", { name: "排队", exact: true });
+    await queue.click();
+    await expect(queue).toBeChecked();
     const check = async (card: ReturnType<typeof pane>, state: string) => {
       const metrics = await card.locator(".composer-toolbar").evaluate(toolbar => {
         const bounds = toolbar.getBoundingClientRect(), send = toolbar.querySelector(".send-button")!.getBoundingClientRect();
@@ -850,25 +839,24 @@ test("ADHD keeps workspace tools and the last composer reachable without outer s
     const archived = await hub.store.createConversation("owner", ["alpha"], "已归档工作", "tools-archived");
     await hub.store.updateConversation("owner", archived.id, { archived: true });
     await page.goto(hub.url); await pair(page, hub, "Mac mini");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     const footer = page.locator(".adhd-shell>.sidebar>.sidebar-footer"), grid = page.locator(".adhd-grid");
     await expect(footer.getByRole("button", { name: "设置", exact: true })).toBeInViewport();
     await footer.getByRole("button", { name: "设置", exact: true }).click();
     await expect(page.getByRole("navigation", { name: "设置分类", exact: true })).toBeVisible();
-    await page.getByRole("navigation", { name: "设置分类", exact: true }).getByRole("button", { name: /^网络与连接/ }).click();
-    const networkSettings = page.getByRole("region", { name: "网络与连接", exact: true });
-    await networkSettings.getByRole("button", { name: /^连接状态与线路/ }).click();
-    await expect(page.getByRole("dialog", { name: "连接状态与线路", exact: true })).toContainText("Mac mini");
+    await page.getByRole("navigation", { name: "设置分类", exact: true }).getByRole("button", { name: /^网络与设备/ }).click();
+    const networkSettings = page.getByRole("region", { name: "网络与设备", exact: true });
+    const hostRow = networkSettings.getByRole("region", { name: "设备", exact: true }).getByRole("button", { name: /Mac mini/ });
+    const hostDetail = page.getByRole("dialog", { name: "Mac mini", exact: true });
+    await hostRow.click();
+    await expect(hostDetail.getByRole("region", { name: "连接地址", exact: true }).getByText("已连接", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(networkSettings.getByRole("button", { name: /^连接状态与线路/ })).toBeFocused();
-    await networkSettings.getByRole("button", { name: /^设备与网络/ }).click();
-    await expect(page.getByRole("dialog", { name: "设备与网络", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(networkSettings.getByRole("button", { name: /^设备与网络/ })).toBeFocused();
+    await expect(hostDetail).toHaveCount(0);
+    await expect(hostRow).toBeFocused();
     await page.getByRole("button", { name: "关闭设置", exact: true }).click();
     await expect(footer.getByRole("button", { name: "设置", exact: true })).toBeFocused();
     // Every host tool remains available even before selecting a conversation.
-    for (const label of ["文件中心", "Skills 与 MCP", "定时任务", "运行状态", "已归档对话", "连接状态与线路", "设备与网络"]) {
+    for (const label of ["文件中心", "Skills 与 MCP", "定时任务", "运行状态", "已归档对话", "网络与连接"]) {
       await footer.getByRole("button", { name: /^工作台：Mac mini/ }).click();
       await page.getByRole("group", { name: "工作台", exact: true }).getByRole("button", { name: label, exact: label !== "已归档对话" }).click();
       await expect(page.getByRole("dialog", { name: label, exact: true })).toBeVisible();
@@ -889,16 +877,17 @@ test("ADHD keeps workspace tools and the last composer reachable without outer s
       await expect(page.locator(".adhd-shell")).toBeVisible();
     }
     await footer.getByRole("button", { name: /^工作台：Mac mini/ }).click();
-    await page.getByRole("group", { name: "工作台", exact: true }).getByRole("button", { name: "设备与网络", exact: true }).click();
-    await page.getByRole("button", { name: "此设备的连接", exact: true }).click();
-    await page.getByRole("button", { name: "设置连接", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "连接状态与线路", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: "此设备的连接", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "设置连接", exact: true })).toBeFocused();
-    await page.getByRole("button", { name: "关闭连接管理", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "设备与网络", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "关闭设备与网络", exact: true }).click();
+    await page.getByRole("group", { name: "工作台", exact: true }).getByRole("button", { name: "网络与连接", exact: true }).click();
+    const shortcuts = page.getByRole("dialog", { name: "网络与连接", exact: true });
+    await expect(shortcuts).toContainText("Mac mini");
+    await shortcuts.getByRole("button", { name: "全部网络设置", exact: true }).click();
+    await hostRow.click();
+    await hostDetail.getByRole("button", { name: "编辑地址", exact: true }).click();
+    await expect(hostDetail.getByRole("combobox", { name: "选择地址", exact: true })).toBeVisible();
+    await hostDetail.getByRole("button", { name: "取消", exact: true }).click();
+    await hostDetail.getByRole("button", { name: "返回网络与设备", exact: true }).click();
+    await expect(hostRow).toBeFocused();
+    await page.getByRole("button", { name: "关闭设置", exact: true }).click();
     await expect(page.locator(".adhd-shell")).toBeVisible();
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${chat.title}`, exact: true }).check();
     await pane(page, chats[0]!.id).locator(".composer textarea").fill("保留面板草稿");
@@ -935,7 +924,7 @@ test("visible ADHD replies are read without moving keyboard focus and history ke
   try {
     const a = await hub.store.createConversation("owner", ["alpha"], "正在输入", "writing"), b = await hub.store.createConversation("owner", ["alpha"], "滚轮阅读", "reading");
     for (let i = 0; i < 24; i++) await hub.store.publishBotMessage("alpha", { conversationId: b.id, blocks: [{ type: "text", text: `阅读记录 ${i}\n\n` + "保留原来的阅读位置。".repeat(10) }], status: "complete" });
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (const chat of [b, a]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${chat.title}`, exact: true }).check();
     const writer = pane(page, a.id), reader = pane(page, b.id), scroller = reader.locator(".message-scroll");
     await writer.locator(".composer textarea").fill("尚未发送的草稿");
@@ -979,7 +968,7 @@ test("ADHD desktop wheel boundaries and live typing keep the outer shell and com
     await page.goto(hub.url); await pair(page, hub, "Mac mini");
     // Reproduce macOS's always-visible scrollbars instead of assuming overlays.
     await page.addStyleTag({ content: "::-webkit-scrollbar{width:16px;height:16px}::-webkit-scrollbar-thumb{background:#aaa}" });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("3"); await page.getByLabel("ADHD 窗口字号").selectOption("14");
     const card = pane(page, chats[0]!.id), scroller = card.locator(".message-scroll"), input = card.locator(".composer textarea");
@@ -1076,7 +1065,7 @@ test("desktop board preserves independent chats, drafts, live replies, focus, or
     await page.goto(hub.url); await pair(page, hub, "Mac mini");
     const original = chats.at(-1)!;
     await page.locator(`.sidebar [data-conversation-id="${original.id}"]`).click(); await page.locator(".composer textarea").fill("原有聊天草稿");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(page.getByText("让每个对话，都有自己的位置", { exact: true })).toBeVisible(); await expect(page.locator(".adhd-card")).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("adhd-empty.png") });
     for (const title of titles) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${title}`, exact: true }).check();
@@ -1104,8 +1093,8 @@ test("desktop board preserves independent chats, drafts, live replies, focus, or
     await b.getByRole("button", { name: "移除此面板", exact: true }).click(); await expect(page.getByRole("checkbox", { name: "加入面板：Mac mini · 代码审查", exact: true })).not.toBeChecked();
     await page.getByRole("checkbox", { name: "加入面板：Mac mini · 代码审查", exact: true }).check(); await expect(b.locator(".composer textarea")).toHaveValue("审查草稿 B");
     await page.getByRole("button", { name: "返回聊天", exact: true }).click(); await expect(page.locator(".composer textarea")).toHaveValue("审查草稿 B"); await expect(page.locator(".composer textarea")).toBeFocused();
-    await page.reload(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await expect(page.locator(".adhd-card")).toHaveCount(6); await expect(b.locator(".composer textarea")).toHaveValue("审查草稿 B");
-    await page.setViewportSize({ width: 390, height: 844 }); await expect(page.locator(".adhd-shell")).toBeHidden(); await expect(page.getByRole("button", { name: "打开 ADHD 模式", exact: true })).toHaveCount(0);
+    await page.reload(); await openAdhdBoard(page); await expect(page.locator(".adhd-card")).toHaveCount(6); await expect(b.locator(".composer textarea")).toHaveValue("审查草稿 B");
+    await page.setViewportSize({ width: 390, height: 844 }); await expect(page.locator(".adhd-shell")).toBeHidden(); await expect(adhdEntry(page)).toHaveCount(0);
     await page.setViewportSize({ width: 1600, height: 1060 }); await expect(page.locator(".adhd-card")).toHaveCount(6); expect(errors).toEqual([]);
   } finally { await page.close(); for (const gateway of gateways) await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -1120,7 +1109,7 @@ test("ADHD sidebar resizes like ordinary chat, keeps Bot labels and scrolls with
     let targetId = "";
     for (let i = 0; i < 24; i++) targetId = (await hub.store.createConversation("owner", ["alpha"], `项目对话 ${i}`, `sidebar-${i}`)).id;
     await page.goto(hub.url); await pair(page, hub, "Mac mini");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     const board = page.locator(".adhd-shell"), sidebar = board.locator(":scope > .sidebar");
     const handle = sidebar.getByRole("separator", { name: "调整侧栏宽度" });
     await expect(sidebar).toHaveCSS("width", "272px");
@@ -1154,11 +1143,11 @@ test("ADHD sidebar resizes like ordinary chat, keeps Bot labels and scrolls with
     await handle.dblclick(); await expect(sidebar).toHaveCSS("width", "288px");
     await page.screenshot({ path: info.outputPath("adhd-sidebar-restored.png") });
     await handle.focus(); await page.keyboard.press("Shift+ArrowRight"); await expect(sidebar).toHaveCSS("width", "320px");
-    await sidebar.getByRole("button", { name: "按对话", exact: true }).click();
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
     const normal = page.locator(".host-workspace:not([hidden])");
     await expect(normal.locator(".sidebar")).toHaveCSS("width", "320px");
     await page.reload(); await expect(normal.locator(".sidebar")).toHaveCSS("width", "288px");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(sidebar).toHaveCSS("width", "288px"); await expect(composer).toHaveValue("宽度变化也要保留草稿");
     expect(errors).toEqual([]);
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
@@ -1176,7 +1165,7 @@ test("same-ID conversations on two hosts keep drafts, files and sends isolated",
       await hub.store.publishBotMessage("alpha", { conversationId: "same", blocks: [{ type: "text", text: `主机 ${label} 的记录` }], status: "complete" });
     }
     await page.goto(a.url); await pair(page, a, "主机 A"); await clickAppAction(page, "连接另一台主机"); await pair(page, b, "主机 B");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: "加入面板：主机 A · 同名对话", exact: true }).check(); await page.getByRole("checkbox", { name: "加入面板：主机 B · 同名对话", exact: true }).check();
     const pa = page.getByRole("region", { name: "对话面板：主机 A · 同名对话", exact: true }), pb = page.getByRole("region", { name: "对话面板：主机 B · 同名对话", exact: true });
     await expect(pa.getByText("主机 A 的记录", { exact: true })).toBeVisible(); await expect(pb.getByText("主机 B 的记录", { exact: true })).toBeVisible();
@@ -1206,7 +1195,7 @@ test("same-ID conversations on two hosts keep drafts, files and sends isolated",
     await page.evaluate(() => window.dispatchEvent(new Event("online"))); await expect.poll(() => receivedB.filter(text => text === "B 断线任务").length).toBe(1);
     await expect(pb.locator(".queued-message")).toHaveCount(0); await pb.locator(".composer textarea").fill("B 专属草稿");
 
-    await page.getByRole("button", { name: "返回聊天", exact: true }).click(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await expect(pb.locator(".composer textarea")).toHaveValue("B 专属草稿"); expect(errors).toEqual([]);
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click(); await openAdhdBoard(page); await expect(pb.locator(".composer textarea")).toHaveValue("B 专属草稿"); expect(errors).toEqual([]);
   } finally { await page.close(); await ga.disconnect(); await gb.disconnect(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -1243,7 +1232,7 @@ test("a late send draft receipt cannot steal focus from another host pane or the
       await hub.store.db.run("INSERT INTO conversation_members VALUES('same','bot','alpha',0)");
     }
     await page.goto(a.url); await pair(page, a, "主机 A"); await clickAppAction(page, "连接另一台主机"); await pair(page, b, "主机 B");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const host of ["主机 A", "主机 B"]) await page.getByRole("checkbox", { name: `加入面板：${host} · 同名对话`, exact: true }).check();
     const pa = page.getByRole("region", { name: "对话面板：主机 A · 同名对话", exact: true }), pb = page.getByRole("region", { name: "对话面板：主机 B · 同名对话", exact: true });
     const aInput = pa.locator(".composer textarea"), bInput = pb.locator(".composer textarea"), search = page.getByRole("textbox", { name: "筛选面板对话", exact: true });
@@ -1277,7 +1266,7 @@ test("simultaneous question cards and queues remain bound to their own pane", as
   const ga = await bot(hub, root, "alpha", "A 助手", receivedA, handler("A")), gb = await bot(hub, root, "beta", "B 助手", receivedB, handler("B"));
   try {
     const ca = await hub.store.createConversation("owner", ["alpha"], "A 任务", "a"), cb = await hub.store.createConversation("owner", ["beta"], "B 任务", "b");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (const name of ["A 任务", "B 任务"]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${name}`, exact: true }).check();
     const a = pane(page, ca.id), b = pane(page, cb.id);
     await a.locator(".composer textarea").fill("ask A"); await a.locator(".send-button").click();
@@ -1327,7 +1316,7 @@ test("streaming does not reread other histories, move their scroll, or steal com
   try {
     const ca = await hub.store.createConversation("owner", ["alpha"], "阅读历史", "a"), cb = await hub.store.createConversation("owner", ["beta"], "流式输出", "b");
     for (let i = 0; i < 40; i++) await hub.store.publishBotMessage("alpha", { conversationId: ca.id, blocks: [{ type: "text", text: `历史条目 ${i}：这段内容应保持原来的阅读位置。` }], status: "complete" });
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (const name of ["阅读历史", "流式输出"]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${name}`, exact: true }).check();
     const a = pane(page, ca.id), b = pane(page, cb.id), scroller = a.locator(".message-scroll");
     await expect(a.getByText(/历史条目 39/)).toBeVisible();
@@ -1362,7 +1351,7 @@ test("upload survives notification and narrow resize; unreadable layout can be e
   try {
     const ca = await hub.store.createConversation("owner", ["alpha"], "文件任务", "a"), cb = await hub.store.createConversation("owner", ["alpha"], "通知任务", "b");
     const target = await hub.store.publishBotMessage("alpha", { conversationId: cb.id, blocks: [{ type: "text", text: "通知需要定位的消息" }], status: "complete" });
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await page.getByRole("checkbox", { name: "加入面板：Mac mini · 文件任务", exact: true }).check();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page); await page.getByRole("checkbox", { name: "加入面板：Mac mini · 文件任务", exact: true }).check();
     const a = pane(page, ca.id); await a.locator('input[type="file"]').setInputFiles({ name: "held.txt", mimeType: "text/plain", buffer: Buffer.from("retained upload") }); await expect(a.getByText("held.txt", { exact: true })).toBeVisible();
     await page.route("**/api/uploads", async route => { if (route.request().method() === "POST") { uploading = true; await held; } await route.continue(); });
     await a.locator(".composer textarea").fill("上传中保留"); await a.locator(".send-button").click(); await expect.poll(() => uploading).toBe(true);
@@ -1388,8 +1377,8 @@ test("upload survives notification and narrow resize; unreadable layout can be e
     await expect(b.locator(".composer textarea")).toBeVisible(); await expect(b.locator(".focused-message")).toHaveCount(0);
     await page.getByRole("button", { name: "返回聊天", exact: true }).click();
     await page.evaluate(async () => { const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("tarocub-hosts-v1"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); try { await new Promise<void>((resolve, reject) => { const tx = db.transaction("meta", "readwrite"); tx.objectStore("meta").put("invalid-saved-layout", "adhd-board-v1"); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }); } finally { db.close(); } });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await expect(page.getByRole("alert")).toContainText("面板布局未能读取"); await page.getByRole("button", { name: "返回聊天", exact: true }).click();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await expect(page.getByRole("alert")).toContainText("面板布局未能读取");
+    await openAdhdBoard(page); await expect(page.getByRole("alert")).toContainText("面板布局未能读取"); await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+    await openAdhdBoard(page); await expect(page.getByRole("alert")).toContainText("面板布局未能读取");
   } finally { releaseUpload(); await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -1398,7 +1387,7 @@ test("failed draft save offers keep-editing or explicit discard instead of locki
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") }), gateway = await bot(hub, root, "alpha", "助手", []);
   try {
     const chat = await hub.store.createConversation("owner", ["alpha"], "未保存草稿", "a");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await page.getByRole("checkbox", { name: "加入面板：Mac mini · 未保存草稿", exact: true }).check();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page); await page.getByRole("checkbox", { name: "加入面板：Mac mini · 未保存草稿", exact: true }).check();
     const a = pane(page, chat.id);
     await a.locator('input[type="file"]').setInputFiles(Array.from({ length: 33 }, (_, i) => ({ name: `f${i}.txt`, mimeType: "text/plain", buffer: Buffer.from(`file ${i}`) })));
     await expect(a.getByText("草稿未自动保存", { exact: false })).toBeVisible(); await expect(a.getByRole("button", { name: "移除此面板", exact: true })).toBeEnabled();
@@ -1425,9 +1414,9 @@ test("entering the board waits for uploads in hidden host workspaces", async ({ 
     await page.route(`${b.url}/api/uploads`, async route => { if (route.request().method() === "POST") { uploading = true; await held; } await route.continue(); });
     await normal.locator(".composer textarea").fill("B 后台上传"); await normal.locator(".send-button").click(); await expect.poll(() => uploading).toBe(true);
     await normal.locator(`.sidebar [data-conversation-id="${ca.id}"]`).click(); await expect(normal.getByRole("heading", { name: "A 对话", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "打开 ADHD 模式", exact: true })).toBeDisabled(); expect(failures).toEqual([]);
+    await expect(adhdEntry(page)).toBeDisabled(); expect(failures).toEqual([]);
     release(); await expect.poll(() => receivedB.some(text => text.includes("B 后台上传"))).toBe(true);
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await expect(page.locator(".adhd-shell")).toBeVisible(); expect(failures).toEqual([]);
+    await openAdhdBoard(page); await expect(page.locator(".adhd-shell")).toBeVisible(); expect(failures).toEqual([]);
   } finally { release(); await page.close(); await ga.disconnect(); await gb.disconnect(); await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -1439,7 +1428,7 @@ test("picker keeps groups and topics even when all their Bots are disconnected",
     const group = await hub.store.createConversation("owner", ["offline"], "离线成员群组", "g", { type: "group" });
     await hub.store.createConversation("owner", [], "独立话题", "topic", { parentId: group.id });
     await hub.store.createConversation("owner", ["offline"], "离线私聊", "d");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     await expect(page.getByRole("checkbox", { name: "加入面板：Mac mini · 离线成员群组", exact: true })).toBeVisible();
     await expect(page.locator(".adhd-topic-toggle")).toHaveAttribute("aria-expanded", "false");
     await page.locator(".adhd-topic-toggle").click();
@@ -1457,7 +1446,7 @@ test("the first click on a partially visible panel works without moving the clic
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") }), gateway = await bot(hub, root, "alpha", "助手", []);
   try {
     const chats = []; for (let i = 0; i < 9; i++) chats.push(await hub.store.createConversation("owner", ["alpha"], `对话 ${i}`, String(i)));
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (let i = 0; i < 9; i++) await page.getByRole("checkbox", { name: `加入面板：Mac mini · 对话 ${i}`, exact: true }).check();
     const first = pane(page, chats[0]!.id), target = pane(page, chats[7]!.id); await first.locator(".composer textarea").click();
     await page.locator(".adhd-grid").evaluate(node => { node.scrollTop = 70; });
@@ -1475,7 +1464,7 @@ test("group pane reflects topic unread activity without another send or history 
     const topic = await hub.store.createConversation("owner", ["alpha"], "发布话题", "topic", { parentId: group.id });
     await hub.store.createConversation("owner", ["alpha"], "单聊", "direct");
     await page.goto(hub.url); await pair(page, hub, "Mac mini");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const title of ["研发群", "单聊"]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${title}`, exact: true }).check();
     const gp = pane(page, group.id); await expect(gp.locator(".header-topic")).toBeVisible();
     await hub.store.publishBotMessage("alpha", { conversationId: topic.id, blocks: [{ type: "text", text: "话题里的新回复" }], status: "complete" });
@@ -1492,7 +1481,7 @@ test("deleting a topic replaces its panel with the parent instead of consuming a
     const topic = await hub.store.createConversation("owner", ["alpha"], "发布话题", "topic", { parentId: group.id });
     const another = await hub.store.createConversation("owner", ["alpha"], "另一个话题", "topic2", { parentId: group.id });
     const independent = await hub.store.createConversation("owner", ["alpha"], "独立检查", "independent");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     await page.locator(".adhd-topic-toggle").click();
     await page.getByRole("checkbox", { name: "加入面板：Mac mini · 发布话题", exact: true }).check();
     await pane(page, topic.id).getByRole("button", { name: "更多聊天操作", exact: true }).click();
@@ -1520,10 +1509,10 @@ test("a failed draft in a previous normal chat requires explicit discard before 
     await page.locator('input[type="file"][multiple]').setInputFiles(Array.from({ length: 33 }, (_, i) => ({ name: `f${i}.txt`, mimeType: "text/plain", buffer: Buffer.from(`file ${i}`) })));
     await expect(page.getByText("草稿未自动保存", { exact: false })).toBeVisible();
     await page.locator(`.sidebar [data-conversation-id="${b.id}"]`).click();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); const dialog = page.getByRole("dialog", { name: "有草稿尚未保存", exact: true });
+    await openAdhdBoard(page); const dialog = page.getByRole("dialog", { name: "有草稿尚未保存", exact: true });
     await expect(dialog).toContainText("Mac mini"); await dialog.getByRole("button", { name: "继续编辑", exact: true }).click();
     await page.locator(`.sidebar [data-conversation-id="${a.id}"]`).click(); await expect(page.getByText("f32.txt", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await dialog.getByRole("button", { name: "放弃未保存的修改", exact: true }).click(); await expect(page.locator(".adhd-shell")).toBeVisible();
+    await openAdhdBoard(page); await dialog.getByRole("button", { name: "放弃未保存的修改", exact: true }).click(); await expect(page.locator(".adhd-shell")).toBeVisible();
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -1559,7 +1548,7 @@ test("entering and leaving remember the click while a draft write receipt is pen
     // the draft owner explicitly instead of depending on the initial tie order.
     await selectConversation(page, chat.title);
     await hold(); await page.locator(".composer textarea").fill("保存后进入");
-    await expect(page.getByRole("button", { name: "打开 ADHD 模式", exact: true })).toBeEnabled(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await expect(adhdEntry(page)).toBeEnabled(); await openAdhdBoard(page);
     await expect(page.locator(".adhd-entry-notice")).toContainText("正在保存草稿"); await expect(page.locator(".adhd-shell")).toHaveCount(0);
     await release(); await expect(page.locator(".adhd-shell")).toBeVisible(); await page.getByRole("checkbox", { name: "加入面板：Mac mini · 等待草稿", exact: true }).check();
     await expect(pane(page, chat.id).locator(".composer textarea")).toHaveValue("保存后进入");
@@ -1591,7 +1580,7 @@ test("offscreen focused panes keep arriving replies unread until their messages 
     const chats = [];
     for (let i = 0; i < 9; i++) chats.push(await hub.store.createConversation("owner", ["alpha"], `任务 ${i}`, `a${i}`));
     await hub.store.publishBotMessage("alpha", { conversationId: chats[6]!.id, blocks: [{ type: "text", text: Array.from({ length: 30 }, (_, i) => `已有记录 ${i}`).join("\n\n") }], status: "complete" });
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (let i = 0; i < 9; i++) await page.getByRole("checkbox", { name: `加入面板：Mac mini · 任务 ${i}`, exact: true }).check();
     const first = pane(page, chats[0]!.id), grid = page.locator(".adhd-grid");
     await first.locator(".composer textarea").focus();
@@ -1654,7 +1643,7 @@ test("pending text send retains its draft owner until the durable queue receipt 
   const release = () => page.evaluate(() => (window as unknown as { sendReceipts: { release: () => void } }).sendReceipts.release());
   try {
     const chat = await hub.store.createConversation("owner", ["alpha"], "发送中的对话", "a");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: "加入面板：Mac mini · 发送中的对话", exact: true }).check();
     const card = pane(page, chat.id);
     await card.locator(".composer textarea").fill("只投递一次");
@@ -1686,7 +1675,7 @@ test("compact pane menus stay fully accessible outside their card clipping", asy
     const group = await hub.store.createConversation("owner", ids, "工作群", "g", { type: "group" });
     const chats = [group];
     for (let i = 0; i < 5; i++) chats.push(await hub.store.createConversation("owner", ["alpha"], `其他 ${i}`, `a${i}`));
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${chat.title}`, exact: true }).check();
     const first = pane(page, group.id);
     await first.getByRole("button", { name: "更多聊天操作", exact: true }).click();
@@ -1717,7 +1706,7 @@ test("revoked device keeps readable drafts but cannot queue new work in any pane
   try {
     const chats = [];
     for (let i = 0; i < 2; i++) chats.push(await hub.store.createConversation("owner", ["alpha"], `授权检查 ${i}`, `a${i}`));
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (let i = 0; i < 2; i++) { await page.getByRole("checkbox", { name: `加入面板：Mac mini · 授权检查 ${i}`, exact: true }).check(); await pane(page, chats[i]!.id).locator(".composer textarea").fill(`保留草稿 ${i}`); }
     for (const chat of chats) await expect(pane(page, chat.id).getByLabel("草稿状态", { exact: true })).toHaveText("草稿已保存");
     const device = (await hub.store.db.all<{ id: string }>("SELECT id FROM devices WHERE id != 'pairing_fixture_owner'"))[0]!.id;
@@ -1745,7 +1734,7 @@ test("offline counts describe only the owning pane and reconnect sends each item
   let hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") }), gateway = await bot(hub, root, "alpha", "助手", received);
   try {
     const a = await hub.store.createConversation("owner", ["alpha"], "离线 A", "a"), b = await hub.store.createConversation("owner", ["alpha"], "离线 B", "b");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     for (const name of ["离线 A", "离线 B"]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${name}`, exact: true }).check();
     const pa = pane(page, a.id), pb = pane(page, b.id), port = Number(new URL(hub.url).port);
     await gateway.disconnect(); await hub.close();
@@ -1770,7 +1759,7 @@ test("created panes receive focus; a full board confirms creation without a misl
   try {
     const chats = [];
     for (let i = 0; i < 12; i++) chats.push(await hub.store.createConversation("owner", ["alpha"], `现有 ${i}`, `a${i}`));
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: "加入面板：Mac mini · 现有 0", exact: true }).check();
     const create = async (title: string) => {
       await pane(page, chats[0]!.id).getByRole("button", { name: "更多聊天操作", exact: true }).click();
@@ -1814,7 +1803,7 @@ test("ADHD reuses the folder inbox and isolates persisted text size and four-to-
     await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open("tarocub-hosts-v1"); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
       const tx = db.transaction("meta", "readwrite"), store = tx.objectStore("meta");
-      const req = store.get("preferences"); req.onsuccess = () => store.put(JSON.stringify({ ...JSON.parse(req.result ?? "{}"), fontSize: 18, sidebarLayout: "conversations" }), "preferences");
+      const req = store.get("preferences"); req.onsuccess = () => store.put(JSON.stringify({ ...JSON.parse(req.result ?? "{}"), fontSize: 18 }), "preferences");
       await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }); db.close();
     });
     await page.reload(); await expect(page.locator(".connection-pill.online")).toBeVisible();
@@ -1823,12 +1812,11 @@ test("ADHD reuses the folder inbox and isolates persisted text size and four-to-
     await normal.locator(".composer textarea").fill("保留在原列表里的草稿");
     const rowOrder = await normal.locator(".sidebar [data-conversation-id]").evaluateAll(nodes => nodes.map(n => (n as HTMLElement).dataset.conversationId));
     await expect(normal.locator(".message .markdown").first()).toHaveCSS("font-size", "18px");
-    const switcher = normal.getByRole("group", { name: "列表排列方式", exact: true });
-    // The Host sidebar and ADHD's own switch both offer 全览.
-    await expect(switcher.getByRole("button")).toHaveText(["按 Bot", "按对话", "ADHD", "全览"]);
-    await switcher.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    // The Host sidebar and the board's own view group both offer 全览.
+    await expect(normal.getByRole("group", { name: "切换视图", exact: true }).getByRole("button")).toHaveText(["ADHD", "全览"]);
+    await openAdhdBoard(page);
     const board = page.locator(".adhd-shell"), list = board.locator(".sidebar");
-    await expect(board.getByRole("group", { name: "列表排列方式", exact: true }).getByRole("button")).toHaveText(["按 Bot", "按对话", "ADHD", "全览"]);
+    await expect(board.getByRole("group", { name: "切换视图", exact: true }).getByRole("button")).toHaveText(["ADHD", "全览"]);
     await expect(list.locator(".folder-name").filter({ hasText: "工作" })).toBeVisible();
     await expect(list.getByText("保留在原列表里的草稿", { exact: false })).toBeVisible();
     expect(await list.locator("[data-conversation-id]").evaluateAll(nodes => nodes.map(n => (n as HTMLElement).dataset.conversationId))).toEqual(rowOrder);
@@ -1871,14 +1859,14 @@ test("ADHD reuses the folder inbox and isolates persisted text size and four-to-
     });
     expect(adhdLegacyBoardSchema.parse(stored.layout).panes).toHaveLength(6);
     expect(stored.layout).not.toHaveProperty("fontSize"); expect(stored.view).toEqual({ version: 1, columns: 6, fontSize: 16 }); expect(stored.preferences.fontSize).toBe(18);
-    await list.getByRole("button", { name: "按 Bot", exact: true }).click();
-    await expect(normal.getByRole("button", { name: "按 Bot", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+    await expect(normal.locator("nav.conversation-list.conversation-inbox")).toBeVisible();
     await expect(normal.locator(".message .markdown").first()).toHaveCSS("font-size", "18px");
-    await page.reload(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.reload(); await openAdhdBoard(page);
     await expect(page.getByLabel("ADHD 窗口字号", { exact: true })).toHaveValue("16");
     await expect(page.getByLabel("ADHD 每行窗口数", { exact: true })).toHaveValue("6");
-    await page.locator(".adhd-shell .sidebar").getByRole("button", { name: "按对话", exact: true }).click();
-    await expect(normal.getByRole("button", { name: "按对话", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
+    await expect(normal.locator("nav.conversation-list.conversation-inbox")).toBeVisible();
     expect(errors).toEqual([]);
   } finally { await page.close(); await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -1889,7 +1877,7 @@ test("a failed ADHD display write keeps both saved records intact and retries wi
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") }), gateway = await bot(hub, root, "alpha", "助手", []);
   try {
     const chat = await hub.store.createConversation("owner", ["alpha"], "保留布局", "display-failure");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: "加入面板：Mac mini · 保留布局", exact: true }).check();
     await expect(pane(page, chat.id)).toBeVisible();
     await expect(page.getByRole("button", { name: "返回聊天", exact: true })).toBeEnabled();
@@ -1932,7 +1920,7 @@ test("ADHD header keeps number, title, host and controls on one line across pane
       if (i === 1) await hub.store.publishBotMessage("alpha", { conversationId: chat.id, status: "complete", blocks: [{ type: "text", text: "用于停留在历史位置的内容。\n\n".repeat(60) }] });
     }
     await page.goto(hub.url); await pair(page, hub, "example-mac");
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of chats) await page.getByRole("checkbox", { name: `加入面板：example-mac · ${chat.title}`, exact: true }).check();
     const first = pane(page, chats[0]!.id), second = pane(page, chats[1]!.id);
     await expect(first.locator(".header-activity")).toContainText("正在回复");
@@ -2016,7 +2004,7 @@ test("ADHD header keeps number, title, host and controls on one line across pane
         tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error);
       }); } finally { db.close(); }
     });
-    await page.reload(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.reload(); await openAdhdBoard(page);
     const fallback = pane(page, "missing-header").locator(".adhd-card-bar");
     await expect(fallback).toBeVisible(); await expect(fallback.locator(".adhd-grip")).toHaveText("04");
     expect(await fallback.evaluate(n => {
@@ -2040,7 +2028,7 @@ test("narrow group and topic panes keep their own titles and compact topic navig
     const group = await hub.store.createConversation("owner", ["alpha", "beta"], "研发协作", "compact-group", { type: "group" });
     const topic = await hub.store.createConversation("owner", ["alpha"], "发布话题", "compact-topic", { parentId: group.id });
     const a = await hub.store.createConversation("owner", ["alpha"], "工作一", "compact-one"), b = await hub.store.createConversation("owner", ["beta"], "工作二", "compact-two");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     await page.locator(".adhd-topic-toggle").click();
     for (const chat of [group, topic, a, b]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${chat.title}`, exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("4");
@@ -2100,7 +2088,7 @@ test("bad display preferences preserve a valid board and legacy column edits sur
   const readView = () => page.evaluate(async () => { const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open("tarocub-hosts-v1"); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); }); try { return await new Promise<string>(resolve => { const r = db.transaction("meta").objectStore("meta").get("adhd-view-v1"); r.onsuccess = () => resolve(r.result); }); } finally { db.close(); } });
   try {
     const chat = await hub.store.createConversation("owner", ["alpha"], "保留对话", "view-recovery");
-    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.goto(hub.url); await pair(page, hub, "Mac mini"); await openAdhdBoard(page);
     await page.getByRole("checkbox", { name: "加入面板：Mac mini · 保留对话", exact: true }).check();
     await page.getByLabel("ADHD 每行窗口数").selectOption("6"); await page.getByLabel("ADHD 窗口字号").selectOption("14");
     await expect(page.getByRole("button", { name: "返回聊天", exact: true })).toBeEnabled();
@@ -2109,11 +2097,11 @@ test("bad display preferences preserve a valid board and legacy column edits sur
       const db = await new Promise<IDBDatabase>(resolve => { const r = indexedDB.open("tarocub-hosts-v1"); r.onsuccess = () => resolve(r.result); });
       try { await new Promise<void>((resolve, reject) => { const tx = db.transaction("meta", "readwrite"), store = tx.objectStore("meta"), r = store.get("adhd-board-v1"); r.onsuccess = () => store.put(JSON.stringify({ ...JSON.parse(r.result), columns: 3 }), "adhd-board-v1"); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }); } finally { db.close(); }
     });
-    await page.reload(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.reload(); await openAdhdBoard(page);
     await expect(pane(page, chat.id)).toBeVisible(); await expect(page.getByLabel("ADHD 每行窗口数")).toHaveValue("3"); await expect(page.getByLabel("ADHD 窗口字号")).toHaveValue("14");
     expect(await readView()).toBe(storedView);
     await page.evaluate(async () => { const db = await new Promise<IDBDatabase>(resolve => { const r = indexedDB.open("tarocub-hosts-v1"); r.onsuccess = () => resolve(r.result); }); try { await new Promise<void>((resolve, reject) => { const tx = db.transaction("meta", "readwrite"); tx.objectStore("meta").put("{invalid-display", "adhd-view-v1"); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }); } finally { db.close(); } });
-    await page.reload(); await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.reload(); await openAdhdBoard(page);
     await expect(pane(page, chat.id)).toBeVisible(); await expect(page.getByLabel("ADHD 每行窗口数")).toHaveValue("3"); await expect(page.getByLabel("ADHD 窗口字号")).toHaveValue("12");
     await expect(page.getByRole("checkbox", { name: "加入面板：Mac mini · 保留对话", exact: true })).toBeEnabled();
     expect(await readView()).toBe("{invalid-display");
@@ -2138,7 +2126,7 @@ test("ADHD separates gray chrome from white chats and marks focus with the selec
     // Ordinary chat keeps its existing card/composer presentation.
     await expect(page.locator('.host-workspace:not([hidden]) .message.bot .rich-card')).not.toHaveCSS('box-shadow', 'none');
     await expect(page.locator('.host-workspace:not([hidden]) .conversation-main')).toHaveCSS('border-left-width', '1px');
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const item of [first, second]) await page.getByRole("checkbox", { name: `加入面板：Mac mini · ${item.title}`, exact: true }).check();
     await pane(page, first.id).locator(".composer textarea").click();
     await expect(pane(page, first.id)).toHaveClass(/is-focused/);

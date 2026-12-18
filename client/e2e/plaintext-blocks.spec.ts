@@ -109,10 +109,42 @@ test("copy uses the original text, never the visual wraps, and retains failure f
     await block.getByRole("button", { name: "复制代码", exact: true }).click();
     await expect(block.getByRole("status")).toHaveText("已复制");
     const copied = await page.evaluate(real => real ? navigator.clipboard.readText() : (window as unknown as { copiedText: string }).copiedText, browserName === "chromium");
-    expect(copied).toBe(payload);
+    const readback = browserName === "chromium" && process.platform === "win32" ? copied.replace(/\r\n/g, "\n") : copied;
+    expect(readback).toBe(payload);
   }
   await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error("clipboard denied"); }; });
   const block = page.locator(".native-run-prose .code-block");
   await block.getByRole("button", { name: "复制代码", exact: true }).click();
   await expect(block.getByRole("alert")).toHaveText("复制失败，请手动选择内容。");
+});
+
+test("large code stays selectable and copyable while only nearby lines gain syntax", async ({ page }) => {
+  await open(page);
+  const source = Array.from({ length: 600 }, (_, index) => `const item${index} = "<img src='unsafe'> &";\n`).join("");
+  await reply(page, fence("ts", source));
+  const block = page.locator(".native-run-prose .code-block");
+  const code = block.locator("code");
+  await expect.poll(() => code.textContent()).toBe(source);
+  const height = await code.evaluate(node => node.parentElement!.offsetHeight);
+  await expect(code.locator("img")).toHaveCount(0);
+  await expect(code.locator(".hljs-keyword").first()).toBeVisible();
+  expect(await code.locator(".hljs-keyword").count()).toBeLessThan(150);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async value => { Object.assign(window, { copiedCode: value }); };
+  });
+  await block.locator(".code-copy").click();
+  expect(await page.evaluate(() => Reflect.get(window, "copiedCode"))).toBe(source);
+  await code.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = getSelection()!;
+    selection.removeAllRanges(); selection.addRange(range);
+    node.scrollIntoView({ block: "end" });
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await page.evaluate(() => getSelection()?.getRangeAt(0).toString())).toBe(source);
+  await page.evaluate(() => getSelection()?.removeAllRanges());
+  await expect.poll(() => code.locator(".hljs-keyword").last().evaluate(node => node.getBoundingClientRect().top)).toBeGreaterThan(0);
+  expect(await code.evaluate(node => node.parentElement!.offsetHeight)).toBe(height);
+  expect(await code.textContent()).toBe(source);
 });

@@ -1,5 +1,5 @@
 import { preparePairing } from "./fixtures/pairing-invite.js";
-import { showDisconnectedBots } from "./fixtures/mobile.js";
+import { selectConversation, showDisconnectedBots } from "./fixtures/mobile.js";
 import { clickAppAction, revealReplyBots, dismissReplyBots } from "./fixtures/desktop-actions.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
@@ -96,7 +96,7 @@ test("conversation dialog drags by its desktop header, stays reachable and prese
     await expect(page.getByRole("heading", { name: "拖动后创建", exact: true })).toBeVisible();
     expect(await hub.store.conversations("owner")).toHaveLength(1);
     await expect(page.getByRole("textbox", { name: "消息", exact: true })).toBeFocused();
-    await page.getByRole("button", { name: "为 研究助手 新建对话", exact: true }).click();
+    await open();
     await drag(140, 60); await page.setViewportSize({ width: 390, height: 844 });
     await expect.poll(async () => Math.abs((await bounds()).x)).toBeLessThan(1);
     const mobile = await bounds(); await drag(70, -70);
@@ -137,19 +137,14 @@ test("reuse a Bot for fast chats, one-Bot groups and isolated topics; retry a lo
     await page.getByRole("dialog", { name: "群内话题", exact: true }).getByRole("button", { name: /默认讨论/ }).click(); await expect(page.locator(".message-blocks").getByText("默认讨论的消息", { exact: true })).toBeVisible(); await expect(page.locator(".message-blocks").getByText("只在此话题里", { exact: true })).toHaveCount(0);
     await clickAppAction(page, "新对话", page.getByRole("button", { name: "新对话", exact: true })); await expect(page.getByRole("dialog").getByRole("checkbox")).toBeChecked(); await page.getByPlaceholder("为这段对话起个名字").press("Enter");
     await expect(page.getByRole("heading", { name: "与 研究助手 的新对话", exact: true })).toBeVisible(); expect(await hub.store.bots("owner")).toHaveLength(1); expect(await hub.store.conversations("owner")).toHaveLength(3);
-    await expect(page.locator(".bot-tree").locator(".conversation-row")).toHaveCount(1);
-    await page.getByRole("button", { name: "打开 研究助手", exact: true }).click();
-    expect(await hub.store.conversations("owner")).toHaveLength(3);
-    await page.getByRole("button", { name: "为 研究助手 新建对话", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "新建对话", exact: true }).getByRole("checkbox")).toBeChecked();
-    await page.keyboard.press("Escape");
+    await expect(page.locator(".sidebar .conversation-row").filter({ hasText: "与 研究助手 的新对话" })).toHaveCount(1);
     await clickAppAction(page, "对话设置", page.getByRole("button", { name: "对话设置", exact: true }));
     await page.getByRole("button", { name: "新建独立对话", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "新建对话", exact: true })).toBeVisible();
     await expect(page.getByRole("dialog").getByRole("checkbox")).toBeChecked();
     expect(await hub.store.conversations("owner")).toHaveLength(3);
     await page.keyboard.press("Escape");
-    await page.reload(); await expect(page.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeVisible(); await page.locator(".topic-row").click(); await expect(page.getByRole("heading", { name: "单独分析估值", exact: true })).toBeVisible();
+    await page.reload(); await expect(page.locator(".host-workspace:not([hidden]) .connection-pill.online")).toBeVisible(); await selectConversation(page, "单独分析估值", "项目研究");
     await page.setViewportSize({ width: 390, height: 844 }); await expect(page.locator(".sidebar")).not.toBeInViewport(); await expect(page.getByRole("button", { name: "新建话题", exact: true })).toBeInViewport(); await expect(page.getByRole("textbox", { name: "消息", exact: true })).toBeInViewport(); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath("group-topic-mobile.png"), fullPage: true }); await clickAppAction(page, "新建话题", page.getByRole("button", { name: "新建话题", exact: true })); await page.keyboard.press("Escape"); await expect(page.getByRole("dialog")).toHaveCount(0);
   } finally { await gateway.disconnect(); await hub.close(); await rm(root, { recursive: true, force: true }); }
@@ -157,7 +152,7 @@ test("reuse a Bot for fast chats, one-Bot groups and isolated topics; retry a lo
 for (const { engine, mobile } of [{ engine: "codex", mobile: false }, { engine: "codex", mobile: true }, { engine: "claude", mobile: false }, { engine: "antigravity", mobile: false }, { engine: "antigravity", mobile: true }] as const) {
   test(`create a named ${engine} Bot using TaroCub model and effort choices, then enter its first session (${mobile ? "mobile" : "desktop"})`, async ({ page }, info) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "new-bot-ui-"));
-    const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve(process.env.TAROBOT_E2E_CLIENT_DIR ?? "dist"), managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath, CLAUDE_EXECUTABLE: process.execPath, ANTIGRAVITY_EXECUTABLE: path.resolve("../tests/fixtures/agy-models.mjs") } } });
+    const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve(process.env.TAROBOT_E2E_CLIENT_DIR ?? "dist"), trustedBotCollaboration: false, managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath, CLAUDE_EXECUTABLE: process.execPath, ANTIGRAVITY_EXECUTABLE: path.resolve("../tests/fixtures/agy-models.mjs") } } });
     const selectedModel = engine === "claude" ? "claude-opus-5-5[1m]" : engine === "antigravity" ? "gemini-4-argon-high" : "gpt-6.1-sol";
     const selectedEffort = engine === "claude" ? "xhigh" : engine === "antigravity" ? "high" : "ultra";
     try {

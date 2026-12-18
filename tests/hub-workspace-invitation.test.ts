@@ -11,6 +11,7 @@ import { deviceActionProofText, deviceActionStatementSchema, type DeviceAction }
 import { networkCanonical, networkManifestProof, signedWorkspaceRouteChallengeSchema, signedWorkspaceRouteSchema, workspaceDissolutionProof, WORKSPACE_ROUTE_ATTEST_PATH, WORKSPACE_ROUTE_CHALLENGE_PATH, WORKSPACE_SHARING_CAPABILITY, type NetworkCommandResult, type NetworkView, type SignedNetworkManifest, type SignedNetworkPeerRequest } from "../src/client-protocol/private-network.js";
 import type { PushPayload } from "../src/client-protocol/push.js";
 import { deviceProof, hashSecret } from "../src/hub/auth.js";
+import type { HubAvatars } from "../src/hub/avatars.js";
 import { desktopTls } from "../src/hub/desktop-tls.js";
 import { BotMessages, messageHostId } from "../src/hub/bot-messages.js";
 import type { SignedBotPassport } from "../src/client-protocol/bot-messages.js";
@@ -248,10 +249,11 @@ it("pauses and resumes a coordinator without tearing down local work or invitati
   const inFlight = http("/api/devices", undefined, token);
   await reading;
   const avatarReady = Promise.withResolvers<void>(), chunkReady = Promise.withResolvers<void>(), completeReady = Promise.withResolvers<void>();
-  const setAvatar = hub.avatars.set.bind(hub.avatars), commit = hub.store.db.transaction.bind(hub.store.db);
+  const avatars = (hub as unknown as { readonly avatars: HubAvatars }).avatars;
+  const setAvatar = avatars.set.bind(avatars), commit = hub.store.db.transaction.bind(hub.store.db);
   // Hold each write after the HTTP authorization and body read. Uploads wait
   // after staging their disk data, with the database queue free to change sharing.
-  vi.spyOn(hub.avatars, "set").mockImplementationOnce(async (...args) => { avatarReady.resolve(); await released; return setAvatar(...args); });
+  vi.spyOn(avatars, "set").mockImplementationOnce(async (...args) => { avatarReady.resolve(); await released; return setAvatar(...args); });
   const stagedWrites = new Map([[path.join(hub.attachments.directory, `${chunk}.0.chunk.tmp`), chunkReady],
     [path.join(hub.attachments.directory, `${complete}.blob.tmp`), completeReady]]);
   vi.spyOn(hub.store.db, "transaction").mockImplementation(async operation => {

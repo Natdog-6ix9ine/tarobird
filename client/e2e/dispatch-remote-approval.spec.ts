@@ -116,18 +116,19 @@ for (const kind of ["approval", "answer"] as const) test(`the receiving owner op
     await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
     await waitForClientOnline(page);
     const row = page.locator(`.conversation-row[data-conversation-id="${attempt.conversationId}"]`);
-    await expect(row).toHaveCount(0);
+    if (kind === "answer") {
+      await expect(page.getByRole("button", { name: "待处理 1 个问题等你回答", exact: true })).toBeVisible();
+      await expect(row).toBeVisible();
+      await expect(row).toContainText(ticket.title);
+    } else {
+      await expect(row).toHaveCount(0);
+    }
     await openSettings(page, "general");
     const toggle = page.getByRole("switch", { name: "在列表里显示工单对话", exact: true });
     await expect(toggle).not.toBeChecked();
     await toggle.click();
     await expect(toggle).toBeChecked();
     await closeSettings(page);
-    await expect(page.getByRole("button", { name: "按 Bot", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await expect(row).toContainText(ticket.title);
-    await page.getByRole("button", { name: "按对话", exact: true }).click();
-    await expect(row).toContainText(ticket.title);
-    await page.getByRole("button", { name: "按 Bot", exact: true }).click();
     await expect(row).toContainText(ticket.title);
     await row.click();
     const response = "继续隔离测试";

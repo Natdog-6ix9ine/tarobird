@@ -311,9 +311,10 @@ it("cancels a claim waiting behind the same store's earlier write without waitin
 
 it("records an interrupted admitted one-shot as unconfirmed without counting task failure", async () => fixture(async (root, store) => {
   const job = await store.add(oneShot), started = deferred();
-  const execute = vi.fn(async (_job, signal: AbortSignal) => {
+  const execute = vi.fn<CronExecutor>(async (_job, signal) => {
     started.resolve();
-    await new Promise<void>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    expect(signal).toBeDefined();
+    await new Promise<void>((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
   });
   const scheduler = new CronScheduler({ store, stateDir: root, executor: execute, logger });
   const running = scheduler.runJobNow(job.id);

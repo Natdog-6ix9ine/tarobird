@@ -13,6 +13,8 @@ import { HubServer } from "../src/hub/server.js";
 import { HubPromptQueue } from "../src/hub/prompt-queue.js";
 import { HubStore } from "../src/hub/store.js";
 import { loadInstanceConfig } from "../src/state/instance-config.js";
+import type { CodexAdapter } from "../src/codex/adapter.js";
+import { Bridge, type AccessStoreLike, type SessionManagerLike } from "../src/runtime/bridge.js";
 
 async function ownerToken(hub: HubServer) {
   const device = "engine_test_device", keys = generateKeyPairSync("ed25519"), nonce = randomBytes(32).toString("base64url");
@@ -33,12 +35,20 @@ it.each(["managed", "standalone"])("routes %s Bot conversations to their own eng
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), ...(managed ? { managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } } : {}) });
   const secret = randomBytes(32).toString("base64url");
   await hub.store.db.run("INSERT INTO bots(id,name,engine,workspace_path,secret_hash) VALUES('bot','Writer','codex',?,?)", [workspacePath, hashSecret(secret)]);
-  const handle = (engine: "codex" | "claude" | "antigravity") => vi.fn<CoreBridgeLike["handleAuthorizedMessage"]>(async turn => {
+  const handle = (engine: "codex" | "claude" | "antigravity") => vi.fn<Bridge["handleAuthorizedMessage"]>(async turn => {
     expect((await loadInstanceConfig(stateDir)).engine).toBe(engine);
     expect(turn.workspaceOverride).toBe(workspacePath);
     return { text: `${engine} ${turn.engineOverride?.model ?? "default"}` } as Awaited<ReturnType<CoreBridgeLike["handleAuthorizedMessage"]>>;
   });
   const codex = handle("codex"), claude = handle("claude"), antigravity = handle("antigravity");
+  const access: AccessStoreLike = { load: vi.fn<AccessStoreLike["load"]>(async () => ({ multiChat: false, policy: "allowlist", allowlist: [], pairedUsers: [], pendingPairs: [] })), issuePairingCode: vi.fn() };
+  const sessions: SessionManagerLike = { getOrCreateSession: vi.fn(async () => ({ sessionId: "engine-session" })), bindSession: vi.fn() };
+  const adapter: CodexAdapter = { createSession: vi.fn(), sendUserMessage: vi.fn() };
+  const asBridge = (handler: typeof claude): Bridge => {
+    const bridge = new Bridge(access, sessions, adapter);
+    vi.spyOn(bridge, "handleAuthorizedMessage").mockImplementation(async input => handler(input));
+    return bridge;
+  };
   const close = vi.fn(async () => {});
   let alternateAvailable = true;
   const models = [{ id: "claude-one" }, { id: "claude-two" }];
@@ -56,7 +66,7 @@ it.each(["managed", "standalone"])("routes %s Bot conversations to their own eng
   const worker = await attachGateway({ stateDir, botId: "bot", secret, engine: "codex", url: hub.instanceUrl.replace("http", "ws") + "/instance", runtime: createCoreServiceRuntime(), bridge: { handleAuthorizedMessage: codex },
     conversationEngines: {
       choices: async () => ({ engines: [{ id: "codex" as const, models: [{ id: "codex-one" }] }, { id: "antigravity" as const, models: [{ id: "agy-one" }] }, ...(alternateAvailable ? [{ id: "claude" as const, models }] : [])] }),
-      get: async engine => { if (engine === "antigravity") return { file: antigravityFile, bridge: { handleAuthorizedMessage: antigravity }, destroy: close }; if (!alternateAvailable) throw new Error("unavailable"); return { file: alternateFile, bridge: { handleAuthorizedMessage: claude }, destroy: close }; }, close,
+      get: async engine => { if (engine === "antigravity") return { file: antigravityFile, bridge: asBridge(antigravity), destroy: close }; if (!alternateAvailable) throw new Error("unavailable"); return { file: alternateFile, bridge: asBridge(claude), destroy: close }; }, close,
     },
   });
   try {

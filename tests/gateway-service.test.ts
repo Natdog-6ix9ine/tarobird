@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { blocksText } from "../src/client-protocol/index.js";
+import { skillPrompt } from "../src/codex/skill-prompt.js";
+import { writeTestSkill } from "./helpers/explicit-skill.js";
+
 import { attachGateway } from "../src/gateway/service.js";
 import type { GatewayChannel } from "../src/gateway/channel.js";
 import { GatewayTransport } from "../src/gateway/transport.js";
@@ -21,6 +24,11 @@ import { Bridge, type AccessStoreLike } from "../src/runtime/bridge.js";
 import { SessionManager } from "../src/runtime/session-manager.js";
 import type { CodexAdapter } from "../src/codex/adapter.js";
 import type { CoreChannelLike } from "../src/core/types.js";
+
+vi.mock("../src/state/process-epoch.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../src/state/process-epoch.js")>();
+  return process.platform === "win32" ? { ...actual, readProcessEpoch: async () => ({}) } : actual;
+});
 
 async function until(check: () => Promise<boolean>, milliseconds = 12_000): Promise<void> { const end = Date.now() + milliseconds; while (!await check()) { if (Date.now() > end) throw new Error("condition_timeout"); await new Promise((resolve) => setTimeout(resolve, 20)); } }
 describe("Gateway shared-runtime contracts", () => {
@@ -174,6 +182,43 @@ describe("Gateway shared-runtime contracts", () => {
       expect(runtime.chatQueue.isBusy(key)).toBe(false);
     } finally { release(); await foreign; await closing; }
   });
+  it.each(["forward", "filename", "member", "typed"])('limits native skills to owner text: %s', async source => {
+    const sendUserMessage = vi.fn<CodexAdapter["sendUserMessage"]>(async (sessionId) => ({ text: "Done", sessionId }));
+    const adapter: CodexAdapter = { createSession: vi.fn(), sendUserMessage };
+    const sessions = new SessionStore(path.join(stateDir, "session.json"));
+    const access: AccessStoreLike = { load: async () => ({ multiChat: true, policy: "allowlist", allowlist: [], pairedUsers: [], pendingPairs: [] }), issuePairingCode: async () => { throw new Error("unused"); } };
+    await attach(new Bridge(access, new SessionManager(sessions, adapter), adapter));
+    await writeTestSkill(root, ".claude");
+    const user = source === "member" ? "member" : "owner";
+    if (user === "member") {
+      await hub.store.db.run("INSERT INTO users VALUES('member','Member','member')");
+      await hub.store.db.run("INSERT INTO bot_grants VALUES('member','alpha')");
+    }
+    const { id: conversationId } = await hub.store.createConversation(user, ["alpha"], "Skills", "skills");
+    const text = source === "filename" ? "summarize" : "$echo-proof do it";
+    if (source === "forward") {
+      const original = await hub.store.publishBotMessage("alpha", { conversationId, blocks: [{ type: "text", text }] });
+      await hub.store.forwardMessage(user, { v: 1, type: "message.forward", sourceMessageId: original.id, conversationId, clientMsgId: "forward", mentions: ["alpha"] }, async () => {});
+    } else {
+      const attachments: string[] = [];
+      if (source !== "member") {
+        const bytes = Buffer.from("data");
+        const file = await hub.attachments.create(user, { conversationId, name: "$echo-proof", mime: "text/plain", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+        await hub.attachments.putChunk(user, file.id, 0, bytes);
+        await hub.attachments.complete(user, file.id);
+        attachments.push(file.id);
+      }
+      await hub.store.sendMessage(user, { conversationId, clientMsgId: "typed", text, attachments });
+    }
+    await until(async () => sendUserMessage.mock.calls.length === 1 && (await hub.store.pendingForBot("alpha")).length === 0);
+    const input = sendUserMessage.mock.calls[0]![1];
+    expect(input.text).toContain("$echo-proof");
+    const command = await skillPrompt("claude", input, { workspacePath: root, childEnv: { HOME: root } });
+    if (source === "typed") expect(command).toMatch(/^\/echo-proof do it[\s\S]*\$echo-proof/);
+    else expect(command).toBeUndefined();
+    expect(input.authoredText).toBe(user === "owner" && source !== "forward" ? text : undefined);
+  });
+
   it("passes readable App requests, queued text and quoted replies to the engine without transport metadata", async () => {
     const sendUserMessage = vi.fn<CodexAdapter["sendUserMessage"]>(async (sessionId) => ({ text: "Done", sessionId }));
     const adapter: CodexAdapter = { createSession: vi.fn(), sendUserMessage };

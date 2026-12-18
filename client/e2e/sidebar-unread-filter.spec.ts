@@ -82,25 +82,16 @@ test("desktop sidebar Unread filter lists unread across bots, hosts, folders and
     await expect(unreadChip.locator(".sidebar-unread-total")).toHaveText("3");
     await expect(allChip).toHaveAttribute("aria-pressed", "true");
 
-    // Fold Alpha Bot before filtering to confirm Unread auto-expands matching Bots.
-    await sidebar(page).locator('.bot-tree[data-bot-id="alpha"] .bot-tree-toggle').click();
-    await expect(sidebar(page).locator('.bot-tree[data-bot-id="alpha"]')).toHaveAttribute("data-collapsed", "true");
-
     // Activate Unread filter via keyboard.
     await unreadChip.focus();
     await page.keyboard.press("Enter");
     await expect(unreadChip).toHaveAttribute("aria-pressed", "true");
 
-    // Only Alpha Bot (1 unread row) and Gamma Bot (1 unread row) appear; Beta/Delta & read rows vanish.
-    await expect(sidebar(page).locator(".bot-tree")).toHaveCount(2);
+    // Only the two unread rows appear; read and archived rows vanish, as do folders without unread rows.
     await expect(sidebar(page).locator(".conversation-row")).toHaveCount(2);
     await expect(sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`)).toBeVisible();
     await expect(sidebar(page).locator(`[data-conversation-id="${unreadB.id}"]`)).toBeVisible();
     await expect(sidebar(page).locator(`[data-conversation-id="${archivedUnread.id}"]`)).toHaveCount(0);
-
-    // Switch to By chat (folders) layout: only folders/sections with unread rows appear.
-    await sidebar(page).getByRole("button", { name: "按对话", exact: true }).click();
-    await expect(sidebar(page).locator(".conversation-row")).toHaveCount(2);
     await expect(sidebar(page).locator('.conversation-folder[data-folder-id="work"]')).toBeVisible();
     await expect(sidebar(page).locator('.conversation-folder[data-folder-id="ops"]')).toHaveCount(0);
 
@@ -160,7 +151,7 @@ test("desktop sidebar Unread filter lists unread across bots, hosts, folders and
   }
 });
 
-test("single-host By Bot Unread view does not render empty state below globally pinned unread conversations", async ({ page }) => {
+test("single-host Unread view does not render empty state below globally pinned unread conversations", async ({ page }) => {
   test.setTimeout(90_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "sidebar-unread-global-pin-"));
   const hub = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist") });
@@ -187,20 +178,14 @@ test("single-host By Bot Unread view does not render empty state below globally 
     const unreadChip = filterGroup.getByRole("button", { name: /^未读/ });
     await expect(unreadChip.locator(".sidebar-unread-total")).toHaveText("1");
 
-    // Default By Bot layout: globally pinned unread row renders with no empty-sidebar state beneath it.
+    // The globally pinned unread row renders with no empty-sidebar state beneath it.
     await unreadChip.click();
     await expect(unreadChip).toHaveAttribute("aria-pressed", "true");
     await expect(globalRegion.locator(`[data-conversation-id="${pinnedChat.id}"]`)).toBeVisible();
     await expect(sidebar(page).locator(".empty-sidebar")).toHaveCount(0);
     await expect(sidebar(page).locator(".host-directory-section")).toHaveCount(0);
 
-    // By chat layout also shows the global pin without an empty state.
-    await sidebar(page).getByRole("button", { name: "按对话", exact: true }).click();
-    await expect(globalRegion.locator(`[data-conversation-id="${pinnedChat.id}"]`)).toBeVisible();
-    await expect(sidebar(page).locator(".empty-sidebar")).toHaveCount(0);
-
-    // Opening the pinned unread chat in By Bot layout marks it read and retains it cleanly.
-    await sidebar(page).getByRole("button", { name: "按 Bot", exact: true }).click();
+    // Opening the pinned unread chat marks it read and retains it cleanly.
     await globalRegion.locator(`[data-conversation-id="${pinnedChat.id}"]`).click();
     await expect(workspace(page).getByRole("heading", { name: "Pinned Unread", exact: true })).toBeVisible();
     await expect(page).toHaveTitle("TaroBird", { timeout: 20_000 });
@@ -226,7 +211,7 @@ test("single-host By Bot Unread view does not render empty state below globally 
   }
 });
 
-test("Unread filter resets 0-unread host filter, preserves retained chat on re-click/Bot header, and clears retained chat when switching to an empty host", async ({ page }) => {
+test("Unread filter resets 0-unread host filter, preserves retained chat on re-click, and clears retained chat when switching to an empty host", async ({ page }) => {
   test.setTimeout(120_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "sidebar-unread-host-switch-"));
   const a = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist") });
@@ -264,17 +249,15 @@ test("Unread filter resets 0-unread host filter, preserves retained chat on re-c
     await expect(sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`)).toBeVisible();
     await expect(sidebar(page).locator(".empty-sidebar")).toHaveCount(0);
 
-    // Open Alpha Unread in By Bot layout -> marks read and stays retained.
+    // Open Alpha Unread -> marks read and stays retained.
     await sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`).click();
     await expect(workspace(page).getByRole("heading", { name: "Alpha Unread", exact: true })).toBeVisible();
     await expect(page).toHaveTitle("TaroBird", { timeout: 20_000 });
     await expect(sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`)).toBeVisible();
     await expect(sidebar(page).locator(`[data-conversation-id="${unreadA.id}"] .unread-badge`)).toHaveCount(0);
 
-    // Re-clicking the open row, its Bot header, or the active Unread chip keeps it visible.
+    // Re-clicking the open row or the active Unread chip keeps it visible.
     await sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`).click();
-    await expect(sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`)).toBeVisible();
-    await sidebar(page).locator('.bot-tree[data-bot-id="alpha"] .bot-identity').click();
     await expect(sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`)).toBeVisible();
     await unreadChip.click();
     await expect(sidebar(page).locator(`[data-conversation-id="${unreadA.id}"]`)).toBeVisible();
@@ -407,12 +390,6 @@ test("desktop 待处理 filter lists chats where a Bot waits for an answer to a 
     await expect(sidebar(page).locator(`[data-conversation-id="${asking.id}"]`)).toBeVisible();
     await expect(sidebar(page).locator(`[data-conversation-id="${approving.id}"]`)).toHaveCount(0);
     await expect(sidebar(page).locator(`[data-conversation-id="${quiet.id}"]`)).toHaveCount(0);
-
-    // The By chat layout filters the same way.
-    await sidebar(page).getByRole("button", { name: "按对话", exact: true }).click();
-    await expect(sidebar(page).locator(`[data-conversation-id="${asking.id}"]`)).toBeVisible();
-    await expect(sidebar(page).locator(`[data-conversation-id="${approving.id}"]`)).toHaveCount(0);
-    await sidebar(page).getByRole("button", { name: "按 Bot", exact: true }).click();
 
     // 未读 still lists unread chats, including the approval; 全部 shows everything again.
     await unreadChip.click();

@@ -88,7 +88,7 @@ test('one approved device discovers three real TLS Hubs, keeps keys and messages
     expect(automatic).toHaveLength(3);
     expect(new Set(automatic.map(d=>d.publicKey)).size).toBe(3);
     expect(new Set(automatic.map(d=>d.memberId)).size).toBe(1);
-    const choose=async(name:string)=>{await visible(page).getByRole('region',{name:`主机：${name}`,exact:true}).getByRole('button',{name:/^同名对话/}).click();};
+    const choose=async(name:string)=>{await visible(page).getByRole('region',{name:`主机：${name}`,exact:true}).locator('.conversation-row').filter({ has: page.getByText('同名对话', { exact: true }) }).click();};
     await choose('主机二');
     await expect(visible(page).locator('.message-blocks')).toContainText('来自主机二');
     await visible(page).getByRole('textbox',{name:'消息',exact:true}).fill('只发送给主机二');
@@ -163,7 +163,7 @@ test('a network change made on another device requires review, then enrolls the 
     await page.getByLabel('配对码', { exact: true }).waitFor({ state: 'hidden' }); await showDisconnectedBots(page);
     await expect.poll(async () => (await browserHosts(page)).find(host => host.publicKey === b.auth.publicKey)?.pin?.id, { timeout: 30000 }).toBe(previousId);
     expect(await browserHosts(page)).toHaveLength(1);
-    await visible(page).getByRole('button', { name: /^同名对话/ }).click();
+    await visible(page).locator('.conversation-row').filter({ has: page.getByText('同名对话', { exact: true }) }).click();
     await expect(visible(page).locator('.message-blocks')).toContainText('来自主机 B');
     await visible(page).getByRole('textbox', { name: '消息', exact: true }).fill('换网之前尚未发送的 B 草稿');
     await expect.poll(async () => (await browserHosts(page))[0]!.draft).toBe('换网之前尚未发送的 B 草稿');
@@ -253,7 +253,7 @@ test('a network change made on another device requires review, then enrolls the 
     expect(members).toHaveLength(2); expect(new Set(members.map(item => item.memberId)).size).toBe(1);
     expect(members.every(item => item.originHost === b.auth.publicKey && item.attestedBy === b.auth.publicKey && !item.revoked)).toBe(true);
 
-    const choose = async (name: string) => visible(page).getByRole('region', { name: `主机：${name}`, exact: true }).getByRole('button', { name: /^同名对话/ }).click();
+    const choose = async (name: string) => visible(page).getByRole('region', { name: `主机：${name}`, exact: true }).locator('.conversation-row').filter({ has: page.getByText('同名对话', { exact: true }) }).click();
     await choose('主机 A'); await expect(visible(page).getByRole('textbox', { name: '消息', exact: true })).toHaveValue('');
     await choose('主机 B'); await expect(visible(page).getByRole('textbox', { name: '消息', exact: true })).toHaveValue('换网之前尚未发送的 B 草稿');
     await expect(visible(page).locator('.message-blocks')).toContainText('来自主机 B');
@@ -319,7 +319,7 @@ test('an unfinished candidate from a previous network is replaced only after its
       try { return await new Promise<number>((resolve, reject) => { const count = db.transaction('networkCandidates').objectStore('networkCandidates').count(); count.onsuccess = () => resolve(count.result); count.onerror = () => reject(count.error); }); }
       finally { db.close(); }
     })).toBe(0);
-    await visible(page).getByRole('region', { name: '主机：待重新发现主机', exact: true }).getByRole('button', { name: /^同名对话/ }).click();
+    await visible(page).getByRole('region', { name: '主机：待重新发现主机', exact: true }).locator('.conversation-row').filter({ has: page.getByText('同名对话', { exact: true }) }).click();
     await expect(visible(page).locator('.message-blocks')).toContainText('来自待重新发现主机');
     await page.reload();
     await expect(visible(page).getByRole('region', { name: '主机：待重新发现主机', exact: true }).locator('.host-heading')).toHaveAttribute('aria-label', '待重新发现主机，已连接');
@@ -380,7 +380,7 @@ test('a phone first paired to C keeps A/B and its drafts after C leaves, then ex
   const fixture = await appNetworkFixture(['主机 A', '主机 B', '主机 C'], true);
   const [a, b, c] = fixture.hubs as [HubServer, HubServer, HubServer];
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
-  const choose = async (name: string) => visible(page).getByRole('region', { name: `主机：${name}`, exact: true }).getByRole('button', { name: /^同名对话/ }).click();
+  const choose = async (name: string) => visible(page).getByRole('region', { name: `主机：${name}`, exact: true }).locator('.conversation-row').filter({ has: page.getByText('同名对话', { exact: true }) }).click();
   const connected = async (name: string) => expect(visible(page).getByRole('region', { name: `主机：${name}`, exact: true }).locator('.host-heading')).toHaveAttribute('aria-label', `${name}，已连接`, { timeout: 30000 });
   try {
     const otherHistory = await c.store.createConversation('owner', ['same_bot'], 'C 的另一段历史', 'retained_second');
@@ -486,10 +486,7 @@ test('a phone first paired to C keeps A/B and its drafts after C leaves, then ex
     await expectListOption(page, '显示未连接 Bot', false);
     for (const group of [false, true]) {
       await setListOption(page, '按主机分组', group);
-      for (const layout of ['按 Bot', '按对话']) {
-        await visible(page).locator('.sidebar').getByRole('button', { name: layout, exact: true }).click();
-        await expect(visible(page).locator(`.sidebar [data-conversation-id="${otherHistory.id}"]`)).toBeVisible();
-      }
+      await expect(visible(page).locator(`.sidebar [data-conversation-id="${otherHistory.id}"]`)).toBeVisible();
     }
     await page.setViewportSize({ width: 390, height: 844 }); await openMobileHome(page);
     const historyHome = visible(page).locator('.mobile-home');
@@ -501,7 +498,6 @@ test('a phone first paired to C keeps A/B and its drafts after C leaves, then ex
     await expect(visible(page).getByRole('textbox', { name: '消息', exact: true })).toHaveValue('主机 C 退出前的未发送草稿');
     await page.setViewportSize({ width: 1360, height: 900 });
     await page.screenshot({ path: info.outputPath('departed-c-readonly-history.png'), animations: 'disabled' });
-    await visible(page).locator('.sidebar').getByRole('button', { name: '按 Bot', exact: true }).click();
     await showDisconnectedBots(page);
     await choose('主机 B');
     await expect(visible(page).getByRole('region', { name: '主机：主机 C', exact: true })).toHaveCount(0);

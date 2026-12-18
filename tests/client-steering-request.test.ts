@@ -14,6 +14,10 @@ import { codexDefaultTarget, codexSupplementTarget } from "../client/src/use-cod
 import type { HubConnection } from "../client/src/connection.js";
 import type { Message } from "../src/client-protocol/index.js";
 
+function httpMock(implementation: (route: string, init?: RequestInit) => Promise<unknown>): HubConnection["http"] {
+  return vi.fn(implementation) as unknown as HubConnection["http"];
+}
+
 function fixture() {
   const posts: Array<{ botId: string; requestId: string; targetId: string; text: string }> = [];
   let lost = true, targetId = "turn";
@@ -118,11 +122,11 @@ describe("in-flight input delivery receipts", () => {
     const f = persistedFixture(), connection = f.reload();
     f.records.set("steering-input:chat:bot", JSON.stringify({ botId: "bot", requestId: "lost-before-hub", targetId: "turn", text: "补充" }));
     f.restore();
-    connection.http = async (route, init) => {
+    connection.http = httpMock(async (route, init) => {
       if (init?.method !== "POST") return { supported: true, reason: "idle" };
       const receipt = await f.http(route, init);
       return { ...receipt, blocks: [{ type: "steering", botId: "bot", targetId: "turn", outcome: "rejected", reason: "stale" }] };
-    };
+    });
     expect(await recoverSteeringDraft(connection, "chat", "bot", "补充", () => true)).toBe("rejected");
     expect(f.posts).toEqual([expect.objectContaining({ requestId: "lost-before-hub", targetId: "turn" })]);
     expect(await hasSteeringDraft(connection, "chat", "bot", "补充")).toBe(false);
@@ -130,9 +134,9 @@ describe("in-flight input delivery receipts", () => {
   it("unknown status and navigation never unlock or retry an uncertain draft for queue delivery", async () => {
     const f = persistedFixture(), connection = f.reload();
     f.records.set("steering-input:chat:bot", JSON.stringify({ botId: "bot", requestId: "old", targetId: "turn", text: "补充" }));
-    connection.http = async () => ({ supported: false, reason: "not_ready" });
+    connection.http = httpMock(async () => ({ supported: false, reason: "not_ready" }));
     expect(await recoverSteeringDraft(connection, "chat", "bot", "补充", () => true)).toBe("pending");
-    connection.http = async () => ({ supported: true, targetId: "next" });
+    connection.http = httpMock(async () => ({ supported: true, targetId: "next" }));
     expect(await recoverSteeringDraft(connection, "chat", "bot", "补充", () => false)).toBe("pending");
     expect(f.posts).toEqual([]); expect(await hasSteeringDraft(connection, "chat", "bot", "补充")).toBe(true);
   });

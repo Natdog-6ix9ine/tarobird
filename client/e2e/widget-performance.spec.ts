@@ -6,6 +6,7 @@ import path from 'node:path';
 import { HubServer } from '../../src/hub/server.js';
 import { widgetBlock } from '../../src/client-protocol/widget.js';
 import { openMobileHome, selectConversation, showDisconnectedBots, waitForClientOnline } from './fixtures/mobile.js';
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 // DOM snapshot traces distort frame and allocation measurements.
 test.use({ serviceWorkers: 'block', trace: 'off' });
@@ -301,7 +302,7 @@ test('ordinary chat, one static report and six ADHD reports expose measured idle
     // These fixtures call Store directly rather than the Hub HTTP route that
     // broadcasts conversation changes; reload to fetch the updated directory.
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+    await openAdhdBoard(page);
     await page.getByRole('checkbox', { name: /加入面板：.*交互性能/ }).check();
     for (let i = 2; i <= 6; i++) await page.getByRole('checkbox', { name: new RegExp(`加入面板：.*并行报告 ${i}`) }).check();
     await page.getByRole('combobox', { name: 'ADHD 每行窗口数' }).selectOption('6');
@@ -316,7 +317,7 @@ test('ordinary chat, one static report and six ADHD reports expose measured idle
       await f.hub.store.publishBotMessage('alpha', { id: message.id, conversationId: conversation.id, blocks: [{ type: 'text', text: '本周交付共 24 项，10 月 20 日完成 8 项。普通文字报告。' }], status: 'complete' });
     }
     await page.reload(); await waitForClientOnline(page);
-    await page.getByRole('button', { name: '打开 ADHD 模式', exact: true }).click();
+    await openAdhdBoard(page);
     await expect(page.locator('.adhd-card')).toHaveCount(6);
     await expect(page.locator('.widget-panel > iframe')).toHaveCount(0);
     await measure('six-ordinary-panes');

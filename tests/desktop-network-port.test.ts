@@ -8,6 +8,8 @@ vi.mock("node:crypto", async importOriginal => ({ ...await importOriginal<typeof
 vi.mock("../src/hub/network.js", async importOriginal => ({ ...await importOriginal<typeof import("../src/hub/network.js")>(), isLoopback: vi.fn() }));
 
 const servers: net.Server[] = [];
+// randomInt is overloaded; this is the synchronous form the allocator uses.
+const randomIntMock = vi.mocked(randomInt as unknown as (min: number, max: number) => number);
 async function occupiedPort() {
   const server = net.createServer(); servers.push(server);
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
@@ -21,7 +23,7 @@ function rejectBinds(code: string, count: number) {
   });
 }
 
-beforeEach(() => { vi.mocked(isLoopback).mockReturnValue(false); vi.mocked(randomInt).mockReturnValue(0); });
+beforeEach(() => { vi.mocked(isLoopback).mockReturnValue(false); randomIntMock.mockReturnValue(0); });
 afterEach(async () => {
   vi.restoreAllMocks(); vi.clearAllMocks();
   await Promise.all(servers.splice(0).filter(server => server.listening).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
@@ -30,7 +32,7 @@ afterEach(async () => {
 describe("desktop network port allocation", () => {
   it("retries an occupied explicit candidate and releases the successful probe", async () => {
     const occupied = await occupiedPort();
-    vi.mocked(randomInt).mockReturnValueOnce(occupied).mockReturnValueOnce(0);
+    randomIntMock.mockReturnValueOnce(occupied).mockReturnValueOnce(0);
     const port = await freeDesktopPort();
     expect(port).not.toBe(occupied);
     expect(randomInt).toHaveBeenCalledTimes(2);
@@ -70,8 +72,7 @@ describe("desktop network port allocation", () => {
 // not report a port that was never bound anywhere.
 describe("desktop network port allocation with an unavailable interface", () => {
   const vanished = "192.0.2.123", alsoVanished = "192.0.2.124";
-  // randomInt is overloaded; this is the synchronous form the allocator uses.
-  const candidatePort = vi.mocked(randomInt as unknown as (min: number, max: number) => number);
+  const candidatePort = randomIntMock;
   async function freePort() {
     const server = net.createServer();
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });

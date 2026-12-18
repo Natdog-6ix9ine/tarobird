@@ -93,7 +93,7 @@ for (const phone of [false, true]) test(`Claude ${phone ? "phone" : "desktop"}: 
     await page.locator(".run-step summary").first().click();
     await expect(page.locator(".run-child-progress p")).toHaveCount(2);
     await expect(page.locator(".run-child-progress .hljs-keyword").first()).toBeVisible();
-    if (phone) expect((await page.getByRole("dialog", { name: "运行过程", exact: true }).locator("header").boundingBox())!.y).toBeGreaterThanOrEqual(30);
+    if (phone) expect(await page.locator(".run-inline-details").evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath("child-prose.png") });
     await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await emit(0, { type: "tool_result", toolUseId: "child", output: "核对已交回主代理。" });
@@ -104,10 +104,9 @@ for (const phone of [false, true]) test(`Claude ${phone ? "phone" : "desktop"}: 
     await emit(0, { type: "task_notification", origin: "bound", status: "completed", taskId: "report", text: "## 报告核对结果\n\n原请求中的报告已完成。\n\n~~~ts\nconst verified = true;\n~~~" });
     const report = page.locator(".background-report").filter({ hasText: "报告核对结果" });
     await expect(report.getByRole("button", { name: "查看关联请求", exact: true })).toBeVisible();
-    await expect(report.getByRole("button", { name: "查看关联请求", exact: true })).toHaveText("核对报告，完成后告诉我");
-    await report.getByRole("button", { name: "查看完整回复", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "后台任务结果", exact: true }).locator(".hljs-keyword").first()).toBeVisible();
-    await page.getByRole("button", { name: "关闭完整回复", exact: true }).click();
+    await expect(report.getByRole("button", { name: "查看关联请求", exact: true })).toContainText("核对报告，完成后告诉我");
+    await expect(report.locator(".hljs-keyword").first()).toBeVisible();
+    await expect(report.locator(".run-report-trigger, .run-report-preview")).toHaveCount(0);
     await composer.fill("尚未发送的草稿");
     await emit(1, { type: "task_notification", origin: "unattributed", text: "恢复会话时收到的任务回报。" });
     const recovered = page.locator(".background-report").filter({ hasText: "恢复会话时收到的任务回报。" });

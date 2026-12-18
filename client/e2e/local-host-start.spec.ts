@@ -37,12 +37,16 @@ const [{createElement},{createRoot},{HostApp},{HostRegistry},{HostConnections},{
 import '/src/styles.css';import '/src/brand-theme.css';import '/src/palette-tokens.css';
 const registry=new HostRegistry();
 const params=new URLSearchParams(location.search);
+if(params.has('dark')){
+  const {defaultPreferences}=await import('/src/storage.ts');
+  await registry.savePreferences({...defaultPreferences,theme:'dark'});
+}
 if(params.has('locale')){
   const {defaultPreferences}=await import('/src/storage.ts'),{setLocale}=await import('/src/i18n.ts');
   setLocale(params.get('locale'));await registry.savePreferences({...defaultPreferences,locale:params.get('locale')});
 }
 const add=async(name,hubPublicKey,deviceId)=>registry.add({deviceId,keyRef:deviceId,name,platform:'macos',publicKey:key(3),hubPublicKey,routes:[]},name);
-if(!(await registry.list()).length){await add('Local',localKey,'device_local');await add('Remote',remoteKey,'device_remote');}
+if(!(await registry.list()).length){await add('Local',localKey,'device_local');if(!params.has('localOnly')) await add('Remote',remoteKey,'device_remote');}
 await registry.rememberNativeLocalHost(localKey);
 HubConnection.prototype.start=async function(){starts.push(this.identity.hubPublicKey);};
 const start=HostConnections.prototype.start;
@@ -65,6 +69,23 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await server?.close(); });
 test.use({ serviceWorkers: "block" });
 const actions = async (page: import("@playwright/test").Page) => (await page.evaluate(() => (window as any).readback())).calls.filter((c: any) => c.command === "desktop_host").map((c: any) => c.action);
+
+test("dark desktop with a stopped local host offers resume instead of pairing", async ({ page }) => {
+  await page.goto(url + "?localOnly&dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  const stopped = page.locator("main.pairing-page");
+  await expect(stopped.getByRole("button", { name: "启动本机主机" })).toBeVisible();
+  await expect(stopped).not.toContainText("主机连接尚未就绪");
+  await expect(page.locator(".host-error")).toHaveCount(0);
+  expect(await actions(page)).not.toContain("start");
+  await page.screenshot({ path: test.info().outputPath("resume-dark.png") });
+  await page.evaluate(() => { (window as any).host.mode = "ok"; });
+  await stopped.getByRole("button", { name: "启动本机主机" }).click();
+  await expect(stopped.getByRole("button", { name: "正在启动本机主机…" })).toHaveAttribute("aria-busy", "true");
+  await page.evaluate(() => (window as any).host.release());
+  await expect(page.getByText("OPEN_DEVICES")).toBeVisible();
+  expect((await actions(page)).filter((action: string) => action === "start")).toHaveLength(1);
+});
 
 test("a stopped local host can be started from the banner and the devices page", async ({ page }) => {
   await page.goto(url);

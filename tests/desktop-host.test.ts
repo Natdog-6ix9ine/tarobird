@@ -93,6 +93,7 @@ describe("desktop first installation", () => {
     expect(again).toEqual(first);
     if (!("routes" in again)) throw Error("missing LAN routes");
     const route = again.routes[0]!;
+    if (!route.certificateAuthority) throw Error("missing route certificate authority");
     const ca = new X509Certificate(Buffer.from(route.certificateAuthority, "base64")).toString();
     const result = await new Promise<string>((resolve, reject) => {
       https.get(route.url + "/health", { ca }, (response) => { let body = ""; response.on("data", (part) => body += part); response.on("end", () => resolve(body)); }).on("error", reject);
@@ -133,6 +134,7 @@ describe("desktop first installation", () => {
       const route = result.routes[0]!;
       expect(new URL(route.url).port).not.toBe(String(port));
       expect(JSON.parse(await readFile(path.join(dir, "desktop-network-port.json"), "utf8"))).toBe(Number(new URL(route.url).port));
+      if (!route.certificateAuthority) throw Error("missing route certificate authority");
       const ca = new X509Certificate(Buffer.from(route.certificateAuthority, "base64")).toString();
       const body = await new Promise<string>((resolve, reject) => {
         https.get(route.url + "/health", { ca }, response => { let text = ""; response.on("data", part => text += part); response.on("end", () => resolve(text)); }).on("error", reject);

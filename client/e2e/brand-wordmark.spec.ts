@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { createServer } from "./fixtures/vite.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 
@@ -47,7 +48,7 @@ test("sidebars show only the TaroBird name in every brand style; standalone scen
     }
     await page.evaluate(() => { document.documentElement.dataset.palette = "white-violet"; });
     await page.screenshot({ path: info.outputPath("sidebar.png"), clip: { x: 0, y: 0, width: 300, height: 120 } });
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     await expect(page.locator(".adhd-shell")).toBeVisible();
     await expectTextOnly(page, ".adhd-shell > .sidebar .brand", "15.5px");
     await expect(page.locator(".adhd-shell > .sidebar .brand .adhd-selection-count")).toBeVisible();

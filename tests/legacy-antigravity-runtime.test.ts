@@ -142,7 +142,7 @@ if (argv[0] === "--version") {
         const { messages } = await hub.store.snapshot("owner", conversation.id);
         for (const row of messages.filter(row => row.replyTo === message.id)) {
           const buttons = row.blocks.flatMap(block => block.type === "card" ? cardActions(block.elements) : []);
-          const action = buttons.find(button => button.type === "button" && button.value?.decision === decision);
+          const action = buttons.find(button => button.type === "button" && typeof button.value === "object" && button.value !== null && !Array.isArray(button.value) && button.value.decision === decision);
           if (action) return { row, action };
         }
       };

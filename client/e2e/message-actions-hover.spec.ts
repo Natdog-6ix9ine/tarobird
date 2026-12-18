@@ -84,10 +84,10 @@ for (const width of [900, 1360]) test(`desktop reply indicators and streaming ca
     await expect(page.locator(".reply-preview")).toContainText("正在检查报告");
     await expect.poll(() => opacity(bot)).toBe("0");
     await page.getByRole("button", { name: "取消引用", exact: true }).click();
-    // A process dialog restores the original trigger. Pointer-return focus
+    // An inline process reader restores the original trigger. Pointer-return focus
     // keeps the control usable but must not leave its outer toolbar visible.
     await bot.getByRole("button", { name: "查看运行过程", exact: true }).click();
-    const process = page.getByRole("dialog"); await expect(process).toBeVisible();
+    const process = bot.getByRole("region", { name: "运行过程" }); await expect(process).toBeVisible();
     await process.getByRole("button", { name: /关闭/ }).first().click();
     await expect(process).toBeHidden(); await composer.hover();
     await expect(bot.getByRole("button", { name: "查看运行过程", exact: true })).toBeFocused();

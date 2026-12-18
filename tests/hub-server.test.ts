@@ -445,7 +445,7 @@ describe("Hub real transport", () => {
     expect((await fetch(`${url}${query ? "&" : "?"}after=-1`, { headers })).status).toBe(400);
     let release!: () => void, read!: () => void; const held = new Promise<void>(resolve => { release = resolve; }); const ready = new Promise<void>(resolve => { read = resolve; });
     const original = RunJournal.prototype.read;
-    const spy = vi.spyOn(RunJournal.prototype, "read").mockImplementationOnce(async function (...args) { const result = await original.apply(this, args); read(); await held; return result; });
+    const spy = vi.spyOn(RunJournal.prototype, "read").mockImplementationOnce(async function (this: RunJournal, ...args) { const result = await original.apply(this, args); read(); await held; return result; });
     const pending = fetch(url, { headers });
     try { await ready; await hub.auth.revoke("device", "local-owner"); } finally { release(); spy.mockRestore(); }
     expect((await pending).status).toBe(401);

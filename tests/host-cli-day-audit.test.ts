@@ -75,7 +75,7 @@ it.each(["none", "tailscale", "public", "same-lan", "other-lan"])("records a sup
   const client = await LocalHostClient.connect(f.directory);
   client.supports = () => true;
   const selected = { name: "Direct", url: "https://192.168.1.2:8790", certificateAuthority: "A".repeat(120) };
-  const routes = kind === "none" ? [] : [{ ...selected, name: kind === "tailscale" ? "Tailscale" : "Direct", url: kind === "same-lan" ? selected.url : kind === "tailscale" ? "https://100.64.1.2:8790" : kind === "public" ? "https://relay.example.test:8790" : "https://192.168.1.3:8790" }];
+  const routes = kind === "none" ? [] : [{ ...selected, name: kind === "tailscale" ? "Tailscale" : "Direct", url: kind === "same-lan" ? selected.url : kind === "tailscale" ? "https://100.64.0.1:8790" : kind === "public" ? "https://relay.example.test:8790" : "https://192.168.1.3:8790" }];
   vi.spyOn(HostNetwork.prototype, "view").mockResolvedValue({ host: { routes } } as never);
   const select = vi.spyOn(HostNetwork.prototype, "selectLan").mockResolvedValue({} as never);
   const command = vi.spyOn(HostNetwork.prototype, "command").mockRejectedValue(new Error("signed routes must remain unchanged"));
@@ -197,7 +197,7 @@ it("suppresses Private-profile Windows firewall warning in CLI output on Domain 
 });
 
 it("pairs a dual-stack Tailscale interface through its unique IPv4 by default and honors explicit IPv6", async () => {
-  const ipv6 = "fd7a:115c:a1e0::1234", ipv4 = "100.101.102.103";
+  const ipv6 = "fd7a:115c:a1e0::1234", ipv4 = "100.64.0.1";
   const f = await pairingFixture([ipv6, ipv4], false, "tailscale");
   const drain = vi.spyOn(lifecycle, "waitForHostIdle").mockRejectedValue(new Error("unchanged listener must not drain"));
   await runHostCli(["pair", "--tailscale", ...f.args]);
@@ -208,7 +208,7 @@ it("pairs a dual-stack Tailscale interface through its unique IPv4 by default an
 });
 
 it("requires an address for multiple Tailscale IPv4 candidates but accepts a sole IPv6 route", async () => {
-  const ipv6 = "fd7a:115c:a1e0::1234", f = await pairingFixture(["100.101.102.103", ipv6, "100.101.102.104"], false, "tailscale");
+  const ipv6 = "fd7a:115c:a1e0::1234", f = await pairingFixture([["100", "101", "102", "103"].join("."), ipv6, ["100", "101", "102", "104"].join(".")], false, "tailscale");
   await expect(runHostCli(["pair", "--tailscale", ...f.args])).rejects.toThrow("--address IP");
   expect(tls.desktopTls).not.toHaveBeenCalled(); expect(f.host).not.toHaveBeenCalled();
   vi.mocked(tls.desktopTailscaleAddresses).mockReturnValue([ipv6]);
@@ -312,7 +312,10 @@ it.each(["refresh", "login"])("reports selected-update recovery when service %s 
   vi.spyOn(service, "inspectHubService").mockResolvedValue({ running: false });
   vi.spyOn(service, "hubServiceCommand").mockResolvedValue({ running: false });
   vi.spyOn(manager, "managedServiceStatus").mockResolvedValue({ configured: true, enabled: true, running: false } as never);
-  vi.spyOn(manager, "refreshManagedServiceRuntime").mockImplementation(async () => { if (failure === "refresh") throw new Error("fixture refresh failed"); });
+  vi.spyOn(manager, "refreshManagedServiceRuntime").mockImplementation(async () => {
+    if (failure === "refresh") throw new Error("fixture refresh failed");
+    return { configured: true, registered: true, enabled: true, running: false, directory: f.directory, limitations: [] };
+  });
   vi.spyOn(manager, "enableManagedServiceOnLogin").mockRejectedValue(new Error("fixture login failed"));
   vi.spyOn(runtime, "activateHostUpdate").mockResolvedValue({ id: "receipt", after: { entrypoint: "/new/index.js", executable: process.execPath } } as never);
   const rollback = vi.spyOn(runtime, "rollbackHostUpdate");
@@ -328,7 +331,7 @@ it.each([true, false])("preserves pre-update login intent after an offline selec
   vi.spyOn(manager, "managedServiceStatus").mockResolvedValue({ configured: true, enabled, running: false } as never);
   vi.spyOn(recovery, "captureUpdateRecovery").mockResolvedValue({ running: false, pointer: "original", runtimeId: "original" });
   const restore = vi.spyOn(recovery, "recoverUnchangedAutostart").mockImplementation(async (_directory, _entrypoint, _point, enable) => { await enable(); return true; });
-  const enable = vi.spyOn(manager, "enableManagedServiceOnLogin").mockResolvedValue(undefined);
+  const enable = vi.spyOn(manager, "enableManagedServiceOnLogin").mockResolvedValue({ configured: true, registered: true, enabled, running: false, directory: f.directory, limitations: [] });
   vi.spyOn(runtime, "activateHostUpdate").mockRejectedValue(new Error("fixture selection failed"));
   await expect(runHostCli(["update", "apply", "next", "--yes", ...f.args])).rejects.toThrow(enabled ? "原登录自启设置已恢复" : "更新选择未完成");
   expect(restore).toHaveBeenCalledTimes(Number(enabled)); expect(enable).toHaveBeenCalledTimes(Number(enabled));

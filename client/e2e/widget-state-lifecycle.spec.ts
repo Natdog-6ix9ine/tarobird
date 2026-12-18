@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { HOST_PROFILE_KEY } from "../../src/hub/host-profile.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 const source = `<button id="inc">增加</button><p id="count"></p><script>
@@ -214,7 +215,7 @@ test("App two ADHD panes retain independent state through hide, removal and mode
     await holdOrdinaryState(page); await guest(page).locator("#inc").click();
     // Switching the mode destroys the normal Workspace, so this also verifies
     // the parent guard flushes before unmount rather than relying on cleanup.
-    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await openAdhdBoard(page);
     for (const chat of f.chats) await page.getByRole("checkbox", { name: new RegExp(`加入面板：.*${chat.title}`) }).check();
     const a = page.locator(`.adhd-card[data-pane-conversation="${f.chats[0]!.id}"]`);
     const b = page.locator(`.adhd-card[data-pane-conversation="${f.chats[1]!.id}"]`);
@@ -231,7 +232,7 @@ test("App two ADHD panes retain independent state through hide, removal and mode
     await page.getByRole("checkbox", { name: new RegExp(`加入面板：.*${f.chats[0]!.title}`) }).check();
     await expect(ag.locator("#count")).toHaveText("3");
     await ag.locator("#inc").click();
-    await page.getByRole("button", { name: "按对话", exact: true }).click();
+    await page.getByRole("button", { name: "返回聊天", exact: true }).click();
     await expect(page.locator(".adhd-shell")).toHaveCount(0);
     await selectConversation(page, f.chats[0]!.title); await expect(guest(page).locator("#count")).toHaveText("4");
     await selectConversation(page, f.chats[1]!.title); await expect(guest(page).locator("#count")).toHaveText("2");

@@ -13,6 +13,7 @@ import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import type { CoreBridgeLike } from "../../src/core/types.js";
 import type { GatewayChannel } from "../../src/gateway/channel.js";
 import { STOP_CONFIRMATION_MS } from "../src/run-stop.js";
+import { openAdhdBoard } from "./fixtures/adhd-entry.js";
 
 test.use({ serviceWorkers: "block" });
 
@@ -245,7 +246,7 @@ for (const layout of ["phone", "adhd"] as const) test(`${layout} Claude stop exp
   } } });
   try {
     await pair(page, url, hub); await enterMobileChat(page, chat.title);
-    if (layout === "adhd") { await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click(); await page.getByRole("checkbox", { name: /加入面板：.*并行任务$/ }).check(); }
+    if (layout === "adhd") { await openAdhdBoard(page); await page.getByRole("checkbox", { name: /加入面板：.*并行任务$/ }).check(); }
     const composer = page.locator(".composer textarea");
     await composer.fill("第一轮"); await page.locator(".send-button").click(); await expect.poll(() => tasks.length).toBe(1);
     const start = Date.now();

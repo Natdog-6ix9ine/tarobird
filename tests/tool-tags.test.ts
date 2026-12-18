@@ -3,12 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { removeTempRoot } from "./helpers/temp-files.js";
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { CronScheduler } from "../src/runtime/cron-scheduler.js";
 import { CronStore } from "../src/state/cron-store.js";
 import { parseTimelineEvents } from "../src/state/timeline-log.js";
 import { extractCoreToolTagMatches, processCoreToolTags } from "../src/core/shared/tool-tags.js";
+import type { ReplyChannel } from "../src/runtime/reply-channel.js";
+
+type ToolTagsApi = { [K in "sendMessage" | "sendDocument" | "sendVoice" | "sendPhoto"]: Mock<ReplyChannel[K]> };
 
 async function withContext<T>(fn: (ctx: {
   stateDir: string;
@@ -16,12 +19,7 @@ async function withContext<T>(fn: (ctx: {
   scheduler: CronScheduler;
   workspaceDir: string;
   inboxDir: string;
-  api: {
-    sendMessage: ReturnType<typeof vi.fn>;
-    sendDocument: ReturnType<typeof vi.fn>;
-    sendVoice: ReturnType<typeof vi.fn>;
-    sendPhoto: ReturnType<typeof vi.fn>;
-  };
+  api: ToolTagsApi;
 }) => Promise<T>): Promise<T> {
   const rawRoot = await mkdtemp(path.join(os.tmpdir(), "cctb-tool-tags-"));
   const root = await realpath(rawRoot);
@@ -35,11 +33,11 @@ async function withContext<T>(fn: (ctx: {
     stateDir,
     logger: { error: vi.fn(), warn: vi.fn() },
   });
-  const api = {
-    sendMessage: vi.fn().mockResolvedValue({ message_id: 1 }),
-    sendDocument: vi.fn().mockResolvedValue({ message_id: 2 }),
-    sendVoice: vi.fn().mockResolvedValue({ message_id: 3 }),
-    sendPhoto: vi.fn().mockResolvedValue({ message_id: 4 }),
+  const api: ToolTagsApi = {
+    sendMessage: vi.fn<ReplyChannel["sendMessage"]>().mockResolvedValue({ message_id: 1 }),
+    sendDocument: vi.fn<ReplyChannel["sendDocument"]>().mockResolvedValue({ message_id: 2 }),
+    sendVoice: vi.fn<ReplyChannel["sendVoice"]>().mockResolvedValue({ message_id: 3 }),
+    sendPhoto: vi.fn<ReplyChannel["sendPhoto"]>().mockResolvedValue({ message_id: 4 }),
   };
   await scheduler.start();
   try {
