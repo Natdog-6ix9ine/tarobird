@@ -70,6 +70,45 @@ it("reuses only the same run's directory, preserves full rounds and never overwr
   expect(await readdir(path.dirname(dir))).toHaveLength(2);
 });
 
+it("restores worker-edited prior artifacts from their run record before writing a revision", async () => {
+  const parent = await persistProjectArtifacts(workspace, sample, end);
+  const dir = parent.dir!;
+  const files = ["最终结果.md", "节点/01-写作.md", "节点/02-检查.md", "运行记录.json"].map(name => path.join(dir, name));
+  const snapshot = () => Promise.all(files.map(file => readFile(file, "utf8")));
+  const original = await snapshot();
+  await writeFile(files[0]!, "Later worker edit");
+  await writeFile(files[1]!, "Another worker edit");
+  await utimes(files[0]!, new Date(end + 10_000), new Date(end + 10_000));
+  const child = await persistProjectArtifacts(workspace, {
+    ...sample, id: "child", parentId: sample.id, name: "New brief", createdAt: end, result: "Revised",
+  }, end + 1);
+  expect(child.dir).not.toBe(dir);
+  expect(await readFile(path.join(child.dir!, "最终结果.md"), "utf8")).toBe("Revised");
+  expect(await snapshot()).toEqual(original);
+  expect(await readdir(workspace)).toEqual(["workflow-outputs"]);
+});
+
+it("restores missing prior artifacts and never follows a junction from later runs", async () => {
+  const { dir } = await persistProjectArtifacts(workspace, sample, end);
+  const previous = path.join(dir!, "最终结果.md");
+  const node = path.join(dir!, "节点", "01-写作.md");
+  await writeFile(previous, "Owner notes");
+  await utimes(previous, new Date(start), new Date(start));
+  await unlink(node);
+  const other = await persistProjectArtifacts(workspace, { ...sample, id: "other", createdAt: end }, end + 1);
+  expect(await readFile(previous, "utf8")).toBe("Approved");
+  expect(await readFile(node, "utf8")).toBe("Latest\n\n## 第 1 轮\n\nEarlier");
+  const outside = path.join(root, "outside");
+  await rename(path.join(dir!, "节点"), outside);
+  await symlink(outside, path.join(dir!, "节点"), "junction");
+  await writeFile(path.join(outside, "01-写作.md"), "unrelated");
+  const child = await persistProjectArtifacts(workspace, { ...sample, id: "child", parentId: sample.id, createdAt: end }, end + 2);
+  expect(child.dir).toBeDefined();
+  expect(child.dir).not.toBe(other.dir);
+  expect(await readFile(path.join(outside, "01-写作.md"), "utf8")).toBe("unrelated");
+  expect(await readFile(previous, "utf8")).toBe("Approved");
+});
+
 it.each(["write", "publish"])("keeps the previous export intact on a partial %s failure", async fault => {
   const { dir } = await persistProjectArtifacts(workspace, sample, end);
   const snapshot = async () => Promise.all((await readdir(dir!, { recursive: true })).sort().map(async name =>
@@ -175,9 +214,10 @@ async function fixture() {
   return { launch, waitHandoff, command, status, reports, tick, restart };
 }
 
-it("exports both terminal results and summarizes each at a whole-line boundary", async () => {
+it("persists every sink's full Markdown in the parallel chat report", async () => {
   const { launch, command, tick, status, reports, waitHandoff } = await fixture();
-  const review = "审查通过。\n" + "长段落".repeat(300) + "。";
+  const opening = "# 审查报告\n\n> 说明：仅供试用。\n\n## 概览\n\n审查通过。\n" + "评审内容".repeat(95) + "。";
+  const review = opening + "\n\n" + "长段落".repeat(900);
   const checks = "测试通过。\n覆盖三个环境。\n没有失败项。\n第四行。\n第五行。";
   for (const text of ["实现", review, checks]) waitHandoff.mockResolvedValueOnce({ status: "completed", text });
   await command({ ...launch, steps: [...launch.steps, { instruction: "Test" }], graph: {
@@ -191,9 +231,9 @@ it("exports both terminal results and summarizes each at a whole-line boundary",
   expect(done.result).toBe(expected);
   expect(await readFile(path.join(done.artifacts!.dir!, "最终结果.md"), "utf8")).toBe(expected);
   const [report] = await reports();
-  expect(report).toMatch(/检查[\s\S]*审查通过。[\s\S]*测试验证[\s\S]*测试通过。/);
-  expect(report).not.toMatch(/长段落|第五行|…/);
-  expect(report).toContain("（完整内容见工作流产物）");
+  expect(report).toContain(`### 检查\n\n${review}`);
+  expect(report).toContain(`### 测试验证\n\n${checks}`);
+  expect(report).not.toMatch(/（完整内容见工作流产物）|### 写作/);
   expect(report).toContain("最终结果.md");
 });
 
@@ -251,15 +291,16 @@ it("keeps compact Markdown tables and fenced blocks intact in chat", async () =>
   expect((await reports())[0]).toContain(markdown);
 });
 
-it("never leaks a partial first line or an open fence into a completion report", async () => {
+it("posts the complete single-sink Markdown in chat, even across a long line and a fence", async () => {
   const { launch, command, tick, waitHandoff, reports } = await fixture();
+  const markdown = "# 上线简报\n\n> 说明\n\n## 概览\n\n" + "正文".repeat(1200) + "。\n\n```ts\ncode\n```\n\n**建议试用**";
   waitHandoff.mockResolvedValueOnce({ status: "completed", text: "draft" })
-    .mockResolvedValueOnce({ status: "completed", text: "正文".repeat(300) + "。\n```ts\ncode" });
+    .mockResolvedValueOnce({ status: "completed", text: markdown });
   await command(launch);
   await tick(); await tick(); await tick(); await tick(end); await tick(end + 3000);
   const [report] = await reports();
-  expect(report).not.toMatch(/正文|…|```/);
-  expect(report).toContain("（完整内容见工作流产物）");
+  expect(report).toContain(`### 检查\n\n${markdown}`);
+  expect(report).not.toMatch(/draft|（完整内容见工作流产物）/);
 });
 
 it("posts one grouped completion with a result pointer instead of a markdown file list", async () => {

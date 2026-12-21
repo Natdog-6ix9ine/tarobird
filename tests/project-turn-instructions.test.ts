@@ -55,6 +55,20 @@ it("does not advertise a command for an App-only decision", () => {
   expectAppApproval(PROJECT_HUMAN_DECISION_MESSAGE);
 });
 
+it("passes a Markdown-only contract to each draft and revision worker by default", () => {
+  for (const autoExecute of [true, false]) {
+    const guide = projectTurnInstructions({ id: "prj_example", name: "Brief", conversationId: "chat", autoExecute }, "chat")!;
+    expect(guide).toMatch(/text-only.*revision.*permission:"normal"/i);
+    expect(guide).toMatch(/instruction.*只返回完整 Markdown.*工作区.*workflow-outputs\//);
+    expect(guide).toMatch(/explicitly requests? file edits/i);
+    if (autoExecute) {
+      const example = guide.split("\n").find(line => line.includes('"requestId":"brief_1"'))!;
+      expect(example).toContain('"permission":"normal"');
+      expect(example).toContain("workflow-outputs/");
+    }
+  }
+});
+
 it("gives the SA a targeted revision recipe without authorizing automatic starts", () => {
   const project = { id: "prj_0123456789abcdef0123456789abcdef", name: "Brief", conversationId: "project_chat" };
   const guide = projectTurnInstructions(project, project.conversationId)!;
@@ -104,6 +118,12 @@ it("starts only bounded work in an enabled owner chat; inventories and gates ris
   expect(guide).toContain("进度会在这里汇报");
   expect(guide).toContain("read-only inventory");
   expect(guide).toMatch(/permission:"normal".*gate:true.*exact target list/);
+  expect(guide).toMatch(/before .*projects run.*every.*relative path/i);
+  expect(guide).toContain("待删除：<relative path> line per verified target");
+  expect(guide).toMatch(/action instruction.*仅删除：.*上游清单/);
+  expect(guide).toMatch(/reply.*拟删除：.*核对后需审批/);
+  expect(guide).toMatch(/等待审批.*only after Host returns.*approval.*paused.*approval_required/i);
+  expect(guide).toMatch(/waiting.*queued.*not approval/i);
   expect(guide).toContain("Never approve");
   expect(guide).not.toContain("wait for explicit start");
   expectAppApproval(guide);
@@ -114,6 +134,14 @@ it("starts only bounded work in an enabled owner chat; inventories and gates ris
   }
   expect(projectTurnInstructions(project, "chat", false)).not.toContain("projects run prj_example");
   expect(projectTurnInstructions({ ...project, archived: true }, "chat")).not.toContain("projects run prj_example");
+});
+
+it("uses the cached loan offer before any scoped ID lookup", () => {
+  const guide = projectTurnInstructions({ id: "prj_local", name: "Design", conversationId: "chat", autoExecute: true }, "chat")!;
+  expect(guide).toMatch(/borrow.*snapshot.*Other projects \(borrow only\).*可借用/i);
+  expect(guide).toMatch(/missing.*ID.*once.*projects bots prj_local --json/i);
+  expect(guide).toMatch(/already attached.*skip reuse/i);
+  expect(guide).toMatch(/never list projects.*inspect.*source project/i);
 });
 
 it("defaults to the current project and explains when to include other projects", () => {

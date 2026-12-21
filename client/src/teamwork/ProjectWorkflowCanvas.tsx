@@ -6,7 +6,7 @@ import { ArrowRight, ArrowDown, Circle, Grid2X2, Play, Plus, Redo2, Save, Undo2,
 import { Profiles } from "../Avatar.js";
 import { WorkflowArtifactActions } from "./WorkflowArtifactActions.js";
 import {
-  PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_NODE_LIMIT, PROJECT_REVIEW_LIMIT, projectGraphSchema, returnSegment, type Project, type ProjectFlow, type ProjectFlowCommand,
+  PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_NODE_LIMIT, PROJECT_REVIEW_LIMIT, projectGraphSchema, projectNodeRunning, returnSegment, type Project, type ProjectFlow, type ProjectFlowCommand,
   type ProjectGraph, type TeamworkEdge, type TeamworkLayoutPreset, type TeamworkNode, type projectTemplateSchema,
 } from "../../../src/client-protocol/projects.js";
 import { connectionOutcome, topologyRelation } from "../../../src/client-protocol/teamwork-relations.js";
@@ -91,8 +91,13 @@ export function flowLabel(flow: ProjectFlow) {
   if (flow.progress?.some(item => item.attention)) return flow.issue === "pausing" ? "暂停中，等待你处理当前节点" : "等你处理";
   if (flow.issue === "pausing") return "暂停中，等待当前节点收尾";
   if (flow.issue === "approval_required" || flow.progress?.some(item => item.state === "approval")) return t("等待审批");
-  if (flow.issue === "approval_rejected") return flow.state === "queued" || flow.state === "ready" ? t("运行中 · 部分分支被拒绝") : t("部分分支被拒绝");
-  return flow.issue === "stopped" ? t("已停止") : flow.state === "completed" ? t("已完成") : flow.state === "paused" ? t("已暂停") : flow.state === "failed" ? t("失败") : t("运行中");
+  const running = (flow.state === "queued" || flow.state === "ready") && (flow.displayState === "running" || flow.progress?.some(projectNodeRunning));
+  if (flow.issue === "approval_rejected") return running ? t("运行中 · 部分分支被拒绝") : t("部分分支被拒绝");
+  if (flow.issue === "stopped") return t("已停止");
+  if (running) return t("运行中");
+  if (flow.state === "queued") return "排队中";
+  if (flow.state === "ready") return t("待执行");
+  return flow.state === "completed" ? t("已完成") : flow.state === "paused" ? t("已暂停") : t("失败");
 }
 
 export function edgeLabel(item: TeamworkEdge, graph: ProjectGraph) {

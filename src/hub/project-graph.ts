@@ -1,9 +1,9 @@
 import { horizontalGraph } from "../client-protocol/project-layout.js";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { agentHandoffSendSchema, type AgentWorkflowConfig } from "../client-protocol/agent-handoff.js";
-import { PROJECT_DUPLICATE_ERROR, PROJECT_REVIEW_LIMIT, projectDependencies, projectGraphSchema, returnSegment, type ProjectExecutionEnvelope, type ProjectFlow, type ProjectGraph, type ProjectNodeProgress, type TeamworkEdge, type WorkflowAttention } from "../client-protocol/projects.js";
+import { PROJECT_DUPLICATE_ERROR, PROJECT_REVIEW_LIMIT, projectDependencies, projectFlowSchema, projectGraphSchema, returnSegment, type ProjectExecutionEnvelope, type ProjectFlow, type ProjectGraph, type ProjectNodeProgress, type TeamworkEdge, type WorkflowAttention } from "../client-protocol/projects.js";
 import { resolveExistingWorkspaceDirectory } from "./saved-workspaces.js";
 import { changedFiles, checkedDirectory, type WorkspaceSnapshot } from "./project-changes.js";
 import type { BotMessages } from "./bot-messages.js";
@@ -536,13 +536,18 @@ async function outputDirectory(root: string, flow: ProjectFlow) {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    const record = path.join(await checkedDirectory(directory), recordName);
-    const stat = await lstat(record).catch(() => undefined);
-    if (!stat?.isFile() || stat.size > 32 * 1024 * 1024) continue;
-    const saved = await readFile(record, "utf8").then(text => JSON.parse(text)).catch(() => undefined);
-    if (saved?.id === flow.id) return directory;
+    if ((await outputRecord(directory))?.id === flow.id) return directory;
   }
   throw new Error("workflow_output_collision");
+}
+
+async function outputRecord(dir: string) {
+  const record = path.join(await checkedDirectory(dir), recordName);
+  const stat = await lstat(record).catch(() => undefined);
+  if (!stat?.isFile() || stat.size > 32 * 1024 * 1024) return;
+  const saved = await readFile(record, "utf8").then(text => JSON.parse(text)).catch(() => undefined);
+  const parsed = projectFlowSchema.safeParse(saved);
+  if (parsed.success && parsed.data.artifacts?.dir === dir && parsed.data.total === parsed.data.graph?.nodes.length) return parsed.data;
 }
 
 type OutputFile = { directory: string; name: string; content: string };
@@ -601,25 +606,61 @@ function sequentialGraph(flow: ProjectFlow) {
   return sequentialProjectGraph(Array.from({ length: flow.total }, (_, index) => ({ instruction: nodeTitle(flow, index) })));
 }
 
+function markdownOutputs(dir: string, flow: ProjectFlow, result = flow.result): OutputFile[] {
+  const files: OutputFile[] = [];
+  for (let index = 0; index < flow.total; index++) {
+    const node = flow.progress?.[index];
+    const rounds = node?.history?.map(entry => `## 第 ${entry.round + 1} 轮\n\n${entry.text}`) ?? [];
+    const legacyFinal = !flow.graph && !flow.progress?.length && index === flow.total - 1 && flow.state === "completed";
+    const latest = node?.state === "skipped" ? "此节点已跳过。" : node?.result ?? (legacyFinal ? flow.result : undefined);
+    files.push({ directory: path.join(dir, "节点"), name: `${padded(index + 1)}-${safeName(nodeTitle(flow, index))}.md`,
+      content: [latest || "本轮暂无结果。", ...rounds].join("\n\n") });
+  }
+  files.push({ directory: dir, name: "最终结果.md", content: result || "本次运行未产生结果。" });
+  return files;
+}
+
+async function restorePriorArtifacts(root: string, currentId: string) {
+  const parent = await childDirectory(root, outputRoot);
+  const entries = await readdir(parent, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const dir = path.join(parent, entry.name);
+    const saved = await outputRecord(dir).catch(() => undefined);
+    if (!saved || saved.id === currentId) continue;
+    const savedRecord = await readFile(path.join(dir, recordName), "utf8").catch(() => undefined);
+    const expected = markdownOutputs(dir, saved, saved.result);
+    expected.push({ directory: dir, name: recordName, content: savedRecord ?? JSON.stringify(saved, null, 2) + "\n" });
+    let changed = false;
+    for (const file of expected) {
+      const target = path.join(file.directory, file.name);
+      const existing = await lstat(target).catch(() => undefined);
+      if (!existing?.isFile() || await readFile(target, "utf8").catch(() => undefined) !== file.content) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) continue;
+    try {
+      await childDirectory(dir, "节点");
+      await publishOutputs(expected);
+    } catch (error) {
+      console.warn("workflow_prior_artifact_restore_failed", saved.id, (error as NodeJS.ErrnoException).code ?? "unavailable");
+    }
+  }
+}
+
 export async function persistProjectArtifacts(folder: string, flow: ProjectFlow, finishedAt: number, before?: WorkspaceSnapshot): Promise<Artifacts> {
   let artifacts: Artifacts = { files: [], scanIncomplete: true };
   try {
     const root = await checkedDirectory(await resolveExistingWorkspaceDirectory(folder));
     artifacts = await changedFiles(root, flow.createdAt, finishedAt, before);
+    await restorePriorArtifacts(root, flow.id);
     const dir = await outputDirectory(root, flow);
     const result = flow.state === "completed" ? graphOutput(flow.graph, flow.progress, flow.result).result : flow.result;
     const record = { ...flow, result, graph: flow.graph ?? sequentialGraph(flow), finishedAt, artifacts: { ...artifacts, dir } };
-    const files: OutputFile[] = [];
-    const nodes = await childDirectory(dir, "节点");
-    for (let index = 0; index < flow.total; index++) {
-      const node = flow.progress?.[index];
-      const rounds = node?.history?.map(entry => `## 第 ${entry.round + 1} 轮\n\n${entry.text}`) ?? [];
-      const legacyFinal = !flow.graph && !flow.progress?.length && index === flow.total - 1 && flow.state === "completed";
-      const latest = node?.state === "skipped" ? "此节点已跳过。" : node?.result ?? (legacyFinal ? flow.result : undefined);
-      const content = [latest || "本轮暂无结果。", ...rounds].join("\n\n");
-      files.push({ directory: nodes, name: `${padded(index + 1)}-${safeName(nodeTitle(flow, index))}.md`, content });
-    }
-    files.push({ directory: dir, name: "最终结果.md", content: result || "本次运行未产生结果。" });
+    await childDirectory(dir, "节点");
+    const files = markdownOutputs(dir, flow, result);
     files.push({ directory: dir, name: recordName, content: JSON.stringify(record, null, 2) + "\n" });
     await publishOutputs(files);
     return record.artifacts;

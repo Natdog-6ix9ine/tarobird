@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { Bot, Check, Maximize2, Minus, Plus, Spline, Waypoints } from "lucide-react";
-import { returnSegment } from "../../../src/client-protocol/projects.js";
+import { projectNodeRunning, returnSegment } from "../../../src/client-protocol/projects.js";
 import type { ProjectFlow, ProjectGraph, TeamworkEdge, TeamworkPortSide } from "../../../src/client-protocol/projects.js";
 import { t } from "../i18n.js";
 import { prepareMessagePlainText } from "../message-plain-text.js";
@@ -224,7 +224,8 @@ export function ProjectGraphSurface({ graph, steps, flow, fitKey, editable, sele
     if (flow.issue === "stopped" && (flow.progress?.[index]?.issue === "interrupted" || flow.progress?.[index]?.state === "queued")) return "stopped";
     const item=flow.progress?.[index];
     if (item?.attention) return "approval";
-    return item?.state === "queued" && item.startedAt ? "running" : item?.state ?? (flow.state === "completed" || index+1<flow.step ? "completed" : "waiting");
+    if (item) return item.displayState ?? (projectNodeRunning(item) ? "running" : item.state);
+    return flow.state === "completed" || index+1<flow.step ? "completed" : "waiting";
   });
   const pausing = flow?.issue === "pausing" ? (flow.pauseMode === "interrupt" ? "等待中断确认" : "本节点完成后暂停") : undefined;
   const labels: Record<string, string> = { draft: t("待执行"), waiting: t("等待中"), queued: pausing ?? "排队中", running: pausing ?? t("运行中"), completed:t("已完成"), skipped:t("已跳过"), failed:t("失败"), paused:t("已暂停"), stopped:t("已停止"), approval:t("等待审批") };

@@ -269,6 +269,7 @@ const nodeProgressSchema = z.object({
   reused: z.boolean().optional(), continued: z.boolean().optional(),
   attention: z.object({ messageId: idSchema, version: z.number().int().optional(), title: z.string().optional(), detail: z.string().optional(), reconciling: z.boolean().optional() }).optional(),
   state: z.enum(["waiting", "approval", "queued", "completed", "skipped", "failed", "paused"]), round: z.number().int(),
+  displayState: z.literal("running").optional(),
   reviews: z.array(z.string().max(600)).optional(), selected: z.string().optional(),
   transfers: z.array(transfer).optional(), submittedAt: z.number().optional(), startedAt: z.number().optional(), finishedAt: z.number().optional(),
   conversationId: idSchema.optional(), pendingReturn: idSchema.optional(),
@@ -277,6 +278,9 @@ const nodeProgressSchema = z.object({
   result: z.string().optional(), issue: z.string().optional(),
 });
 export type ProjectNodeProgress = z.infer<typeof nodeProgressSchema>;
+export function projectNodeRunning(node: Pick<ProjectNodeProgress, "state" | "startedAt" | "finishedAt" | "attention">) {
+  return node.state === "queued" && node.startedAt !== undefined && node.finishedAt === undefined && !node.attention;
+}
 const workflowGoal = z.string().trim().min(1).max(16000);
 const workflowInstruction = agentWorkflowConfigSchema.shape.steps.element.shape.instruction;
 export const projectRunPlanSchema = z.strictObject({
@@ -324,6 +328,7 @@ export const projectFlowSchema = z.object({
   changedNodes: z.array(idSchema).optional(),
   id: idSchema, name: z.string(), step: z.number().int(), total: z.number().int(),
   state: z.enum(["ready", "queued", "paused", "completed", "failed"]),
+  displayState: z.literal("running").optional(),
   pauseMode: z.enum(["drain", "interrupt"]).optional(),
   result: z.string().optional(), issue: z.string().optional(), createdAt: z.number().int(),
   graph: positionedGraphSchema.optional(), progress: z.array(nodeProgressSchema).optional(), steps: z.array(z.string()).optional(),

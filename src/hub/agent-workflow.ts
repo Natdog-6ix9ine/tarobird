@@ -9,6 +9,7 @@ import {
 import type { BotMessages } from "./bot-messages.js";
 import {
   effectiveProjectGateMode,
+  projectNodeRunning,
   projectWorkerLabel,
   PROJECT_DUPLICATE_ERROR,
   PROJECT_DUPLICATE_MESSAGE,
@@ -100,6 +101,7 @@ type Run = NonNullable<AgentWorkflowState["run"]> & {
   loans?: ProjectFlow["loans"];
   sequential?: NodeRun[];
   sequentialOrigin?: boolean;
+  startReported?: boolean;
   reviewer?: {
     id: string;
     mode: Project["approvalMode"];
@@ -166,20 +168,9 @@ function isProtectedUnresolvedGate(run: Run, node: NodeRun, index: number): bool
 }
 
 function reportPreview(text: string) {
-  const content = text.trim();
-  const lines = content.split(/\r?\n/);
-  if (content.length <= 280 && lines.length <= 12 && /^(?:\||```|~~~)/m.test(content)) return content;
-  const preview: string[] = [];
-  let remaining = 280, count = 0;
-  for (const line of lines) {
-    if (count === 3 || line.length > remaining || /^\s*(?:```|~~~)/.test(line)) {
-      return `${preview.join("\n").trimEnd() || "已完成。"}\n\n（完整内容见工作流产物）`;
-    }
-    preview.push(line);
-    remaining -= line.length + 1;
-    if (line.trim()) count++;
-  }
-  return preview.join("\n");
+  // Persist the complete deliverable in the message. Chat owns the disclosure,
+  // so expanding an old report never depends on a mutable run or a local file.
+  return text.trim() || "（完整内容见工作流产物）";
 }
 
 function reportPath(value: string) {
@@ -259,10 +250,12 @@ function assignedGraph(graph: ProjectGraph | undefined, steps: Run["config"]["st
 }
 
 function projectFlow(run: Run, fingerprints?: Map<string, string>): ProjectFlow {
+  const progress = run.progress ?? run.sequential;
   const flow: ProjectFlow = {
     id: run.id,
     name: run.config.name,
     state: run.state,
+    ...(isActive(run) && progress?.some(projectNodeRunning) ? { displayState: "running" } : {}),
     createdAt: run.createdAt ?? 0,
     finishedAt: run.finishedAt,
     artifacts: run.artifacts,
@@ -285,7 +278,7 @@ function projectFlow(run: Run, fingerprints?: Map<string, string>): ProjectFlow 
     steps: run.config.steps.map(step => step.instruction),
     graph: assignedGraph(run.graph, run.config.steps),
     goal: run.text,
-    progress: (run.progress ?? run.sequential)?.map(
+    progress: progress?.map(
       ({
         queuedAt,
         nextAt,
@@ -316,6 +309,7 @@ function projectFlow(run: Run, fingerprints?: Map<string, string>): ProjectFlow 
         const activeGate = !visible.attention && gateReview && !gateReview.retired;
         return {
           ...visible,
+          ...(projectNodeRunning(visible) ? { displayState: "running" as const } : {}),
           ...(gateReview ? { gateReview } : {}),
           ...(activeCard ? { review: review!.result } : activeGate ? { review: gateReview } : {}),
           ...(visible.attention && review?.reconciling ? { attention: { ...visible.attention, reconciling: true } } : {}),
@@ -1206,6 +1200,43 @@ export class AgentWorkflows {
     });
   }
 
+  private async queueProgress(conversationId: string, previous: Run, run: Run) {
+    const { graph, progress } = run;
+    if (!graph || !progress || run.createdAt === undefined) return;
+    const first = !run.startReported && isActive(run) && run.issue !== "pausing" && run.issue !== "stopping"
+      ? progress.findIndex(projectNodeRunning) : -1;
+    const completed = progress.flatMap((node, index) => {
+      if (node.state !== "completed" || previous.progress?.[index]?.state !== "queued" || node.reused) return [];
+      const start = node.startedAt ?? node.submittedAt;
+      if (start === undefined || node.finishedAt === undefined) return [];
+      const end = node.finishedAt;
+      const parallel = progress.some(peer => {
+        if (peer === node || peer.reused) return false;
+        const peerStart = peer.startedAt ?? peer.submittedAt;
+        return peerStart !== undefined && peerStart < end && (peer.finishedAt ?? Infinity) > start;
+      });
+      return parallel ? [index] : [];
+    });
+    if (first < 0 && !completed.length) return;
+    const safe = (text: string, fallback: string) => hasSecretLikeContent(text) ? fallback : text.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
+    const title = (index: number) => safe(graph.nodes[index]!.title, `步骤 ${index + 1}`);
+    const heading = `工作流更新 · 「${safe(run.config.name, "工作流")}」`;
+    const key = reportPrefix + conversationId + ":progress";
+    const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
+    const report: Report = row ? JSON.parse(row.value) : {
+      conversationId, source: run.config.sourceBotId, owner: run.ownerId, entries: [], standalone: true,
+      due: this.now() + (first >= 0 ? 0 : 2500),
+    };
+    if (first >= 0) {
+      run.startReported = true;
+      const active = progress.filter(projectNodeRunning).length;
+      const more = active > 1 ? `等 ${active} 个节点并行执行` : "";
+      report.entries.push(`${heading}运行中 · 「${title(first)}」${more}`);
+    }
+    for (const index of completed) report.entries.push(`${heading} · 「${title(index)}」已完成`);
+    await this.write(key, report);
+  }
+
   private async queueGateReports(conversationId: string, previous: Run, run: Run) {
     if (!run.graph || !run.progress || run.createdAt === undefined) return;
     for (const [index, node] of run.progress.entries()) {
@@ -1245,7 +1276,7 @@ export class AgentWorkflows {
 
   private async flushReports() {
     const rows = await this.store.db.serial(() =>
-      this.store.db.all<{ key: string }>("SELECT key FROM meta WHERE key GLOB ? AND json_extract(value,'$.due')<=?", [reportPrefix + "*", this.now()]),
+      this.store.db.all<{ key: string }>("SELECT key FROM meta WHERE key GLOB ? AND json_extract(value,'$.due')<=? ORDER BY json_extract(value,'$.due'), rowid", [reportPrefix + "*", this.now()]),
     );
     for (const { key } of rows) {
       if (!key.startsWith(reportPrefix)) continue;
@@ -1263,7 +1294,7 @@ export class AgentWorkflows {
         await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
         if (!target) return;
         const summary = report.entries.length === 1 ? "工作流更新 · 1" : `工作流更新 · ${report.completed ?? 0} 已完成 / 共 ${report.entries.length} 条`;
-        const text = report.standalone ? report.entries[0]! : [...report.entries, `${summary}｜在工程对话上方打开「工作流」，查看「产物」或处理待办。`].join("\n\n");
+        const text = report.standalone ? report.entries.join("\n") : [...report.entries, `${summary}｜在工程对话上方打开「工作流」，查看「产物」或处理待办。`].join("\n\n");
         const result = await this.store.publishBotMessageInTransaction(report.source, {
           conversationId: report.conversationId,
           blocks: [{ type: "text", text, ...(report.runs?.length ? { workflowRuns: report.runs } : {}) }],
@@ -1294,6 +1325,7 @@ export class AgentWorkflows {
           if (latest.run?.id !== run!.id || latest.run.revision !== run!.revision) return;
           latest.run = { ...run!, ...updates, revision: run!.revision + 1 };
           if (run!.createdAt !== undefined && (updates.state === "completed" || updates.state === "failed")) latest.run.finishedAt = this.now();
+          await this.queueProgress(conversationId, run!, latest.run);
           await this.write(key, latest);
           await this.queueGateReports(conversationId, run!, latest.run);
           if (run!.createdAt !== undefined && updates.state === "paused" && updates.issue !== "approval_required") {
@@ -1648,6 +1680,7 @@ export class AgentWorkflows {
                     state: "queued",
                     revision: latestState.run.revision + 1,
                   };
+                  await this.queueProgress(conversationId, run!, latestState.run);
                   await this.write(key, latestState);
                   await this.queueGateReports(conversationId, run!, latestState.run);
                   return latestState.run;

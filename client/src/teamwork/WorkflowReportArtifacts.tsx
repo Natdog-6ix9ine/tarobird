@@ -1,12 +1,36 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useId, useState, type ReactNode } from "react";
 import type { Project, ProjectFlow, WorkflowAttention } from "../../../src/client-protocol/projects.js";
 import type { Message } from "../../../src/client-protocol/index.js";
 import type { HubConnection } from "../connection.js";
 import { t } from "../i18n.js";
 import { WorkflowArtifactActions } from "./WorkflowArtifactActions.js";
 import { WorkflowChatApproval } from "./WorkflowAttention.js";
+import { workflowReportPreview } from "./workflow-report-preview.js";
+import "./workflow-report.css";
 
 export const WorkflowReportsContext = createContext<{ project?: Project; flows: ProjectFlow[]; attention?: WorkflowAttention[] }>({ flows: [] });
+
+function WorkflowReportContent({ message, flows, children }: {
+  message: Message; flows: ProjectFlow[]; children?: (display: Message) => ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  let clipped = false;
+  const blocks = message.blocks.map(block => {
+    if (block.type !== "text" || !block.workflowRuns?.length || block.workflowRuns.some(ref => ref.gate)) return block;
+    const current = flows.filter(flow => block.workflowRuns!.some(ref => ref.id === flow.id && ref.revision === flow.revision));
+    const preview = workflowReportPreview(block.text, current);
+    if (preview === block.text) return block;
+    clipped = true;
+    return expanded ? block : { ...block, text: preview };
+  });
+  if (!clipped) return children?.(message) ?? null;
+  return <div className="workflow-report">
+    <div id={bodyId}>{children?.({ ...message, blocks })}</div>
+    <button type="button" className="workflow-report-toggle" aria-expanded={expanded} aria-controls={bodyId}
+      onClick={() => setExpanded(value => !value)}>{t(expanded ? "收起全文" : "展开全文")}</button>
+  </div>;
+}
 
 function reportPath(path: string) {
   const value = path.replace(/[\r\n\u2028\u2029]/g, " ");
@@ -51,7 +75,7 @@ export function WorkflowReportArtifacts({ message, connection, children }: {
     }
     return text === block.text ? block : { ...block, text };
   });
-  return <>{children?.({ ...message, blocks })}{[...reports].map(flow => {
+  return <><WorkflowReportContent key={`${message.id}:${message.version}`} message={{ ...message, blocks }} flows={flows}>{children}</WorkflowReportContent>{[...reports].map(flow => {
     return <details className="pw-artifacts" key={flow.id} open={reports.size === 1}>
       <summary>{t("产物")} · {flow.name}</summary>
       <WorkflowArtifactActions connection={connection} projectId={project.id} flow={flow}/>

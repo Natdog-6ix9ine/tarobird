@@ -69,6 +69,21 @@ const report = { ...message, blocks: [{ type: "text", workflowRuns: [{ id: flow.
   text: changes ? "✅ 工作流「需求实现」已完成，用时 18 分 0 秒\n\n### 代码审查\n\n未发现阻塞问题。\n\n### 测试验证\n\n回归测试全部通过。\n\n完整结果见工作流画布「产物」或 `最终结果.md`。"
     : "✅ 工作流「新品调研」已完成，用时 32 秒\n\n产物目录：`/fixture/workflow-outputs/report`\n\n运行期间变更的文件：\n" +
     files.map(file => "- `" + file + "`").join("\n") + "\n\n工作流更新 · 1｜在工程对话上方打开「工作流」，查看「产物」或处理待办。" }] } as Message;
+if (params.has("deliverable")) {
+  const count = params.get("deliverable") === "parallel" ? 3 : 1;
+  const results = Array.from({ length: count }, (_, index) => `# 草稿 ${index + 1}\n\n> 说明：仅供试用。\n\n## 概览\n\n开篇 ${index + 1} `
+    + "离线使用并收集反馈。".repeat(36) + `\n\n## 后续 ${index + 1}\n\n` + "后续细节。".repeat(params.has("short") ? 1 : 600)
+    + `\n\n| 阶段 | 状态 |\n| --- | --- |\n| 试用 | 准备中 |\n\n\`\`\`js\nconst complete = true;\n\`\`\`\n\n最终建议 ${index + 1}`);
+  const text = `✅ 工作流「${flow.name}」已完成，用时 32 秒\n\n` + results.map((result, index) => `### 交付 ${index + 1}\n\n${result}`).join("\n\n")
+    + "\n\n完整结果见工作流画布「产物」或 `最终结果.md`。";
+  Object.assign(flow, { state: "completed", createdAt: 1, step: count, total: count,
+    graph: { nodes: results.map((_, index) => ({ id: `sink_${index}`, title: `交付 ${index + 1}`, x: 0, y: index * 200 })), edges: [] },
+    progress: results.map(result => ({ state: "completed", round: 0, result })) });
+  report.blocks = [{ type: "text", text, workflowRuns: [{ id: flow.id, revision: params.has("stale") ? 3 : 4 }] }];
+  if (params.has("no-dir")) delete (flow.artifacts as { dir?: string }).dir;
+  if (params.has("no-flow")) flow.id = "unavailable";
+  Object.assign(window, { workflowReport: { text, results } });
+}
 if (params.has("text-only")) report.blocks = [{ type: "text", text: "旧版报告：运行期间变更的文件：\n- `notes.md`" }];
 if (gallery) message.blocks = [
   { type: "text", text: "调研报告和明细表已整理好，可以直接查看。" },

@@ -10,6 +10,7 @@ import { findApprovalAllowAction } from "../workspace-visuals.js";
 import { ApprovalQueue, WorkflowApprovalDialog, WorkflowApprovalQueue } from "./WorkflowApprovalDialog.js";
 import { WorkflowDispatchApproval } from "./WorkflowDispatchApproval.js";
 import { approvalText, readToolRequest, WorkflowToolRequest } from "./WorkflowToolRequest.js";
+import { WorkflowChatApprovalTargets } from "./WorkflowChatApprovalTargets.js";
 
 const empty: WorkflowAttention[] = [];
 const path = "/api/projects/attention";
@@ -277,6 +278,7 @@ export function WorkflowChatApproval({ connection, project, flow, gate, attentio
     <header><strong>{approvalText(node.title)}</strong><span role="status" data-outcome={pending ? "pending" : decision?.action}>{status}</span></header>
     <div className="wf-approval-path">{approvalText(flow.name)} · {approvalText(worker)}{envelope?.workerPermission && <> · {t("执行 Bot 权限：{0}", envelope.workerPermission)}</>}</div>
     <div>{summary.length > 240 ? summary.slice(0, 240) + "…" : summary}</div>
+    <WorkflowChatApprovalTargets envelope={envelope} title={node.title}/>
     {review && !review.retired && <WorkflowReviewNote review={review} gate/>}
     {review?.retired && review.reason && <div className="wf-approval-path">{approvalText(review.bot)} · {approvalText(review.reason)}</div>}
     {item && digest && <footer>

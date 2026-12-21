@@ -16,6 +16,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Readable, Writable } from "node:stream";
+import { isMap, isSeq, parseDocument } from "yaml";
 import { killProcessTree } from "./process-tree.js";
 import { deepseekParentGuardEnvironment } from "./deepseek-parent-guard.js";
 import { createDeepSeekOfficeFontPatch, deepSeekOfficeToolTimeout, DEEPSEEK_OFFICE_TOOL_TIMEOUT_MS, macOfficeFontDirectories, readDeepSeekOfficeConfig } from "./deepseek-office-fonts.js";
@@ -554,11 +555,27 @@ export async function prepareDeepSeekHarnessHome(
   const sharedPatch = await readOptionalFile(sharedPatchPath);
   const patchPath = path.join(home, "cordis.patch.yml");
   const prefix = isEmptyPatchDocument(sharedPatch) ? "" : sharedPatch.trimEnd();
+  const document = parseDocument(prefix);
+  const inherited = new Set<string>();
+  if (isSeq(document.contents)) {
+    for (const entry of document.contents.items) {
+      if (!isMap(entry)) continue;
+      const id = entry.get("id");
+      if (typeof id === "string") inherited.add(id);
+      const inserts = entry.get("insert");
+      if (isSeq(inserts)) {
+        for (const plugin of inserts.items) {
+          const pluginId = isMap(plugin) && plugin.get("id");
+          if (typeof pluginId === "string") inherited.add(pluginId);
+        }
+      }
+    }
+  }
   const localPatches = [
-    PERMISSION_PATCH.trimStart(),
-    HEADLESS_SURFACE_PATCH.trimStart(),
-    ...(options.appPluginPath ? [`- insert:\n    - id: tarocub-native-app-tools\n      name: ${JSON.stringify(process.platform === "win32" ? pathToFileURL(options.appPluginPath).href : options.appPluginPath)}\n`] : []),
-    ...(options.searchMcp && searchMcpOwner === "bridge"
+    ...(inherited.has("permission") ? [] : [PERMISSION_PATCH.trimStart()]),
+    ...(inherited.has("web-runtime") ? [] : [HEADLESS_SURFACE_PATCH.trimStart()]),
+    ...(options.appPluginPath && !inherited.has("tarocub-native-app-tools") ? [`- insert:\n    - id: tarocub-native-app-tools\n      name: ${JSON.stringify(process.platform === "win32" ? pathToFileURL(options.appPluginPath).href : options.appPluginPath)}\n`] : []),
+    ...(options.searchMcp && searchMcpOwner === "bridge" && !inherited.has("mcp-cctb-search-bridge")
       ? [renderSearchMcpPatch(options.searchMcp).trimStart()]
       : []),
   ];
@@ -795,7 +812,15 @@ async function linkRequired(source: string, target: string, type: "dir" | "file"
       throw error;
     }
   }
-  await symlink(source, target, process.platform === "win32" && type === "dir" ? "junction" : type);
+  try {
+    await symlink(source, target, process.platform === "win32" && type === "dir" ? "junction" : type);
+  } catch (error) {
+    if (type === "file" && ["EACCES", "EINVAL", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+      await copyRequiredFile(source, target);
+      return;
+    }
+    throw error;
+  }
 }
 
 async function removeIfExists(target: string): Promise<void> {

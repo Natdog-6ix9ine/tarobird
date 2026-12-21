@@ -1,6 +1,7 @@
 import { lstat, mkdtemp, mkdir, readFile, readlink, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
@@ -18,6 +19,14 @@ import type {
   DeepSeekHarnessProtocolHandlers,
   DeepSeekHarnessServerRequest,
 } from "../src/codex/deepseek-harness-protocol.js";
+
+const hostPlatform = process.platform;
+
+async function expectLinkedOrCopied(privatePath: string, sharedPath: string) {
+  const stat = await lstat(privatePath);
+  if (stat.isSymbolicLink()) expect(await readlink(privatePath)).toBe(sharedPath);
+  else expect(await readFile(privatePath, "utf8")).toBe(await readFile(sharedPath, "utf8"));
+}
 import { removeTempRoot } from "./helpers/temp-files.js";
 
 vi.mock("../src/codex/deepseek-office-fonts.js", async (importOriginal) => ({
@@ -110,7 +119,7 @@ describe("prepareDeepSeekHarnessHome", () => {
       expect(patch).toContain("timeoutMs: 19000");
       expect(patch).toContain("!!js");
       expect(patch).not.toMatch(/Group Containers|FontCache/);
-      expect((await lstat(prepared.patchPath)).mode & 0o777).toBe(0o600);
+      if (hostPlatform !== "win32") expect((await lstat(prepared.patchPath)).mode & 0o777).toBe(0o600);
       expect(await readFile(path.join(sharedHome, "cordis.patch.yml"), "utf8")).toBe(sharedPatch);
       // Rebuilding the home must not feed our previous override back into the dump.
       await prepareDeepSeekHarnessHome({ sharedHome, stateDir, readOfficeConfig });
@@ -171,19 +180,14 @@ describe("prepareDeepSeekHarnessHome", () => {
     });
 
     expect(prepared.home).toBe(path.join(stateDir, "dsh-home"));
-    expect(await readFile(prepared.patchPath, "utf8")).toContain('name: "/Applications/Taro Cub/deepseek-app-plugin.js"');
+    expect(await readFile(prepared.patchPath, "utf8")).toContain(`name: ${JSON.stringify(process.platform === "win32" ? pathToFileURL("/Applications/Taro Cub/deepseek-app-plugin.js").href : "/Applications/Taro Cub/deepseek-app-plugin.js")}`);
     await expect(lstat(path.join(sharedHome, "cordis.patch.yml"))).rejects.toMatchObject({ code: "ENOENT" });
-    for (const name of [".credentials.yaml", "AGENTS.md"]) {
-      expect((await lstat(path.join(prepared.home, name))).isSymbolicLink()).toBe(true);
-    }
+    await expectLinkedOrCopied(path.join(prepared.home, ".credentials.yaml"), path.join(sharedHome, ".credentials.yaml"));
+    await expectLinkedOrCopied(path.join(prepared.home, "AGENTS.md"), instructionsPath);
     expect((await lstat(path.join(prepared.home, "settings.yaml"))).isSymbolicLink()).toBe(false);
     expect(await readFile(path.join(prepared.home, "settings.yaml"), "utf8")).toBe("theme: dark\n");
     expect((await lstat(path.join(prepared.home, "profiles", "web"))).isDirectory()).toBe(true);
     expect((await lstat(path.join(prepared.home, "profiles", "web", "package.json"))).isFile()).toBe(true);
-    expect(await readlink(path.join(prepared.home, ".credentials.yaml"))).toBe(
-      path.join(sharedHome, ".credentials.yaml"),
-    );
-    expect(await readlink(path.join(prepared.home, "AGENTS.md"))).toBe(instructionsPath);
     expect(await readFile(path.join(prepared.home, ".credentials.yaml"), "utf8")).toBe(
       "secret: never-copy-me\n",
     );
@@ -208,7 +212,7 @@ describe("prepareDeepSeekHarnessHome", () => {
     const prepared = await prepareDeepSeekHarnessHome({ sharedHome, stateDir });
 
     expect((await lstat(path.join(prepared.home, "profiles", "web"))).isDirectory()).toBe(true);
-    expect(await readlink(path.join(prepared.home, ".credentials.yaml"))).toBe(path.join(sharedHome, ".credentials.yaml"));
+    await expectLinkedOrCopied(path.join(prepared.home, ".credentials.yaml"), path.join(sharedHome, ".credentials.yaml"));
     await expect(lstat(path.join(prepared.home, "settings.yaml"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(lstat(path.join(sharedHome, "settings.yaml"))).rejects.toMatchObject({ code: "ENOENT" });
 
@@ -247,7 +251,7 @@ describe("prepareDeepSeekHarnessHome", () => {
       .rejects.toThrow(`DeepSeek Harness shared file is missing: ${path.join(sharedHome, ".credentials.yaml")}`);
   });
 
-  it("migrates the old shared settings symlink without writing through it", async () => {
+  it.runIf(process.platform !== "win32")("migrates the old shared settings symlink without writing through it", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-settings-migration-"));
     roots.push(root);
     const sharedHome = path.join(root, "shared");
@@ -290,6 +294,61 @@ describe("prepareDeepSeekHarnessHome", () => {
     expect(patch).not.toContain("never-copy-me");
   });
 
+  it("inherits an App-managed DSH_HOME without duplicating generated loader entries", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-nested-"));
+    roots.push(root);
+    const sharedHome = path.join(root, "shared");
+    await mkdir(path.join(sharedHome, "profiles", "web"), { recursive: true });
+    await writeFile(path.join(sharedHome, ".credentials.yaml"), "{}\n");
+    const parent = await prepareDeepSeekHarnessHome({ sharedHome, stateDir: path.join(root, "parent"), appPluginPath: path.join(root, "parent.js") });
+    const inherited = await readFile(parent.patchPath, "utf8");
+    expect(inherited).toContain("id: tarocub-native-app-tools");
+    const child = await prepareDeepSeekHarnessHome({ sharedHome: parent.home, stateDir: path.join(root, "child"), appPluginPath: path.join(root, "child.js") });
+    expect(await readFile(child.patchPath, "utf8")).toBe(inherited);
+    expect(await readFile(parent.patchPath, "utf8")).toBe(inherited);
+  });
+
+  it("recognizes quoted insert IDs without treating comments or config values as loader entries", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-partial-"));
+    roots.push(root);
+    const sharedHome = path.join(root, "shared");
+    await mkdir(path.join(sharedHome, "profiles", "web"), { recursive: true });
+    await writeFile(path.join(sharedHome, ".credentials.yaml"), "{}\n");
+    const shared = "# - id: permission\n- insert:\n    - id: 'tarocub-native-app-tools'\n      name: original\n      config: { id: web-runtime }\n";
+    await writeFile(path.join(sharedHome, "cordis.patch.yml"), shared);
+    const child = await prepareDeepSeekHarnessHome({ sharedHome, stateDir: path.join(root, "child"), appPluginPath: path.join(root, "child.js") });
+    const patch = await readFile(child.patchPath, "utf8");
+    expect(patch.startsWith(shared)).toBe(true);
+    expect(patch.match(/tarocub-native-app-tools/g)).toHaveLength(1);
+    expect(patch).toMatch(/^- id: permission$/m);
+    expect(patch).toMatch(/^- id: web-runtime$/m);
+  });
+
+  it("does not duplicate generated loader entries already inherited from DSH_HOME", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-inherited-loaders-"));
+    roots.push(root);
+    const sharedHome = path.join(root, "shared");
+    await mkdir(path.join(sharedHome, "profiles", "web"), { recursive: true });
+    await writeFile(path.join(sharedHome, ".credentials.yaml"), "{}\n");
+    const shared = "- id: permission\n  config: { inherited: true }\n- id: web-runtime\n  config: { surfaceContext: true }\n- insert:\n    - id: 'tarocub-native-app-tools'\n      name: inherited\n";
+    await writeFile(path.join(sharedHome, "cordis.patch.yml"), shared);
+
+    const prepared = await prepareDeepSeekHarnessHome({
+      sharedHome,
+      stateDir: path.join(root, "child"),
+      appPluginPath: path.join(root, "child.js"),
+    });
+    const patch = await readFile(prepared.patchPath, "utf8");
+
+    expect(patch.startsWith(shared)).toBe(true);
+    expect(patch.match(/id: permission/g)).toHaveLength(1);
+    expect(patch.match(/id: web-runtime/g)).toHaveLength(1);
+    expect(patch.match(/tarocub-native-app-tools/g)).toHaveLength(1);
+    expect(patch).toContain("config: { inherited: true }");
+    expect(patch).toContain("config: { surfaceContext: true }");
+    expect(await readFile(path.join(sharedHome, "cordis.patch.yml"), "utf8")).toBe(shared);
+  });
+
   it("replaces an empty-array shared patch with a valid permission patch sequence", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-empty-patch-"));
     roots.push(root);
@@ -308,7 +367,7 @@ describe("prepareDeepSeekHarnessHome", () => {
     expect(patch).toMatch(/full-auto:\s+?sandbox: workspace-write\s+?approval: never/s);
   });
 
-  it("disables the native Web GUI identity only inside the private bridge home", async () => {
+  it("preserves an inherited Web runtime without appending a duplicate", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-surface-")); roots.push(root);
     const sharedHome = path.join(root, "shared"), stateDir = path.join(root, "instance");
     await mkdir(path.join(sharedHome, "profiles"), { recursive: true });
@@ -319,9 +378,9 @@ describe("prepareDeepSeekHarnessHome", () => {
     for (let start = 0; start < 2; start++) {
       const prepared = await prepareDeepSeekHarnessHome({ sharedHome, stateDir });
       const patch = await readFile(prepared.patchPath, "utf8");
-      expect(patch).toMatch(/- id: web-runtime\s+config:\s+openBrowser: false\s+printUrl: true\s+surfaceContext: false\s+trustedHosts: \[\]/);
-      expect(patch.lastIndexOf("surfaceContext: false")).toBeGreaterThan(patch.indexOf("surfaceContext: true"));
-      expect(patch.match(/surfaceContext: false/g)).toHaveLength(1);
+      expect(patch).toContain(sharedPatch);
+      expect(patch).toContain("surfaceContext: true");
+      expect(patch.match(/id: web-runtime/g)).toHaveLength(1);
       expect(await readFile(path.join(sharedHome, "cordis.patch.yml"), "utf8")).toBe(sharedPatch);
     }
   });
@@ -351,7 +410,7 @@ describe("prepareDeepSeekHarnessHome", () => {
     expect(patch).toContain("serverName: cctb_search");
     expect(patch).toContain('command: "/Applications/Taro Cub/node"');
     expect(patch).toContain('args: ["/Applications/Taro Cub/search-mcp-server.js"]');
-    expect(patch).toContain('cwd: "/Users/example/workspace"');
+    expect(patch).toContain(`cwd: ${JSON.stringify(path.resolve("/Users/example/workspace"))}`);
     expect(patch).toContain("BRAVE_API_KEY: !!js process.env.BRAVE_API_KEY || ''");
     expect(patch).toContain("TAVILY_API_KEY: !!js process.env.TAVILY_API_KEY || ''");
     expect(patch).not.toContain("never-copy-me");

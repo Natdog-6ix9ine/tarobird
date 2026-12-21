@@ -7,6 +7,7 @@ import { runHostCli } from "../src/host-cli/cli.js";
 import { conversationEngineSchema } from "../src/client-protocol/conversation-engine.js";
 import { LocalHostClient } from "../src/host-cli/client.js";
 import { BotManager } from "../src/hub/bot-manager.js";
+import { BotMessages } from "../src/hub/bot-messages.js";
 import { HubServer } from "../src/hub/server.js";
 import { startHubControl } from "../src/hub/service.js";
 import { updateInstanceConfig } from "../src/state/instance-config.js";
@@ -42,6 +43,49 @@ afterEach(async () => {
   await hub?.close();
   vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
+});
+
+it.each([1, 3])("reports a real start once and batches parallel completions for %i workers", async count => {
+  let now = Date.now();
+  vi.spyOn(hub.agentWorkflows as unknown as { now(): number }, "now").mockImplementation(() => now);
+  const tick = async (ms = 0) => { now += ms; await hub.agentWorkflows.tick(); };
+  const chat = async () => (await hub.store.db.all<{ blocks_json: string }>(
+    "SELECT blocks_json FROM messages WHERE conversation_id=? ORDER BY rowid", [project.conversationId],
+  )).map(row => JSON.parse(row.blocks_json)[0].text as string);
+  vi.spyOn(BotMessages.prototype, "handoff").mockResolvedValue({} as never);
+  const wait = vi.spyOn(BotMessages.prototype, "waitHandoff").mockResolvedValue({ status: "pending", text: "", active: true });
+  const nodes = ["Brief", "Comparison", "FAQ"].slice(0, count).map(title => ({
+    ...node, title, id: title, worker: { new: { ...node.worker.new, name: title + " writer" } },
+  }));
+  const run = projectFlowSchema.parse(await post("run", { ...plan, nodes }));
+  await tick();
+  expect((await flows())[0]!.progress![0]).not.toHaveProperty("startedAt");
+  expect(await chat()).toEqual([]);
+  await tick(1000);
+  const active = (await flows())[0]!;
+  expect.soft(active).toMatchObject({ state: "queued", displayState: "running" });
+  expect.soft(active.progress).toEqual(nodes.map(() => expect.objectContaining({ startedAt: now, displayState: "running" })));
+  expect(await chat()).toEqual([expect.stringMatching(/工作流更新 · .*Launch.*运行中.*Brief/)]);
+  await tick(6000);
+  expect(await chat()).toHaveLength(1);
+  if (count > 1) {
+    wait.mockResolvedValueOnce({ status: "completed", text: "First output" });
+    await tick(6000);
+    await tick(3000);
+    expect(await chat()).toEqual([expect.any(String), expect.stringMatching(/Brief.*已完成/)]);
+    expect((await flows())[0]).toMatchObject({ displayState: "running", step: 1 });
+  }
+  wait.mockResolvedValue({ status: "completed", text: "Final output" });
+  await tick(6000);
+  await tick(3000);
+  await tick(6000);
+  const finished = (await flows()).find(item => item.id === run.id)!;
+  expect(finished.state).toBe("completed");
+  expect(finished).not.toHaveProperty("displayState");
+  const messages = await chat();
+  expect(messages).toHaveLength(count === 1 ? 2 : 4);
+  if (count > 1) expect(messages[2]).toMatch(/Comparison.*已完成\n.*FAQ.*已完成/);
+  expect(messages.at(-1)).toContain("工作流「Launch」已完成");
 });
 
 it("runs one CLI plan, resolves names, preserves gates and permissions, and replays only the identical request", async () => {
