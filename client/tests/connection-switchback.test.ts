@@ -4,7 +4,7 @@ import type { ClientCache, Identity } from "../src/storage.js";
 const io = vi.hoisted(() => ({ socket: vi.fn(), fetch: vi.fn() }));
 vi.mock("../src/storage.js", () => ({ cache: {}, ClientCache: class {}, defaultPreferences: {} }));
 vi.mock("../src/identity.js", () => ({ randomNonce: () => "fixture-nonce" }));
-vi.mock("../src/transport.js", () => ({ hubSocket: io.socket, hubFetch: io.fetch, usesPinnedTransport: () => true }));
+vi.mock("../src/transport.js", () => ({ isDocumentRetired: () => false, hubSocket: io.socket, hubFetch: io.fetch, usesPinnedTransport: () => true }));
 import { HubConnection } from "../src/connection.js";
 
 beforeEach(() => { vi.resetAllMocks(); vi.useFakeTimers(); vi.stubGlobal("document", { get hidden() { return false; }, get visibilityState() { return "visible"; }, hasFocus: () => true }); });

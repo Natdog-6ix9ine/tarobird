@@ -16,6 +16,11 @@ export type UnreadHostMatch = {
 /** The desktop sidebar's filters beside 全部: unread messages, or questions a Bot is waiting on the owner to answer. */
 export type InboxFilter = 'unread' | 'pending';
 
+/** Machine-owned project workflow node chats stay out of global unread badges
+ * and the Unread filter: their approvals, questions and failures relay into
+ * the project SuperAgent chat, which counts and notifies normally. */
+export const isProjectNodeConversation = (chat: Pick<Conversation, 'origin'>): boolean => chat.origin === 'project-node';
+
 /** Questions (AskUserQuestion forms) waiting for the owner's answer in one conversation. Command approvals are not counted. */
 export function pendingQuestionsFor(activity: ConversationActivity | undefined): number {
   return Object.values(activity?.attention ?? {}).filter(item => item.kind === 'question').length;
@@ -35,10 +40,11 @@ function liveUnreadConversations(all: readonly Conversation[], activity: Readonl
  * Archived history retains its unread state for restoration but has no badge.
  * A topic is visible only with its live root; stale activity has no target.
  * Hidden ticket conversations count only while the device lists them or while
- * they wait for the owner. */
+ * they wait for the owner. Project workflow node chats never count here. */
 export function conversationUnreadTotal(all: readonly Conversation[], activity: Readonly<Record<string, ConversationActivity>>): number {
   let count = 0;
   for (const chat of liveUnreadConversations(all, activity)) {
+    if (isProjectNodeConversation(chat)) continue;
     count += Object.keys(activity[chat.id]?.unread ?? {}).length;
   }
   return count;
@@ -67,6 +73,7 @@ export function filterUnreadHostItems(
   const globals = new Set(globalPins);
   const matchingIds = new Set<string>();
   for (const chat of live) {
+    if (filter === 'unread' && isProjectNodeConversation(chat)) continue;
     if (filterCount(filter, activity[chat.id]) > 0 || retainedId !== undefined && chat.id === retainedId) {
       matchingIds.add(chat.id);
     }

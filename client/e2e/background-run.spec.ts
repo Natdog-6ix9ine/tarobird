@@ -29,6 +29,7 @@ for (const width of [320, 390, 1360]) test(`background reports render Markdown a
   expect(await page.evaluate(() => (window as any).backgroundRun.urls)).toEqual([]);
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
   await expect(page.getByRole('region', { name: '运行过程', exact: true })).toContainText('Bot 说明');
+  await page.locator('.run-overflow-trigger').click();
   await page.getByRole('button', { name: '关闭运行过程', exact: true }).click();
   await card.getByRole('button', { name: '查看关联请求', exact: true }).click();
   expect(await page.evaluate(() => (window as any).backgroundRun.located)).toBe(1);
@@ -104,6 +105,7 @@ for (const width of [320, 1360]) test(`quiet background work keeps its card stab
   await expect(card).not.toContainText('未收到新进展');
   expect(Math.abs((await card.boundingBox())!.height - height)).toBeLessThanOrEqual(1);
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
+  await page.locator('.run-overflow-trigger').click();
   const report = page.locator('.run-update-time');
   await expect(report.locator('.run-update-relative')).toHaveText('2分钟前');
   await expect(report).toContainText('最后更新：');
@@ -122,8 +124,8 @@ for (const width of [320, 1360]) test(`quiet background work keeps its card stab
   await page.evaluate(() => (window as any).backgroundRun.setPhase('done'));
   await expect(page.locator('.run-update-explanation')).toHaveCount(0);
   await expect(card.locator('.background-chip')).toContainText('后台任务完成');
-  await expect(report).not.toContainText('刚刚');
-  await expect(report.locator('.run-update-relative')).toHaveCount(0);
+  // A settled process folds and its "⋯" details close with it; no relative freshness remains.
+  await expect(page.locator('.run-update-relative')).toHaveCount(0);
   await expect(report.locator('time')).toBeVisible();
 });
 
@@ -134,6 +136,7 @@ for (const locale of ['zh', 'en']) test(`narrow ${locale} process timestamps kee
   await page.evaluate(locale => { const f = (window as any).backgroundRun; f.setPhase('working'); f.setLocale(locale); }, locale);
   const card = page.locator('[data-test=background]');
   await card.locator('.run-process-trigger').click();
+  await page.locator('.run-overflow-trigger').click();
   const report = page.locator('.run-update-time'), step = page.locator('.run-step').first();
   await expect(step).toBeVisible();
   const height = (await report.boundingBox())!.height, top = (await step.boundingBox())!.y;
@@ -158,6 +161,7 @@ test('process timestamps survive view changes and use the host clock without imp
   await page.clock.setFixedTime(now);
   await page.evaluate(eventAt => { const f = (window as any).backgroundRun; f.setPhase('working'); f.setStamp(eventAt); }, eventAt);
   await page.locator('[data-test=background]').getByRole('button', { name: '查看运行过程', exact: true }).click();
+  await page.locator('.run-overflow-trigger').click();
   const report = page.locator('.run-update-time'), exact = report.locator('time');
   await expect(report).toContainText('最后更新：');
   await expect(report.locator('.run-update-relative')).toHaveText('2分钟前');
@@ -178,6 +182,7 @@ test('process timestamps survive view changes and use the host clock without imp
   const text = await exact.innerText();
   await page.getByRole('button', { name: 'Close run details', exact: true }).click();
   await page.locator('[data-test=background] .run-process-trigger').click();
+  await page.locator('.run-overflow-trigger').click();
   await expect(exact).toHaveAttribute('datetime', new Date(eventAt).toISOString());
   await expect(exact).toHaveText(text);
   await expect(report.locator('.run-update-relative')).toHaveText('1 hour ago');
@@ -203,6 +208,7 @@ test('process state agrees with interruption, connection loss and local stop con
   const card = page.locator('[data-test=foreground]');
   await page.evaluate(() => (window as any).backgroundRun.setPhase('working'));
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
+  await page.locator('.run-overflow-trigger').click();
   const meta = page.locator('.run-details-meta');
   for (const [phase, label] of [['waiting_answer', '等待回答'], ['waiting_approval', '等待授权'], ['stopping', '正在停止'], ['error', '运行失败'], ['interrupted', '运行已中断'], ['done', '已完成']]) {
     await page.evaluate(phase => (window as any).backgroundRun.setPhase(phase), phase);
@@ -288,8 +294,9 @@ test('unknown final state remains neutral in both the report card and its proces
   await expect(card.locator('.background-chip')).toContainText('最终状态未确认');
   await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
   const dialog = page.getByRole('region', { name: '运行过程', exact: true });
-  await expect(dialog.locator('.run-details-meta')).toContainText('最终状态未确认');
-  await expect(dialog.locator('.run-details-meta')).not.toContainText('部分完成');
+  await page.locator('.run-overflow-trigger').click();
+  await expect(page.locator('.run-details-meta')).toContainText('最终状态未确认');
+  await expect(page.locator('.run-details-meta')).not.toContainText('部分完成');
 });
 
 const taskDescription = [

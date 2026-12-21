@@ -86,7 +86,7 @@ import { assertMessageTextSize } from "./message-validation.js";
 import { quietNow } from "../../src/client-protocol/push.js";
 import { BACKGROUND_TASK_GROUP_CAPABILITY } from "../../src/client-protocol/background-task-group.js";
 import { RUN_SCOPES_CAPABILITY, RUN_TAIL_CAPABILITY } from "../../src/client-protocol/run.js";
-import { desktopNotice, desktopNotificationLocale } from "./message-notification.js";
+import { desktopNotice, desktopNotificationLocale, notifiesInConversation } from "./message-notification.js";
 import { desktopNotification, type NotificationState } from "./notifications.js";
 import { isNativeAppActive, NATIVE_ACTIVE_EVENT, nativePlatform, verifyEd25519 } from "./native.js";
 import { NETWORK_SYNC_DIAGNOSTICS_CAPABILITY, PRIVATE_NETWORK_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, WORKSPACE_REJOIN_CAPABILITY, WORKSPACE_SELF_SHARE_CAPABILITY, WORKSPACE_SHARING_CAPABILITY, WORKSPACE_SHARING_CONTROL_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, workspaceDissolutionProof, type NetworkCommandResult, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
@@ -842,8 +842,9 @@ export class HubConnection {
             const preferences = this.state.notifications?.preferences;
             // Topic and preview choices are the same device preferences the Hub applies to phone pushes.
             const notice = preferences?.enabled ? desktopNotice(message, preferences) : undefined;
-            if ((!this.syncing || this.independentSync && !this.pendingSync.has(message.conversationId)) && preferences && notice && !quietNow(preferences, Date.now()) && !this.state.notifications?.mutedConversations?.includes(message.conversationId) && (document.visibilityState !== "visible" || !document.hasFocus()) && ["macos", "windows"].includes(nativePlatform()) && (notifiesWhileHidden(message) || !(await this.cache.conversation(message.conversationId).catch(() => undefined))?.hidden) && await this.cache.claimNotification(message.id)) {
-              const title = notice.preview ? (await this.cache.conversation(message.conversationId).catch(() => undefined))?.title : undefined;
+            const conversation = preferences && notice ? await this.cache.conversation(message.conversationId).catch(() => undefined) : undefined;
+            if ((!this.syncing || this.independentSync && !this.pendingSync.has(message.conversationId)) && preferences && notice && !quietNow(preferences, Date.now()) && !this.state.notifications?.mutedConversations?.includes(message.conversationId) && (document.visibilityState !== "visible" || !document.hasFocus()) && ["macos", "windows"].includes(nativePlatform()) && notifiesInConversation(conversation, notifiesWhileHidden(message)) && await this.cache.claimNotification(message.id)) {
+              const title = notice.preview ? conversation?.title : undefined;
               const resolve = () => {
                 const current = this.state.notifications;
                 if (this.closed || generation !== this.generation || !current?.preferences.enabled || quietNow(current.preferences, Date.now()) || current.mutedConversations?.includes(message.conversationId) || document.visibilityState === "visible" && document.hasFocus()) return;

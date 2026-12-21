@@ -91,6 +91,22 @@ test("a hidden ticket conversation pushes an open approval like an ordinary one,
   expect(await payloads()).toHaveLength(1);
 });
 
+test("workflow node conversations never push while SuperAgent messages and relayed approvals do", async () => {
+  const node = await store.createConversation("owner", ["alpha"], "Workflow node", "workflow_node", { origin: "project-node" });
+  expect(await store.conversationForMember("owner", node.id)).toMatchObject({ origin: "project-node" });
+  const approval = [{ type: "card" as const, elements: [{ type: "markdown" as const, text: "Run the node tool?" }, { type: "button" as const, text: "Allow", actionId: "allow", value: { requestId: "req_node", cctb_lark: "approval", decision: "allow_once" } }] }];
+  const payloads = async () => (await store.db.all<{ payload_json: string }>("SELECT payload_json FROM push_outbox ORDER BY rowid")).map(row => JSON.parse(row.payload_json) as PushPayload);
+  await store.publishBotMessage("alpha", { conversationId: node.id, status: "complete", blocks: approval });
+  await store.publishBotMessage("alpha", { conversationId: node.id, status: "complete", blocks: [{ type: "text", text: "node finished" }] });
+  expect(await payloads()).toEqual([]);
+  // The SuperAgent chat relays approval and answer notices as ordinary pushes.
+  const relay = await store.publishBotMessage("alpha", { conversationId: conversation, status: "complete", blocks: [{ type: "text", text: "待你审批：节点 A" }] });
+  await store.publishBotMessage("alpha", { conversationId: conversation, status: "complete", blocks: approval });
+  const pushed = await payloads();
+  expect(pushed.map(item => item.messageId)).toContain(relay.id);
+  expect(pushed.map(item => item.kind)).toEqual(["answer", "action"]);
+});
+
 test.each(["thinking", "working", "answering", "waiting_approval", "waiting_answer", "stopping", "delivering"])("an older Gateway's complete envelope during %s waits for the terminal notification", async phase => {
   const summary = { version: 1, id: "run_active", revision: 1, phase, startedAt: 1, updatedAt: 2, count: 0, completed: 0, failed: 0, truncated: false };
   const sent = await store.publishBotMessage("alpha", { conversationId: conversation, status: "complete", blocks: [{ type: "card", elements: [], extra: { nativeRun: summary } }] });

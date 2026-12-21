@@ -66,7 +66,8 @@ for (const outcome of ["resume", "stop"] as const) test(`real Bridge recovery ${
       await expect(page.locator(".native-run-status")).toContainText("等待模型服务恢复");
       await expect(page.locator(".run-recovery-notice")).toContainText("会话进度已保留");
       await expect(page.locator(".native-run-prose")).toContainText("已保存修改");
-      await expect(page.locator(".native-run .run-stop")).toBeEnabled();
+      await expect(page.locator(".native-run .run-stop")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toBeEnabled();
       await expect(page.locator(".native-run")).toHaveAttribute("data-phase", "working");
       await expect(page.locator(".message.user")).toHaveCount(1);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
@@ -78,7 +79,7 @@ for (const outcome of ["resume", "stop"] as const) test(`real Bridge recovery ${
     await expect(desktop.locator(".run-step").filter({ hasText: "等待模型服务恢复" })).toHaveCount(1);
     await desktop.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     if (outcome === "stop") {
-      await phone.locator(".native-run .run-stop").click();
+      await phone.getByRole("button", { name: "停止当前轮次", exact: true }).click();
       for (const page of [desktop, phone]) await expect(page.locator(".native-run")).toHaveAttribute("data-phase", "stopped");
       expect(calls).toHaveLength(1);
     } else {

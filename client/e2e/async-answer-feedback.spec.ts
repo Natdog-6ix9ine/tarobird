@@ -70,7 +70,8 @@ for (const layout of ["desktop", "phone", "adhd"] as const) for (const cancel of
     const runId = (await hub.store.snapshot("owner", chat.id)).messages.find(m => m.replyTo === id && m.blocks.some(b => b.type === "card" && b.extra?.nativeRun))!.id;
     const run = page.locator(`[data-message-id="${runId}"] .native-run`);
     await expect(run.locator(".native-run-status")).toContainText("读取文件");
-    await expect(run.locator(".run-stop")).toBeEnabled();
+    await expect(run.locator(".run-stop")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toBeEnabled();
     // A send that finds the text changed under it is refused, so the second message waits for the first to leave the box.
     await composer.fill("等补答完成后再处理这条"); await send.click(); await expect(composer).toHaveValue("");
     await composer.fill("下一条可调整顺序"); await send.click();
@@ -94,8 +95,10 @@ for (const layout of ["desktop", "phone", "adhd"] as const) for (const cancel of
     expect(await pending.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await page.screenshot({ path: info.outputPath("unified-pending-queue.png") });
     await pending.getByRole("button", { name: "关闭待执行消息", exact: true }).click();
-    await expect(run.locator(".run-stop")).toBeEnabled();
+    await expect(run.locator(".run-stop")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toBeEnabled();
     await composer.fill("保留草稿");
+    await expect(send).toBeEnabled();
     finishAnswer!({ text: "补答结果：PDF 已安排。" });
     await expect(receipt).toContainText("已生成后续回复");
     await expect(receipt.getByRole("button", { name: "取消后续处理", exact: true })).toHaveCount(0);

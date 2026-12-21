@@ -103,12 +103,18 @@
 /* Default unread treatment; desktop list badges are overridden below. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .unread-badge{background:var(--selected-row);color:var(--avatar-fg);font-weight:650}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .conversation-row.selected .unread-badge{background:var(--raised)}
-/* Composer: a quiet hairline at rest and a slightly darker neutral line on focus; never the accent colour. */
+/* Composer: a rounded, elevated card with a quiet border at rest and a subtle lift on focus. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer{border-color:var(--border)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{border-color:var(--border-strong)}
 @media(min-width:761px){
-  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer{box-shadow:0 10px 28px -16px rgba(31,30,38,.16)}
-  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{border-color:var(--border-strong);box-shadow:0 10px 28px -16px rgba(31,30,38,.16)}
+  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer{box-shadow:0 2px 6px rgba(31,30,38,.04),0 10px 28px -12px rgba(31,30,38,.14)}
+  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{border-color:var(--border-strong);box-shadow:0 2px 8px rgba(31,30,38,.06),0 12px 32px -12px rgba(31,30,38,.18)}
+  :root[data-theme=dark]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer{border-color:color-mix(in srgb,var(--border-strong) 55%,var(--border));box-shadow:0 2px 10px rgba(0,0,0,.32),0 12px 28px -8px rgba(0,0,0,.44),inset 0 1px 0 rgba(255,255,255,.04)}
+  :root[data-theme=dark]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{border-color:var(--border-strong);box-shadow:0 2px 12px rgba(0,0,0,.38),0 14px 32px -8px rgba(0,0,0,.52),inset 0 1px 0 rgba(255,255,255,.06)}
+}
+@media(min-width:761px) and (prefers-color-scheme:dark){
+  :root[data-theme=system]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer{border-color:color-mix(in srgb,var(--border-strong) 55%,var(--border));box-shadow:0 2px 10px rgba(0,0,0,.32),0 12px 28px -8px rgba(0,0,0,.44),inset 0 1px 0 rgba(255,255,255,.04)}
+  :root[data-theme=system]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{border-color:var(--border-strong);box-shadow:0 2px 12px rgba(0,0,0,.38),0 14px 32px -8px rgba(0,0,0,.52),inset 0 1px 0 rgba(255,255,255,.06)}
 }
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer-model-controls>.composer-effort-trigger:not([aria-expanded=true]){background:transparent;color:var(--muted)}
 /* Group "who replies" when nobody is chosen: a quiet dashed slot on desktop and grey text on the phone, not a coloured warning pill. */
@@ -116,11 +122,16 @@
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer-toolbar>button.composer-recipients.is-empty:hover:not(:disabled){background:var(--hover)}
 :root:not([data-focus-intent=pointer]):is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer-toolbar>button.composer-recipients.is-empty:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .phone-recipient-trigger.is-empty{color:var(--grey)}
-/* Touch composers retain the quiet border from the phone UI; wide touch
-   windows must not pick up desktop rings merely because they are wider. */
+/* Touch composers keep a subtle rounded-card elevation without an outer focus ring. */
 @media(max-width:760px),(hover:none) and (pointer:coarse){
   :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer,
-  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{box-shadow:none}
+  :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{box-shadow:0 1px 4px rgba(31,30,38,.05),0 6px 18px -8px rgba(31,30,38,.12)}
+  :root[data-theme=dark]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer,
+  :root[data-theme=dark]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{box-shadow:0 2px 10px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.04)}
+}
+@media(max-width:760px) and (prefers-color-scheme:dark),(hover:none) and (pointer:coarse) and (prefers-color-scheme:dark){
+  :root[data-theme=system]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer,
+  :root[data-theme=system]:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer:focus-within{box-shadow:0 2px 10px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.04)}
 }
 /* File rows: ghost actions, one row style for every file. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .message .file-card{min-height:56px}
@@ -255,10 +266,9 @@
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(button.secondary,.settings-content .quick-actions>button:not(.primary),.avatar-setting>button,.adhd-overview,.adhd-start,.folder-manager-dialog .folder-new-choice){border:0;background:var(--raised);color:var(--text);font-weight:500;box-shadow:0 0 0 1px var(--border-strong),0 1px 2px rgba(31,30,38,.05)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(button.secondary,.settings-content .quick-actions>button:not(.primary),.avatar-setting>button,.adhd-overview,.adhd-start,.folder-manager-dialog .folder-new-choice):hover:not(:disabled){background:var(--hover)}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) :is(button.secondary,.settings-content .quick-actions>button:not(.primary),.avatar-setting>button):disabled{box-shadow:0 0 0 1px var(--border);color:var(--muted)}
-/* Stop is one outlined square in the plus colour: no ring inside the round button, and the same 1.75 line as the other icons. */
+/* Stop occupies the round Send slot as a solid ■ stop button with no inner ring. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer-stop svg>circle{display:none}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer-stop svg>rect{transform:scale(2.1);transform-origin:12px 12px;stroke-width:.83}
-:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer-toolbar .icon-button.composer-stop.is-live{color:var(--grey)}
+:root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) .composer-stop svg>rect{fill:currentColor;stroke:none;transform:scale(2.2);transform-origin:12px 12px}
 /* Selects are inputs: a fill and a chevron, never the drawn triangle. */
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono]) select:not([multiple]){background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b6a77' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-position:right 10px center;background-size:14px 14px;background-repeat:no-repeat}
 :root:is(:not([data-palette]),[data-palette^=white-],[data-palette=mono])[data-theme=dark] select:not([multiple]){background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aaa9b4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}

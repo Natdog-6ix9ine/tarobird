@@ -35,7 +35,7 @@ for (const width of [390, 1360]) test(`header activity keeps an older running re
     for (let i = 0; i < 12; i++) await hub.store.publishBotMessage("alpha", { conversationId: chat.id, status: "complete", blocks: [{ type: "text", text: `补充资料 ${i}` }] });
     await expect(page.locator(".message.bot").last()).toContainText("补充资料 11");
     await expect(header).toHaveText("正在回复");
-    if (width === 390) await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toBeVisible();
     await page.locator(".message-scroll").hover(); await page.mouse.wheel(0, -8000);
     await expect(page.locator('[data-message-id="long-reply"] .native-run-status')).toContainText("正在执行");
     await expect(header.locator("span")).toBeVisible();
@@ -51,7 +51,7 @@ for (const width of [390, 1360]) test(`header activity keeps an older running re
     // This fixture has no Gateway reconnecting after the Hub restart. Once the
     // run settles, the existing Bot-offline hint replaces reply activity.
     await publish("done", 2); await expect(header).toHaveText("Bot 离线");
-    if (width === 390) await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toHaveCount(0);
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });
 

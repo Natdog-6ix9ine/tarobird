@@ -78,6 +78,7 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await video.trigger.click();
     await expect(video.reader).toBeVisible();
     await expect(video.reader).toContainText("素材_1.md");
+    await card.locator(".run-overflow-trigger").click();
     await video.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await expect(video.trigger).toBeFocused();
     await video.row.click();

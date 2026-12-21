@@ -17,3 +17,63 @@
 @media (prefers-reduced-motion: no-preference) {
   .message.bot .message-body.is-working>.message-meta>strong::after { animation: tc-reply-dots 2.4s ease-in-out infinite; }
 }
+
+/* ---------- Single-assistant chats (direct / project SuperAgent) ----------
+   A direct reply has no author header above it: ChatGPT-style reading text
+   starts straight below the user's bubble. The author name stays in the DOM
+   for assistive technology, and the timestamp joins the hover action row. */
+.message.bot.is-single-author .message-meta { position: relative; justify-content: flex-end; }
+.message.bot.is-single-author .message-meta > strong {
+  position: absolute;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+.message.bot.is-single-author .message-meta > time {
+  order: 2;
+  opacity: 0;
+  transition: opacity 150ms var(--ease, cubic-bezier(.2,0,0,1));
+}
+.message.bot.is-single-author .message-meta > .message-actions { order: 1; }
+.message.bot.is-single-author[data-actions-hover] .message-meta > time,
+:root:not([data-focus-intent=pointer]) .message.bot.is-single-author:is(:focus-visible,:has(:focus-visible)) .message-meta > time { opacity: 1; }
+
+/* The typing dots used to hang off the author name; in single-assistant
+   chats they lead the hidden header row while the reply is still working. */
+.message.bot.is-single-author .message-body:is(.is-working,.is-pending) > .message-meta::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 3px;
+  height: 3px;
+  margin-inline: 5px 5px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -4px 0 0 currentColor, 4px 0 0 currentColor;
+  color: var(--muted);
+  opacity: .55;
+}
+.message.bot.is-single-author .message-body.is-working > .message-meta::before {
+  color: var(--mono-signal, var(--adhd-focus-color, var(--accent)));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .message.bot.is-single-author .message-body.is-working > .message-meta::before { animation: tc-reply-dots 2.4s ease-in-out infinite; }
+}
+
+/* Action rows fade in on hover (~150ms); the timestamp fades in with them. */
+.message[data-actions-hover] .message-meta > .message-actions,
+:root:not([data-focus-intent=pointer]) .message:is(:focus-visible,:has(:focus-visible)) .message-meta > .message-actions {
+  transition: opacity 150ms var(--ease, cubic-bezier(.2,0,0,1));
+}
+@media (prefers-reduced-motion: reduce) {
+  .message.bot.is-single-author .message-meta > time,
+  .message[data-actions-hover] .message-meta > .message-actions,
+  :root:not([data-focus-intent=pointer]) .message:is(:focus-visible,:has(:focus-visible)) .message-meta > .message-actions { transition: none; }
+}

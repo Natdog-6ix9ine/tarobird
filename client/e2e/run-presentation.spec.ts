@@ -167,6 +167,8 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
       await expect(page.locator(".native-run-status")).not.toContainText("正在思考");
       await expect(page.locator(".native-run-prose")).toHaveText("");
       await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
+      await expect(page.locator(".run-update-time, .run-details-tools, .run-record-info")).toHaveCount(0);
+      await page.getByRole("button", { name: "其他选项", exact: true }).click();
       await expect(page.locator(".run-update-time")).toContainText("最后更新：");
       await expect(page.locator(".run-update-relative")).toHaveText("1分钟前");
       await expect(page.locator(".run-update-time time")).toBeVisible();
@@ -181,7 +183,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
         const summary = run?.type === "card" ? nativeRun(run) : undefined;
         return summary?.phase;
       }).toBe("thinking");
-      await expect(page.locator(".native-run-status")).toContainText("正在思考");
+      await expect(page.locator(".native-run-status")).toContainText("正在思考…");
       await expect(page.locator(".native-run-status")).not.toContainText("已完成");
       await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
       const maintenance = page.locator(".run-step.is-done").filter({ hasText: completedTitle });
@@ -191,7 +193,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
       await expect(maintenance).not.toContainText("context_compaction");
       await expect(maintenance).not.toContainText("context_checkpoint");
       await page.screenshot({ path: info.outputPath(`${phone ? "phone" : "desktop"}-compaction-detail.png`) });
-      await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+      await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
     }
     if (hasThinking) {
       await emit({ type: "thinking", text: "公开摘要".repeat(600) });
@@ -267,6 +269,8 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     const search = panel.locator(".run-step").filter({ hasText: "搜索资料 · 可靠来源" }); await search.locator("summary").first().click(); await expect(search.getByRole("link")).toHaveAttribute("href", "https://example.com/source");
     await expect(page.getByRole("dialog", { name: "运行过程" })).toHaveCount(0);
     if (phone) expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    await expect(panel.locator(".run-details-tools, .run-update-time, .run-record-info, .run-details-meta")).toHaveCount(0);
+    await page.getByRole("button", { name: "其他选项", exact: true }).click();
     await panel.getByRole("textbox", { name: "搜索过程记录" }).fill("END_OF_OUTPUT"); await panel.getByRole("button", { name: "搜索", exact: true }).click(); await expect(panel.locator(".run-step")).toHaveCount(1);
     await panel.getByRole("textbox", { name: "搜索过程记录" }).fill(""); await panel.getByRole("button", { name: "搜索", exact: true }).click(); await expect(panel.locator(".run-step")).toHaveCount((hasThinking ? 7 : 6) + 1);
     if (hasThinking) await panel.locator(".run-step").filter({ hasText: "公开思考摘要" }).locator("summary").first().click();
@@ -274,7 +278,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     const download = page.waitForEvent("download"); await panel.getByRole("button", { name: "导出过程记录" }).click(); const exported = await download; expect(exported.suggestedFilename()).toMatch(/^run-.*\.json$/); await exported.saveAs(info.outputPath("run.json"));
     await page.getByRole("button", { name: "关闭运行过程" }).click();
     await page.getByRole("button", { name: "查看运行过程", exact: true }).click(); await expect(panel.locator(".run-step").filter({ hasText: "检查字体信息" }).locator("details").first()).toHaveAttribute("open", "");
-    await page.getByRole("button", { name: "关闭运行过程" }).click();
+    await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
     const userMessage = (await hub.store.snapshot("owner", chat.id)).messages.find(m => m.authorType === "user")!;
     await gateway.send(chat.id, { file: { source: Buffer.from("Verified report contents"), fileName: "report.txt" } }, { replyTo: userMessage.id });
     await expect(page.locator(".message.user [data-reply-state=replying]")).toHaveText("回复中");
@@ -286,7 +290,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await expect(summary.locator(".run-phase-label")).toHaveText("已完成");
     const elapsed = await summary.locator("time").innerText();
     expect(elapsed).toMatch(/\d+s$/);
-    await expect(summary).toHaveText(`已完成 · ${elapsed}`);
+    await expect(summary).toHaveText(`已完成 · 5 个动作 · ${elapsed}`);
     await expect(summary).toHaveAttribute("aria-description", `已完成 · 5 个动作 · ${elapsed}`);
     await expect(page.locator(".native-run")).toHaveCSS("border-top-width", "0px");
     await expect(page.locator(".native-run")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -295,6 +299,8 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await expect(observed).toHaveAttribute("aria-expanded", "false");
     await expect(observer.locator(".run-inline-details")).toHaveCount(0);
     await observed.click();
+    await expect(observer.locator(".run-details-meta")).toHaveCount(0);
+    await observer.getByRole("button", { name: "其他选项", exact: true }).click();
     await expect(observer.locator(".run-details-meta")).toContainText("已完成");
     await expect(observer.locator(".run-step")).toHaveCount((hasThinking ? 7 : 6) + 1);
     await page.reload(); await waitForClientOnline(page); await enterMobileChat(page, chat.title); await expect(page.locator(".native-run-status")).toContainText("已完成");
@@ -310,7 +316,7 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "文件预览", exact: true })).toHaveCount(0);
     await expect(panel).toBeVisible();
-    await panel.getByRole("button", { name: "关闭运行过程" }).click();
+    await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
     delayStop = true; const previous = input;
     await inputBox.fill("测试停止回执"); await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await expect.poll(() => input !== previous).toBe(true);
@@ -321,7 +327,9 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
       await last.locator(".run-process-trigger").click();
       await expect(last.locator(".run-thinking-label")).toHaveText("思考中");
     }
-    await last.getByRole("button", { name: "停止", exact: true }).click();
+    await expect(last.locator(".run-stop")).toHaveCount(0);
+    const composerStop = page.getByRole("button", { name: "停止当前轮次", exact: true });
+    await composerStop.click();
     const stopWarning = page.getByRole("dialog", { name: "停止当前消息？", exact: true });
     if (engine === "claude" || engine === "deepseek") {
       // Engines whose foreground stop reaches background subagents first read
@@ -329,12 +337,12 @@ for (const phone of [false, true]) test(`${engine} ${phone ? "phone" : "desktop"
       // stop reaches is unverified: nothing is sent, and the card does not
       // wait, until the user confirms.
       await expect(stopWarning).toContainText("后台任务列表暂时无法核对");
-      await expect(last.locator(".run-stop")).toHaveText("停止");
+      await expect(composerStop).toBeVisible();
       await expect(last).toHaveAttribute("data-phase", engine === "claude" ? "thinking" : "working");
       expect(input.abortSignal?.aborted).toBe(false);
       await stopWarning.getByRole("button", { name: "确认停止", exact: true }).click();
     }
-    await expect(last).toContainText("等待停止确认"); await expect(last.locator(".native-run-status")).not.toContainText("已停止");
+    await expect(last.locator(".native-run-status")).toContainText("正在停止"); await expect(last.locator(".native-run-status")).not.toContainText("已停止");
     if (engine === "claude") await expectPausedThinking(last.locator(".run-thinking-preview"), "正在检查慢速任务。");
     await expect(stopWarning).toHaveCount(0);
     await expect.poll(() => input.abortSignal?.aborted).toBe(true); finish();

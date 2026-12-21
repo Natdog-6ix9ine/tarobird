@@ -1,3 +1,4 @@
+@import "./streaming-caret.css";
 /* =============================================================================
    TaroCub workspace skin. Coordinated colour tokens live in palette-tokens.css.
    Loaded after styles.css; palette-tokens.css follows this component skin.
@@ -722,15 +723,19 @@ summary[data-disclosure-icon]::-webkit-details-marker{display:none}
     margin-inline:auto;
   }
 }
-.composer{border:1px solid var(--border-strong);border-radius:18px;background:var(--raised);box-shadow:0 2px 8px #00000004;transition:border-color var(--t-fast) var(--ease-out),box-shadow var(--t-fast) var(--ease-out)}
+.composer{border:1px solid var(--border);border-radius:22px;background:var(--raised);box-shadow:0 2px 6px rgba(24,23,21,.04),0 8px 24px -8px rgba(24,23,21,.1);transition:border-color var(--t-fast) var(--ease-out),box-shadow var(--t-fast) var(--ease-out)}
+:root[data-theme=dark] .composer{border-color:color-mix(in srgb,var(--border-strong) 55%,var(--border));box-shadow:0 2px 10px rgba(0,0,0,.32),0 12px 28px -8px rgba(0,0,0,.44),inset 0 1px 0 rgba(255,255,255,.04)}
+@media(prefers-color-scheme:dark){:root[data-theme=system] .composer{border-color:color-mix(in srgb,var(--border-strong) 55%,var(--border));box-shadow:0 2px 10px rgba(0,0,0,.32),0 12px 28px -8px rgba(0,0,0,.44),inset 0 1px 0 rgba(255,255,255,.04)}}
 @media(min-width:761px){
   .composer{padding-block:8px}
   /* Keep the extra height above the main desktop editor; retain the toolbar's own bottom inset. */
   :root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane)>.conversation-main>.composer-wrap>.composer-input-row>.composer{padding-bottom:0}
   .adhd-card .composer{padding-block:0}
 }
-.composer:hover{border-color:var(--muted)}
-.composer:focus-within{border-color:var(--composer-focus);box-shadow:0 0 0 2px var(--ring)}
+.composer:hover{border-color:var(--border-strong)}
+.composer:focus-within{border-color:var(--composer-focus);box-shadow:0 2px 8px rgba(24,23,21,.06),0 12px 28px -8px rgba(24,23,21,.14),0 0 0 2px var(--ring)}
+:root[data-theme=dark] .composer:focus-within{box-shadow:0 2px 12px rgba(0,0,0,.38),0 14px 32px -8px rgba(0,0,0,.52),0 0 0 2px var(--ring)}
+@media(prefers-color-scheme:dark){:root[data-theme=system] .composer:focus-within{box-shadow:0 2px 12px rgba(0,0,0,.38),0 14px 32px -8px rgba(0,0,0,.52),0 0 0 2px var(--ring)}}
 .composer textarea{height:46px;min-height:0;padding:11px 16px 9px;font-size:calc(1rem + 1px);line-height:1.62;color:var(--text)}
 /* Main desktop drafts follow the chosen reading size, including narrow windows. */
 @media(min-width:761px) and (hover:hover) and (pointer:fine){
@@ -752,9 +757,13 @@ summary[data-disclosure-icon]::-webkit-details-marker{display:none}
 .composer-toolbar .icon-button:active:not(:disabled){background-color:var(--surface-alt);color:var(--text)}
 /* Stopping a reply is a normal toolbar action. Match the theme's surfaces;
    the stop glyph and readable foreground identify the live control. */
-:root .composer-toolbar .icon-button.composer-stop.is-live{background-color:var(--surface);color:var(--text)}
-:root .composer-toolbar .icon-button.composer-stop.is-live:hover:not(:disabled){background-color:var(--surface-alt);color:var(--text)}
-:root .composer-toolbar .icon-button.composer-stop.is-live:active:not(:disabled){background-color:var(--selected-row);color:var(--text)}
+/* Live Stop occupies the Send slot as a solid round ■ stop button. */
+.composer-toolbar .composer-stop{flex-shrink:0;margin-left:6px}
+.composer-stop svg>circle{display:none}
+.composer-stop svg>rect{fill:currentColor;stroke:none;transform:scale(2.2);transform-origin:12px 12px}
+:root .composer-toolbar .icon-button.composer-stop.is-live{background-color:var(--mono-control-bg,var(--primary-bg));color:var(--mono-control-ink,var(--on-primary))}
+:root .composer-toolbar .icon-button.composer-stop.is-live:hover:not(:disabled){background-color:var(--mono-control-hover,var(--primary-hover));color:var(--mono-control-ink,var(--on-primary))}
+:root .composer-toolbar .icon-button.composer-stop.is-live:active:not(:disabled){background-color:var(--mono-control-hover,var(--primary-hover));color:var(--mono-control-ink,var(--on-primary))}
 /* Labelled toolbar actions (引导, cancel upload) are ghost pills like the round
    actions beside them, so Send is the one filled control. 引导 takes the soft
    fill only while a reply is running, when steering is the live choice. */
@@ -772,8 +781,8 @@ summary[data-disclosure-icon]::-webkit-details-marker{display:none}
 .send-button svg{transition:transform var(--t-med) var(--ease-out)}
 @media(hover:hover){.send-button:hover:not(:disabled) svg{transform:translateY(-1.5px)}}
 .send-button:active:not(:disabled) svg{transform:none;transition-duration:0s}
-/* Disabled Send is a flat recessed pill, as on phones: never an outlined secondary. */
-.send-button:disabled{opacity:1;background-color:var(--surface-alt);color:var(--muted);box-shadow:none}
+/* Disabled Send is a flat muted disc, unmistakably inactive in light and dark themes. */
+.send-button:disabled{opacity:.62;background-color:var(--surface-alt);color:var(--muted);box-shadow:none;cursor:default}
 .recording{background-color:var(--red-soft);color:var(--red)}
 .reply-preview{margin:0 20px;padding:6px 6px 6px 14px;border:0;border-radius:var(--radius-xl) var(--radius-xl) 0 0;background:var(--surface);box-shadow:inset 0 0 0 1px var(--border)}
 .reply-preview strong{font-weight:600;color:var(--text)}
@@ -794,8 +803,19 @@ summary[data-disclosure-icon]::-webkit-details-marker{display:none}
 .command-menu{max-height:min(288px,var(--composer-menu-room,0px));overflow-y:auto;overscroll-behavior-y:contain;scroll-padding-block:5px;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
 .command-menu[data-no-space=true]{visibility:hidden;pointer-events:none}
 .command-menu strong{font:600 12.5px/1.5 var(--font-mono);color:var(--accent)}
-.jump-latest{min-height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--raised);box-shadow:var(--elev-2);color:var(--grey);font-weight:550;animation:tc-rise var(--t-med) var(--ease-out) both}
-.jump-latest:hover:not(:disabled){background:var(--raised);color:var(--text)}
+/* Jump-to-bottom floating "↓" pill: keeps its accessible text label in the DOM
+   for assistive technology and tests while presenting a crisp circular arrow. */
+.jump-latest{display:inline-flex;align-items:center;justify-content:center;min-width:34px;width:34px;height:34px;min-height:34px;padding:0;border:1px solid var(--border);border-radius:999px;background:var(--raised);box-shadow:0 2px 8px rgba(24,23,21,.08),0 1px 2px rgba(24,23,21,.05);color:var(--text);font-size:0;line-height:0;overflow:hidden;animation:tc-rise var(--t-med) var(--ease-out) both}
+.jump-latest::before{content:"";width:16px;height:16px;flex:none;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v14'/%3E%3Cpath d='m19 12-7 7-7-7'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v14'/%3E%3Cpath d='m19 12-7 7-7-7'/%3E%3C/svg%3E") center/contain no-repeat}
+.jump-latest:hover:not(:disabled){background:var(--surface);border-color:var(--border-strong);color:var(--text)}
+.jump-latest:active:not(:disabled){background:var(--surface-alt)}
+:root[data-theme=dark] .jump-latest{border-color:color-mix(in srgb,var(--border-strong) 55%,var(--border));box-shadow:0 4px 16px rgba(0,0,0,.45),0 1px 3px rgba(0,0,0,.32)}
+@media(prefers-color-scheme:dark){:root[data-theme=system] .jump-latest{border-color:color-mix(in srgb,var(--border-strong) 55%,var(--border));box-shadow:0 4px 16px rgba(0,0,0,.45),0 1px 3px rgba(0,0,0,.32)}}
+:root[data-palette=cli] .jump-latest{border-radius:var(--skin-corner,0px);box-shadow:none}
+@media(forced-colors:active){
+  .jump-latest{width:auto;min-width:34px;padding:0 12px;border:1px solid ButtonText;font-size:12px;line-height:1.2}
+  .jump-latest::before{content:"↓";width:auto;height:auto;margin-inline-end:4px;background:none;-webkit-mask:none;mask:none}
+}
 .voice-recording{margin:8px 10px;padding:8px 10px;border-radius:var(--radius-xl);background:var(--red-soft);color:var(--text)}
 .voice-recording button{min-height:30px;border-radius:999px}
 .voice-recording>button:not(.primary){border:0;background:var(--raised);box-shadow:var(--elev-1)}
@@ -1166,13 +1186,14 @@ dialog:focus{outline:none}
      padding-box background). Send/Stop share one slot; queue state is a tooltip. */
   .composer-wrap{padding:6px 10px max(8px,var(--app-safe-bottom))}
   .composer{border-radius:24px}
+  .jump-latest{min-width:38px;width:38px;height:38px;min-height:38px}
   .composer textarea{height:44px;min-height:0;padding:10px 12px;font-size:16px;line-height:1.5}
   .composer-toolbar{gap:0;padding:0 4px 4px}
   .composer-toolbar .icon-button{width:44px;height:44px;padding:9px;border:4px solid transparent}
   .composer-toolbar>button:not(.icon-button,.send-button){min-height:44px;padding:0 12px;border:4px solid transparent;border-inline-width:0}
   .composer-hint{margin-left:2px;font-size:11px}
   .send-button{width:44px;min-width:44px;height:44px;margin-left:auto;padding:0;gap:0;border:4px solid transparent;box-shadow:none}
-  .send-button:disabled{background-color:var(--surface-alt);box-shadow:none}
+  .send-button:disabled{opacity:.62;background-color:var(--surface-alt);color:var(--muted);box-shadow:none}
   /* Discs are painted inside the transparent border. Restated above the specificity
      of every hover/disabled rule that uses the background shorthand (styles.css). */
   .composer-toolbar .icon-button.icon-button,.composer-toolbar .icon-button:hover:not(:disabled),
@@ -1330,6 +1351,11 @@ dialog:focus{outline:none}
 @keyframes tc-reply-dots{0%,100%{opacity:.35}50%{opacity:.8}}
 @keyframes tc-guide-in{from{opacity:0;transform:scaleY(.35)}to{opacity:1;transform:none}}
 @media(max-width:760px){.preferences-dialog[open]{animation:tc-sheet-in var(--t-slow) var(--ease-out) both}}
+@media(prefers-reduced-motion:reduce){
+  .jump-latest,.command-menu,.modal-scrim,.modal-scrim>[role=dialog],.creation-dialog[open],.creation-dialog[open]::backdrop,.preferences-dialog[open],.preferences-dialog[open]::backdrop,.sidebar-backdrop,.message-avatar.bot.is-working::before,.activity-dot::after,.voice-recording-dot{animation:none}
+  .composer,.send-button,.send-button svg,.jump-latest,.message-actions,.welcome-action-chevron{transition:none}
+  .send-button:hover:not(:disabled) svg{transform:none}
+}
 
 /* Palette choices preview the same tokens as the workspace. Native radio inputs
    provide keyboard navigation and expose selection without relying on colour. */

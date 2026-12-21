@@ -53,7 +53,8 @@ for (const layout of ["desktop", "phone", "adhd"] as const) test(`${layout}: Cod
     await expect.poll(async () => (await hub.store.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM run_journal"))?.n).toBe(120);
     const run = page.locator(".native-run");
     await expect(run.locator(".native-run-status")).not.toContainText("已完成");
-    await expect(run.locator(".run-stop")).toBeVisible();
+    await expect(run.locator(".run-stop")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "停止当前轮次", exact: true })).toBeVisible();
     await run.getByRole("button", { name: "查看运行过程", exact: true }).click();
     const panel = page.getByRole("region", { name: "运行过程", exact: true });
     await expect(panel.locator(".run-step")).toHaveCount(40);
@@ -76,6 +77,11 @@ for (const layout of ["desktop", "phone", "adhd"] as const) test(`${layout}: Cod
     await expect(panel.locator(".run-step").first()).toHaveAttribute("data-seq", "1");
     finish!({ text: "审阅修订已经完成。" });
     await expect(run.locator(".native-run-status")).toContainText("已完成");
+    // A settled inline process folds; reopen it and use the "⋯" menu for search, export and close.
+    const processTrigger = run.getByRole("button", { name: "查看运行过程", exact: true });
+    await expect(processTrigger).toHaveAttribute("aria-expanded", "false");
+    await processTrigger.click();
+    await page.getByRole("button", { name: "其他选项", exact: true }).click();
     await panel.getByRole("textbox", { name: "搜索过程记录" }).fill("child-reviewer");
     await panel.getByRole("button", { name: "搜索", exact: true }).click();
     await expect(panel.locator(".run-step")).toHaveCount(4);

@@ -4,7 +4,7 @@ import { TurnStopContext } from "./use-turn-stop.js";
 import { DiffViewerTrigger } from "./DiffViewerTrigger.js";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowLeftFromLine, ArrowRightToLine, Bot, Terminal, X, ChevronRight, ChevronsLeft, ChevronsRight, CircleStop, Copy, Download, GitBranch, ListTree, LoaderCircle, RefreshCw, Search } from "lucide-react";
+import { ArrowLeftFromLine, ArrowRightToLine, Bot, CircleHelp, FileText, ListTodo, MessageSquare, MoreHorizontal, Pencil, Puzzle, Sparkles, Terminal, X, ChevronRight, ChevronsLeft, ChevronsRight, CircleStop, Copy, Download, GitBranch, ListTree, LoaderCircle, RefreshCw, Search } from "lucide-react";
 import type { Block, Message } from "../../src/client-protocol/index.js";
 import { RUN_ENTRY_LIMIT, runPageSchema, scopedJournal, isGoalTurnEnded, type ScopedJournal, type RunEntry, type RunPage, type RunSummary } from "../../src/client-protocol/run.js";
 import type { HubConnection } from "./connection.js";
@@ -161,6 +161,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const revealed = reveal?.key === revealKey ? reveal.expanded : !finished;
   const detailId = useId(), processId = useId();
   const panelTrigger = useRef<HTMLButtonElement>(null);
+  const [overflowSlot, setOverflowSlot] = useState<HTMLSpanElement | null>(null);
   const large = run.count > 50;
   const panelOpen = opened?.key === key && opened.kind === "process" && large;
   const expanded = hostActive && (!compact || !!revealed) && !scopeUnsupported && opened?.key === key && (opened.kind === "inline" || panelOpen);
@@ -178,25 +179,29 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   </>;
   const waitingForUser = phase === "waiting_approval" || phase === "waiting_answer";
   const needsAttention = disconnected || scopeUnsupported || ["error", "interrupted", "stopped", "partial"].includes(phase);
+  const liveShimmer = ticking && !waitingForUser && !needsAttention;
+  const headerPhaseLabel = active && phase === "thinking" && !needsAttention ? t("正在思考") + "…" : phaseLabel;
   const current = active && phase === "working" && run.current && !needsAttention;
-  const label = current && run.current?.status === "running" ? t("正在运行") + " · " + phaseLabel : phaseLabel;
-  const summary = current || !run.count || (active && (needsAttention || waitingForUser)) ? label : label + " · " + t("{0} 个动作", run.count);
+  const label = current && run.current?.status === "running" ? t("正在运行") + " · " + headerPhaseLabel : headerPhaseLabel;
+  const summary = current || !run.count || (active && (needsAttention || waitingForUser)) || (active && phase === "thinking") ? label : label + " · " + t("{0} 个动作", run.count);
   const duration = formatRunDuration(elapsed);
+  const showLiveTime = !(active && phase === "thinking" && !needsAttention);
   const status = <>
     {ticking && !waitingForUser && <LoaderCircle size={14} className="spin" aria-hidden="true"/>}
     {(needsAttention || waitingForUser) && <span className="run-state-dot" aria-hidden="true"/>}
     <span className="run-phase-label" aria-live="polite">{summary}</span>
-    <span aria-hidden="true">·</span><time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{duration}</time>
+    {showLiveTime && <><span aria-hidden="true">·</span><time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{duration}</time></>}
   </>;
   const followUp = scoped && !compact && notice && (!active || interrupted) && message.authorType === "bot" && block.elements.every(element => element.type === "markdown");
   const processButton = scopeUnsupported ? <div className="native-run-status is-interrupted">{status}</div> :
-    <button type="button" ref={trigger} className={followUp ? "run-process-trigger background-process" : `native-run-status run-process-trigger${needsAttention ? " is-interrupted" : waitingForUser ? " is-waiting" : ""}`}
+    <button type="button" ref={trigger} className={followUp ? "run-process-trigger background-process" : `native-run-status run-process-trigger${liveShimmer ? " is-live" : ""}${needsAttention ? " is-interrupted" : waitingForUser ? " is-waiting" : ""}`}
       aria-controls={processId} aria-expanded={expanded} aria-label={t("查看运行过程")} aria-description={summary + " · " + duration}
       title={summary} onClick={expanded ? collapse : expand}
       onKeyDown={event => { if (expanded && event.key === "Escape") { event.stopPropagation(); collapse(); } }}>
       {followUp ? run.count ? t("{0} 个动作", run.count) : t("查看运行过程") : finished && !goalTurnEnded && !backgroundNote
-        ? <><span className="run-phase-label">{phaseLabel}</span> · <time>{duration}</time></> : status}<ChevronRight size={14} className="run-chevron" aria-hidden="true"/>
+        ? <><span className="run-phase-label">{t("已完成")}</span>{run.count > 0 && <> · <span className="run-action-count">{t("{0} 个动作", run.count)}</span></>} · <time>{duration}</time></> : status}<ChevronRight size={14} className="run-chevron" aria-hidden="true"/>
     </button>;
+  const overflowMount = !scopeUnsupported && expanded && !panelOpen && <span className="run-header-overflow" ref={setOverflowSlot}/>;
   const plan = planPreview && <RunPlanPanel
     runId={run.id} items={planPreview.items} total={planPreview.total} completed={planPreview.completed}
     truncated={planPreview.truncated} active={active && !interrupted && !scopeUnsupported} live={ticking}
@@ -211,7 +216,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
       {finished && plan}
       {!scoped && turnProcess}
       {intermediate.map((entry, index) => <div className="card-text run-intermediate" key={entry.id ?? index}><MarkdownText text={entry.text!} reply/></div>)}
-      <RunDetails key={key} {...detailProps} inline enabled={expanded && !panelOpen} view={position(key)} returnFocus={detailFocus} close={collapse}
+      <RunDetails key={key} {...detailProps} overflowSlot={overflowSlot} inline enabled={expanded && !panelOpen} view={position(key)} returnFocus={detailFocus} close={collapse}
         panel={large && <button type="button" className="run-panel-trigger" ref={panelTrigger} onClick={() => open({ key, kind: "process" })}>{t("在面板中查看全部")}</button>}/>
     </>}</div>
   </div>;
@@ -232,7 +237,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
       </button>
       <div id={detailId} className="background-disclosure" inert={!revealed}>
         <div>{(revealed || reveal?.key === revealKey) && <div className="background-task-detail">
-          {processButton}{processBody}
+          <div className="run-process-bar">{processButton}{overflowMount}</div>{processBody}
           {!finished && plan}
           <div className="background-task-output" tabIndex={0} role="region" aria-label={t("最近进展")}>
             {taskLabel.success && (name.length > 32 || name.includes("\n")) && <ScopedTaskDescription text={name}/>}
@@ -246,7 +251,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   }
   if (followUp) {
     return <>
-      <BackgroundReport key={key} block={block} prose={prose} message={message} source={backgroundSource} phase={phase} elapsed={t("耗时：{0}", duration)} process={!scopeUnsupported && processButton}>
+      <BackgroundReport key={key} block={block} prose={prose} message={message} source={backgroundSource} phase={phase} elapsed={t("耗时：{0}", duration)} process={!scopeUnsupported && <span className="run-process-bar">{processButton}{overflowMount}</span>}>
         {processBody}
         {!finished && plan}
       </BackgroundReport>
@@ -260,6 +265,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     <div className="native-run-heading">
     {scoped && <span className="run-scope-heading"><GitBranch size={14}/>{t(notice ? "后台任务" : "子代理")}</span>}
     {processButton}
+    {overflowMount}
     {widthKey && <button type="button" className="native-run-width" aria-pressed={wide} aria-label={wide ? t("恢复阅读宽度") : t("加宽这条回复")} title={wide ? t("恢复阅读宽度") : t("加宽这条回复")} onClick={toggleWidth}>{wide ? <ArrowLeftFromLine size={14} aria-hidden="true"/> : <ArrowRightToLine size={14} aria-hidden="true"/>}</button>}
     </div>
     {processBody}
@@ -281,7 +287,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     <div className="native-run-actions">{scoped && !inlineScopedReply && reportPreview.needsReader && <button type="button" ref={reportTrigger} className="run-report-trigger" onClick={() => open({ key, kind: "report" })}>{t("查看完整回复")}</button>}
       {!scoped && publicReply && <ReplyCopy key={key} text={answer}/>}
       {!scoped && <DiffViewerTrigger connection={connection} message={message}/>}
-      {!scoped && active && !interrupted && <button className="run-stop" disabled={disconnected || waiting} onClick={() => void stop()}><CircleStop size={14}/>{waiting ? t("等待停止确认") : waitingInKimiQueue ? t("停止等待") : waitingForBackground || waitingForNativeInput ? t("取消等待") : t("停止")}</button>}
+
     </div>{error && <p role="alert">{error}</p>}
     {!scoped && active && !interrupted && !disconnected && stopState === "unconfirmed" && <p className="run-notice" role="status">{t("尚未收到停止确认。请核对运行状态，需要时可再次停止。")}</p>}
     {readers}
@@ -296,11 +302,13 @@ function ThinkingPreview({ text, live }: { text: string; live: boolean }) {
   </div>;
 }
 
-function RunDetails({ inline, enabled = true, panel, goalTurnEnded, scoped, run, phase, observedNow, sync, message, connection, view, close, returnFocus, report }: { inline?: boolean; enabled?: boolean; panel?: React.ReactNode; goalTurnEnded?: boolean; report?: () => void; scoped: boolean; run: RunSummary; phase: RunSummary["phase"]; observedNow: number; sync?: ScopedJournal; message: Message; connection: HubConnection; view: View; close: () => void; returnFocus: React.RefObject<HTMLButtonElement | null> }) {
+function RunDetails({ inline, enabled = true, overflowSlot, panel, goalTurnEnded, scoped, run, phase, observedNow, sync, message, connection, view, close, returnFocus, report }: { inline?: boolean; enabled?: boolean; overflowSlot?: HTMLElement | null; panel?: React.ReactNode; goalTurnEnded?: boolean; report?: () => void; scoped: boolean; run: RunSummary; phase: RunSummary["phase"]; observedNow: number; sync?: ScopedJournal; message: Message; connection: HubConnection; view: View; close: () => void; returnFocus: React.RefObject<HTMLButtonElement | null> }) {
   const locale = useLocale(); const [after, setAfter] = useState(view.after), [query, setQuery] = useState(view.query), [search, setSearch] = useState(view.query);
   const [before, setBefore] = useState(view.before), [tail, setTail] = useState(!!view.tail);
   const [page, setPage] = useState<RunPage>(), [error, setError] = useState(""), [busy, setBusy] = useState(false), [exporting, setExporting] = useState(false), [notice, setNotice] = useState("");
   const [refresh, reload] = useState(0); const body = useRef<HTMLDivElement>(null), alive = useRef(true);
+  const menuId = useId(), overflowTriggerRef = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(() => Boolean(view.query));
   const pendingScroll = useRef<number | undefined>(view.scroll);
   useLayoutEffect(() => {
     if (!page || !body.current || pendingScroll.current === undefined) return;
@@ -422,20 +430,63 @@ function RunDetails({ inline, enabled = true, panel, goalTurnEnded, scoped, run,
   };
   const hasPagination = page?.next != null || page?.previous != null || after > 0 || before !== undefined || tail || view.history.length > 0;
   const contents = <>
+    {inline && overflowSlot ? createPortal(
+      <button
+        ref={overflowTriggerRef}
+        type="button"
+        className={`run-overflow-trigger${query ? " has-filter" : ""}`}
+        aria-label={t("其他选项")}
+        title={t("其他选项")}
+        aria-expanded={menuOpen}
+        aria-controls={menuOpen ? menuId : undefined}
+        onClick={() => setMenuOpen(open => !open)}
+        onKeyDown={event => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            if (menuOpen) setMenuOpen(false);
+            else close();
+          }
+        }}
+      >
+        <MoreHorizontal size={15} aria-hidden="true"/>
+      </button>,
+      overflowSlot,
+    ) : null}
     {panel}
-    <p className="run-details-meta"><span className="run-details-phase">{disconnected ? t("连接中断，当前状态待确认") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded && phase === "done" ? t("本轮已结束") : runPhaseLabel(phase)}</span><span>{t("{0} 个动作完成", run.completed)}{run.failed ? ` · ${t("{0} 个动作失败", run.failed)}` : ""}{run.model ? ` · ${run.model}${run.effort ? ` · ${run.effort}` : ""}` : ""}</span></p>
-    {report && <button type="button" className="run-report-trigger" onClick={report}>{t("查看完整回复")}</button>}
-    <form className="run-details-tools" onSubmit={e => { e.preventDefault(); view.query = search.trim(); view.history = []; setQuery(view.query); move(0); reload(value => value + 1); }}><label><Search size={16}/><input aria-label={t("搜索过程记录")} placeholder={t("搜索过程记录")} value={search} maxLength={200} onChange={e => setSearch(e.target.value)}/></label><button>{t("搜索")}</button><button type="button" disabled={busy || online !== "online"} onClick={() => reload(value => value + 1)} aria-label={t("刷新过程记录")} title={t("刷新过程记录")}><RefreshCw size={16}/></button><button type="button" disabled={exporting || online !== "online"} onClick={() => void exportRun()} aria-label={t("导出过程记录")} title={t("导出过程记录")}><Download size={16}/></button>
-      {inline && <button type="button" aria-label={t("关闭运行过程")} onClick={close}><X size={16}/></button>}
-    </form>
-    <div className="run-details-body" ref={body} onScroll={e => { view.scroll = e.currentTarget.scrollTop; }} aria-busy={busy}>
-      {/* Two stable lines keep changing relative-time text from wrapping and
-          moving the journal. Exact time is also readable on touch screens.
-          State changes update this timestamp too, not only engine progress. */}
+    {!inline && <p className="run-details-meta"><span className="run-details-phase">{disconnected ? t("连接中断，当前状态待确认") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded && phase === "done" ? t("本轮已结束") : runPhaseLabel(phase)}</span><span>{t("{0} 个动作完成", run.completed)}{run.failed ? ` · ${t("{0} 个动作失败", run.failed)}` : ""}{run.model ? ` · ${run.model}${run.effort ? ` · ${run.effort}` : ""}` : ""}</span></p>}
+    {!inline && report && <button type="button" className="run-report-trigger" onClick={report}>{t("查看完整回复")}</button>}
+    {!inline && <form className="run-details-tools" onSubmit={e => { e.preventDefault(); view.query = search.trim(); view.history = []; setQuery(view.query); move(0); reload(value => value + 1); }}><label><Search size={16}/><input aria-label={t("搜索过程记录")} placeholder={t("搜索过程记录")} value={search} maxLength={200} onChange={e => setSearch(e.target.value)}/></label><button>{t("搜索")}</button><button type="button" disabled={busy || online !== "online"} onClick={() => reload(value => value + 1)} aria-label={t("刷新过程记录")} title={t("刷新过程记录")}><RefreshCw size={16}/></button><button type="button" disabled={exporting || online !== "online"} onClick={() => void exportRun()} aria-label={t("导出过程记录")} title={t("导出过程记录")}><Download size={16}/></button>
+      {inline && <button type="button" aria-label={t("关闭运行过程")} onClick={close}><X size={16}/></button>}</form>}
+    {inline && menuOpen && <div id={menuId} className="run-overflow-menu" role="group" aria-label={t("其他选项")}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.preventDefault(); event.stopPropagation();
+          setMenuOpen(false);
+          overflowTriggerRef.current?.focus({ preventScroll: true });
+        }
+      }}>
+      <form className="run-details-tools" onSubmit={e => { e.preventDefault(); view.query = search.trim(); view.history = []; setQuery(view.query); move(0); reload(value => value + 1); }}><label><Search size={15}/><input aria-label={t("搜索过程记录")} placeholder={t("搜索过程记录")} value={search} maxLength={200} onChange={e => setSearch(e.target.value)}/></label><button>{t("搜索")}</button><button type="button" disabled={busy || online !== "online"} onClick={() => reload(value => value + 1)} aria-label={t("刷新过程记录")} title={t("刷新过程记录")}><RefreshCw size={15}/></button><button type="button" disabled={exporting || online !== "online"} onClick={() => void exportRun()} aria-label={t("导出过程记录")} title={t("导出过程记录")}><Download size={15}/></button>
+       <button type="button" aria-label={t("关闭运行过程")} title={t("关闭运行过程")} onClick={close}><X size={15}/></button>
+      </form>
+      {report && <button type="button" className="run-report-trigger" onClick={report}>{t("查看完整回复")}</button>}
+      <p className="run-details-meta"><span className="run-details-phase">{disconnected ? t("连接中断，当前状态待确认") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded && phase === "done" ? t("本轮已结束") : runPhaseLabel(phase)}</span><span>{t("{0} 个动作完成", run.completed)}{run.failed ? ` · ${t("{0} 个动作失败", run.failed)}` : ""}{run.model ? ` · ${run.model}${run.effort ? ` · ${run.effort}` : ""}` : ""}</span></p>
       <p className="run-update-time">
         <span className="run-update-heading"><span>{t("最后更新：")}</span>{live && <span className="run-update-relative">{updateWhen}</span>}</span>
         <time dateTime={updateDate.toJSON() ?? undefined}>{t("主机记录：{0}", updateAt)}</time>
       </p>
+      <details className="run-record-info"><summary data-disclosure-icon><ChevronRight size={14} aria-hidden="true"/>{t("关于过程记录")}</summary>
+        {live && !["waiting_approval", "waiting_answer", "stopping"].includes(phase) && <p className="run-update-explanation">{t("部分任务会在完成后返回结果；进度上报间隔不一定代表任务停顿。")}</p>}
+        <p className="run-retention">{t("公开事件记录保留 30 天；最多 2000 步、8 MiB。仅展示 CLI 返回的内容。")}</p>
+      </details>
+    </div>}
+    <div className="run-details-body" ref={body} onScroll={e => { view.scroll = e.currentTarget.scrollTop; }} aria-busy={busy}>
+      {/* Two stable lines keep changing relative-time text from wrapping and
+          moving the journal. Exact time is also readable on touch screens.
+          State changes update this timestamp too, not only engine progress. */}
+      {!inline && <p className="run-update-time">
+        <span className="run-update-heading"><span>{t("最后更新：")}</span>{live && <span className="run-update-relative">{updateWhen}</span>}</span>
+        <time dateTime={updateDate.toJSON() ?? undefined}>{t("主机记录：{0}", updateAt)}</time>
+      </p>}
       {sync?.pending && !run.detailsUnavailable && <p className="run-notice">{t("过程记录正在同步，回复已可查看。")}</p>}
       {run.detailsUnavailable && <p className="run-notice">{t("部分过程尚未同步，回复不受影响。")}</p>}
       {run.truncated && <p className="run-notice">{t("记录达到采集上限，部分内容已截短。")}</p>}
@@ -449,10 +500,10 @@ function RunDetails({ inline, enabled = true, panel, goalTurnEnded, scoped, run,
       </div>}
       <ol className="run-timeline">{page?.entries.map(entry => <RunStep key={entry.seq} entry={entry} initialOpen={view.expanded.has(entry.seq)} change={open => { if (open) view.expanded.add(entry.seq); else view.expanded.delete(entry.seq); }}/>)}</ol>
       {!!page?.files.length && <section className="run-delivered-files"><h3>{t("已发送的文件")}</h3>{page.files.map(file => <AttachmentFile key={file.attachmentId} connection={connection} block={file} list/>)}</section>}
-      <details className="run-record-info"><summary data-disclosure-icon><ChevronRight size={14} aria-hidden="true"/>{t("关于过程记录")}</summary>
+      {!inline && <details className="run-record-info"><summary data-disclosure-icon><ChevronRight size={14} aria-hidden="true"/>{t("关于过程记录")}</summary>
         {live && !["waiting_approval", "waiting_answer", "stopping"].includes(phase) && <p className="run-update-explanation">{t("部分任务会在完成后返回结果；进度上报间隔不一定代表任务停顿。")}</p>}
         <p className="run-retention">{t("公开事件记录保留 30 天；最多 2000 步、8 MiB。仅展示 CLI 返回的内容。")}</p>
-      </details>
+      </details>}
     </div>
     {(hasPagination || notice) && <footer className="run-details-footer">
       {hasPagination && <>
@@ -471,6 +522,24 @@ function RunDetails({ inline, enabled = true, panel, goalTurnEnded, scoped, run,
     : <CreationDialog title={t("运行过程")} closeLabel={t("关闭运行过程")} close={close} returnFocus={returnFocus} className="run-details" back>{contents}</CreationDialog>;
 }
 
+function stepIcon(entry: RunEntry) {
+  if (entry.status === "running") return <LoaderCircle size={13} className="spin" aria-hidden="true"/>;
+  if (entry.kind === "thinking") return <Sparkles size={13} aria-hidden="true"/>;
+  if (entry.kind === "plan") return <ListTodo size={13} aria-hidden="true"/>;
+  if (entry.kind === "question") return <CircleHelp size={13} aria-hidden="true"/>;
+  if (entry.kind === "text") {
+    if (entry.name === "engine_retry" || isContextMaintenance(entry)) return <RefreshCw size={13} aria-hidden="true"/>;
+    if (entry.name?.startsWith("subagent_") || entry.name?.startsWith("background_task_")) return <GitBranch size={13} aria-hidden="true"/>;
+    return <MessageSquare size={13} aria-hidden="true"/>;
+  }
+  const kind = runKind(entry);
+  if (kind === "file") return entry.changes?.length || runDiff(entry) ? <Pencil size={13} aria-hidden="true"/> : <FileText size={13} aria-hidden="true"/>;
+  if (kind === "search") return <Search size={13} aria-hidden="true"/>;
+  if (kind === "command") return <Terminal size={13} aria-hidden="true"/>;
+  if (kind === "delegate") return <GitBranch size={13} aria-hidden="true"/>;
+  return <Puzzle size={13} aria-hidden="true"/>;
+}
+
 function RunStep({ entry, initialOpen, change }: { entry: RunEntry; initialOpen: boolean; change: (open: boolean) => void }) {
   const locale = useLocale();
   const prose = (text: string) => renderCodexWebCitations(text, locale, { streaming: entry.status === "running" });
@@ -480,7 +549,7 @@ function RunStep({ entry, initialOpen, change }: { entry: RunEntry; initialOpen:
   const childReports = codexAgentReports(entry);
   const copy = async () => { try { await writeClipboardText(JSON.stringify(entry, null, 2)); setCopied(true); setCopyError(false); } catch { setCopyError(true); } };
   return <li className={`run-step is-${entry.status}`} data-seq={entry.seq}><details open={open} onToggle={e => { const next = e.currentTarget.open; setOpen(next); change(next); }}>
-    <summary data-disclosure-icon><ChevronRight size={14} aria-hidden="true"/><span className="run-step-title">{entry.scope && <span className="run-step-scope"><span>{runScopeLabel(entry.scope)}</span></span>}{runEntryTitle(entry)}</span><span className="run-step-status">{entryStatus(entry)}</span>{(entry.durationMs !== undefined || entry.endedAt !== undefined) && <time>{formatRunDuration(entry.durationMs ?? (entry.endedAt! - entry.at), true)}</time>}</summary>
+    <summary data-disclosure-icon><ChevronRight size={13} className="run-step-chevron" aria-hidden="true"/><span className="run-step-icon" aria-hidden="true">{stepIcon(entry)}</span><span className="run-step-title">{entry.scope && <span className="run-step-scope"><span>{runScopeLabel(entry.scope)}</span></span>}{runEntryTitle(entry)}</span><span className="run-step-status">{entryStatus(entry)}</span>{(entry.durationMs !== undefined || entry.endedAt !== undefined) && <time>{formatRunDuration(entry.durationMs ?? (entry.endedAt! - entry.at), true)}</time>}</summary>
     {open && <div className="run-step-detail"><button className="run-copy" onClick={() => void copy()}><Copy size={14}/>{copied ? t("已复制") : t("复制此步骤")}</button>{copyError && <p role="alert">{t("复制失败，请手动选择内容。")}</p>}
       {entry.name === "engine_retry" ? <p>{t("短暂故障后在原会话中自动续接，保留已完成的工作。")}</p> : isContextMaintenance(entry) ? <p>{entry.name === "context_checkpoint" ? t("生成对话摘要，供后续处理使用。") : t("整理较早的对话内容，为后续处理腾出上下文空间。")}</p> : activity ? <>
         {typeof activity.model === "string" && <p>{t("模型")} · {activity.model}{typeof activity.effort === "string" ? ` · ${activity.effort}` : ""}</p>}

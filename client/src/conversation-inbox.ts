@@ -6,6 +6,7 @@ import { agentSignal, type AgentSignal } from './agent-state.js';
 import { conversationPreview, conversationActivityPreview } from './conversation-preview.js';
 import { localeIntlTag, t, type Locale } from './i18n.js';
 import { listedConversations } from './dispatcher.js';
+import { isProjectNodeConversation } from './conversation-unread.js';
 
 export type InboxHost = {
   id: string;
@@ -111,12 +112,13 @@ export function buildConversationRows(hosts: InboxHost[]): InboxRow[] {
       if (conversation.archived || conversation.parentId && (!globals.has(conversation.id) || !liveParents.has(conversation.parentId))) continue;
       const topics = (topicsByParent.get(conversation.id) ?? []).filter(topic => !globals.has(topic.id));
       const own = host.activity[conversation.id];
+      const quiet = isProjectNodeConversation(conversation);
       let latest = own;
       let latestTopic: Conversation | undefined;
-      let unread = unreadFor(own);
+      let unread = quiet ? 0 : unreadFor(own);
       for (const topic of topics) {
         const activity = host.activity[topic.id];
-        unread += unreadFor(activity);
+        if (!quiet && !isProjectNodeConversation(topic)) unread += unreadFor(activity);
         if (activity && (!latest || activity.at > latest.at)) {
           latest = activity;
           latestTopic = topic;

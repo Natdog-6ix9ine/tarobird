@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { conversationPendingQuestionTotal, conversationUnreadTotal, filterUnreadHostItems, isUnreadSelectionTarget, pendingQuestionsFor } from '../client/src/conversation-unread.js';
+import { buildConversationRows } from '../client/src/conversation-inbox.js';
 import { setTicketConversationsVisible } from '../client/src/dispatcher.js';
 import type { Conversation } from '../src/client-protocol/index.js';
 import type { ConversationActivity } from '../client/src/storage.js';
@@ -158,4 +159,26 @@ it('the 待处理 filter lists conversations with a question waiting for the own
   expect(filterUnreadHostItems(chats, answered, [], 'asks', 'pending').matchingIds.has('asks')).toBe(true);
   expect(isUnreadSelectionTarget(chats, state, [], 'asks', 'pending')).toBe(true);
   expect(isUnreadSelectionTarget(chats, state, [], 'approves', 'pending')).toBe(false);
+});
+
+it('keeps workflow node conversations out of unread totals and the unread filter while the SuperAgent chat counts', () => {
+  const sa = { ...chat('sa', false, undefined, 'direct', ['sa']), title: 'Project', createdAt: 1, ownerId: 'owner' } as Conversation;
+  const node = { ...chat('node', false, undefined, 'direct', ['worker']), title: 'Workflow node', createdAt: 1, ownerId: 'owner', origin: 'project-node' } as Conversation;
+  const ordinary = { ...chat('ordinary', false, undefined, 'direct', ['bot']), title: 'Ordinary', createdAt: 1, ownerId: 'owner' } as Conversation;
+  const state: Record<string, ConversationActivity> = { sa: activity(2), node: activity(5), ordinary: activity(1) };
+  expect(conversationUnreadTotal([sa, node, ordinary], state)).toBe(3);
+  const unread = filterUnreadHostItems([sa, node, ordinary], state);
+  expect([...unread.matchingIds].sort()).toEqual(['ordinary', 'sa']);
+  expect(unread.botIds.has('worker')).toBe(false);
+  expect(unread.botIds.has('sa')).toBe(true);
+  // Node chats show no row badge either; the SuperAgent chat keeps its own count.
+  const rows = buildConversationRows([{ id: 'h', name: 'Host', connection: {} as never, conversations: [sa, node, ordinary], activity: state, pins: [], bots: [] }]);
+  expect(rows.find(row => row.conversation.id === 'node')?.unread).toBe(0);
+  expect(rows.find(row => row.conversation.id === 'sa')?.unread).toBe(2);
+  // A question in a node chat still surfaces as owner attention through the 待处理 filter.
+  const questions = { ...state, node: { ...activity(5), attention: { q1: { kind: 'question' as const, at: 100 } } } };
+  expect(conversationPendingQuestionTotal([sa, node], questions)).toBe(1);
+  expect(filterUnreadHostItems([sa, node], questions, [], undefined, 'pending').matchingIds.has('node')).toBe(true);
+  expect(isUnreadSelectionTarget([sa, node], state, [], 'node')).toBe(false);
+  expect(isUnreadSelectionTarget([sa, node], state, [], 'sa')).toBe(true);
 });

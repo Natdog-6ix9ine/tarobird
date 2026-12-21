@@ -143,7 +143,7 @@ test("Porcelain dark pressed rows remain readable and system-dark controls match
   });
 });
 
-test("the composer stop is one outlined square in the plus colour, not a ring inside the round button", async ({ browser }) => {
+test("the composer stop is a solid round square stop button with no inner ring", async ({ browser }) => {
   for (const viewport of [{ width: 1360, height: 900 }, { width: 390, height: 844 }]) {
     const context = await browser.newContext({ viewport, hasTouch: viewport.width < 761, serviceWorkers: "block", reducedMotion: "reduce" });
     const page = await context.newPage();
@@ -156,15 +156,16 @@ test("the composer stop is one outlined square in the plus colour, not a ring in
           await page.evaluate(settings => Object.assign(document.documentElement.dataset, settings), { palette, theme });
           const readIcon = () => stop.evaluate(node => {
             const svg = node.querySelector("svg")!, rect = svg.querySelector("rect")!, probe = document.createElement("i");
-            probe.style.color = "var(--grey)"; node.append(probe); const plus = getComputedStyle(probe).color;
-            probe.style.color = "var(--text)"; const text = getComputedStyle(probe).color; probe.remove();
-            return { ring: getComputedStyle(svg.querySelector("circle")!).display, fill: getComputedStyle(rect).fill, colour: getComputedStyle(node).color, plus, text, side: rect.getBoundingClientRect().width };
+            probe.style.color = "var(--mono-control-ink, var(--on-primary))"; probe.style.backgroundColor = "var(--mono-control-bg, var(--primary-bg))"; node.append(probe); const ink = getComputedStyle(probe).color, bg = getComputedStyle(probe).backgroundColor;
+            probe.style.backgroundColor = "var(--mono-control-hover, var(--primary-hover))"; const hoverBg = getComputedStyle(probe).backgroundColor;
+            probe.remove();
+            return { ring: getComputedStyle(svg.querySelector("circle")!).display, fill: getComputedStyle(rect).fill, colour: getComputedStyle(node).color, buttonBg: getComputedStyle(node).backgroundColor, ink, bg, hoverBg, side: rect.getBoundingClientRect().width };
           });
           const icon = await readIcon();
-          await expect.poll(readIcon, `${viewport.width}/${palette}`).toMatchObject({ ring: "none", fill: "none", colour: icon.plus });
+          await expect.poll(readIcon, `${viewport.width}/${palette}/${theme}`).toMatchObject({ ring: "none", fill: icon.ink, colour: icon.ink, buttonBg: icon.bg });
           expect(icon.side).toBeGreaterThan(8);
           if (viewport.width > 760) {
-            await stop.hover(); await expect(stop).toHaveCSS("color", icon.text);
+            await stop.hover(); await expect(stop).toHaveCSS("background-color", icon.hoverBg);
             await page.mouse.move(0, 0);
           }
         }

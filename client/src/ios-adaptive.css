@@ -130,5 +130,5 @@
   :root[data-platform=ios][data-keyboard-resize=overlay][data-keyboard-motion] dialog:is(.creation-dialog, .preferences-dialog):modal { transition: bottom var(--keyboard-motion, .25s ease-out), max-height var(--keyboard-motion, .25s ease-out); }
 }
 @media (min-width: 761px) {
-  :root[data-platform=ios] .composer-toolbar .send-button { margin-left: auto; }
+  :root[data-platform=ios] .composer-toolbar :is(.send-button, .composer-stop) { margin-left: auto; }
 }

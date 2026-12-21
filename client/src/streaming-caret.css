@@ -1,0 +1,139 @@
+/* =============================================================================
+   Streaming presentation: subtle pre-first-token pulse and inline blinking caret.
+   Zero layout jumps: the pre-token indicator reserves one line height, and the
+   inline caret fits inside the existing prose line box without reflowing rows.
+   Never animate or transform `.message` (react-virtual owns its translateY).
+   ========================================================================== */
+
+:root {
+  --tc-stream-wait-anim: tc-stream-wait 1.35s ease-in-out infinite;
+  --tc-stream-caret-anim: tc-stream-caret 1s cubic-bezier(.4,0,.6,1) infinite;
+  --tc-stream-indicator-opacity: .75;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --tc-stream-wait-anim: none;
+    --tc-stream-caret-anim: none;
+    --tc-stream-indicator-opacity: .55;
+  }
+}
+
+/* Before the first prose token arrives in an active main run: show a calm,
+   ChatGPT-style breathing dot in the reserved prose line so the first token
+   lands without shifting the thread. Suppressed when a thinking preview,
+   current output excerpt, or plan card is already visible above it. */
+.message.bot .message-body:is(.is-working,.is-pending) .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose:empty {
+  display: flex;
+  align-items: center;
+  min-height: 1.65em;
+  margin: 8px 0;
+}
+
+.message.bot .message-body:is(.is-working,.is-pending) .native-run > :is(.run-thinking-preview,.run-current-output,.run-plan-card) ~ .native-run-prose:empty {
+  display: none;
+}
+
+.message.bot .message-body:is(.is-working,.is-pending) .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose:empty::before,
+.message.bot .message-body:is(.is-working,.is-pending) .markdown > .markdown-pending:empty::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text);
+  opacity: var(--tc-stream-indicator-opacity);
+  pointer-events: none;
+  animation: var(--tc-stream-wait-anim);
+}
+
+.message.bot .message-body:is(.is-working,.is-pending) .markdown > .markdown-pending:empty {
+  display: flex;
+  align-items: center;
+  min-height: 1.65em;
+}
+
+/* Inline blinking caret at the end of actively streaming assistant prose. */
+.message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > :is(p,h1,h2,h3,h4,h5,h6):last-child::after,
+.message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > blockquote:last-child > p:last-child::after,
+.message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > :is(ul,ol):last-child > li:last-child > p:last-child::after,
+.message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > :is(ul,ol):last-child > li:last-child:not(:has(> p, > ul, > ol, > pre))::after,
+.message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-pending:not(:empty):last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-inline-start: 2px;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: var(--tc-stream-indicator-opacity);
+  pointer-events: none;
+  animation: var(--tc-stream-caret-anim);
+}
+
+:root[data-palette=cli] .message.bot .message-body:is(.is-working,.is-pending) .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose:empty::before,
+:root[data-palette=cli] .message.bot .message-body:is(.is-working,.is-pending) .markdown > .markdown-pending:empty::before {
+  width: .55ch;
+  height: 1.05em;
+  border-radius: 0;
+}
+
+:root[data-palette=cli] .message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > :is(p,h1,h2,h3,h4,h5,h6):last-child::after,
+:root[data-palette=cli] .message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > blockquote:last-child > p:last-child::after,
+:root[data-palette=cli] .message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > :is(ul,ol):last-child > li:last-child > p:last-child::after,
+:root[data-palette=cli] .message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-chunk:last-child > :is(ul,ol):last-child > li:last-child:not(:has(> p, > ul, > ol, > pre))::after,
+:root[data-palette=cli] .message.bot .message-body.is-working :is(
+  .native-run:not(.is-scoped):is([data-phase="starting"],[data-phase="thinking"],[data-phase="working"],[data-phase="answering"]) > .native-run-prose > .card-text:last-child > .markdown,
+  .message-blocks > .rich-card:last-child > .card-body > .card-text:last-child > .markdown,
+  .message-blocks > .markdown:last-child
+) > .markdown-pending:not(:empty):last-child::after {
+  width: .55ch;
+  border-radius: 0;
+}
+
+@keyframes tc-stream-wait {
+  0%, 100% { opacity: .28; transform: scale(.86); }
+  50% { opacity: .82; transform: scale(1); }
+}
+
+@keyframes tc-stream-caret {
+  0%, 45% { opacity: .82; }
+  55%, 100% { opacity: .12; }
+}

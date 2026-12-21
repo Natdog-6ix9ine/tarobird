@@ -789,7 +789,7 @@ test("ADHD composer actions keep equal sizes and a right anchor across draft and
     await expect(queue).toBeChecked();
     const check = async (card: ReturnType<typeof pane>, state: string) => {
       const metrics = await card.locator(".composer-toolbar").evaluate(toolbar => {
-        const bounds = toolbar.getBoundingClientRect(), send = toolbar.querySelector(".send-button")!.getBoundingClientRect();
+        const bounds = toolbar.getBoundingClientRect(), send = toolbar.querySelector(":is(.send-button,.composer-stop)")!.getBoundingClientRect();
         const buttons = [...toolbar.querySelectorAll<HTMLButtonElement>("button:is(.icon-button,.composer-steer,.send-button)")].filter(button => button.getClientRects().length);
         return { rightGap: bounds.right - send.right, height: bounds.height, controls: buttons.map(button => {
           const rect = button.getBoundingClientRect(), icon = button.querySelector("svg")!.getBoundingClientRect();

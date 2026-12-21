@@ -3,7 +3,7 @@ import { PRIVATE_NETWORK_RECOVERY_CAPABILITY } from "../../src/client-protocol/p
 
 const io = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock("../src/storage.js", () => ({ cache: {}, ClientCache: class {}, defaultPreferences: {} }));
-vi.mock("../src/transport.js", () => ({ hubFetch: io.fetch }));
+vi.mock("../src/transport.js", () => ({ isDocumentRetired: () => false, hubFetch: io.fetch }));
 import { HubConnection } from "../src/connection.js";
 
 const hubPublicKey = Buffer.from("302a300506032b6570032100" + "01".repeat(32), "hex").toString("base64");

@@ -104,7 +104,12 @@ export const groupDiscussionMessageSchema = z.object({
 }).strict();
 export const messageSchema = z.object({ historyContext: historyContextSchema.optional(), groupDiscussion: groupDiscussionMessageSchema.optional(), botSource: botSourceSchema.optional(), id: idSchema, conversationId: idSchema, authorId: idSchema, authorType: z.enum(["user", "bot", "system"]), mentions: z.array(idSchema).max(64).optional(), groupRecipientKeys: groupRecipientKeysSchema.optional(), blocks: z.array(blockSchema), status: z.enum(["pending", "streaming", "complete", "error", "deleted"]), version: z.number().int().nonnegative(), clientMsgId: idSchema.optional(), replyTo: idSchema.optional(), forwardedFrom: forwardingSchema.optional(), previewUrl: linkUrlSchema.nullable().optional(), previewStyle: linkPreviewStyleSchema.optional(), linkPreview: linkPreviewSchema.optional(), createdAt: z.number().int() });
 export type Message = z.infer<typeof messageSchema>;
-export const conversationSchema = z.object({ execution: conversationExecutionSchema.optional(), historyOrigin: historyOriginSchema.optional(), id: idSchema, type: z.enum(["direct", "group"]), title: z.string().max(256), ownerId: idSchema, parentId: idSchema.optional(), botIds: z.array(idSchema), archived: z.boolean(), sessionId: z.string().optional(), bindingId: idSchema.optional(), workspacePath: z.string().max(4096).optional(), createdAt: z.number().int(),
+/** Server-owned conversation kind. `project-node` marks a project workflow's
+ * machine execution chat: it never raises global unread badges or pushes, while
+ * its approvals, questions and failures relay into the SuperAgent chat. */
+export const conversationOriginSchema = z.enum(["project-node"]);
+export type ConversationOrigin = z.infer<typeof conversationOriginSchema>;
+export const conversationSchema = z.object({ execution: conversationExecutionSchema.optional(), historyOrigin: historyOriginSchema.optional(), origin: conversationOriginSchema.optional(), id: idSchema, type: z.enum(["direct", "group"]), title: z.string().max(256), ownerId: idSchema, parentId: idSchema.optional(), botIds: z.array(idSchema), archived: z.boolean(), sessionId: z.string().optional(), bindingId: idSchema.optional(), workspacePath: z.string().max(4096).optional(), createdAt: z.number().int(),
   /** Display-only snapshots for the remaining slots in a root group's portrait. */
   remoteAvatarMembers: z.array(remoteGroupAvatarMemberSchema).max(GROUP_AVATAR_LIMIT).optional(),
   /** dispatch.v1: a dispatcher ticket's worker conversation, kept out of lists. */

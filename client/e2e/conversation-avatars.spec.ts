@@ -70,7 +70,12 @@ test("independent conversation avatars sync from phone and desktop without chang
     await expect(desktopRow(desktop, second.id).locator('[data-avatar="bot:alpha"]')).toHaveAttribute("data-preset", defaultBotAvatar("alpha").id);
     await selectConversation(phone, first.title);
     await customImage(phone.getByRole("button", { name: "查看对话详情", exact: true }), first.id);
-    await expect(phone.locator('.message.bot .message-meta strong').first()).toBeVisible();
+    // A direct chat has one assistant, so its reply shows no author header;
+    // the Bot name stays in the DOM for assistive technology.
+    const replyAuthor = phone.locator('.message.bot .message-meta strong').first();
+    await expect(replyAuthor).toHaveText("精灵助手");
+    await expect(replyAuthor).toBeHidden();
+    await expect(phone.locator('.message.bot .message-blocks').first()).toContainText("我仍然使用自己的 Bot 头像。");
     await expect(phone.locator('.message-avatar')).toHaveCount(0);
     await selectConversation(desktop, first.title);
     await desktop.getByRole("textbox", { name: "消息", exact: true }).fill("未发送的旅行草稿");

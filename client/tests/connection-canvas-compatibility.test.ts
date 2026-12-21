@@ -5,7 +5,7 @@ import { CANVAS_AGENT_HOST_CAPABILITY } from "../../src/client-protocol/infinite
 const io = vi.hoisted(() => ({ socket: vi.fn(), fetch: vi.fn() }));
 vi.mock("../src/storage.js", () => ({ cache: {}, ClientCache: class {}, defaultPreferences: {} }));
 vi.mock("../src/identity.js", () => ({ randomNonce: () => "nonce", signChallenge: async () => "signature", verifyHub: async () => {} }));
-vi.mock("../src/transport.js", () => ({ hubSocket: io.socket, hubFetch: io.fetch, usesPinnedTransport: () => false }));
+vi.mock("../src/transport.js", () => ({ isDocumentRetired: () => false, hubSocket: io.socket, hubFetch: io.fetch, usesPinnedTransport: () => false }));
 vi.mock("../src/share-inbox.js", () => ({ syncShareUploadLimit: async () => {} }));
 import { HubConnection } from "../src/connection.js";
 

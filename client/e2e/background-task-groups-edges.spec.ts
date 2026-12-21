@@ -121,6 +121,7 @@ test("standalone report handoff preserves its existing process reader", async ({
     await settleReadingLayout(page.locator(".message-scroll"));
     await page.screenshot({ path: info.outputPath("f2-after-graduation.png") });
     await expect(reader, "open process reader must survive its member leaving the group").toBeVisible();
+    await report.getByRole("button", { name: "其他选项", exact: true }).click();
     await reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await expect(report.getByRole("button", { name: "查看运行过程", exact: true })).toBeFocused();
     await report.getByRole("button", { name: "定位后台任务组", exact: true }).click();
@@ -342,6 +343,7 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await expect(card.locator(".background-group-heading")).toContainText("3 个后台任务 · 3 完成");
     await expect(first.reader).toBeVisible();
     await expect(first.reader).toContainText("素材_0.md");
+    await card.getByRole("button", { name: "其他选项", exact: true }).click();
     await first.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await expect(first.trigger).toBeFocused();
     await expect(card).toHaveClass(/is-expanded/); await expect(card).toContainText("3 个后台任务 · 3 完成");

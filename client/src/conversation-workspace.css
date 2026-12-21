@@ -789,6 +789,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .conversation-workspace-rail {
+    animation: none;
+  }
   .ws-working-art.is-animated i {
     animation: none;
     opacity: 0.85;

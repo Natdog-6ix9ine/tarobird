@@ -1,36 +1,51 @@
 .native-run{width:100%;min-width:0;padding:0;background:none;border:0;box-shadow:none;font-size:inherit;line-height:1.65}
-.native-run-status{display:flex;align-items:center;justify-content:flex-start;gap:5px;max-width:100%;min-width:0;min-height:28px;padding:0;border:0;background:none;font-size:12px;color:var(--muted);font-weight:400;line-height:1.5;white-space:nowrap;text-align:start}
-.run-phase-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.native-run-status{display:flex;align-items:center;justify-content:flex-start;gap:5px;max-width:100%;min-width:0;min-height:28px;padding:0;border:0;background:none;font-size:12.5px;color:var(--muted);font-weight:400;line-height:1.5;white-space:nowrap;text-align:start;transition:color .15s ease}
+.run-phase-label,.run-action-count{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.run-action-count{flex:none}
+@keyframes run-shimmer{0%{background-position:100% 50%}100%{background-position:0% 50%}}
+.native-run-status.is-live .run-phase-label{background:linear-gradient(90deg,var(--muted) 0%,var(--muted) 35%,var(--text) 50%,var(--muted) 65%,var(--muted) 100%);background-size:240% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;animation:run-shimmer 2.2s linear infinite}
 .run-current-output,.run-intermediate{margin:4px 0 8px;color:var(--muted);font-size:.9em;line-height:1.55;overflow-wrap:anywhere}
 .native-run-status time{font-variant-numeric:tabular-nums}
 .run-state-dot{width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
 .native-run-status:is(.is-interrupted,.is-waiting){color:var(--red)}
 .native-run-status.is-waiting{color:var(--amber,var(--text))}
 .run-process-trigger:not(.is-interrupted,.is-waiting):hover{color:var(--text)}
-.run-chevron{transition:transform .18s ease}
+.run-chevron{flex:none;transition:transform .2s ease-out}
 .run-process-trigger[aria-expanded=true] .run-chevron{transform:rotate(90deg)}
-.run-disclosure{display:grid;grid-template-rows:1fr;transition:grid-template-rows .18s ease}
-.run-disclosure[inert]{grid-template-rows:0fr}
+.run-process-bar{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%}
+.run-header-overflow{display:inline-flex;align-items:center;flex:none}
+.run-header-overflow:empty{display:none}
+.run-overflow-trigger{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);opacity:.72;cursor:pointer;transition:background .15s ease,color .15s ease,opacity .15s ease}
+.run-overflow-trigger:is(:hover,:focus-visible,[aria-expanded=true],.has-filter){opacity:1;color:var(--text);background:var(--hover)}
+.run-overflow-menu{margin:2px 0 8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--raised,var(--bg));box-sizing:border-box;min-width:0;max-width:100%}
+.run-overflow-menu .run-details-meta{margin:6px 0 2px;gap:4px 8px}
+.run-overflow-menu .run-update-time{margin:2px 0 0}
+.run-overflow-menu .run-record-info{border-top:1px solid var(--border);margin:6px 0 0;padding-top:2px}
+.run-overflow-menu .run-record-info>summary{min-height:30px}
+.run-disclosure{display:grid;grid-template-rows:1fr;opacity:1;transition:grid-template-rows .2s ease-out,opacity .18s ease-out}
+.run-disclosure[inert]{grid-template-rows:0fr;opacity:0}
 .run-disclosure>div{min-width:0;min-height:0;overflow:hidden}
-.run-inline-details{padding:4px 0 4px 12px;border-inline-start:1px solid var(--border);margin:6px 0 12px 5px;min-width:0;overflow-wrap:anywhere}
-.run-inline-details .run-details-body{max-height:min(50dvh,480px);padding:6px 0;scrollbar-gutter:auto;overscroll-behavior:auto}
+.run-inline-details{padding:2px 0 2px 12px;border-inline-start:1.5px solid var(--border);margin:4px 0 10px 6px;min-width:0;overflow-wrap:anywhere}
+.run-inline-details .run-details-body{max-height:min(50dvh,480px);padding:2px 0;scrollbar-gutter:auto;overscroll-behavior:auto}
 .run-inline-details .run-details-meta{margin:0 0 4px;gap:6px}
 .run-inline-details .run-details-phase{font-size:inherit;color:inherit}
 .run-inline-details .run-details-tools{gap:4px;flex-wrap:wrap}
-.run-inline-details .run-details-tools>label{flex:1 1 80px;min-width:0;display:flex;align-items:center;gap:5px;color:var(--muted)}
+.run-inline-details .run-details-tools>label{flex:1 1 110px;min-width:0;min-height:30px;padding:0 8px;border:1px solid var(--border);border-radius:7px;background:var(--surface,transparent);display:flex;align-items:center;gap:5px;color:var(--muted)}
 .run-inline-details .run-details-tools input{width:100%;font:inherit;font-size:12px;background:none;color:var(--text)}
-.run-inline-details :is(.run-details-tools,.run-details-footer) button,.run-panel-trigger{background:none;border:0;padding:4px 6px;color:var(--muted);font-size:12px}
-.run-inline-details button:hover:not(:disabled){color:var(--text)}
+.run-inline-details :is(.run-details-tools,.run-details-footer) button,.run-panel-trigger{background:none;border:0;border-radius:6px;min-height:30px;padding:4px 7px;color:var(--muted);font-size:12px}
+.run-inline-details button:hover:not(:disabled){color:var(--text);background:var(--hover)}
 .run-inline-details .run-details-footer{flex-wrap:wrap;gap:4px}
 .run-inline-details .run-step{border:0;padding:0}
-.run-inline-details .run-step-title{font-weight:400}
-.run-inline-details .run-step>details>summary{min-height:34px}
+.run-inline-details .run-step-title{font-weight:400;color:var(--grey,var(--text))}
+.run-inline-details .run-step>details>summary{min-height:30px;padding:2px 6px;border-radius:6px;font-size:12.5px;transition:background .14s ease,color .14s ease}
+.run-inline-details .run-step>details>summary:hover{background:var(--hover)}
+.run-inline-details .run-step>details>summary:hover .run-step-title{color:var(--text)}
 .run-inline-details .run-record-info{border:0;margin:4px 0 0}
 .run-inline-details .run-details-empty{min-height:0;padding:8px;gap:6px}
 .run-inline-details .run-details-empty>svg{display:none}
 .run-inline-details .run-details-empty>p{font-size:12px}
-.run-process-trigger:focus-visible,.run-inline-details :focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
-@media(prefers-reduced-motion:reduce){.run-disclosure,.run-chevron{transition:none}.native-run-status .spin,.run-inline-details .spin{animation:none}}
+.run-process-trigger:focus-visible,.run-overflow-trigger:focus-visible,.run-inline-details :focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+@media(prefers-reduced-motion:reduce){.run-disclosure,.run-chevron,.run-step-chevron,.run-overflow-trigger,.native-run-status{transition:none}.native-run-status.is-live .run-phase-label{animation:none;background:none;color:inherit;-webkit-text-fill-color:currentColor}.native-run-status .spin,.run-inline-details .spin{animation:none}}
 .native-run-prose{margin:8px 0;overflow-wrap:anywhere}.native-run-prose:empty{display:none}
 .native-run-prose>.card-text+.card-text{margin-top:1em}
 /* Public thinking summary: a soft thought bubble trailing from the run status by two small dots, newest three lines only. */
@@ -98,8 +113,11 @@
 .run-update-time time{display:block;font-variant-numeric:tabular-nums}
 .run-timeline{list-style:none;padding:0;margin:0}.run-step{border-bottom:1px solid var(--border);padding:5px 0}
 .run-step>details>summary{list-style:none;display:flex;align-items:center;gap:7px;cursor:pointer;min-height:42px;font-size:13px}
-.run-step>details>summary::-webkit-details-marker{display:none}.run-step>details[open]>summary>svg{transform:rotate(90deg)}
-.run-step-title{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:550}.run-step-status,.run-step time{font-size:11px;color:var(--muted);white-space:nowrap}
+.run-step>details>summary::-webkit-details-marker{display:none}.run-step>details[open]>summary>.run-step-chevron{transform:rotate(90deg)}
+.run-step-chevron{flex:none;color:var(--muted);opacity:.78;transition:transform .2s ease-out}
+.run-step-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--muted)}
+.run-step.is-error .run-step-icon{color:var(--red)}
+.run-step-title{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:550}.run-step-status,.run-step time{font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .run-scope-heading{font-size:12px;font-weight:550;color:var(--muted);margin:0 0 4px}
 .run-step-scope{display:flex;flex-direction:column;gap:2px;padding:3px 0;font-size:11px;line-height:1.5;color:var(--muted);font-weight:500}
 .run-step-scope>span{border-left:2px solid var(--border);padding-left:6px}
@@ -118,11 +136,12 @@
 .run-delivered-files h3{font-size:13px;margin-top:20px}.run-delivered-files .file-card{max-width:100%}
 @media(max-width:760px),(hover:none) and (pointer:coarse){
  :root .creation-dialog.run-details[open]{inset:var(--shell-top,0px) 0 auto;width:100%;height:var(--shell-height,100dvh);max-height:var(--shell-height,100dvh);padding:calc(8px + var(--app-safe-top)) max(16px,var(--app-safe-right)) calc(8px + var(--app-safe-bottom)) max(16px,var(--app-safe-left));border:0;border-radius:0}
- .run-details>header{min-height:48px;margin:0 0 8px}.run-details-tools button,.run-details-footer button,.run-copy,.run-record-info>summary{min-height:44px}.run-step>details>summary{min-height:48px}.run-step-detail{padding-left:10px}.run-step time{display:none}.native-run-actions button{min-height:40px}
- .run-details-tools>button[aria-label]{min-width:44px;padding:4px}
- .native-run-status,.run-inline-details .run-step>details>summary,.run-panel-trigger{min-height:44px}
+ .run-details>header{min-height:48px;margin:0 0 8px}.run-details-tools button,.run-details-footer button,.run-inline-details :is(.run-details-tools,.run-details-footer) button,.run-copy,.run-record-info>summary,.run-overflow-menu .run-record-info>summary{min-height:44px}.run-step>details>summary{min-height:48px}.run-step-detail{padding-left:10px}.native-run-actions button{min-height:40px}
+ .run-details-tools>button[aria-label],.run-inline-details .run-details-tools>button[aria-label]{min-width:44px;padding:4px}
+ .native-run-status,.run-inline-details .run-step>details>summary,.run-panel-trigger,.run-overflow-trigger{min-height:44px}
+ .run-overflow-trigger{min-width:44px;opacity:1}
  .run-inline-details{padding-inline-start:6px;margin-inline-start:2px}
- .run-inline-details .run-details-tools>label{flex-basis:100%;min-height:32px}
+ .run-inline-details .run-details-tools>label{flex-basis:100%;min-height:34px}
  .native-run-actions .reply-copy{min-width:36px}
 }
 
@@ -171,7 +190,7 @@
 
 /* Secondary reports stay visible without expanding their full transcript into
    every chat pane. Previews contain plain text, so clipping hides no controls. */
-.native-run-heading{display:flex;align-items:center;gap:4px 10px;min-width:0}
+.native-run-heading{display:flex;align-items:center;gap:4px 6px;min-width:0}
 .is-scoped .native-run-heading{flex-wrap:wrap}
 .native-run-heading>.native-run-status{flex:0 1 auto;min-width:0}
 /* Desktop main chat: one reply can take the chat area's full width. Workspace
@@ -184,7 +203,7 @@
 .native-run-width:focus-visible{outline:2px solid var(--focus)}
 [data-reply-width-room] .message.bot:has(.native-run-width[aria-pressed=true]){max-width:none}
 :root[data-palette=cli] .native-run-width{margin-inline-end:0}
-.is-scoped .native-run-heading>.native-run-status{flex:1 1 120px}
+.is-scoped .native-run-heading>.native-run-status{flex:0 1 auto;min-width:0}
 .is-scoped .run-scope-heading{display:flex;align-items:center;gap:5px;flex:none;margin:0;color:var(--text);font-size:12px;line-height:22px}
 .is-scoped .run-scope-heading>svg{color:var(--muted);flex:none}
 

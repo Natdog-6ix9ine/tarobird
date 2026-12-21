@@ -1,7 +1,7 @@
 import { createHash, randomUUID, verify } from "node:crypto";
 import { open } from "node:fs/promises";
 import { z } from "zod";
-import { CHUNK_BYTES, idSchema, textSchema, uploadSchema, blocksText, type Block, type Conversation } from "../client-protocol/index.js";
+import { CHUNK_BYTES, idSchema, textSchema, uploadSchema, blocksText, conversationOriginSchema, type Block, type Conversation } from "../client-protocol/index.js";
 import { BOT_PASSPORT_TTL_MS, BOT_PASSPORT_CLOCK_SKEW_MS, TargetResolutionError, botLocalRequestSchema, botMessageTargetSchema, botPassportProof, botSourceSchema, isBotControl, resolveBotTarget, signedBotPassportSchema, type BotPassport, type BotSource, type BotMessageTarget, type SignedBotPassport } from "../client-protocol/bot-messages.js";
 import { networkCanonical, type NetworkHost } from "../client-protocol/private-network.js";
 import { isRunActive, runSummarySchema } from "../client-protocol/run.js";
@@ -412,7 +412,7 @@ export class BotMessages {
       const open = await this.store.db.get("SELECT 1 FROM conversations WHERE id=? AND archived=0 AND hidden=0 AND owner_id=?", [trace.targetConversationId, userId]);
       return open ? trace.targetConversationId : undefined;
     }) : undefined;
-    const resolved = botMessageTargetSchema.parse(await this.local({ ...target, operation: "resolve", ...(previous ? { conversation: previous } : {}), data: dedicatedTitle && !previous ? { newConversation: dedicatedTitle } : {} }, input.sourceBotId, sourceGuard, true));
+    const resolved = botMessageTargetSchema.parse(await this.local({ ...target, operation: "resolve", ...(previous ? { conversation: previous } : {}), data: dedicatedTitle && !previous ? { newConversation: dedicatedTitle, origin: "project-node" } : {} }, input.sourceBotId, sourceGuard, true));
     if (previous && resolved.conversationId !== previous) throw new HubError("bot_message_reply_target_mismatch", 502);
     if (resolved.hostId !== input.targetHostId || resolved.botId !== input.targetBotId) throw new HubError("bot_message_reply_target_mismatch", 502);
     const onQueued = handoffProject && (async (message: Message) => {
@@ -679,9 +679,11 @@ export class BotMessages {
         conversation = row ?? resolveBotTarget(requested, await conversations(), "conversation");
       } else if (path === "/api/bot-messages/resolve" && method === "POST") {
         const name = z.string().min(1).max(256).optional().parse(data.newConversation);
+        // A workflow handoff marks its dedicated node chat; an older sender omits it.
+        const origin = name ? conversationOriginSchema.safeParse(data.origin).data : undefined;
         const key = passportMemoKey(p, name ? "new-conversation" : "collaboration", p.source.botId, bot.id, name ? p.source.requestId : "default");
         const actionId = `bm_${hashSecret(key)}`;
-        const c = await this.store.createConversation("owner", [bot.id], name ?? `来自 ${p.source.botName} 的协作`.slice(0, 256), actionId, {}, async () => {
+        const c = await this.store.createConversation("owner", [bot.id], name ?? `来自 ${p.source.botName} 的协作`.slice(0, 256), actionId, origin ? { origin } : {}, async () => {
           await guard(); await localAdmission?.();
           if (!await this.store.db.get("SELECT 1 FROM conversations WHERE owner_id='owner' AND client_action_id=?", [actionId])) {
             const rateKey = passportMemoKey(passport, "conversation-rate", passport.source.botId);

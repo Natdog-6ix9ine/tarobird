@@ -41,13 +41,13 @@ for (const width of [320, 390, 1360]) test(`Bot activity preserves the input lay
       const run = await hub.store.publishBotMessage("alpha", { id: runId, conversationId: chat.id, blocks: [{ type: "text", text: "正在处理任务" }], status: "streaming" }); runId = run.id;
       await expect(composer).toHaveClass(/is-live/);
       await expect(input).toHaveValue(draft); await expect(input).toBeFocused();
+      const action = page.getByRole("button", { name: draft ? "发送消息" : "停止当前轮次", exact: true });
+      expect(await action.boundingBox()).toEqual(actionBefore);
+      await expect(action).toBeInViewport();
+      if (draft) await expect(send).toHaveAttribute("title", /排队/);
       if (phone) {
-        const action = page.getByRole("button", { name: draft ? "发送消息" : "停止当前轮次", exact: true });
-        expect(await action.boundingBox()).toEqual(actionBefore);
-        await expect(action).toBeInViewport();
         await expect(page.getByRole("button", { name: "录制语音", exact: true })).toBeInViewport();
         await expect(page.locator(".composer-steer")).toHaveCount(0);
-        if (draft) await expect(send).toHaveAttribute("title", /排队/);
       }
       await page.screenshot({ path: info.outputPath(`busy-${draft ? draft.includes("\n") ? "multiline" : "draft" : "empty"}.png`) });
       await hub.store.publishBotMessage("alpha", { id: runId, conversationId: chat.id, blocks: [{ type: "text", text: "处理完成" }], status: "complete" });

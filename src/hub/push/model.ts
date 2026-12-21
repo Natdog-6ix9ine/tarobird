@@ -25,10 +25,15 @@ export async function enqueueEventPush(db: HubDatabase, event: HubEvent): Promis
   if (event.kind !== "message.created" && event.kind !== "message.updated") return;
   const message = messageSchema.parse(event.payload);
   const notice = classifyNotification(message); if (!notice) return;
+  // Project workflow node chats are machine execution logs: never push them,
+  // even for approvals, because every request for the owner relays into the
+  // SuperAgent chat, whose ordinary messages push normally.
+  const conversation = await db.get<{ hidden: number; origin: string | null }>("SELECT hidden,origin FROM conversations WHERE id=?", [event.conversationId]);
+  if (conversation?.origin === "project-node") return;
   // Dispatcher worker conversations report through their dispatcher instead,
   // except an open approval or question there, which waits for the owner (on a
   // receiving Host nobody else would see it). It pushes like any other approval.
-  if (!waitsForOwner(message) && await db.get("SELECT 1 FROM conversations WHERE id=? AND hidden=1", [event.conversationId])) return;
+  if (!waitsForOwner(message) && conversation?.hidden) return;
   const { kind } = notice;
   const recipients = await db.all<{ id: string; preferences_json: string | null; options_json: string | null }>("SELECT d.id,p.preferences_json,o.options_json FROM devices d JOIN conversation_members m ON m.member_type='user' AND m.member_id=d.user_id LEFT JOIN device_preferences p ON p.device_id=d.id LEFT JOIN device_notification_options o ON o.device_id=d.id WHERE m.conversation_id=? AND m.muted=0 AND d.revoked=0 AND d.push_json IS NOT NULL AND NOT EXISTS(SELECT 1 FROM message_deletions x WHERE x.user_id=d.user_id AND x.message_id=?)", [event.conversationId, message.id]);
   let preview: string | undefined;

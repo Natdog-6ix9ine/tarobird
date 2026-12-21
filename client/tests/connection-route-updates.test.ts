@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientCache, Identity } from "../src/storage.js";
 vi.mock("../src/storage.js", () => ({ cache: {}, ClientCache: class {}, defaultPreferences: {} }));
-vi.mock("../src/transport.js", () => ({ hubFetch: vi.fn(), hubSocket: vi.fn(), usesPinnedTransport: () => false }));
+vi.mock("../src/transport.js", () => ({ isDocumentRetired: () => false, hubFetch: vi.fn(), hubSocket: vi.fn(), usesPinnedTransport: () => false }));
 import { HubConnection } from "../src/connection.js";
 import { rememberRouteTrust, routeTrust } from "../src/route-trust.js";
 const lan = { name: "Direct" as const, url: "https://lan.example" };

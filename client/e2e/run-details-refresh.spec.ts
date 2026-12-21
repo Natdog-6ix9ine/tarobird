@@ -21,6 +21,13 @@ for (const viewport of [
     await page.evaluate(() => (window as any).runRefreshFixture.tick());
     await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
     const panel = page.getByRole("region", { name: "运行过程", exact: true });
+    await expect(panel.getByRole("textbox", { name: "搜索过程记录" })).toHaveCount(0);
+    await expect(panel.locator(".run-update-time")).toHaveCount(0);
+    await expect(panel.locator(".run-record-info")).toHaveCount(0);
+    const overflow = page.getByRole("button", { name: "其他选项", exact: true });
+    await expect(overflow).toHaveAttribute("aria-expanded", "false");
+    await overflow.click();
+    await expect(overflow).toHaveAttribute("aria-expanded", "true");
     const search = panel.getByRole("textbox", { name: "搜索过程记录" });
     await expect(panel.getByText("尚无过程记录", { exact: true })).toBeVisible();
     await expect(panel.getByText("收到过程记录后会自动显示。", { exact: true })).toBeVisible();
@@ -71,6 +78,7 @@ for (const count of [50, 51]) test(`inline process and panel threshold at ${coun
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "运行过程" })).toBeVisible();
+  await expect(page.locator(".run-inline-details .run-details-tools")).toHaveCount(0);
   if (count > 50) {
     await link.click();
     const panel = page.getByRole("dialog", { name: "运行过程" });
@@ -172,8 +180,9 @@ test("newer public thinking summaries coalesce behind an in-flight read", async 
 
 for (const scope of ["closed", "search", "history"] as const) test(`public thinking trailing read is cancelled or excluded for ${scope}`, async ({ page }) => {
   await openThinkingRace(page, scope === "history" ? "&history=1" : "");
-  if (scope === "closed") await page.getByRole("button", { name: "关闭运行过程", exact: true }).click();
+  if (scope === "closed") { await page.getByRole("button", { name: "其他选项", exact: true }).click(); await page.getByRole("button", { name: "关闭运行过程", exact: true }).click(); }
   if (scope === "search") {
+    await page.getByRole("button", { name: "其他选项", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索过程记录", exact: true }).fill("public");
     await page.getByRole("button", { name: "搜索", exact: true }).click();
   }
@@ -184,12 +193,14 @@ for (const scope of ["closed", "search", "history"] as const) test(`public think
 test("search changes cancel the previous query and closing cancels the reader", async ({ page }) => {
   await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/run-details-refresh.html");
   await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
+  await page.getByRole("button", { name: "其他选项", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索过程记录" }).fill("different query");
   await page.getByRole("button", { name: "搜索", exact: true }).click();
   await expect(page.locator(".run-step")).toContainText("搜索资料 · different query");
   expect((await page.evaluate(() => (window as any).runRefreshFixture.counts())).aborted).toBe(1);
   await page.evaluate(() => (window as any).runRefreshFixture.tick());
   await expect.poll(() => page.evaluate(() => (window as any).runRefreshFixture.counts().requests)).toBe(3);
+  if (!(await page.getByRole("button", { name: "关闭运行过程" }).count())) await page.getByRole("button", { name: "其他选项", exact: true }).click();
   await page.getByRole("button", { name: "关闭运行过程" }).click();
   const closed = await page.evaluate(() => (window as any).runRefreshFixture.counts());
   expect(closed.aborted).toBe(2);
@@ -201,6 +212,7 @@ test("repeating a process search, including an empty query, keeps the results re
   await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/run-details-refresh.html");
   await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
   await expect(page.locator(".run-step")).toHaveCount(1);
+  await page.getByRole("button", { name: "其他选项", exact: true }).click();
   for (const query of ["", "same query", "same query", " same query "]) {
     const before = await page.evaluate(() => (window as any).runRefreshFixture.counts().completed);
     await page.getByRole("textbox", { name: "搜索过程记录" }).fill(query);
@@ -237,6 +249,7 @@ test("phone process refreshes leave both scroll directions under the reader's co
     expect(await page.evaluate(() => (window as any).detailScrollWrites)).toEqual([]);
     expect(await body.evaluate(node => node.scrollTop)).toBe(top);
   }
+  if (!(await page.getByRole("button", { name: "关闭运行过程" }).count())) await page.getByRole("button", { name: "其他选项", exact: true }).click();
   await page.getByRole("button", { name: "关闭运行过程" }).click();
   await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
   await expect(page.locator(".run-step")).toHaveCount(30);
@@ -253,6 +266,29 @@ test("terminal phase refreshes already-open details even when the entry revision
   expect((await page.evaluate(() => (window as any).runRefreshFixture.counts())).completed).toBeGreaterThan(before);
 });
 
+test("clean expanded view, shimmer header, chevron rotation and reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/run-details-refresh.html?empty=1");
+  const trigger = page.getByRole("button", { name: "查看运行过程", exact: true });
+  await expect(trigger.locator(".run-phase-label")).toHaveText("正在思考…");
+  await expect(trigger.locator(".run-phase-label")).toHaveCSS("animation-name", "run-shimmer");
+  const motion = await trigger.locator(".run-chevron").evaluate(node => getComputedStyle(node).transitionDuration);
+  expect(parseFloat(motion)).toBeGreaterThanOrEqual(0.18);
+  expect(parseFloat(motion)).toBeLessThanOrEqual(0.22);
+  await page.evaluate(() => (window as any).showRunEntries());
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(trigger.locator(".run-chevron")).toHaveCSS("transform", "matrix(0, 1, -1, 0, 0, 0)");
+  const panel = page.getByRole("region", { name: "运行过程", exact: true });
+  await expect(panel.locator(".run-step")).toHaveCount(1);
+  await expect(panel.locator(".run-step .run-step-icon svg")).toBeVisible();
+  await expect(panel.locator(".run-details-tools, .run-update-time, .run-record-info, .run-details-meta")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(trigger.locator(".run-phase-label")).toHaveCSS("animation-name", "none");
+  await expect(trigger.locator(".run-chevron")).toHaveCSS("transition-duration", "0s");
+  await expect(page.locator(".run-disclosure")).toHaveCSS("transition-duration", "0s");
+});
+
 test("reporting gaps and fresh events never move a phone reader's scroll or focused search", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto(server.resolvedUrls!.local[0] + "e2e/fixtures/run-details-refresh.html?long=1");
@@ -261,6 +297,7 @@ test("reporting gaps and fresh events never move a phone reader's scroll or focu
   await page.evaluate(() => (window as any).runRefreshFixture.tick());
   await page.getByRole("button", { name: "查看运行过程", exact: true }).click();
   await expect(page.locator(".run-step")).toHaveCount(30);
+  await page.getByRole("button", { name: "其他选项", exact: true }).click();
   const search = page.getByRole("textbox", { name: "搜索过程记录" }), body = page.locator(".run-details-body"), row = page.locator(".run-step").nth(8);
   await search.fill("保留搜索草稿");
   await body.evaluate(node => { node.scrollTop = 350; });

@@ -131,6 +131,7 @@ export class HubDatabase {
           AND preview_url IS NOT NULL AND preview_url!='' AND link_preview_json IS NULL`);
         const conversationColumns = await result.all<{ name: string }>("PRAGMA table_info(conversations)");
         if (!conversationColumns.some(c => c.name === "history_origin_json")) await result.exec("ALTER TABLE conversations ADD COLUMN history_origin_json TEXT");
+        if (!conversationColumns.some(c => c.name === "origin")) await result.exec("ALTER TABLE conversations ADD COLUMN origin TEXT");
         if (!conversationColumns.some((c) => c.name === "parent_id")) await result.exec("ALTER TABLE conversations ADD COLUMN parent_id TEXT REFERENCES conversations(id)");
         if (!conversationColumns.some((c) => c.name === "binding_id")) await result.exec("ALTER TABLE conversations ADD COLUMN binding_id TEXT");
         if (!conversationColumns.some((c) => c.name === "hidden")) await result.exec("ALTER TABLE conversations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
@@ -233,6 +234,26 @@ export class HubDatabase {
         // 26: native history operations keep durable admission fences that old Hosts must not ignore.
         // 27: designated group reply mode and cross-host per-session group tables.
         // 28: cross-host Superagent dispatch writes per-node settings and remote attempt fields into strict JSON columns, plus durable remote stop intents.
+        // Workflow node chats created before the origin marker existed are
+        // derived once from the durable run records whose progress names them.
+        if (!await result.get("SELECT 1 FROM meta WHERE key='conversation_origin_backfill_v1'")) {
+          const runs = await result.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB 'agent-workflow:conversation:*'");
+          const nodeChats = new Set<string>();
+          for (const row of runs) {
+            try {
+              const run = (JSON.parse(row.value) as { run?: { progress?: unknown; sequential?: unknown } }).run;
+              for (const nodes of [run?.progress, run?.sequential]) {
+                if (!Array.isArray(nodes)) continue;
+                for (const node of nodes) {
+                  const id = (node as { conversationId?: unknown } | null)?.conversationId;
+                  if (typeof id === "string" && id) nodeChats.add(id);
+                }
+              }
+            } catch { /* An unreadable legacy run cannot name a conversation. */ }
+          }
+          for (const id of nodeChats) await result.run("UPDATE conversations SET origin='project-node' WHERE id=? AND origin IS NULL", [id]);
+          await result.run("INSERT OR REPLACE INTO meta VALUES('conversation_origin_backfill_v1','1')");
+        }
         await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','28')");
       });
       return result;
@@ -429,7 +450,7 @@ CREATE INDEX IF NOT EXISTS history_operations_source ON history_operations(sourc
 CREATE INDEX IF NOT EXISTS history_operations_destination ON history_operations(destination_conversation_id,state);
 CREATE TABLE IF NOT EXISTS history_anchors (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, generation TEXT NOT NULL, revision TEXT NOT NULL, session_id TEXT NOT NULL, evidence_json TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(bot_id,message_id,generation));
 CREATE INDEX IF NOT EXISTS history_anchors_page ON history_anchors(bot_id,conversation_id,id);
-CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, type TEXT NOT NULL CHECK(type IN ('direct','group')), title TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id), session_id TEXT, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, client_action_id TEXT, UNIQUE(owner_id,client_action_id));
+CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, type TEXT NOT NULL CHECK(type IN ('direct','group')), title TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id), session_id TEXT, archived INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, client_action_id TEXT, origin TEXT, UNIQUE(owner_id,client_action_id));
 CREATE TABLE IF NOT EXISTS conversation_members (conversation_id TEXT NOT NULL REFERENCES conversations(id), member_type TEXT NOT NULL CHECK(member_type IN ('user','bot')), member_id TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conversation_id,member_type,member_id));
 CREATE TABLE IF NOT EXISTS events (conversation_id TEXT NOT NULL REFERENCES conversations(id), seq INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation_id,seq));
 CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id), author_id TEXT NOT NULL, author_type TEXT NOT NULL, blocks_json TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL, client_msg_id TEXT, reply_to TEXT, created_at INTEGER NOT NULL, UNIQUE(author_id,client_msg_id));

@@ -1,4 +1,4 @@
-import type { Message } from "../../src/client-protocol/index.js";
+import type { Conversation, Message } from "../../src/client-protocol/index.js";
 import { notificationAllowed, notificationShowsPreview, type NotificationPreferences, type PushPayload } from "../../src/client-protocol/push.js";
 import { classifyNotification, genericNotificationBody, notificationPreview, type NotificationLocale } from "../../src/client-protocol/notification-content.js";
 import { normalizeLocale, type SupportedLocale } from "../../src/runtime/locale.js";
@@ -14,6 +14,14 @@ export function desktopNotificationLocale(lang: string | null | undefined, fallb
  * Uses the same classifier as Hub push admission. */
 export function shouldNotifyBotMessage(message: Message): boolean {
   return !!classifyNotification(message);
+}
+
+/** Whether a message in `conversation` may raise a desktop notice. Workflow
+ * node chats stay silent even for approval or question cards: those requests
+ * relay into the SuperAgent chat, which notifies normally. */
+export function notifiesInConversation(conversation: Pick<Conversation, "origin" | "hidden"> | undefined, notifiesHidden: boolean): boolean {
+  if (conversation?.origin === "project-node") return false;
+  return notifiesHidden || !conversation?.hidden;
 }
 
 /** The local desktop notice, or undefined when this device's topic preferences

@@ -6,7 +6,7 @@ import { CONVERSATION_SYNC_CAPABILITY, SYNC_LINEAGE_CAPABILITY } from "../../src
 const io = vi.hoisted(() => ({ socket: vi.fn(), notify: vi.fn() }));
 vi.mock("../src/storage.js", () => ({ cache: {}, ClientCache: class {}, defaultPreferences: {} }));
 vi.mock("../src/identity.js", () => ({ randomNonce: () => "nonce", signChallenge: async () => "signature", verifyHub: async () => {} }));
-vi.mock("../src/transport.js", () => ({ hubSocket: io.socket, hubFetch: vi.fn(), usesPinnedTransport: () => false }));
+vi.mock("../src/transport.js", () => ({ isDocumentRetired: () => false, hubSocket: io.socket, hubFetch: vi.fn(), usesPinnedTransport: () => false }));
 vi.mock("../src/native.js", () => ({ nativePlatform: () => "macos" }));
 vi.mock("../src/notifications.js", () => ({ desktopNotification: io.notify }));
 vi.mock("../src/share-inbox.js", () => ({ syncShareUploadLimit: async () => {} }));

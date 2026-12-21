@@ -108,18 +108,10 @@
   :root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-accessories.is-codex-direct .claude-send-choice [role=radio][aria-checked=true]::before { border-color:Highlight; }
 }
 
-/* The live Stop carries the selected mode's accent instead of neutral grey.
-   A wide window shows Stop beside Send, so Send stays the one solid control
-   and Stop is tinted; in the phone shell Stop occupies the Send slot and
-   takes the solid control tokens, as on native phones. Monochrome without an
-   accent keeps the neutral surface. */
-:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct:not(.is-phone)) .composer-toolbar .icon-button.composer-stop.is-live {
-  background-color:color-mix(in srgb,var(--mono-mark,var(--accent)) 30%,var(--raised)); color:color-mix(in srgb,var(--mono-mark,var(--accent)) 50%,var(--text));
-}
-:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct:not(.is-phone)) .composer-toolbar .icon-button.composer-stop.is-live:hover:not(:disabled) { background-color:color-mix(in srgb,var(--mono-mark,var(--accent)) 38%,var(--raised)); }
-:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct:not(.is-phone)) .composer-toolbar .icon-button.composer-stop.is-live:active:not(:disabled) { background-color:color-mix(in srgb,var(--mono-mark,var(--accent)) 44%,var(--raised)); }
-:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct.is-phone) .composer-toolbar .icon-button.composer-stop.is-live {
+/* Live Stop occupies the Send slot on desktop and phone alike, taking the
+   solid primary control tokens. Monochrome without an accent keeps the neutral surface. */
+:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct) .composer-toolbar .icon-button.composer-stop.is-live {
   background-color:var(--mono-control-bg,var(--primary-bg)); color:var(--mono-control-ink,var(--on-primary));
 }
-:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct.is-phone) .composer-toolbar .icon-button.composer-stop.is-live:is(:hover,:active):not(:disabled) { background-color:var(--mono-control-hover,var(--primary-hover)); }
+:root:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct) .composer-toolbar .icon-button.composer-stop.is-live:is(:hover,:active):not(:disabled) { background-color:var(--mono-control-hover,var(--primary-hover)); }
 :root[data-palette=mono][data-mono-accent=none]:not([data-platform=ios],[data-platform=android]) .app-shell:not(.conversation-pane) .composer-wrap:has(> .composer-accessories.is-codex-direct) .composer-toolbar .icon-button.composer-stop.is-live { background-color:var(--surface); color:var(--grey); }

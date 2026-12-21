@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { Identity } from "../src/storage.js";
 vi.mock("../src/storage.js", () => ({ cache: {}, ClientCache: class {}, defaultPreferences: {} }));
 vi.mock("../src/identity.js", () => ({ randomNonce: () => "fixture-nonce" }));
-vi.mock("../src/transport.js", () => ({ hubSocket: vi.fn(), hubFetch: vi.fn(), usesPinnedTransport: () => false }));
+vi.mock("../src/transport.js", () => ({ isDocumentRetired: () => false, hubSocket: vi.fn(), hubFetch: vi.fn(), usesPinnedTransport: () => false }));
 import { HubConnection } from "../src/connection.js";
 function fixture() {
   const identity: Identity = { deviceId: "fixture", name: "Fixture", publicKey: "fixture", routes: [] };

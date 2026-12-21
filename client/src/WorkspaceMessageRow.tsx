@@ -46,6 +46,8 @@ export type WorkspaceMessageRowProps = {
   compactTime: boolean;
   live: boolean;
   isGroup: boolean;
+  /** Number of Bots in the group conversation (direct chats have one). */
+  groupBotCount?: number;
   archived: boolean;
   groupSending: boolean;
   retryBlocked: boolean;
@@ -104,6 +106,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
   compactTime,
   live,
   isGroup,
+  groupBotCount,
   archived,
   groupSending,
   retryBlocked,
@@ -172,6 +175,10 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
   }
   // An outbox bubble is not a stored message yet: no selection, sheet, or actions.
   const selecting = !pending && deletionActive;
+  // Direct chats and project SuperAgent chats have one assistant: its name adds
+  // noise above every reply. Groups keep the author line only when several Bots
+  // are talking, where it tells replies apart.
+  const singleAuthor = message.authorType === "bot" && !(isGroup && (groupBotCount ?? 2) > 1);
 
   return (
     <article
@@ -224,7 +231,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
       }}
       className={`message ${message.authorType}${pending ? " is-pending-outbox" : ""} ${scheduled ? "is-discussion-input" : ""} ${
         selecting ? `is-selecting ${deletionSelected ? "is-selected" : ""}` : ""
-      } ${focusedHere ? "focused-message" : ""}`}
+      } ${focusedHere ? "focused-message" : ""}${singleAuthor ? " is-single-author" : ""}`}
       style={{ transform: `translateY(${start}px)` }}
     >
       {selecting && renderDeletionCheck?.(message.id)}

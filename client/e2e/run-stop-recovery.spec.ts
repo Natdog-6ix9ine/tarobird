@@ -159,9 +159,9 @@ test("a run card recovers from a failed, lost or unfinished stop without resendi
     const composer = page.getByRole("textbox", { name: "消息", exact: true });
     await composer.fill("第一个任务"); await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await expect.poll(() => tasks.length).toBe(1);
-    const card = page.locator(".native-run").last(), stop = card.locator(".run-stop");
+    const card = page.locator(".native-run").last(), stop = page.getByRole("button", { name: "停止当前轮次", exact: true });
     const notice = card.getByText("尚未收到停止确认。请核对运行状态，需要时可再次停止。", { exact: true });
-    await expect(card).toContainText("执行慢速任务 1"); await expect(stop).toHaveText("停止"); await expect(stop).toBeEnabled();
+    await expect(card).toContainText("执行慢速任务 1"); await expect(card.locator(".run-stop")).toHaveCount(0); await expect(stop).toBeEnabled();
 
     // stop_incomplete carries no run or Bot ID. Without a request from this
     // card, another stop's failure neither changes nor blames it.
@@ -170,50 +170,51 @@ test("a run card recovers from a failed, lost or unfinished stop without resendi
     await expect(stop).toBeEnabled(); await expect(notice).toHaveCount(0);
     await page.getByRole("button", { name: "关闭提示", exact: true }).click();
 
-    // 1. The Bot cannot be reached: the card offers a manual retry at once.
+    // 1. The Bot cannot be reached: the composer stop remains available for a manual retry at once.
     failStop = true; await stop.click();
-    await expect(stop).toHaveText("停止"); await expect(stop).toBeEnabled(); await expect(notice).toBeVisible();
+    await expect(page.getByText("未能确认所有 Bot 已停止，请检查运行状态。")).toBeVisible();
+    await expect(stop).toBeEnabled();
     await expect(card).not.toContainText("此 Bot");
-    expect(sentStops).toEqual([expect.objectContaining({ type: "turn.stop", conversationId: chat.id, botId: "alpha" })]);
+    expect(sentStops).toEqual([expect.objectContaining({ type: "turn.stop", conversationId: chat.id })]);
     expect(botStops).toHaveLength(1); expect(tasks[0]!.input.abortSignal?.aborted).toBe(false);
     await page.getByRole("button", { name: "关闭提示", exact: true }).click();
 
-    // 2. The request is lost in transit, then the socket is replaced. The card
-    // stops waiting, and reconnecting never replays the stop.
+    // 2. The request is lost in transit, then the socket is replaced.
+    // Reconnecting never replays the stop.
     dropStop = true; await stop.click();
-    await expect(stop).toHaveText("等待停止确认"); await expect(stop).toBeDisabled(); await expect(notice).toHaveCount(0);
     dropStop = false; await reconnect();
-    await expect(stop).toHaveText("停止"); await expect(stop).toBeEnabled(); await expect(notice).toBeVisible();
+    await expect(stop).toBeEnabled();
     await page.waitForTimeout(1000);
     expect(sentStops).toHaveLength(2); expect(botStops).toHaveLength(1); expect(tasks[0]!.input.abortSignal?.aborted).toBe(false);
 
     // 3. The host receives the stop and the run reports "stopping", but the
-    // engine never finishes cancelling. That phase must not lock the card.
+    // engine never finishes cancelling. That phase must not lock stopping, and
+    // after STOP_CONFIRMATION_MS the card reports that stop is unconfirmed.
     await stop.click();
     await expect.poll(() => tasks[0]!.input.abortSignal?.aborted).toBe(true);
     await expect(card.locator(".native-run-status")).toContainText("正在停止");
-    await expect(stop).toHaveText("等待停止确认"); await expect(stop).toBeDisabled(); await expect(notice).toHaveCount(0);
+    await expect(stop).toBeEnabled(); await expect(notice).toHaveCount(0);
     const waitingSince = Date.now();
     // The run's own phase outranks an unattributed failure from elsewhere.
     socket!.page.send(JSON.stringify({ v: 1, type: "error", code: "stop_incomplete", message: "stop_incomplete", retryable: true }));
-    await page.waitForTimeout(1000); await expect(stop).toBeDisabled();
-    await expect(stop).toBeEnabled({ timeout: STOP_CONFIRMATION_MS + 5000 });
+    await page.waitForTimeout(1000); await expect(notice).toHaveCount(0);
+    await expect(notice).toBeVisible({ timeout: STOP_CONFIRMATION_MS + 5000 });
     expect(Date.now() - waitingSince).toBeGreaterThan(STOP_CONFIRMATION_MS - 2000);
-    await expect(stop).toHaveText("停止"); await expect(notice).toBeVisible();
+    await expect(stop).toBeEnabled();
     await expect(card.locator(".native-run-status")).toContainText("正在停止");
     expect(botStops).toHaveLength(2); expect(sentStops).toHaveLength(3);
-    // A retry is another explicit click for this card's conversation and Bot.
-    await stop.click(); await expect(stop).toHaveText("等待停止确认");
+    // A retry is another explicit click in this conversation.
+    await stop.click();
     await expect.poll(() => botStops.length).toBe(3);
-    expect(sentStops.at(-1)).toMatchObject({ conversationId: chat.id, botId: "alpha" });
+    expect(sentStops.at(-1)).toMatchObject({ conversationId: chat.id });
     tasks[0]!.finish(); await expect(card.locator(".native-run-status")).toContainText("已停止");
-    await expect(card.locator(".run-stop")).toHaveCount(0); await expect(notice).toHaveCount(0);
+    await expect(card.locator(".run-stop")).toHaveCount(0); await expect(stop).toHaveCount(0); await expect(notice).toHaveCount(0);
 
     // The next task is never stopped by an earlier request or a reconnect.
     await composer.fill("第二个任务"); await page.getByRole("button", { name: "发送消息", exact: true }).click();
     await expect.poll(() => tasks.length).toBe(2);
     const next = page.locator(".native-run").last(); await expect(next).toContainText("执行慢速任务 2");
-    await expect(next.locator(".run-stop")).toHaveText("停止"); await expect(next.locator(".run-stop")).toBeEnabled();
+    await expect(next.locator(".run-stop")).toHaveCount(0); await expect(stop).toBeEnabled();
     await reconnect(); await page.waitForTimeout(1000);
     expect(tasks[1]!.input.abortSignal?.aborted).toBe(false); expect(sentStops).toHaveLength(4); expect(botStops).toHaveLength(3);
     await expect(next.getByText("尚未收到停止确认。请核对运行状态，需要时可再次停止。", { exact: true })).toHaveCount(0);
@@ -254,7 +255,8 @@ for (const layout of ["phone", "adhd"] as const) test(`${layout} Claude stop exp
     await expect(page.locator(".native-run.is-scoped")).toBeVisible();
     const warning = page.getByRole("dialog", { name: "停止当前消息？", exact: true });
     const foreground = page.locator(".native-run:not(.is-scoped)").last();
-    await foreground.locator(".run-stop").click(); await expect(warning).toContainText("也会中断");
+    await expect(foreground.locator(".run-stop")).toHaveCount(0);
+    await page.locator(".composer-stop").click(); await expect(warning).toContainText("也会中断");
     await expect.poll(() => warning.evaluate(node => { const rect = node.getBoundingClientRect(); return rect.top >= 0 && rect.bottom <= innerHeight + 1; })).toBe(true);
     await page.screenshot({ path: info.outputPath(`stop-impact-${layout}.png`) });
     expect(stops).toHaveLength(0); await warning.getByRole("button", { name: "继续运行", exact: true }).click();
@@ -272,7 +274,8 @@ for (const layout of ["phone", "adhd"] as const) test(`${layout} Claude stop exp
     await tasks[2].input.onEngineEvent?.({ type: "background_review_wait", status: "started" });
     const waiting = page.locator(".native-run:not(.is-scoped)").last();
     await expect(waiting.locator(".native-run-status")).toContainText("等待后台结果处理");
-    await waiting.getByRole("button", { name: "取消等待", exact: true }).click();
+    await expect(waiting.locator(".run-stop")).toHaveCount(0);
+    await page.locator(".composer-stop").click();
     await expect(warning).toContainText("只取消等待"); expect(stops).toHaveLength(1);
     await warning.getByRole("button", { name: "确认停止", exact: true }).click();
     await expect(warning).toHaveCount(0); await expect.poll(() => stops.length).toBe(2);

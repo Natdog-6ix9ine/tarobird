@@ -8,7 +8,7 @@ export function useRunDisclosure(expanded: boolean) {
       return;
     }
     if (!keepContent) return;
-    const timer = window.setTimeout(() => setKeepContent(false), 190);
+    const timer = window.setTimeout(() => setKeepContent(false), 210);
     return () => clearTimeout(timer);
   }, [expanded, keepContent]);
   return expanded || keepContent;

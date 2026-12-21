@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { Message } from "../src/client-protocol/index.js";
-import { desktopNotice, shouldNotifyBotMessage } from "../client/src/message-notification.js";
+import { desktopNotice, notifiesInConversation, shouldNotifyBotMessage } from "../client/src/message-notification.js";
 import { notificationPreferencesSchema } from "../src/client-protocol/push.js";
 import { translateCard } from "../src/gateway/card-translator.js";
 import { renderCoreQueueWaitCard } from "../src/core/card-renderer.js";
@@ -33,4 +33,26 @@ it.each([
   };
   expect(shouldNotifyBotMessage(card)).toBe(false);
   expect(desktopNotice(card, prefs)).toBeUndefined();
+});
+it("suppresses desktop notices in workflow node chats while SuperAgent answers and relayed approvals notify", () => {
+  const prefs = notificationPreferencesSchema.parse({ enabled: true });
+  const approval: Message = {
+    ...base,
+    id: "approval",
+    blocks: [{ type: "card", elements: [
+      { type: "markdown", text: "Approve?" },
+      { type: "button", text: "Allow", actionId: "allow", value: { requestId: "req_1", cctb_lark: "approval", decision: "allow_once" } },
+    ] }],
+  };
+  const answer: Message = { ...base, id: "answer", blocks: [{ type: "text", text: "Relay: workflow node completed" }] };
+  expect(desktopNotice(approval, prefs)?.kind).toBe("action");
+  expect(desktopNotice(answer, prefs)?.kind).toBe("answer");
+  // Node chat messages never notify, even an open approval card: it relays into the SuperAgent chat.
+  expect(notifiesInConversation({ origin: "project-node" }, false)).toBe(false);
+  expect(notifiesInConversation({ origin: "project-node" }, true)).toBe(false);
+  // SuperAgent answers and relayed approvals notify; hidden ticket behavior is unchanged.
+  expect(notifiesInConversation({}, false)).toBe(true);
+  expect(notifiesInConversation({}, true)).toBe(true);
+  expect(notifiesInConversation({ hidden: true }, false)).toBe(false);
+  expect(notifiesInConversation({ hidden: true }, true)).toBe(true);
 });

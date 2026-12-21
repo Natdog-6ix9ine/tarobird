@@ -250,8 +250,9 @@ async function expectControlsBesideSend(page: Page) {
   const toolbar = page.locator(".host-workspace:not([hidden]) .composer-toolbar");
   const geometry = await toolbar.evaluate(node => {
     const group = node.querySelector(".composer-model-controls")!;
-    const bounds = group.getBoundingClientRect(), send = node.querySelector(".send-button")!.getBoundingClientRect();
-    return { adjacent: group.nextElementSibling?.classList.contains("send-button"),
+    const action = node.querySelector<HTMLElement>(":is(.send-button,.composer-stop)")!;
+    const bounds = group.getBoundingClientRect(), send = action.getBoundingClientRect();
+    return { adjacent: group.nextElementSibling === action,
       gap: send.left - bounds.right, centerOffset: bounds.top + bounds.height / 2 - (send.top + send.height / 2),
       fits: node.scrollWidth <= node.clientWidth };
   });
@@ -307,7 +308,12 @@ test("desktop composer model and effort save through shared settings and retain 
     await expect(model).toHaveText("gpt-6-luna");await expect(effort).toHaveText("low");
     await expect(page.getByLabel("消息",{exact:true})).toHaveValue("保留输入中的草稿");
     const run=await f.hub.store.publishBotMessage("alpha",{conversationId:f.direct.id,status:"streaming",blocks:[{type:"text",text:"正在处理"}]});
+    await expect(page.locator(".host-workspace:not([hidden]) .composer-stop")).toHaveCount(0);
+    await expect(page.locator(".host-workspace:not([hidden]) .send-button")).toBeEnabled();
+    await expectControlsBesideSend(page);
+    await page.getByLabel("消息",{exact:true}).fill("");
     await expect(page.locator(".host-workspace:not([hidden]) .composer-stop")).toBeVisible();
+    await expect(page.locator(".host-workspace:not([hidden]) .send-button")).toHaveCount(0);
     await expectControlsBesideSend(page);
     await f.hub.store.publishBotMessage("alpha",{id:run.id,conversationId:f.direct.id,status:"complete",blocks:[{type:"text",text:"处理完成"}]});
     await expect(page.locator(".host-workspace:not([hidden]) .composer-stop")).toHaveCount(0);
