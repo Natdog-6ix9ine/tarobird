@@ -1,10 +1,26 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import type { ViteDevServer } from 'vite';
 import { createServer } from './fixtures/vite.js';
 let server: ViteDevServer;
 test.beforeAll(async () => { server = await createServer({ server: { host: '127.0.0.1', port: 0 } }); await server.listen(); });
 test.afterAll(async () => { await server?.close(); });
 test.beforeEach(async ({ page }) => { await page.goto(server.resolvedUrls!.local[0] + 'e2e/fixtures/background-run.html'); });
+
+async function openProcessMenu(card: Locator) {
+  const trigger = card.locator('.run-overflow-trigger');
+  await trigger.click();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  return card.locator('.run-overflow-menu');
+}
+
+async function reopenProcessMenu(card: Locator) {
+  const process = card.locator('.run-process-trigger');
+  await expect(process).toHaveAttribute('aria-expanded', 'false');
+  await expect(card.locator('.run-overflow-menu')).toHaveCount(0);
+  await process.click();
+  await openProcessMenu(card);
+}
+
 for (const width of [320, 390, 1360]) test(`background reports render Markdown and expand in place at ${width}px`, async ({ page }, info) => {
   await page.setViewportSize({ width, height: 900 });
   const card = page.locator('[data-test=background]'), foreground = page.locator('[data-test=foreground]');
@@ -104,9 +120,9 @@ for (const width of [320, 1360]) test(`quiet background work keeps its card stab
   await expect(card.locator('.native-run-status time')).toHaveText(/4m \d+s/);
   await expect(card).not.toContainText('未收到新进展');
   expect(Math.abs((await card.boundingBox())!.height - height)).toBeLessThanOrEqual(1);
-  await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
-  await page.locator('.run-overflow-trigger').click();
-  const report = page.locator('.run-update-time');
+  await card.locator('.run-process-trigger').click();
+  const menu = await openProcessMenu(card);
+  const report = menu.locator('.run-update-time');
   await expect(report.locator('.run-update-relative')).toHaveText('2分钟前');
   await expect(report).toContainText('最后更新：');
   const eventAt = await report.locator('time').getAttribute('datetime');
@@ -116,17 +132,20 @@ for (const width of [320, 1360]) test(`quiet background work keeps its card stab
   await page.evaluate(() => (window as any).backgroundRun.setBody('后台返回了新的公开进度。'));
   await expect(report.locator('.run-update-relative')).toHaveText('刚刚');
   await expect(card).toContainText('后台返回了新的公开进度。');
+  await menu.getByText('关于过程记录', { exact: true }).click();
   await page.evaluate(() => (window as any).backgroundRun.setLocale('en'));
   await expect(report).toContainText('Last updated:');
   await expect(report.locator('.run-update-relative')).toHaveText('Just now');
-  await expect(page.locator('.run-update-explanation')).toContainText('a gap between reports does not necessarily mean work has stopped');
+  await expect(menu.locator('.run-update-explanation')).toBeVisible();
+  await expect(menu.locator('.run-update-explanation')).toContainText('a gap between reports does not necessarily mean work has stopped');
   await page.evaluate(() => (window as any).backgroundRun.setLocale('zh'));
   await page.evaluate(() => (window as any).backgroundRun.setPhase('done'));
-  await expect(page.locator('.run-update-explanation')).toHaveCount(0);
   await expect(card.locator('.background-chip')).toContainText('后台任务完成');
   // A settled process folds and its "⋯" details close with it; no relative freshness remains.
-  await expect(page.locator('.run-update-relative')).toHaveCount(0);
+  await reopenProcessMenu(card);
   await expect(report.locator('time')).toBeVisible();
+  await expect(report.locator('.run-update-relative')).toHaveCount(0);
+  await expect(menu.locator('.run-update-explanation')).toHaveCount(0);
 });
 
 for (const locale of ['zh', 'en']) test(`narrow ${locale} process timestamps keep their geometry at minute, hour and day boundaries`, async ({ page }, info) => {
@@ -136,21 +155,26 @@ for (const locale of ['zh', 'en']) test(`narrow ${locale} process timestamps kee
   await page.evaluate(locale => { const f = (window as any).backgroundRun; f.setPhase('working'); f.setLocale(locale); }, locale);
   const card = page.locator('[data-test=background]');
   await card.locator('.run-process-trigger').click();
-  await page.locator('.run-overflow-trigger').click();
-  const report = page.locator('.run-update-time'), step = page.locator('.run-step').first();
+  const menu = await openProcessMenu(card);
+  const report = menu.locator('.run-update-time'), step = card.locator('.run-step').first();
+  const stepOffset = () => menu.evaluate(node => {
+    const firstStep = node.closest('.run-inline-details')!.querySelector('.run-step')!;
+    return firstStep.getBoundingClientRect().top - node.getBoundingClientRect().top;
+  });
   await expect(step).toBeVisible();
-  const height = (await report.boundingBox())!.height, top = (await step.boundingBox())!.y;
+  const height = (await report.boundingBox())!.height, top = await stepOffset();
   const exact = await report.locator('time').getAttribute('datetime');
   for (const [age, zh, en] of [[59999, '刚刚', 'Just now'], [60000, '1分钟前', '1 minute ago'], [3540000, '59分钟前', '59 minutes ago'], [82800000, '23小时前', '23 hours ago'], [172800000, '2天前', '2 days ago']] as const) {
     await page.clock.setFixedTime(now + age);
     await expect(report.locator('.run-update-relative')).toHaveText(locale === 'zh' ? zh : en);
     expect((await report.boundingBox())!.height).toBe(height);
-    expect((await step.boundingBox())!.y).toBe(top);
+    expect(await stepOffset()).toBe(top);
     expect(await report.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await expect(report.locator('time')).toHaveAttribute('datetime', exact!);
   }
   await page.screenshot({ path: info.outputPath(`narrow-progress-${locale}.png`) });
   await page.evaluate(() => (window as any).backgroundRun.setPhase('done'));
+  await reopenProcessMenu(card);
   await expect(report.locator('.run-update-relative')).toHaveCount(0);
   expect((await report.boundingBox())!.height).toBe(height);
   await expect(report.locator('time')).toBeVisible();
@@ -159,10 +183,11 @@ for (const locale of ['zh', 'en']) test(`narrow ${locale} process timestamps kee
 test('process timestamps survive view changes and use the host clock without implying activity', async ({ page }) => {
   const now = Date.now(), eventAt = now - 141000;
   await page.clock.setFixedTime(now);
+  const card = page.locator('[data-test=background]');
   await page.evaluate(eventAt => { const f = (window as any).backgroundRun; f.setPhase('working'); f.setStamp(eventAt); }, eventAt);
-  await page.locator('[data-test=background]').getByRole('button', { name: '查看运行过程', exact: true }).click();
-  await page.locator('.run-overflow-trigger').click();
-  const report = page.locator('.run-update-time'), exact = report.locator('time');
+  await card.locator('.run-process-trigger').click();
+  const menu = await openProcessMenu(card);
+  const report = menu.locator('.run-update-time'), exact = report.locator('time');
   await expect(report).toContainText('最后更新：');
   await expect(report.locator('.run-update-relative')).toHaveText('2分钟前');
   await expect(exact).toHaveAttribute('datetime', new Date(eventAt).toISOString());
@@ -180,9 +205,8 @@ test('process timestamps survive view changes and use the host clock without imp
   await expect(report.locator('.run-update-relative')).toHaveText('1 hour ago');
   await expect(exact).toHaveAttribute('datetime', new Date(eventAt).toISOString());
   const text = await exact.innerText();
-  await page.getByRole('button', { name: 'Close run details', exact: true }).click();
-  await page.locator('[data-test=background] .run-process-trigger').click();
-  await page.locator('.run-overflow-trigger').click();
+  await menu.getByRole('button', { name: 'Close run details', exact: true }).click();
+  await reopenProcessMenu(card);
   await expect(exact).toHaveAttribute('datetime', new Date(eventAt).toISOString());
   await expect(exact).toHaveText(text);
   await expect(report.locator('.run-update-relative')).toHaveText('1 hour ago');
@@ -192,11 +216,13 @@ test('large text preserves narrow English timestamp access without horizontal ov
   await page.setViewportSize({ width: 320, height: 844 });
   await page.evaluate(() => { const f = (window as any).backgroundRun; f.setPhase('working'); f.setLocale('en'); });
   await page.clock.setFixedTime(Date.now() + 59 * 60000);
-  await page.locator('[data-test=background] .run-process-trigger').click();
+  const card = page.locator('[data-test=background]');
+  await card.locator('.run-process-trigger').click();
+  const menu = await openProcessMenu(card);
   // Exercise the rendered region at 200% text size; this is not native Android
   // WebView textZoom acceptance or a change to the user's font preference.
   await page.addStyleTag({ content: '.run-update-time { font-size:22px !important }' });
-  const report = page.locator('.run-update-time');
+  const report = menu.locator('.run-update-time');
   await expect(report.locator('.run-update-relative')).toHaveText('59 minutes ago');
   expect(await report.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await expect(report.locator('time')).toBeVisible();
@@ -204,33 +230,36 @@ test('large text preserves narrow English timestamp access without horizontal ov
   await page.screenshot({ path: info.outputPath('large-progress-en.png') });
 });
 
-test('process state agrees with interruption, connection loss and local stop confirmation', async ({ page }) => {
+test('process state agrees with host phases, interruption and connection changes', async ({ page }) => {
   const card = page.locator('[data-test=foreground]');
+  const process = card.locator('.run-process-trigger');
   await page.evaluate(() => (window as any).backgroundRun.setPhase('working'));
-  await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
-  await page.locator('.run-overflow-trigger').click();
-  const meta = page.locator('.run-details-meta');
+  await process.click();
+  const menu = await openProcessMenu(card);
+  const meta = menu.locator('.run-details-meta');
+  const report = menu.locator('.run-update-time');
   for (const [phase, label] of [['waiting_answer', '等待回答'], ['waiting_approval', '等待授权'], ['stopping', '正在停止'], ['error', '运行失败'], ['interrupted', '运行已中断'], ['done', '已完成']]) {
     await page.evaluate(phase => (window as any).backgroundRun.setPhase(phase), phase);
+    if (phase === 'done') await reopenProcessMenu(card);
     await expect(meta).toContainText(label);
-    await expect(page.locator('.run-update-explanation')).toHaveCount(0);
-    await expect(page.locator('.run-update-time')).toContainText('最后更新：');
-    if (['error', 'interrupted', 'done'].includes(phase)) await expect(page.locator('.run-update-relative')).toHaveCount(0);
+    await expect(menu.locator('.run-update-explanation')).toHaveCount(0);
+    await expect(report).toContainText('最后更新：');
+    if (['error', 'interrupted', 'done'].includes(phase)) await expect(report.locator('.run-update-relative')).toHaveCount(0);
   }
   await page.evaluate(() => { const f = (window as any).backgroundRun; f.setPhase('working'); f.setStatus('error'); });
   await expect(meta).toContainText('运行已中断');
-  await expect(page.locator('.run-update-relative')).toHaveCount(0);
+  await expect(report.locator('.run-update-relative')).toHaveCount(0);
   await page.evaluate(() => { const f = (window as any).backgroundRun; f.setStatus('complete'); f.offline(); });
   await expect(meta).toContainText('连接中断，当前状态待确认');
-  await expect(page.locator('.run-update-relative')).toHaveCount(0);
+  await expect(report.locator('.run-update-relative')).toHaveCount(0);
   await page.evaluate(() => (window as any).backgroundRun.setConnection({ status: 'online' }));
-  await page.getByRole('button', { name: '关闭运行过程', exact: true }).click();
-  await card.getByRole('button', { name: '停止', exact: true }).click();
-  await expect(card).toContainText('等待停止确认');
-  await card.getByRole('button', { name: '查看运行过程', exact: true }).click();
-  await expect(meta).toContainText('正在停止');
-  await expect(page.locator('.run-update-explanation')).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).backgroundRun.sent)).toEqual([{ v: 1, type: 'turn.stop', conversationId: 'chat', botId: 'alpha' }]);
+  await expect(meta).toContainText('正在执行');
+  await expect(report.locator('.run-update-relative')).toBeVisible();
+  await menu.getByRole('button', { name: '关闭运行过程', exact: true }).click();
+  await expect(process).toHaveAttribute('aria-expanded', 'false');
+  await expect(process).toBeFocused();
+  await expect(menu).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).backgroundRun.sent)).toEqual([]);
 });
 
 test('short reports remain fully visible and legacy reports retain their complete text without a journal', async ({ page }) => {

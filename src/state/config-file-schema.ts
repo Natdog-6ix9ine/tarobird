@@ -61,6 +61,7 @@ export const ConfigFileSchema = z.object({
   disableRuntimeTimeout: z.boolean().optional(),
   steerEnabled: z.boolean().optional(),
   steerWindowSeconds: z.number().int().nonnegative().optional(),
+  subagentWakeParent: z.boolean().optional(),
   timezone: z.string().optional(),
   resume: ResumeStateFileSchema.optional(),
   workspacePath: z.string().optional(),

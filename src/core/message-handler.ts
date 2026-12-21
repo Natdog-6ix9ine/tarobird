@@ -2,8 +2,20 @@ import { withProjectReviewIsolation } from "./project-review-isolation.js";
 import { handleCoreRestart } from "./restart-command.js";
 import { isBotControl } from "../client-protocol/bot-messages.js";
 import { isGeneratedVoiceFilename } from "../client-protocol/voice-presentation.js";
-import { backgroundTaskBody, backgroundTaskContext, backgroundTaskReplyTo } from "./background-task-notice.js";
-import { createRunRecord, recordRunEvent } from "./run-record.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  MAX_SUBAGENT_WAKE_DEPTH,
+  backgroundTaskBody,
+  backgroundTaskContext,
+  backgroundTaskReplyTo,
+  beginSubagentTurnRound,
+  buildSubagentWakePrompt,
+  cancelPendingSubagentWakeOnStop,
+  drainPendingSubagentResults,
+  mergeSubagentResultsIntoUserPrompt,
+  supersedePendingSubagentWake,
+} from "./background-task-notice.js";
+import { createContinuationRunRecord, createRunRecord, recordRunEvent, sealRunRecord, summarizeRun } from "./run-record.js";
 import { createScopedRunPresentation, finishScopedRunPresentation } from "./scoped-run-presentation.js";
 import { channelProfile } from "./channel-profile.js";
 import { hostT } from "../locales/index.js";
@@ -73,6 +85,7 @@ import {
   resolveCoreFinalAnswerText,
   splitCoreAnswerIntoCardChunks,
   trimToStreamSafeBoundary,
+  type CoreRunBlock,
   type CoreRunState,
 } from "./card-renderer.js";
 import {
@@ -492,6 +505,7 @@ async function runAcceptedCoreMessage(
       return true;
     }
     const stopped = await stopCoreConversation(input.runtime, normalized.conversationKey, input.stateDir, input.bridge, messageLocale);
+    cancelPendingSubagentWakeOnStop(input.runtime, normalized.conversationKey);
     const { active, droppedBurst } = stopped;
     const stopText = renderCoreConversationStop(stopped, messageLocale);
     if (stopText) {
@@ -857,6 +871,10 @@ async function runAcceptedCoreMessage(
     });
   }
 
+  // A new user message takes priority over any pending background-summary wake;
+  // collected results stay in the conversation mailbox to merge into this turn.
+  supersedePendingSubagentWake(input.runtime, effectiveNormalized.conversationKey);
+
   // A /q message must never batch (preempt-batch mode would merge it into another
   // turn and break its "runs as its own queued turn" guarantee) and must never
   // steer. Treat queueEscape like a command for the batch decision and skip the
@@ -954,6 +972,10 @@ async function enqueueCoreTurn(
     waitNotifyAfterMs: 10_000,
     onWait,
     onSkipped: async () => {
+      if (normalized.internalWake) {
+        input.runtime.queueCards.delete(normalized.messageId);
+        return true;
+      }
       // A task the user cancelled from its card was already acknowledged (card
       // updated to "cancelled") by the stop handler — stay silent here so the
       // skip doesn't post a duplicate notice.
@@ -1749,7 +1771,37 @@ async function runNormalizedCoreMessage(
   );
 
   for (let pause; (pause = input.runtime.chatQueue.pausedUntil(normalized.conversationKey));) await pause;
-  const commandText = extractCoreMessageBody(normalized.text);
+  let internalWakePrompt: string | undefined;
+  if (normalized.internalWake) {
+    const drained = drainPendingSubagentResults(input.runtime, normalized.conversationKey, {
+      forWakeTaskId: normalized.messageId,
+    });
+    if (drained.results.length === 0) {
+      return true;
+    }
+    internalWakePrompt = buildSubagentWakePrompt(drained.results, {
+      timedOut: normalized.internalWake.timedOut,
+      pendingCount: drained.pendingCount,
+    });
+  }
+  const commandText = normalized.internalWake ? "" : extractCoreMessageBody(normalized.text);
+  const turnReplyTo = normalized.internalWake
+    ? (normalized.threadId ? normalized.internalWake.parentMessageId : undefined)
+    : normalized.messageId;
+  const conversationOrigin = normalized.conversationOrigin ?? await input.channel.conversationOrigin?.(normalized.chatId);
+  const wakeDepth = normalized.internalWake?.depth ?? 0;
+  const isDelegatedBotTurn = Boolean(normalized.botSource) && !input.channel.currentTicketNotice?.();
+  const wakeEligible = cfg.subagentWakeParent !== false
+    && !isDelegatedBotTurn
+    && !normalized.projectWorkflow
+    && !normalized.agentBus
+    && !normalized.groupDiscussion
+    && conversationOrigin !== "project-node"
+    && !input.channel.currentProjectWorkflow?.()
+    && !input.channel.currentTicket?.()
+    && wakeDepth < MAX_SUBAGENT_WAKE_DEPTH;
+  const turnAsyncSnapshot = AsyncLocalStorage.snapshot();
+  const turnExecution = input.channel.currentExecution?.();
 
   // Claim the conversation's activeRuns slot — or, when a live /goal pursuit
   // holds it, ATTACH this turn to the pursuit instead (claimLarkRunSlot /
@@ -1766,6 +1818,9 @@ async function runNormalizedCoreMessage(
   let releaseRunSlot: (() => void) | undefined;
   let workflowRecordId: string | undefined;
   let workflowOutcome: "not_started" | "failed" | "delivered" = "not_started";
+  let turnStoppedByUser = false;
+  let scopedRunsRef: ReturnType<typeof createScopedRunPresentation> | undefined;
+  let subagentRound: ReturnType<typeof beginSubagentTurnRound> | undefined;
   const activateRun = (): AbortController => {
     if (!abortController) {
       abortController = new AbortController();
@@ -1782,8 +1837,8 @@ async function runNormalizedCoreMessage(
   try {
     // Never falls through to slash commands or an ordinary chat turn.
     if (normalized.agentBus) return await handleCoreAgentBusRun({ ...input, requestApproval: requestCoreApproval }, normalized, activateRun);
-    const simpleCommandController = isCoreLocalEngineCommand(commandText) ? activateRun() : undefined;
-    if (!normalized.botSource && !normalized.groupDiscussion && await handleCoreSimpleCommand({
+    const simpleCommandController = !normalized.internalWake && isCoreLocalEngineCommand(commandText) ? activateRun() : undefined;
+    if (!normalized.internalWake && !normalized.botSource && !normalized.groupDiscussion && await handleCoreSimpleCommand({
       ...input,
       conversationResume: conversationResume ?? null,
       workspaceOverride: commandWorkspace,
@@ -1798,7 +1853,7 @@ async function runNormalizedCoreMessage(
     const runController = activateRun();
     await transitionQueuedCoreCardToStarted(input.channel, input.runtime, normalized, locale);
 
-    if (!normalized.botSource && !normalized.groupDiscussion && await handleCoreCrewWorkflow({
+    if (!normalized.internalWake && !normalized.botSource && !normalized.groupDiscussion && await handleCoreCrewWorkflow({
       ...input,
       requestApproval: requestCoreApproval,
       abortSignal: runController.signal,
@@ -1808,7 +1863,7 @@ async function runNormalizedCoreMessage(
 
     let downloadedAttachments: DownloadedCoreAttachment[];
     let files: string[];
-    let requestText = normalized.text;
+    let requestText = internalWakePrompt ?? normalized.text;
     let requestOutputDir: string;
     try {
       downloadedAttachments = await downloadCoreAttachments({
@@ -1997,7 +2052,7 @@ async function runNormalizedCoreMessage(
       // A discussion turn always reaches the engine: an archive summary card or
       // an "archive continue" match would replace the speaker's answer.
       runController.signal.throwIfAborted();
-      const workflowResult = normalized.groupDiscussion ? null : await prepareCoreFileWorkflow({
+      const workflowResult = normalized.groupDiscussion || normalized.internalWake ? null : await prepareCoreFileWorkflow({
         stateDir: input.stateDir,
         normalized: { ...normalized, text: requestText },
         commandText,
@@ -2097,6 +2152,12 @@ async function runNormalizedCoreMessage(
       }
       requestOutputDir = path.join(workspaceArtifactRoot(input.stateDir, "output"), safeSegment(normalized.messageId));
       await mkdir(requestOutputDir, { recursive: true });
+      if (!normalized.internalWake && !isDelegatedBotTurn && !normalized.projectWorkflow && !normalized.agentBus && !normalized.groupDiscussion && conversationOrigin !== "project-node" && !input.channel.currentProjectWorkflow?.() && !input.channel.currentTicket?.()) {
+        const pendingSubagents = drainPendingSubagentResults(input.runtime, normalized.conversationKey);
+        if (pendingSubagents.results.length > 0) {
+          requestText = mergeSubagentResultsIntoUserPrompt(pendingSubagents.results, requestText);
+        }
+      }
       runController.signal.throwIfAborted();
     } catch (error) {
       if (isCloudAsrCancelledError(error) || runController.signal.aborted) {
@@ -2141,10 +2202,7 @@ async function runNormalizedCoreMessage(
     // configured budgetUsd. Slash commands (handled above) are not gated.
     const budgetExhausted = await checkBudgetAvailability(input.stateDir, cfg.budgetUsd, locale);
     if (budgetExhausted) {
-      await input.channel.send(normalized.chatId, { text: budgetExhausted.message }, {
-        replyTo: normalized.messageId,
-        replyInThread: Boolean(normalized.threadId),
-      });
+      await input.channel.send(normalized.chatId, { text: budgetExhausted.message }, coreReplyOptions(turnReplyTo, Boolean(normalized.threadId)));
       await appendCoreTimelineEvent(input.stateDir, normalized, {
         type: "turn.completed",
         outcome: "noop",
@@ -2171,6 +2229,7 @@ async function runNormalizedCoreMessage(
     // cards, overflow doc, or markdown). Artifact obligations remain recoverable
     // until every requested upload has a definite platform acknowledgement.
     let answerVisibleToUser = false;
+    const currentSegmentReplyTo = (): string | undefined => runCard?.currentReplyTo?.() ?? turnReplyTo;
     try {
       runController.signal.throwIfAborted();
       // If a "queued" card was already shown for this conversation, take it over
@@ -2184,7 +2243,7 @@ async function runNormalizedCoreMessage(
         chatId: normalized.chatId,
         conversationKey: normalized.conversationKey,
         bridgeChatType: normalized.bridgeChatType,
-        replyTo: normalized.messageId,
+        replyTo: turnReplyTo,
         replyInThread: Boolean(normalized.threadId),
         locale,
         elementStream: cfg.elementStream !== false,
@@ -2200,12 +2259,67 @@ async function runNormalizedCoreMessage(
       if (activeHandle?.abortController === runController) {
         activeHandle.hasRunCard = Boolean(runCard);
       }
+      if (activeRun && runCard?.splitForSteer) {
+        activeRun.splitForSteer = (steerMessageId) => runCard!.splitForSteer!(steerMessageId);
+      }
       const workspaceOverride = await resolveEngineWorkspace();
-      const scopedRuns = createScopedRunPresentation({ channel: input.channel, chatId: normalized.chatId,
-        conversationKey: normalized.conversationKey, replyTo: normalized.messageId,
-        replyInThread: Boolean(normalized.threadId), locale });
+      const round = beginSubagentTurnRound({
+        runtime: input.runtime,
+        conversationKey: normalized.conversationKey,
+        depth: wakeDepth,
+        wakeEligible,
+        enqueueWake: ({ taskId, depth, timedOut }) => {
+          const wakeNormalized: CoreNormalizedBridgeMessage = {
+            ...(normalized.engineOverride ? { engineOverride: normalized.engineOverride } : {}),
+            ...(normalized.workspaceOverride ? { workspaceOverride: normalized.workspaceOverride } : {}),
+            ...(conversationOrigin ? { conversationOrigin } : {}),
+            internalWake: {
+              parentMessageId: normalized.internalWake?.parentMessageId ?? normalized.messageId,
+              depth,
+              ...(timedOut ? { timedOut: true } : {}),
+            },
+            messageId: taskId,
+            chatId: normalized.chatId,
+            ...(normalized.chatMode ? { chatMode: normalized.chatMode } : {}),
+            ...(normalized.chatName ? { chatName: normalized.chatName } : {}),
+            ...(normalized.threadId ? { threadId: normalized.threadId } : {}),
+            senderId: normalized.senderId,
+            ...(normalized.senderName ? { senderName: normalized.senderName } : {}),
+            bridgeChatId: normalized.bridgeChatId,
+            bridgeAccessChatId: normalized.bridgeAccessChatId,
+            bridgeUserId: normalized.bridgeUserId,
+            bridgeChatType: normalized.bridgeChatType,
+            conversationKey: normalized.conversationKey,
+            accessConversationKey: normalized.accessConversationKey,
+            text: "",
+            mentions: [],
+            attachments: [],
+          };
+          const runWake = () => enqueueCoreTurn(input, wakeNormalized, locale, async () => undefined);
+          void turnAsyncSnapshot(() => (
+            input.channel.inConversation
+              ? input.channel.inConversation(normalized.chatId, runWake, turnExecution)
+              : runWake()
+          )).catch(() => undefined);
+        },
+      });
+      subagentRound = round;
+      const scopedRuns = createScopedRunPresentation({
+        channel: input.channel,
+        chatId: normalized.chatId,
+        conversationKey: normalized.conversationKey,
+        replyTo: turnReplyTo,
+        replyInThread: Boolean(normalized.threadId),
+        locale,
+        foldIntoParent: wakeEligible,
+        onScopeStarted: (info) => round.onScopeStarted(info),
+        onScopeSettled: (report) => round.onScopeSettled(report),
+      });
+      scopedRunsRef = scopedRuns;
       const handleEngineEvent = async (event: EngineStreamEvent): Promise<void> => {
         if (event.type === "scoped") { await scopedRuns.apply(event, { foreground: runCard }); return; }
+        if (event.type === "background_task_started") round.onBackgroundTaskStarted(event);
+        else if (event.type === "subagent_activity") round.onSubagentActivity(event);
         if (event.type === "engine_retry" && event.status === "retrying") runCard?.beginAnswerAttempt();
         if (
           (event.type !== "task_notification" || !event.suppressUserDelivery)
@@ -2239,7 +2353,7 @@ async function runNormalizedCoreMessage(
               } : {}),
               conversationKey: normalized.conversationKey,
               bridgeChatType: normalized.bridgeChatType,
-              replyTo: normalized.messageId,
+              replyTo: currentSegmentReplyTo(),
               replyInThread: Boolean(normalized.threadId),
               locale,
             });
@@ -2258,15 +2372,20 @@ async function runNormalizedCoreMessage(
         }
 
         if (event.type !== "task_notification" || event.settlesCurrentTurn || event.suppressUserDelivery) {
-          if (event.type === "task_notification") await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey,
-            replyTo: backgroundTaskReplyTo(event, normalized.messageId, input.channel.profile) }, event);
+          if (event.type === "task_notification") {
+            await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey,
+              replyTo: backgroundTaskReplyTo(event, turnReplyTo, input.channel.profile), foldIntoParent: wakeEligible }, event);
+            round.onTaskNotification(event, locale);
+          }
           return;
         }
 
+        const foldNotification = wakeEligible && event.origin !== "unattributed";
+        const effectiveOrigin = event.origin ?? (foldNotification ? "bound" : undefined);
         const bodyText = backgroundTaskBody(event, locale);
-        const replyTo = backgroundTaskReplyTo(event, normalized.messageId, input.channel.profile);
-        const context = backgroundTaskContext(event, locale);
-        const background = event.origin && context ? { origin: event.origin, context, status: event.reason === "engine_exit" ? "interrupted" : event.status } : undefined;
+        const replyTo = backgroundTaskReplyTo(event, turnReplyTo, input.channel.profile);
+        const context = backgroundTaskContext({ origin: effectiveOrigin }, locale);
+        const background = effectiveOrigin && context ? { origin: effectiveOrigin, context, status: event.reason === "engine_exit" ? "interrupted" : event.status } : undefined;
         const headerText = renderCoreBackgroundTaskHeader(locale, event.status);
         const notificationText = [headerText, context, bodyText.trim()].filter(Boolean).join("\n");
         const notificationFallbackText = [headerText, context, cleanCardText(bodyText, locale)].filter(Boolean).join("\n");
@@ -2299,7 +2418,7 @@ async function runNormalizedCoreMessage(
           bridgeChatId: normalized.bridgeChatId,
           bridgeUserId: normalized.bridgeUserId,
           larkThreadId: normalized.threadId,
-          larkMessageId: normalized.messageId,
+          larkMessageId: turnReplyTo ?? normalized.messageId,
           instanceName: input.instanceName,
           ...(normalized.groupDiscussion ? { allowCronMutations: false, cronMutationContext: "discussion" as const } : {}),
         };
@@ -2329,14 +2448,29 @@ async function runNormalizedCoreMessage(
             const artifactDelivery = await deliverCoreResponse({ ...deliverArgs, text: bodyText, sendText: false });
             notificationDeliveryConfirmed = artifactDelivery.ok;
             if (!artifactDelivery.ok && notificationCard.appBackgroundTask) notificationCard.appBackgroundTask = { ...(notificationCard.appBackgroundTask as object), delivery: "unconfirmed" };
-            if (!await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey, replyTo }, event, artifactDelivery.ok)) await sendCoreCardWithFallback({
-              channel: input.channel,
-              chatId: normalized.chatId,
-              card: notificationCard,
-              fallbackText: notificationFallbackText,
-              options: coreReplyOptions(replyTo, Boolean(replyTo && normalized.threadId)),
-              locale,
-            });
+            if (!await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey, replyTo, foldIntoParent: foldNotification }, event, artifactDelivery.ok)) {
+              if (foldNotification && input.channel.profile === "gateway" && input.channel.supportsScopedRunPresentation?.() !== false) {
+                const rawStatus = event.status?.trim().toLowerCase() ?? "";
+                const fallbackPhase = !artifactDelivery.ok ? "partial" : ["failed", "error"].includes(rawStatus) ? "error"
+                  : event.reason === "engine_exit" || ["stopped", "interrupted", "cancelled", "canceled", "aborted", "killed"].includes(rawStatus) ? "interrupted"
+                  : ["done", "completed", "success", "succeeded"].includes(rawStatus) ? "done" : "partial";
+                const fallbackRecord = createRunRecord();
+                notificationCard.appRun = {
+                  summary: { ...summarizeRun(fallbackRecord, fallbackPhase), foldIntoParent: true },
+                  entries: [],
+                  background: true,
+                  foldIntoParent: true,
+                };
+              }
+              await sendCoreCardWithFallback({
+                channel: input.channel,
+                chatId: normalized.chatId,
+                card: notificationCard,
+                fallbackText: notificationFallbackText,
+                options: coreReplyOptions(replyTo, Boolean(replyTo && normalized.threadId)),
+                locale,
+              });
+            }
           } else if (notificationChunks) {
             // Oversize notification → notification card carrying chunk 1, then the
             // remaining chunks as continuation cards (chunks are pre-sized to fit a
@@ -2369,13 +2503,13 @@ async function runNormalizedCoreMessage(
               text: isWholeResponseFileBlockText(bodyText) ? bodyText : notificationText,
             })).ok;
           }
-          if (!notificationCard) await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey, replyTo }, event, notificationDeliveryConfirmed);
+          if (!notificationCard) await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey, replyTo, foldIntoParent: foldNotification }, event, notificationDeliveryConfirmed);
           if (notificationObligationId) {
             if (notificationDeliveryConfirmed) await markDeliveryDelivered(input.stateDir, notificationObligationId);
             else await markDeliveryFailed(input.stateDir, notificationObligationId, "background delivery remained unconfirmed");
           }
         } catch (error) {
-          await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey, replyTo },
+          await finishScopedRunPresentation({ channel: input.channel, conversationKey: normalized.conversationKey, replyTo, foldIntoParent: foldNotification },
             { ...event, suppressUserDelivery: true }, false).catch(() => undefined);
           if (notificationObligationId) {
             await markDeliveryFailed(input.stateDir, notificationObligationId, redactCoreErrorDetail(error));
@@ -2389,8 +2523,9 @@ async function runNormalizedCoreMessage(
             },
           });
         }
+        round.onTaskNotification(event, locale);
       };
-      const deliveryFollowupGuardActive = isCoreDeliveryFollowupRequest(commandText);
+      const deliveryFollowupGuardActive = !normalized.internalWake && isCoreDeliveryFollowupRequest(commandText);
       // Keep a private copy of the initial engine stream. It is normally only
       // needed by the delivery-followup guard, but it also lets us safely recover
       // complete artifact directives when an engine dies before its result event.
@@ -2578,7 +2713,7 @@ async function runNormalizedCoreMessage(
           ...(normalized.engineOverride ? { engineOverride: normalized.engineOverride } : {}),
           // One native batch message can contain several distinct file versions.
           ...(channelProfile() === "gateway" ? { onAppDelivery: (receipt: AppDeliveryReceipt) => { appDeliveries.set(JSON.stringify([receipt.messageId, receipt.path, receipt.sha256]), receipt); } } : {}),
-          ...(channelProfile() === "gateway" ? { appDeliveryReplyTo: normalized.messageId, appDeliveryCache } : {}),
+          ...(channelProfile() === "gateway" ? { appDeliveryReplyTo: turnReplyTo, appDeliveryCache } : {}),
           abortSignal: runController.signal,
           disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
           onApprovalRequest: async (request) => {
@@ -2590,7 +2725,7 @@ async function runNormalizedCoreMessage(
             conversationKey: normalized.conversationKey,
             bridgeChatType: normalized.bridgeChatType,
             requesterUserId: normalized.bridgeUserId,
-            replyTo: normalized.messageId,
+            replyTo: currentSegmentReplyTo(),
             replyInThread: Boolean(normalized.threadId),
             locale,
             request,
@@ -2660,7 +2795,7 @@ async function runNormalizedCoreMessage(
           // Only this first turn is the owner's message as typed. `requestText` may already carry transcripts and
           // the Bridge adds a quoted message; the repair prompts below are the Host's own. A Bot's message, an
           // agent-bus prompt and a group-discussion turn were not typed by the owner of this conversation.
-          result = await runBridgeTurn(normalized.botSource || normalized.agentBus || normalized.groupDiscussion || normalized.bridgeChatType !== "private"
+          result = await runBridgeTurn(normalized.internalWake || normalized.botSource || normalized.agentBus || normalized.groupDiscussion || normalized.bridgeChatType !== "private"
             ? bridgeTurnInput : { ...bridgeTurnInput, ...(normalized.ownerText ? { authoredText: normalized.ownerText } : {}),
               ...(channelProfile() === "gateway" && normalized.bridgeChatType === "private" && !normalized.historyInputMerged
                 && !normalized.text.trimStart().startsWith("/") && !normalized.goalObjective
@@ -2721,7 +2856,7 @@ async function runNormalizedCoreMessage(
         }
         // Use the sender's complete root set and preflight, not only an optional
         // workspace override. Most instances use the default state workspace.
-        if (!appDeliveries.size && await shouldRepairCoreDeliveryFollowup(commandText, result.text, deliveryPreflight)) {
+        if (!normalized.internalWake && !appDeliveries.size && await shouldRepairCoreDeliveryFollowup(commandText, result.text, deliveryPreflight)) {
           await appendCoreTimelineEvent(input.stateDir, normalized, {
             type: "engine.event",
             outcome: "retry",
@@ -2851,6 +2986,8 @@ async function runNormalizedCoreMessage(
           result = { ...result, text: [result.text, claudeGoalReceiptText(nativeGoalReceipt, locale)].filter((part) => part.trim()).join("\n\n") };
         }
         completedEngineText = result.text;
+        scopedRuns.markForegroundEnded();
+        round.markEngineSettled();
         if (deliveryLedgerEnabled()) {
           // Durable delivery obligation: the engine's answer now exists only in
           // this local. If the process dies before platform ACK, the next boot
@@ -2859,8 +2996,8 @@ async function runNormalizedCoreMessage(
             channel: "lark",
             chatId: normalized.chatId,
             conversationKey: normalized.conversationKey,
-            replyTo: normalized.messageId,
-            replyInThread: Boolean(normalized.threadId),
+            replyTo: currentSegmentReplyTo(),
+            replyInThread: Boolean(currentSegmentReplyTo() && normalized.threadId),
             content: result.text,
             allowLargeContent: channelProfile() === "gateway",
           });
@@ -2916,7 +3053,7 @@ async function runNormalizedCoreMessage(
             channel: input.channel,
             chatId: normalized.chatId,
             chunks: answerChunks,
-            replyOptions: coreReplyOptions(normalized.messageId, Boolean(normalized.threadId)),
+            replyOptions: coreReplyOptions(currentSegmentReplyTo(), Boolean(currentSegmentReplyTo() && normalized.threadId)),
             locale,
           });
           overflowDelivered = true;
@@ -2936,7 +3073,7 @@ async function runNormalizedCoreMessage(
             channel: input.channel,
             createDocument: input.runtime.createDocument,
             chatId: normalized.chatId,
-            replyOptions: coreReplyOptions(normalized.messageId, Boolean(normalized.threadId)),
+            replyOptions: coreReplyOptions(currentSegmentReplyTo(), Boolean(currentSegmentReplyTo() && normalized.threadId)),
             text: result.text,
             locale,
           });
@@ -2962,8 +3099,8 @@ async function runNormalizedCoreMessage(
           channel: input.channel,
           runtime: input.runtime,
           chatId: normalized.chatId,
-          replyTo: normalized.messageId,
-          replyInThread: Boolean(normalized.threadId),
+          replyTo: currentSegmentReplyTo(),
+          replyInThread: Boolean(currentSegmentReplyTo() && normalized.threadId),
           // A group discussion turn speaks; it never creates or changes schedules.
           ...(normalized.groupDiscussion ? { allowCronMutations: false, cronMutationContext: "discussion" as const } : {}),
           text: result.text,
@@ -2981,7 +3118,7 @@ async function runNormalizedCoreMessage(
           bridgeChatId: normalized.bridgeChatId,
           bridgeUserId: normalized.bridgeUserId,
           larkThreadId: normalized.threadId,
-          larkMessageId: normalized.messageId,
+          larkMessageId: turnReplyTo ?? normalized.messageId,
           instanceName: input.instanceName,
         });
         obligationRequiresRecovery = !deliveryResult.ok;
@@ -3101,7 +3238,9 @@ async function runNormalizedCoreMessage(
         return true;
       });
     } catch (error) {
+      scopedRunsRef?.markForegroundEnded();
       if (error instanceof EngineNativeInputUnsentError) {
+        turnStoppedByUser = true;
         if (runCard?.discard) await runCard.discard(error.reason);
         await appendCoreTimelineEvent(input.stateDir, normalized, { type: "turn.completed", outcome: "interrupted", detail: `native_input_${error.reason}` });
         return true;
@@ -3141,6 +3280,7 @@ async function runNormalizedCoreMessage(
       // The engine did not complete, but model calls it made before failing were billed.
       await recordFailedTurnUsage(input.stateDir, error, cfg.budgetUsd);
       const terminal = classifyCoreTurnTermination(error, runController.signal);
+      if (terminal.kind === "interrupted") turnStoppedByUser = true;
       const goalStopNote = cfg.engine === "claude" && (claudeGoalSetTurn || nativeGoalObserved)
         ? hostT(locale, "停止本轮不会清除原生目标。可用 /goal 查询，或用 /goal clear 清除。")
         : "";
@@ -3168,10 +3308,7 @@ async function runNormalizedCoreMessage(
             : terminal.kind === "idle_timeout"
               ? hostT(locale, "{0} 分钟无响应，任务已自动终止。若反复出现，请重启实例。", terminal.minutes)
               : renderCoreUserFacingError(error, "engine", locale),
-        }, {
-          replyTo: normalized.messageId,
-          replyInThread: Boolean(normalized.threadId),
-        });
+        }, coreReplyOptions(currentSegmentReplyTo(), Boolean(currentSegmentReplyTo() && normalized.threadId)));
       }
       await appendCoreTimelineEvent(input.stateDir, normalized, {
         type: "turn.completed",
@@ -3191,6 +3328,10 @@ async function runNormalizedCoreMessage(
     // attached, and deletes the slot only while this turn still owns it (a
     // newer claim is never clobbered).
     releaseRunSlot?.();
+    scopedRunsRef?.markForegroundEnded();
+    subagentRound?.onTurnFinalized({
+      stoppedByUser: turnStoppedByUser || Boolean(abortController?.signal.aborted),
+    });
     // A "queued" card is normally taken over by the run card, whose creation
     // deletes this entry. If it's still tracked, the task finished via an
     // early-return path that never reached that hand-off — most commonly a queued
@@ -3227,6 +3368,12 @@ export interface CoreRunCardController {
   apply(event: EngineStreamEvent): Promise<void>;
   /** The original controller, never a newer conversation run, owns this fence. */
   isFinished?(): boolean;
+  /** Latest segment's replyTo target (tracks accepted mid-turn steers). */
+  currentReplyTo?(): string | undefined;
+  /** Latest segment's published message ID. */
+  currentMessageId?(): string;
+  /** Seal the current segment with `continuedInMessageId` and start a fresh segment under `steerMessageId`. */
+  splitForSteer?(steerMessageId: string): Promise<{ sealedMessageId: string; messageId: string } | undefined>;
   setPhase?(phase: "waiting_approval" | "waiting_answer" | "working"): void;
   /** Start a new engine attempt so repair-turn text cannot reuse an earlier attempt's narration. */
   beginAnswerAttempt(): void;
@@ -3269,9 +3416,39 @@ export async function createCoreRunCardController(input: {
     return undefined;
   }
   const nativeApp = input.channel.profile === "gateway";
+  let currentReplyTo = input.replyTo;
   let state: CoreRunState = initialCoreRunState(input.conversationKey, input.bridgeChatType);
   if (nativeApp) state.nativeRun = createRunRecord();
   let answerAttemptStartBlock = 0;
+  let currentSegmentRawText = "";
+  let currentSegmentTextChunks: string[] = [];
+  let sealedRawText = "";
+  let sealedTextChunks: string[] = [];
+  const inFlightTools = new Map<string, { toolName: string; toolInput?: unknown }>();
+  const seenSteers = new Set<string>();
+  const stripSealedResultPrefix = (rawText: string): string => {
+    if (sealedTextChunks.length === 0 || !rawText) return rawText;
+    const currentTrimmed = currentSegmentTextChunks.join("").trim();
+    const candidates = [...new Set([
+      sealedRawText,
+      sealedTextChunks.join(""),
+      sealedTextChunks.join("\n\n"),
+      sealedTextChunks.join("\n"),
+      sealedRawText.trim(),
+      sealedTextChunks.join("").trim(),
+      sealedTextChunks.join("\n\n").trim(),
+      sealedTextChunks.join("\n").trim(),
+    ])].filter(Boolean).sort((a, b) => b.length - a.length);
+    for (const target of [rawText, rawText.trimStart()]) {
+      for (const prefix of candidates) {
+        if (!target.startsWith(prefix)) continue;
+        const remainder = target.slice(prefix.length);
+        if (currentTrimmed && !remainder.trimStart().startsWith(currentTrimmed)) continue;
+        return remainder.replace(/^(?:\r?\n){1,2}/, "");
+      }
+    }
+    return rawText;
+  };
   if (input.goalObjective && input.goalObjective.trim()) {
     state = { ...state, goalObjective: input.goalObjective.trim() };
   }
@@ -3314,7 +3491,7 @@ export async function createCoreRunCardController(input: {
   // plain inline card when CardKit is unavailable.
   if (sent.fallback) {
     const managed = await sendManagedCard(input.channel, input.chatId, renderCoreRunCard(state, input.locale), {
-      replyTo: input.replyTo,
+      replyTo: currentReplyTo,
       ...(input.replyInThread ? { replyInThread: true } : {}),
     });
     if (managed) {
@@ -3326,7 +3503,7 @@ export async function createCoreRunCardController(input: {
         chatId: input.chatId,
         card: renderCoreRunCard(state, input.locale),
         fallbackText: hostT(input.locale, "任务处理中，可发送 /stop 停止。"),
-        options: coreReplyOptions(input.replyTo, input.replyInThread),
+        options: coreReplyOptions(currentReplyTo, input.replyInThread),
         locale: input.locale,
       });
     }
@@ -3340,21 +3517,28 @@ export async function createCoreRunCardController(input: {
   let degraded = false;
   let consecutiveFullUpdateFailures = 0;
   const FULL_UPDATE_DEGRADE_THRESHOLD = 2;
-  const tryUpdate = async (card: Record<string, unknown>, options?: CardUpdateOptions): Promise<boolean> => {
-    if (handle) {
-      return await updateManagedCard(input.channel, handle, card, options);
+  const tryUpdateTarget = async (
+    targetHandle: ManagedCardHandle | undefined,
+    targetMessageId: string,
+    card: Record<string, unknown>,
+    options?: CardUpdateOptions,
+  ): Promise<boolean> => {
+    if (targetHandle) {
+      return await updateManagedCard(input.channel, targetHandle, card, options);
     }
-    if (!input.channel.updateCard) {
+    if (!input.channel.updateCard || !targetMessageId) {
       return false;
     }
     try {
-      if (options) await input.channel.updateCard(sent.messageId, card, options);
-      else await input.channel.updateCard(sent.messageId, card);
+      if (options) await input.channel.updateCard(targetMessageId, card, options);
+      else await input.channel.updateCard(targetMessageId, card);
       return true;
     } catch {
       return false;
     }
   };
+  const tryUpdate = async (card: Record<string, unknown>, options?: CardUpdateOptions): Promise<boolean> =>
+    await tryUpdateTarget(handle, sent.messageId, card, options);
   // Re-send a card as a NEW message (not an in-place patch). Used as the terminal
   // fallback when every in-place update is rejected — a fresh send dodges the
   // post-interaction patch-revert an inline run card can hit, keeping the finished
@@ -3363,7 +3547,7 @@ export async function createCoreRunCardController(input: {
     card: Record<string, unknown>,
   ): Promise<{ messageId: string } | undefined> => {
     try {
-      return await input.channel.send(input.chatId, { card }, coreReplyOptions(input.replyTo, input.replyInThread));
+      return await input.channel.send(input.chatId, { card }, coreReplyOptions(currentReplyTo, input.replyInThread));
     } catch {
       return undefined;
     }
@@ -3667,7 +3851,7 @@ export async function createCoreRunCardController(input: {
         }
       };
       const freshManaged = await sendManagedCard(input.channel, input.chatId, renderCoreRunCard(state, input.locale), {
-        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+        ...(currentReplyTo ? { replyTo: currentReplyTo } : {}),
         ...(input.replyInThread ? { replyInThread: true } : {}),
       });
       if (freshManaged) {
@@ -3708,8 +3892,134 @@ export async function createCoreRunCardController(input: {
   else input.abortSignal?.addEventListener("abort", stopping, { once: true });
   return {
     isFinished: () => terminal,
+    currentReplyTo: () => currentReplyTo,
+    currentMessageId: () => sent.messageId,
+    ...(nativeApp ? {
+      splitForSteer: async (steerMessageId: string) => {
+        if (!steerMessageId || terminal || input.abortSignal?.aborted || state.status !== "running") {
+          return undefined;
+        }
+        if (seenSteers.has(steerMessageId)) {
+          return undefined;
+        }
+        seenSteers.add(steerMessageId);
+        if (updateTimer) {
+          clearTimeout(updateTimer);
+          updateTimer = undefined;
+          updateDueAt = 0;
+        }
+        if (elementTimer) {
+          clearTimeout(elementTimer);
+          elementTimer = undefined;
+        }
+        const prevReplyTo = currentReplyTo;
+        const sealedSnapshot = state;
+        const visibleText = sealedSnapshot.blocks
+          .filter((b): b is Extract<CoreRunBlock, { kind: "text" }> =>
+            b.kind === "text" && cleanCardText(b.content, input.locale, { sources: sealedSnapshot.webSources }).trim().length > 0)
+          .map((b) => b.content)
+          .join("\n\n");
+        const prevSegmentRawText = currentSegmentRawText;
+        const prevSegmentChunks = [...currentSegmentTextChunks];
+        if (currentSegmentTextChunks.length > 0) {
+          sealedRawText += sealedRawText ? `\n\n${currentSegmentRawText}` : currentSegmentRawText;
+          sealedTextChunks.push(...currentSegmentTextChunks);
+          currentSegmentRawText = "";
+          currentSegmentTextChunks = [];
+        }
+        for (const block of sealedSnapshot.blocks) {
+          if (block.kind === "tool" && block.tool.toolUseId && block.tool.status === "running") {
+            inFlightTools.set(block.tool.toolUseId, {
+              toolName: block.tool.toolName,
+              ...(block.tool.toolInput !== undefined ? { toolInput: block.tool.toolInput } : {}),
+            });
+          }
+        }
+        if (sealedSnapshot.nativeRun) {
+          for (const entry of sealedSnapshot.nativeRun.entries) {
+            if (entry.kind === "tool" && entry.callId && entry.name && ["running", "waiting"].includes(entry.status) && !inFlightTools.has(entry.callId)) {
+              inFlightTools.set(entry.callId, { toolName: entry.name });
+            }
+          }
+        }
+        const splitAt = Date.now();
+        const nextRunRecord = sealedSnapshot.nativeRun
+          ? createContinuationRunRecord(sealedSnapshot.nativeRun, splitAt)
+          : createRunRecord();
+        currentReplyTo = steerMessageId;
+        answerAttemptStartBlock = 0;
+        state = {
+          ...initialCoreRunState(input.conversationKey, input.bridgeChatType),
+          nativeRun: nextRunRecord,
+          ...(sealedSnapshot.webSources ? { webSources: sealedSnapshot.webSources } : {}),
+          ...(sealedSnapshot.goalObjective ? { goalObjective: sealedSnapshot.goalObjective } : {}),
+          ...(sealedSnapshot.plan !== undefined ? { plan: sealedSnapshot.plan } : {}),
+        };
+        firstLiveUpdateDone = false;
+        liveRevision = 0;
+        publishedRevision = -1;
+        nativeFailures = 0;
+        nativeRetryAt = 0;
+        lastNativeUpdateAt = -Infinity;
+        const initialNextCard = renderCoreRunCard(state, input.locale);
+
+        return await enqueuePatch(async () => {
+          const prevHandle = handle;
+          const prevSent = sent;
+          const managed = await sendManagedCard(input.channel, input.chatId, initialNextCard, {
+            replyTo: steerMessageId,
+            ...(input.replyInThread ? { replyInThread: true } : {}),
+          });
+          if (!managed || !managed.messageId) {
+            currentReplyTo = prevReplyTo;
+            sealedRawText = sealedRawText.slice(0, Math.max(0, sealedRawText.length - prevSegmentRawText.length)).replace(/\n\n$/, "");
+            sealedTextChunks.splice(Math.max(0, sealedTextChunks.length - prevSegmentChunks.length), prevSegmentChunks.length);
+            currentSegmentRawText = [prevSegmentRawText, currentSegmentRawText].filter(Boolean).join("");
+            currentSegmentTextChunks = [...prevSegmentChunks, ...currentSegmentTextChunks];
+            if (sealedSnapshot.nativeRun) {
+              for (const entry of nextRunRecord.entries) {
+                sealedSnapshot.nativeRun.entries.push({ ...entry, seq: sealedSnapshot.nativeRun.entries.length + 1 });
+              }
+              sealedSnapshot.nativeRun.phase = nextRunRecord.phase;
+              sealedSnapshot.nativeRun.updatedAt = nextRunRecord.updatedAt;
+              sealedSnapshot.nativeRun.revision = Math.max(sealedSnapshot.nativeRun.revision, nextRunRecord.revision) + 1;
+            }
+            state = {
+              ...state,
+              nativeRun: sealedSnapshot.nativeRun,
+              blocks: [...sealedSnapshot.blocks, ...state.blocks],
+            };
+            return undefined;
+          }
+          if (sealedSnapshot.nativeRun) {
+            sealRunRecord(sealedSnapshot.nativeRun, managed.messageId, splitAt);
+          }
+          const sealedCardState: CoreRunState = {
+            ...sealedSnapshot,
+            status: "done",
+            blocks: sealedSnapshot.blocks.map((block) =>
+              block.kind === "text" && block.streaming ? { ...block, streaming: false } : block,
+            ),
+            reasoning: { ...sealedSnapshot.reasoning, active: false },
+            footer: null,
+            resultText: visibleText,
+            errorText: "",
+          };
+          await tryUpdateTarget(prevHandle, prevSent.messageId, renderCoreRunCard(sealedCardState, input.locale));
+          handle = managed;
+          sent = { messageId: managed.messageId, fallback: false };
+          degraded = false;
+          consecutiveFullUpdateFailures = 0;
+          if (!terminal && liveRevision > 0) {
+            scheduleFullUpdate(true);
+          }
+          return { sealedMessageId: prevSent.messageId, messageId: managed.messageId };
+        });
+      },
+    } : {}),
     setPhase: (phase) => { if (!terminal && state.nativeRun && state.nativeRun.phase !== "stopping") { state.nativeRun.phase = phase; state.nativeRun.revision++; state.nativeRun.updatedAt = Date.now(); scheduleUpdate(true); } },
-    apply: async (event) => {
+    apply: async (rawEvent) => {
+      let event = rawEvent;
       if (event.type === "plan_update" && event.continuation) {
         await enqueuePatch(async () => {
           if (!state.nativeRun || input.abortSignal?.aborted || !["running", "delivering", "done"].includes(state.status)) return;
@@ -3725,6 +4035,34 @@ export async function createCoreRunCardController(input: {
       // rendered state, nor re-arm a patch that would revert the finished card.
       if (terminal) {
         return;
+      }
+      if (event.type === "engine_retry" && event.status === "retrying") {
+        currentSegmentRawText = "";
+        currentSegmentTextChunks = [];
+        sealedRawText = "";
+        sealedTextChunks = [];
+        inFlightTools.clear();
+      } else if (event.type === "assistant_text" && event.text) {
+        currentSegmentRawText += event.delta === true || !currentSegmentRawText ? event.text : `\n\n${event.text}`;
+        currentSegmentTextChunks.push(event.text);
+      } else if ((rawEvent.type === "tool_progress" || rawEvent.type === "tool_result") && rawEvent.toolUseId && inFlightTools.has(rawEvent.toolUseId)) {
+        const saved = inFlightTools.get(rawEvent.toolUseId)!;
+        if (state.nativeRun && !state.nativeRun.entries.some((e) => e.callId === rawEvent.toolUseId)) {
+          const syntheticStart: EngineStreamEvent = {
+            type: "tool_use",
+            toolUseId: rawEvent.toolUseId,
+            toolName: saved.toolName,
+            ...(saved.toolInput !== undefined ? { toolInput: saved.toolInput } : {}),
+          };
+          recordRunEvent(state.nativeRun, syntheticStart);
+          state = applyCoreEngineEvent(state, syntheticStart);
+        }
+        if (rawEvent.type === "tool_result") {
+          inFlightTools.delete(rawEvent.toolUseId);
+          if (!rawEvent.toolName) event = { ...rawEvent, toolName: saved.toolName };
+        }
+      } else if (rawEvent.type === "result") {
+        event = { ...rawEvent, text: stripSealedResultPrefix(rawEvent.text) };
       }
       const previousPhase = state.nativeRun?.phase;
       if (state.nativeRun) { recordRunEvent(state.nativeRun, event); if (input.abortSignal?.aborted) state.nativeRun.phase = "stopping"; }
@@ -3757,11 +4095,11 @@ export async function createCoreRunCardController(input: {
     // Recovery creates a new adapter turn; the card retains sources from all
     // attempts in this run. Resolve before callers clean or split the answer.
     resolveFinalText: (text) => renderCodexWebCitations(
-      resolveCoreFinalAnswerText(state, text, answerAttemptStartBlock), input.locale,
+      resolveCoreFinalAnswerText(state, stripSealedResultPrefix(text), answerAttemptStartBlock), input.locale,
       { sources: state.webSources, preserveUnresolved: true },
     ),
     beginDelivery: async (text): Promise<CoreRunFinishResult> => {
-      const finalText = resolveCoreFinalAnswerText(state, text, answerAttemptStartBlock);
+      const finalText = resolveCoreFinalAnswerText(state, stripSealedResultPrefix(text), answerAttemptStartBlock);
       state = { ...state, finalAnswerBlockStart: answerAttemptStartBlock };
       state = applyCoreEngineEvent(state, { type: "result", text: finalText });
       state = { ...state, status: "delivering" };
@@ -3769,7 +4107,7 @@ export async function createCoreRunCardController(input: {
       return await enqueuePatch(() => finalize(finalText));
     },
     finish: async (text, options): Promise<CoreRunFinishResult> => {
-      const finalText = resolveCoreFinalAnswerText(state, text, answerAttemptStartBlock);
+      const finalText = resolveCoreFinalAnswerText(state, stripSealedResultPrefix(text), answerAttemptStartBlock);
       state = { ...state, finalAnswerBlockStart: answerAttemptStartBlock };
       // Reuse the reducer so non-streaming engines (which emit no incremental
       // assistant_text) still get the final answer seeded into the block stream.
@@ -3780,7 +4118,7 @@ export async function createCoreRunCardController(input: {
       return await enqueuePatch(() => finalize(finalText));
     },
     failDelivery: async (text, errorText): Promise<CoreRunFinishResult> => {
-      const finalText = resolveCoreFinalAnswerText(state, text, answerAttemptStartBlock);
+      const finalText = resolveCoreFinalAnswerText(state, stripSealedResultPrefix(text), answerAttemptStartBlock);
       state = { ...state, finalAnswerBlockStart: answerAttemptStartBlock };
       state = applyCoreEngineEvent(state, { type: "result", text: finalText });
       state = {
@@ -3793,7 +4131,7 @@ export async function createCoreRunCardController(input: {
       return await enqueuePatch(() => finalize(finalText));
     },
     finishPartial: async (text, errorText): Promise<CoreRunFinishResult> => {
-      const finalText = resolveCoreFinalAnswerText(state, text, answerAttemptStartBlock);
+      const finalText = resolveCoreFinalAnswerText(state, stripSealedResultPrefix(text), answerAttemptStartBlock);
       state = { ...state, finalAnswerBlockStart: answerAttemptStartBlock };
       state = applyCoreEngineEvent(state, { type: "result", text: finalText });
       state = {
@@ -3840,7 +4178,7 @@ export async function createCoreRunCardController(input: {
       cancelScheduledUpdate();
       const result = await enqueuePatch(() => finalize(text));
       if (text && !result.shown) await sendCoreMarkdown(input.channel, input.chatId, text, {
-        ...(input.replyTo ? { replyTo: input.replyTo } : {}), ...(input.replyInThread ? { replyInThread: true } : {}),
+        ...(currentReplyTo ? { replyTo: currentReplyTo } : {}), ...(input.replyInThread ? { replyInThread: true } : {}),
       });
     },
     discard: async (reason) => {
@@ -3886,7 +4224,7 @@ async function runAuthorizedCoreTurnWithReactions<T>(
         }
       }
     : run;
-  if (!input.reactionSettings) {
+  if (!input.reactionSettings || normalized.internalWake) {
     return await protectedRun();
   }
   return await withLarkMessageReactions({

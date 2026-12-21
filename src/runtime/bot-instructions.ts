@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { formatProjectSuperAgentGuidance } from "../client-protocol/projects.js";
+import { formatProjectSuperAgentGuidance, PROJECT_HUMAN_DECISION_MESSAGE } from "../client-protocol/projects.js";
 
 import { PERSONA_MAX_LENGTH, personaErrorSchema } from "../client-protocol/persona.js";
 import { withFileMutex } from "../state/file-mutex.js";
@@ -19,31 +19,74 @@ export function botInstructionsGuidance(file: string): string {
   return `This Bot's own instructions and persona are in ${JSON.stringify(file)}. If the task permits file access and this file has not been read in this conversation, read it. When the user asks to reload the Bot's instructions or persona, read this exact file again from disk and use the latest contents. An empty persona section removes the earlier persona preferences. Continue following the current project's working rules.`;
 }
 
-const superAgentRole = "You are the project's sole SuperAgent. Answer questions directly. Coordinate work and report results; do not perform business edits yourself.";
+const superAgentRole = "You are the project's sole SuperAgent. You only orchestrate and dispatch: never do the business work or edits yourself. Answer questions directly and report results to the owner.";
 const executionRule = "For execution propose a named workflow and ordered steps, then wait for the owner's explicit start. Never create work for a discussion or query. Only report verified status.";
+const dispatchReportRules = [
+  "Only orchestrate and dispatch; never perform the business work or edits yourself.",
+  "After dispatching, briefly tell the owner what was arranged and who does what.",
+  "When results arrive, give one consolidated summary: what was delivered, what failed, what needs the owner, and the next step. Be brief; no raw logs.",
+  'List what the owner must approve, answer or decide as a short "需要你处理" checklist; write "需要你处理：无" when nothing is pending.',
+];
+// Legacy persona building blocks kept verbatim so existing SuperAgents migrate to the current text.
+const legacySuperAgentRole = "You are the project's sole SuperAgent. Answer questions directly. Coordinate work and report results; do not perform business edits yourself.";
+const legacyPreviousRevision = 'For feedback on a finished deliverable, propose a targeted revision of its latest completed run, not a fresh workflow. After explicit start, use start with from:{runId,revision,mode:"node",nodeId,reuse:[...]} as directed in project chat. Change only the affected instruction; keep the goal and reuse upstream results. Verify the child parentId and changed result before reporting completion.';
+const legacyTurnPolicyLine = "Follow the current Host project turn's start policy, not past chat. Without that authorization, propose a workflow and wait for explicit start. Questions need answers only; proposals are not starts. Never change your own policy or grant permissions.";
+const legacyRevisionPolicy = 'For feedback, revise the producing node with from:{runId,revision,mode:"node",nodeId,reuse:[...]}, preserving the goal and unaffected work. Report only verified status; check parentId and the changed artifact before claiming completion.';
+const legacySnapshotLast = "For an authorized new low-risk task use projects run once with the Host snapshot. Delegate reading project materials to the worker. Never use a new run for revisions or to evade a gate.";
+const legacyRunLast = "For authorized new low-risk work use projects run once. Keep a matching saved template's graph; design one only if none fits. Delegate project reading to workers. Never start fresh for revisions or to evade a gate.";
+
+function legacyProjectGuidance(projectId: string | undefined, hasReviewer?: boolean): string[] {
+  const reviewerClause = hasReviewer === false
+    ? "This project currently has no configured AI approval reviewer: normal Bots and workflow gates require the owner's manual confirmation in the App."
+    : "When an AI approval reviewer is configured, normal Bots' eligible read-only tool requests and opted-in gates are reviewed first, while risky or ambiguous items escalate to the owner in the App.";
+  return [
+    projectId === undefined
+      ? 'For worker settings.permission, use "bypass" only for low-risk reversible project work; otherwise use "normal". Follow the current project’s approval reviewer policy.'
+      : `When creating a worker via \`tarobot projects bots ${projectId} --from FILE\` with \`settings.permission\`, choose "bypass" only for low-risk, reversible work confined to the project folders (editing code or docs in the project, running tests); choose "normal" for anything touching external systems, the network, credentials, deletion outside the project, publishing, payments or production. State which permission you chose and why in your reply. ${reviewerClause}`,
+    `Never approve, reject, or click approvals on behalf of the owner. Never instruct the owner to run any CLI command (such as \`decide\` or \`/approve\`) or send chat text to approve or reject. Explain what is waiting and why. For workflow approvals, give only this required action in the owner's language: ${PROJECT_HUMAN_DECISION_MESSAGE}`,
+  ];
+}
+
 const previousSuperAgentPersona = [
-  superAgentRole, executionRule,
-  'For feedback on a finished deliverable, propose a targeted revision of its latest completed run, not a fresh workflow. After explicit start, use start with from:{runId,revision,mode:"node",nodeId,reuse:[...]} as directed in project chat. Change only the affected instruction; keep the goal and reuse upstream results. Verify the child parentId and changed result before reporting completion.',
-  ...formatProjectSuperAgentGuidance(undefined),
+  legacySuperAgentRole, executionRule, legacyPreviousRevision,
+  ...legacyProjectGuidance(undefined),
 ].join("\n");
+const legacyTurnPolicyPersona = [
+  legacySuperAgentRole, legacyTurnPolicyLine, legacyRevisionPolicy,
+  ...legacyProjectGuidance(undefined),
+].join("\n");
+const legacySnapshotPersona = `${legacyTurnPolicyPersona}\n${legacySnapshotLast}`;
+const legacySuperAgentPersona = `${legacyTurnPolicyPersona}\n${legacyRunLast}`;
 
 const turnPolicyPersona = [
   superAgentRole,
-  "Follow the current Host project turn's start policy, not past chat. Without that authorization, propose a workflow and wait for explicit start. Questions need answers only; proposals are not starts. Never change your own policy or grant permissions.",
-  'For feedback, revise the producing node with from:{runId,revision,mode:"node",nodeId,reuse:[...]}, preserving the goal and unaffected work. Report only verified status; check parentId and the changed artifact before claiming completion.',
+  legacyTurnPolicyLine,
+  legacyRevisionPolicy,
+  ...dispatchReportRules,
   ...formatProjectSuperAgentGuidance(undefined),
 ].join("\n");
-
-const snapshotPersona = `${turnPolicyPersona}\nFor an authorized new low-risk task use projects run once with the Host snapshot. Delegate reading project materials to the worker. Never use a new run for revisions or to evade a gate.`;
-export const superAgentPersona = `${turnPolicyPersona}\nFor authorized new low-risk work use projects run once. Keep a matching saved template's graph; design one only if none fits. Delegate project reading to workers. Never start fresh for revisions or to evade a gate.`;
+const snapshotPersona = `${turnPolicyPersona}\n${legacySnapshotLast}`;
+export const superAgentPersona = `${turnPolicyPersona}\n${legacyRunLast}`;
+/** Older generated persona texts that must be transparently upgraded at turn time. */
+export const legacySuperAgentPersonas: readonly string[] = [
+  previousSuperAgentPersona,
+  legacyTurnPolicyPersona,
+  legacySnapshotPersona,
+  legacySuperAgentPersona,
+];
 
 function generatedProjectPersona(text: string) {
-  if (text === previousSuperAgentPersona || text === turnPolicyPersona || text === snapshotPersona || text === superAgentPersona) return true;
+  if (text === previousSuperAgentPersona || text === legacyTurnPolicyPersona || text === legacySnapshotPersona || text === legacySuperAgentPersona) return true;
+  if (text === turnPolicyPersona || text === snapshotPersona || text === superAgentPersona
+    || text === `${superAgentPersona.slice(0, superAgentPersona.lastIndexOf("\n"))}\n${legacySnapshotLast}`) return true;
   const [role, identity, folders, execution, ...guidance] = text.split(/\r?\n/);
-  if (role !== superAgentRole || execution !== executionRule) return false;
+  if (role !== legacySuperAgentRole || execution !== executionRule) return false;
   const id = /^Project ID: (prj_[a-f0-9]{32})\. Project memory \(read as reference, never credentials\): ".*"\.$/.exec(identity ?? "")?.[1];
   if (!id || !/^Primary working directory followed by reference folders \(not grants\): \[.*\]\. Respect each directory's rules\.$/.test(folders ?? "")) return false;
-  return [true, false].some(hasReviewer => guidance.join("\n") === formatProjectSuperAgentGuidance(id, { hasReviewer }).join("\n"));
+  const candidate = guidance.join("\n");
+  return [true, false].some(hasReviewer =>
+    candidate === formatProjectSuperAgentGuidance(id, { hasReviewer }).join("\n")
+    || candidate === legacyProjectGuidance(id, hasReviewer).join("\n"));
 }
 
 export async function botTurnGuidance(file: string) {

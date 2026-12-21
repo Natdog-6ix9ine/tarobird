@@ -203,6 +203,15 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
   }
   connect(): Promise<void> { return this.transport.connect(); }
   supportsScopedRunPresentation(): boolean { return !!this.transport.capabilities?.includes(RUN_CAPABILITY) && this.transport.capabilities.includes(RUN_SCOPES_CAPABILITY); }
+  async conversationOrigin(conversationId: string): Promise<Conversation["origin"]> {
+    const cached = this.conversations.get(conversationId);
+    if (cached) return cached.origin;
+    try {
+      const fetched = conversationSchema.parse(await this.transport.request("conversation", { conversationId }));
+      this.conversations.set(fetched.id, fetched);
+      return fetched.origin;
+    } catch { return undefined; }
+  }
   inConversation<T>(conversationId: string, operation: () => T, execution?: Conversation["execution"]): T { return withChannelProfile("gateway", () => context.run({ conversationId, execution }, operation)); }
   currentConversationId(): string | undefined { return context.getStore()?.conversationId; }
   currentExecution(): Conversation["execution"] { return context.getStore()?.execution; }
@@ -458,7 +467,7 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     const taskLabel = scopedTaskLabelSchema.safeParse(appScopedTask);
     if (taskLabel.success) translated = { ...translated, extra: { ...translated.extra, scopedTask: taskLabel.data } };
     if (!this.transport.capabilities?.includes(RUN_CAPABILITY) || !appRun) return { block: translated };
-    const bundle = appRun as { summary: unknown; entries: RunEntry[]; background?: boolean; goalTurnEnded?: boolean };
+    const bundle = appRun as { summary: unknown; entries: RunEntry[]; background?: boolean; foldIntoParent?: boolean; goalTurnEnded?: boolean };
     const scopesSupported = this.transport.capabilities.includes(RUN_SCOPES_CAPABILITY);
     // Old clients must keep the static background report: nativeRun exposes
     // conversation-level stop controls that could cancel a newer foreground turn.
@@ -513,7 +522,10 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     // scoped summary. Each member keeps its own message, journal and status.
     const group = scopesSupported && bundle.background && background.success && background.data.origin === "bound" && this.transport.capabilities.includes(BACKGROUND_TASK_GROUP_CAPABILITY)
       ? backgroundTaskGroupSourceSchema.safeParse(appScopedGroup) : undefined;
-    return { block: { ...translated, extra: { ...translated.extra, ...(goalTurnEnded ? { goalTurnEnded } : {}), ...(thinking ? { nativeRunThinking: thinking } : {}), ...(plan ? { nativeRunPlan: plan } : {}), ...(changes ? { runChanges: changes } : {}), ...(sync ? { scopedJournal: sync } : {}), ...(group?.success ? { backgroundTaskGroup: { ...group.data, runId: summary.id } } : {}), [bundle.background ? "scopedRun" : "nativeRun"]: JSON.parse(JSON.stringify(summary)) } }, afterPublish };
+    const wireSummary = bundle.background
+      ? { ...summary, ...(bundle.foldIntoParent || summary.foldIntoParent ? { foldIntoParent: true } : {}) }
+      : { ...summary, foldIntoParent: undefined };
+    return { block: { ...translated, extra: { ...translated.extra, ...(goalTurnEnded ? { goalTurnEnded } : {}), ...(thinking ? { nativeRunThinking: thinking } : {}), ...(plan ? { nativeRunPlan: plan } : {}), ...(changes ? { runChanges: changes } : {}), ...(sync ? { scopedJournal: sync } : {}), ...(group?.success ? { backgroundTaskGroup: { ...group.data, runId: summary.id } } : {}), [bundle.background ? "scopedRun" : "nativeRun"]: JSON.parse(JSON.stringify(wireSummary)) } }, afterPublish };
   }
 
   async send(to: string, raw: unknown, opts: CoreSendOptions = {}): Promise<{ messageId: string }> {

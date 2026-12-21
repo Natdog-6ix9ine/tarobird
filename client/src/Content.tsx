@@ -15,7 +15,7 @@ import { BackgroundTaskReference, type BackgroundSource } from "./BackgroundTask
 import { RunPresentation } from "./RunPresentation.js";
 import { QueueNotice } from "./QueueNotice.js";
 import { queueNotice } from "../../src/client-protocol/queue-notice.js";
-import { anyRun } from "../../src/client-protocol/run.js";
+import { clientAnyRun } from "./run-continuation.js";
 import { AttachmentPreviewHeader } from "./AttachmentPreviewHeader.js";
 import { AttachmentImage } from "./AttachmentImage.js";
 import { remembersSavedAttachments, restoreSavedAttachment, savedAttachmentKey } from "./android-saved-attachment.js";
@@ -427,7 +427,7 @@ export const MessageContent = memo(function MessageContent({ message, connection
         }
         const fallback = message.authorType === "user" && message.botSource ? steerFallbackReason(block) : undefined;
         if (fallback) return <small key={i} className="prompt-queue-cancelled bot-steer-fallback" role="status">{steerFallbackText(fallback.reason)}</small>;
-        const run = anyRun(block); return run ? <RunPresentation key={i} run={run} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/> : message.authorType === "bot" && isBackgroundReport(block) ? <BackgroundReport key={JSON.stringify([connection.identity.hubPublicKey, connection.identity.deviceId, message.conversationId, message.id, i])} block={block} message={message} source={backgroundSource}/> : <Card key={i} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/>;
+        const run = clientAnyRun(block); return run ? <RunPresentation key={i} run={run} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/> : message.authorType === "bot" && isBackgroundReport(block) ? <BackgroundReport key={JSON.stringify([connection.identity.hubPublicKey, connection.identity.deviceId, message.conversationId, message.id, i])} block={block} message={message} source={backgroundSource}/> : <Card key={i} block={block} connection={connection} message={message} backgroundSource={backgroundSource}/>;
       }
       case "image": {
         // Group only consecutive images, preserving caption/file order and the

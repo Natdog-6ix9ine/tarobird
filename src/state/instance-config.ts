@@ -172,6 +172,8 @@ export interface InstanceConfig {
   steerEnabled: boolean | undefined;
   /** Steer eligibility window in seconds. undefined = default (30); 0 = unlimited (steer any time). */
   steerWindowSeconds: number | undefined;
+  /** Re-invoke the parent Bot to summarize post-turn subagent/background results. undefined/true = enabled (default); false = off. */
+  subagentWakeParent: boolean | undefined;
   timezone: string;
   resume: ResumeState | undefined;
   workspacePath: string | undefined;
@@ -328,6 +330,7 @@ export const DEFAULT_INSTANCE_CONFIG: InstanceConfig = {
   disableRuntimeTimeout: undefined,
   steerEnabled: undefined,
   steerWindowSeconds: undefined,
+  subagentWakeParent: undefined,
   timezone: resolveDefaultCronTimezone(),
   resume: undefined,
   workspacePath: undefined,
@@ -578,6 +581,7 @@ export async function loadInstanceConfig(stateDir: string): Promise<InstanceConf
     config.budgetUsd = base.budgetUsd;
     config.workspacePath = base.workspacePath ?? base.resume?.workspacePath;
     config.role = base.role;
+    if (config.subagentWakeParent === undefined) config.subagentWakeParent = base.subagentWakeParent;
   }
 
   const effort = VALID_EFFORT_LEVELS.includes(config.effort as EffortLevel) ? config.effort as EffortLevel : undefined;
@@ -601,6 +605,7 @@ export async function loadInstanceConfig(stateDir: string): Promise<InstanceConf
     steerWindowSeconds: typeof config.steerWindowSeconds === "number" && Number.isInteger(config.steerWindowSeconds) && config.steerWindowSeconds >= 0
       ? config.steerWindowSeconds
       : undefined,
+    subagentWakeParent: typeof config.subagentWakeParent === "boolean" ? config.subagentWakeParent : undefined,
     timezone: normalizeCronTimezone(config.timezone) ?? DEFAULT_INSTANCE_CONFIG.timezone,
     resume: parseResumeState(config.resume),
     workspacePath: typeof config.workspacePath === "string" && config.workspacePath.trim()

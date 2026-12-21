@@ -61,6 +61,9 @@ export class HubPromptQueue {
     for (const row of rows) {
       const message = await this.store.queuedMessageInTransaction(row.message_id);
       const hidden = !!await this.store.db.get("SELECT 1 FROM message_deletions WHERE user_id=? AND message_id=?", [userId, message.id]);
+      // A Hub-generated internal turn (project SuperAgent final report) is hidden
+      // from the owner's transcript and must not appear as a queued user message either.
+      if (hidden && message.clientMsgId?.startsWith("projectsa_")) continue;
       // An Agent Bus input is stopped through its run, which owns its status.
       const control = command(message);
       const candidate = supported && !row.dispatched && row.targets === 1 && message.authorType === "user" && message.authorId === userId;

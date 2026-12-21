@@ -1,4 +1,5 @@
 import { createDesignBackup, type DesignBackupContent } from "./workbench-design-backup.js";
+import { foldedTaskBlock } from "./background-task-groups.js";
 import { WATCH_MAX_RECEIPTS, WATCH_RETENTION, parseWatchDelivery, watchCommandSchema, watchDeliveryKey, watchDeliveryID, watchIdentityOwner, type WatchDelivery, type WatchEnqueue } from "./apple-watch-contract.js";
 import { isRecordedVoiceFile, markRecordedVoiceFile } from "./voice-recording-marker.js";
 import { isGeneratedVoiceFilename } from "../../src/client-protocol/voice-presentation.js";
@@ -1752,7 +1753,7 @@ export class ClientCache {
             if (message.status !== "deleted") {
               activity.at = Math.max(activity.at, contentAt ?? message.createdAt, message.createdAt);
               if (contentSeq >= activity.lastContentSeq) { Object.assign(activity, projectConversationPreview(message, contentSeq)); activity.lastContentSeq = contentSeq; }
-              if (unreadSeq > state.readSeq) activity.unread[message.id] = unreadSeq;
+              if (unreadSeq > state.readSeq && !foldedTaskBlock(message)) activity.unread[message.id] = unreadSeq;
             }
             staged = await staged.continue();
           }
@@ -1849,7 +1850,8 @@ export class ClientCache {
           if (message.status !== "deleted" && old && message.authorType === "user" && old.activitySeq !== undefined && old.activitySeq === activity.lastContentSeq) {
             Object.assign(activity, projectConversationPreview(message, activity.lastContentSeq));
           }
-          if (!planActivity && message.authorType === "bot" && ["complete", "error"].includes(message.status) && (!old || old.status === "streaming" || old.status === "pending")) activity.unread[message.id] = event.seq;
+          if (foldedTaskBlock(message)) delete activity.unread[message.id];
+          else if (!planActivity && message.authorType === "bot" && ["complete", "error"].includes(message.status) && (!old || old.status === "streaming" || old.status === "pending")) activity.unread[message.id] = event.seq;
           if (message.status === "deleted" && old?.status !== "deleted") {
             delete activity.unread[message.id];
             draftChanged = await this.pruneDeletedReply(tx, message.id);

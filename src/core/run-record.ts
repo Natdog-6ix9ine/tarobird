@@ -4,9 +4,39 @@ import { randomUUID } from "node:crypto";
 import type { EngineStreamEvent } from "../codex/adapter.js";
 import { RUN_BYTE_LIMIT, RUN_ENTRY_LIMIT, isContextMaintenance, type RunEntry, type RunSummary, type RunScope } from "../client-protocol/run.js";
 
-export type RunRecord = { rootScopeId?: string; id: string; startedAt: number; updatedAt: number; revision: number; entries: RunEntry[]; bytes: number; truncated: boolean; phase: RunSummary["phase"]; model?: string; effort?: string; endedAt?: number };
+export type RunRecord = { rootScopeId?: string; id: string; startedAt: number; updatedAt: number; revision: number; entries: RunEntry[]; bytes: number; truncated: boolean; phase: RunSummary["phase"]; model?: string; effort?: string; endedAt?: number; continuedInMessageId?: string; inheritedBackgroundTasks?: string[] };
 export function createRunRecord(model?: string, effort?: string): RunRecord {
   const now = Date.now(); return { id: randomUUID(), startedAt: now, updatedAt: now, revision: 0, entries: [], bytes: 0, truncated: false, phase: "thinking", ...(model ? { model: model.slice(0, 512) } : {}), ...(effort ? { effort: effort.slice(0, 512) } : {}) };
+}
+export function sealRunRecord(record: RunRecord, continuedInMessageId: string, now = Date.now()): void {
+  record.continuedInMessageId = continuedInMessageId;
+  if (!record.endedAt) {
+    record.endedAt = now; record.updatedAt = now; record.revision++;
+    for (const entry of [...record.entries]) if (["running", "waiting"].includes(entry.status)) update(record, { ...entry, revision: record.revision, status: "unknown", endedAt: now }, entry);
+  } else {
+    record.updatedAt = now; record.revision++;
+  }
+}
+export function createContinuationRunRecord(previous: RunRecord, now = Date.now()): RunRecord {
+  const openBackground = new Set([
+    ...(previous.inheritedBackgroundTasks ?? []),
+    ...previous.entries.filter(e => e.name === "background_task_started" && e.callId).map(e => e.callId!),
+  ]);
+  for (const entry of previous.entries) if (entry.name === "background_task_finished" && entry.callId) openBackground.delete(entry.callId);
+  return {
+    id: previous.id,
+    ...(previous.rootScopeId ? { rootScopeId: previous.rootScopeId } : {}),
+    startedAt: now,
+    updatedAt: now,
+    revision: previous.revision + 1,
+    entries: [],
+    bytes: 0,
+    truncated: false,
+    phase: "thinking",
+    ...(previous.model ? { model: previous.model } : {}),
+    ...(previous.effort ? { effort: previous.effort } : {}),
+    ...(openBackground.size ? { inheritedBackgroundTasks: [...openBackground] } : {}),
+  };
 }
 function json(value: unknown): string { try { return JSON.stringify(value, null, 2) ?? ""; } catch { return "[unavailable]"; } }
 // Evidence may fill the journal while many tools still await their receipts.
@@ -232,5 +262,5 @@ export function summarizeRun(record: RunRecord, status: string): RunSummary {
     input = JSON.stringify(labels);
   } catch { /* A truncated input has no reliable semantic label. */ }
   const current = active ? { seq: active.seq, revision: active.revision, kind: active.kind, status: active.status, at: active.at, name: active.name, input } : undefined;
-  return { version: 1, id: record.id, revision: record.revision, phase, startedAt: record.startedAt, updatedAt: record.updatedAt, endedAt: record.endedAt, count: tools.length, completed: tools.filter(e => e.status === "done").length, failed: tools.filter(e => e.status === "error").length, current, truncated: record.truncated, model: record.model, effort: record.effort };
+  return { version: 1, id: record.id, revision: record.revision, phase, startedAt: record.startedAt, updatedAt: record.updatedAt, endedAt: record.endedAt, count: tools.length, completed: tools.filter(e => e.status === "done").length, failed: tools.filter(e => e.status === "error").length, current, truncated: record.truncated, model: record.model, effort: record.effort, ...(record.continuedInMessageId ? { continuedInMessageId: record.continuedInMessageId } : {}) };
 }

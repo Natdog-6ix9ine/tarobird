@@ -19,6 +19,7 @@ export interface CoreResourceDescriptor {
 export interface CoreIncomingMessage {
   decisionActor?: import("../client-protocol/decision-actor.js").VerifiedDecisionActor;
   projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
+  conversationOrigin?: import("../client-protocol/index.js").ConversationOrigin;
   reviewAdmission?: "native";
   nativeInput?: import("../client-protocol/native-input.js").NativeInputObserver;
   botSource?: import("../client-protocol/bot-messages.js").BotSource;
@@ -71,6 +72,9 @@ export interface CoreNormalizedAttachment {
 export interface CoreNormalizedBridgeMessage {
   decisionActor?: import("../client-protocol/decision-actor.js").VerifiedDecisionActor;
   projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
+  conversationOrigin?: import("../client-protocol/index.js").ConversationOrigin;
+  /** Host-internal hidden wake turn summarizing completed background/subagent tasks. */
+  internalWake?: { parentMessageId?: string; depth: number; timedOut?: boolean };
   /** Internal merge marker: no one-to-one native/App message boundary remains. */
   historyInputMerged?: boolean;
   reviewAdmission?: "native";
@@ -146,6 +150,7 @@ export function normalizeCoreMessage(
   return {
     ...(message.decisionActor ? { decisionActor: message.decisionActor } : {}),
     ...(message.projectWorkflow ? { projectWorkflow: message.projectWorkflow } : {}),
+    ...(message.conversationOrigin ? { conversationOrigin: message.conversationOrigin } : {}),
     ...(message.botSource ? { botSource: message.botSource } : {}),
     ...(message.agentBus ? { agentBus: message.agentBus } : {}),
     ...(message.groupDiscussion ? { groupDiscussion: message.groupDiscussion } : {}),

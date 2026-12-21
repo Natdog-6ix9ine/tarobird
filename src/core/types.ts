@@ -47,6 +47,11 @@ export type CardUpdateOptions = { runPlanRefresh?: true };
 export interface CoreChannelLike {
   /** Hub-verified project workflow binding for the currently executing Gateway turn. */
   currentProjectWorkflow?(): import("../client-protocol/decision-actor.js").ProjectWorkflowBinding | undefined;
+  currentTicket?(): import("../client-protocol/index.js").Conversation["ticket"];
+  currentTicketNotice?(): boolean;
+  currentExecution?(): import("../client-protocol/index.js").Conversation["execution"];
+  inConversation?<T>(conversationId: string, operation: () => T, execution?: import("../client-protocol/index.js").Conversation["execution"]): T;
+  conversationOrigin?(chatId: string): import("../client-protocol/index.js").Conversation["origin"] | Promise<import("../client-protocol/index.js").Conversation["origin"]>;
   claimTextDecision?(messageId: string, requestId: string, choice: "once" | "session" | "deny"): Promise<boolean>;
   /** Optional App protocol feature; absent for non-Gateway channels. */
   supportsScopedRunPresentation?(): boolean;

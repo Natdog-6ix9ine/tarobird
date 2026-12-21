@@ -4,6 +4,9 @@ import type { Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { BackgroundTaskGroup, taskGroupOpenedOutsideTurn } from "./BackgroundTaskGroup.js";
 import { taskGroupDisplay, type BackgroundTaskGroup as BackgroundTaskGroupModel } from "./background-task-groups.js";
+import { clientNativeRun, isMessageContinued } from "./run-continuation.js";
+import type { FoldedTask } from "./background-task-groups.js";
+import { FoldedTaskSteps } from "./RunPresentation.js";
 import { nativeRun } from "../../src/client-protocol/run.js";
 import { TurnProcessContext } from "./run-reader-state.js";
 import { ConversationMessageContent } from "./ConversationMessageContent.js";
@@ -22,7 +25,7 @@ import "./workspace-message-row.css";
 
 // Host audio transcription is not a Bot reply, so it never shows Bot typing dots.
 const presence = (message: Message) =>
-  message.authorType !== "bot" || isAgentBusRecord(message) || isTranscriptionMessage(message)
+  message.authorType !== "bot" || isAgentBusRecord(message) || isTranscriptionMessage(message) || isMessageContinued(message)
     ? ""
     : message.status === "streaming"
       ? " is-working"
@@ -70,6 +73,7 @@ export type WorkspaceMessageRowProps = {
   referenceAvailable: boolean;
   backgroundGroup?: BackgroundTaskGroupModel;
   turnGroups?: BackgroundTaskGroupModel[];
+  foldedTasks?: FoldedTask[];
   taskTarget?: { messageId: string; taskId: string };
   userReplies?: UserReply[];
   labels: ReadonlyMap<string, string>;
@@ -129,6 +133,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
   referenceAvailable,
   backgroundGroup,
   turnGroups,
+  foldedTasks,
   taskTarget,
   userReplies,
   labels,
@@ -165,7 +170,8 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
 
   const scheduled = message.groupDiscussion?.role === "input";
   const hasBackgroundGroup = !!backgroundGroup;
-  const completed = turnGroups && message.status === "complete" && message.blocks.some(block => block.type === "card" && nativeRun(block)?.phase === "done");
+  const continued = isMessageContinued(message);
+  const completed = turnGroups && (continued || message.status === "complete" && message.blocks.some(block => block.type === "card" && clientNativeRun(block)?.phase === "done"));
   const target = focusRequest?.taskId ?? focusRequest?.messageId;
   const folded: ReactNode[] = [], visible: ReactNode[] = [];
   for (const group of turnGroups ?? []) {
@@ -276,8 +282,8 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
                 </button>
                 <button
                   aria-label={t("转发消息")}
-                  title={message.status === "streaming" ? t("生成完成后可转发") : t("转发消息")}
-                  disabled={!["complete", "error"].includes(message.status)}
+                  title={!continued && message.status === "streaming" ? t("生成完成后可转发") : t("转发消息")}
+                  disabled={!continued && !["complete", "error"].includes(message.status)}
                   onClick={(event) => onForward(message, event.currentTarget)}
                 >
                   <Forward size={13} />
@@ -313,7 +319,7 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
                 focusRequest={focusRequest}
               />
             ) : (
-              <TurnProcessContext.Provider value={folded.length ? folded : null}>
+              <TurnProcessContext.Provider value={foldedTasks?.length ? <>{folded}<FoldedTaskSteps tasks={foldedTasks} connection={connection}/></> : folded.length ? folded : null}>
               <ConversationMessageContent
                 taskTarget={taskTarget}
                 focusRequest={focusRequest}

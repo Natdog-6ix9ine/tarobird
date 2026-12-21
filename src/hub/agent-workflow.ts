@@ -1,4 +1,5 @@
 import { horizontalGraph, repairGraphLayout } from "../client-protocol/project-layout.js";
+import type { HubEvent } from "../client-protocol/index.js";
 import { createHash } from "node:crypto";
 import {
   agentHandoffSendSchema,
@@ -120,8 +121,11 @@ type RecordState = Omit<AgentWorkflowState, "run"> & { run?: Run };
 
 const prefix = "agent-workflow:conversation:";
 const reportPrefix = "project-workflow-report:";
+const saReportPrefix = "project-sa-report:";
 const snapshotPrefix = "project-workflow-files:";
 const dispatchIntentKey = (intentId: string) => `project-dispatch-intent:v1:${intentId}`;
+/** A busy or unreachable SuperAgent gets this long to answer a final report prompt before the static fallback posts. */
+export const PROJECT_SA_REPORT_TIMEOUT_MS = 2 * 60_000;
 
 type Report = {
   due: number;
@@ -132,6 +136,17 @@ type Report = {
   completed?: number;
   runs?: { id: string; revision: number; gate?: { nodeId: string; round: number } }[];
   standalone?: boolean;
+};
+
+/** One hidden SuperAgent turn for a finished workflow run and the static report held as its fallback. */
+type SaReport = {
+  conversationId: string;
+  source: string;
+  owner: string;
+  promptMessageId: string;
+  createdAt: number;
+  text: string;
+  runs?: { id: string; revision: number }[];
 };
 
 const isActive = (run: Run | undefined) => run?.state === "ready" || run?.state === "queued";
@@ -229,6 +244,124 @@ function reportEntry(run: Run, now: number) {
     lines.push(flow.artifacts.dir ? "完整结果见工作流画布「产物」或 `最终结果.md`。" : "产物未能写入，请在工作流画布中查看完整结果。");
   }
   return lines.filter(Boolean).join("\n\n");
+}
+
+/** The existing static report for one finished run, kept as the guaranteed fallback. */
+function finalReportPayload(run: Run, now: number) {
+  const text = [reportEntry(run, now), "工作流更新 · 1｜在工程对话上方打开「工作流」，查看「产物」或处理待办。"].join("\n\n");
+  const runs = run.artifacts ? [{ id: run.id, revision: run.revision }] : undefined;
+  return { text, ...(runs ? { runs } : {}) };
+}
+
+const nodeStateLabel: Record<string, string> = {
+  waiting: "等待中",
+  approval: "待审批",
+  queued: "执行中",
+  completed: "已完成",
+  skipped: "已跳过",
+  failed: "失败",
+  paused: "已暂停",
+};
+
+const nodeIssueLabel: Record<string, string> = {
+  approval_rejected: "审批被拒绝",
+  upstream_rejected: "上游节点被拒绝",
+  project_pending_duplicate: PROJECT_DUPLICATE_MESSAGE,
+  missing_or_failed_reply: "未返回有效结果",
+  connection_or_permission: "连接或权限失败",
+  interrupted: "已中断",
+  stop_unconfirmed: "停止尚未确认",
+  project_bot_not_borrowable: "来源工程已关闭借用",
+  timeout: "已超时",
+};
+
+function reportPreviewLine(text: string, max: number) {
+  const clean = text.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+function nodeFailureReason(node: NonNullable<ProjectFlow["progress"]>[number]): string | undefined {
+  const parts: string[] = [];
+  if (node.issue) parts.push(nodeIssueLabel[node.issue] ?? node.issue);
+  const review = node.gateReview && (node.gateReview.state === "deny" || node.gateReview.state === "escalate")
+    ? node.gateReview
+    : node.review && (node.review.state === "deny" || node.review.state === "escalate") ? node.review : undefined;
+  const reason = review?.reason?.trim();
+  if (reason && !parts.includes(reason)) parts.push(reason);
+  return parts.length ? parts.join("；") : undefined;
+}
+
+/** One internal turn for the SuperAgent: enough structured facts to write the owner's project-lead summary. */
+function saReportPrompt(run: Run, now: number) {
+  const flow = projectFlow(run);
+  const seconds = Math.max(0, Math.round(((flow.finishedAt ?? now) - flow.createdAt) / 1000));
+  const duration = `${seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ` : ""}${seconds % 60} 秒`;
+  const name = `工作流「${flow.name.replace(/[\r\n\u2028\u2029]+/g, " ")}」`;
+  const hasCompletedBranch = Boolean(flow.progress?.some(item => item.state === "completed"));
+  const status =
+    flow.state === "completed"
+      ? "✅ 已完成"
+      : flow.issue === "stopped"
+        ? "⏹ 已停止"
+        : flow.state === "paused"
+          ? "⏸ 已暂停待处理"
+          : flow.issue === "approval_rejected" && hasCompletedBranch
+            ? "⚠️ 部分完成（含已拒绝分支）"
+            : "⚠️ 失败";
+  const lines: string[] = [
+    "[内部任务 · 工作流结果汇报]",
+    `${name}已结束：${status}，用时 ${duration}。`,
+    ...(run.text?.trim() ? [`目标：${reportPreviewLine(run.text, 600)}`] : []),
+    "",
+    "节点状态：",
+  ];
+  const nodes = flow.graph?.nodes ?? [];
+  const progress = flow.progress ?? [];
+  if (!progress.length) lines.push("- （无节点记录）");
+  const ownerActions: string[] = [];
+  for (const [index, node] of progress.entries()) {
+    const title = nodes[index]?.title ?? `步骤 ${index + 1}`;
+    const label = nodeStateLabel[node.state] ?? node.state;
+    const reason = nodeFailureReason(node);
+    const preview = reportPreviewLine(node.result || node.history?.at(-1)?.text || "", 360);
+    lines.push(`${index + 1}. ${title} — ${label}${reason ? `（${reason}）` : ""}${preview ? `：${preview}` : ""}`);
+    if (node.state === "approval" && !node.approved) {
+      const gateReason = node.gateReview?.reason?.trim();
+      ownerActions.push(`审批「${title}」${gateReason ? `：${gateReason}` : ""}`);
+    } else if (node.issue === "approval_rejected") {
+      ownerActions.push(`决定是否修改或重试被拒绝的分支「${title}」`);
+    } else if (node.issue === "project_bot_not_borrowable") {
+      ownerActions.push(`重新开启借用或更换「${title}」的执行 Bot`);
+    } else if (node.issue === "stop_unconfirmed") {
+      ownerActions.push(`确认「${title}」是否已停止，勿重复执行`);
+    } else if (node.issue === "missing_or_failed_reply" || node.issue === "connection_or_permission" || node.issue === "interrupted") {
+      ownerActions.push(`决定是否重试失败的节点「${title}」`);
+    } else if (node.gateReview?.state === "escalate" || node.gateReview?.state === "deny") {
+      ownerActions.push(`查看「${title}」的审批结论${node.gateReview.reason ? `：${node.gateReview.reason}` : ""}`);
+    }
+  }
+  if (flow.issue === "approval_required" && !ownerActions.length) ownerActions.push("在 App 的工作流待审批面板中确认待审批节点");
+  if (flow.issue === "review_limit") ownerActions.push("打开工作流，决定是否再执行一轮");
+  if (flow.issue === "inactive_review_target") ownerActions.push("修改返工目标或重新判断分支");
+  if (flow.issue === "manual_pause") ownerActions.push("确认是否从断点继续");
+  if (flow.issue === "stopped") ownerActions.push("确认是否从断点继续");
+  lines.push("", "需要你处理：", ...(ownerActions.length ? ownerActions.map(item => `- ${item}`) : ["- 无"]));
+  const sinks = flow.state === "completed" ? graphOutput(flow.graph, flow.progress).sinks : [];
+  if (sinks.length) lines.push("", `最终交付节点：${sinks.map(({ title }) => title).join("、")}`);
+  if (run.artifacts) {
+    const files = run.artifacts.files ?? [];
+    const total = run.artifacts.totalFiles;
+    lines.push("", "产物：", ...(run.artifacts.dir ? [`- 目录：${run.artifacts.dir}`] : ["- 产物未能写入，完整结果见工作流画布。"]),
+      ...(files.length ? [`- 文件：${files.slice(0, 12).join("、")}${total && total > 12 ? ` 等共 ${total} 个` : ""}`] : []));
+  } else {
+    lines.push("", "产物：未写入产物文件，完整结果见工作流画布。");
+  }
+  lines.push(
+    `运行 ID：${run.id}（revision ${run.revision}）`,
+    "",
+    "Report to the owner like a project lead: what was delivered, what failed, what needs the owner (approvals/questions), next step. Be brief; no raw logs. Use the owner's language. Only use the run data above; never invent results, start a new workflow or do the work yourself.",
+  );
+  return lines.join("\n");
 }
 
 function assignedGraph(graph: ProjectGraph | undefined, steps: Run["config"]["steps"], approvalBots?: string[], includeEffectiveGates = false) {
@@ -1179,6 +1312,7 @@ export class AgentWorkflows {
     for (const key of this.waits.keys()) if (!active.has(key)) this.waits.delete(key);
     await Promise.all(rows.map(({ key }) => (this.locks.has(key) ? undefined : this.exclusive(key, () => this.advance(key)))));
     await this.flushReports();
+    await this.settleSaReports();
   }
 
   private async finishProjectRun(key: string, conversationId: string, run: Run, folder?: string) {
@@ -1189,15 +1323,113 @@ export class AgentWorkflows {
     const snapshotKey = snapshotPrefix + run.id;
     const baseline = await this.store.db.serial(() => this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [snapshotKey]));
     const artifacts = await persistProjectArtifacts(folder ?? "", projectFlow(run), run.finishedAt!, baseline && JSON.parse(baseline.value));
-    return this.store.db.transaction(async () => {
+    const events: HubEvent[] = [];
+    const flow = await this.store.db.transaction(async () => {
       const latest = await this.read(key);
       if (latest.run?.id !== run.id || latest.run.revision !== run.revision || latest.run.artifacts) return projectFlow(latest.run ?? run);
       latest.run.artifacts = artifacts;
       if (run.issue !== "stopped") await this.store.db.run("DELETE FROM meta WHERE key=?", [snapshotKey]);
       await this.write(key, latest);
-      await this.queueReport(conversationId, latest.run);
+      await this.queueFinalReport(conversationId, latest.run, events);
       return projectFlow(latest.run);
     });
+    if (events.length) this.store.emitCommitted(events);
+    return flow;
+  }
+
+  /** A finished run is reported by the SuperAgent itself when it is online; otherwise the existing static report posts immediately. */
+  private async queueFinalReport(conversationId: string, run: Run, events: HubEvent[]) {
+    const key = `${saReportPrefix}${conversationId}:${run.id}:${run.revision}`;
+    if (await this.store.db.get("SELECT 1 FROM meta WHERE key=?", [key])) return;
+    const target = await this.store.db.get(
+      `SELECT 1 FROM conversations c JOIN conversation_members m ON c.id=m.conversation_id
+      JOIN bots b ON m.member_id=b.id WHERE c.id=? AND c.owner_id=? AND c.hidden=0 AND c.archived=0 AND m.member_type='bot' AND b.id=? AND b.deleted_at IS NULL`,
+      [conversationId, run.ownerId, run.config.sourceBotId],
+    );
+    if (!target) {
+      await this.queueReport(conversationId, run);
+      return;
+    }
+    const bot = await this.store.db.get<{ online: number }>("SELECT online FROM bots WHERE id=? AND deleted_at IS NULL", [run.config.sourceBotId]);
+    if (!bot?.online) {
+      await this.queueReport(conversationId, run);
+      return;
+    }
+    const now = this.now();
+    const payload = finalReportPayload(run, now);
+    const clientMsgId = `projectsa_${digest(`${conversationId}:${run.id}:${run.revision}`).slice(0, 32)}`;
+    let sent;
+    try {
+      sent = await this.store.sendMessageInTransaction(run.ownerId, { conversationId, clientMsgId, text: saReportPrompt(run, now), attachments: [], previewUrl: null });
+    } catch {
+      // Fall back to the durable static report when the SuperAgent chat cannot accept a turn.
+      await this.queueReport(conversationId, run);
+      return;
+    }
+    if (sent.duplicate) return;
+    const promptMessageId = sent.message.id;
+    // The internal prompt is a real queued Bot turn, hidden from the owner by the
+    // existing personal-hidden marker (also suppresses pushes/search and the prompt queue).
+    await this.store.db.run("INSERT OR IGNORE INTO message_deletions(user_id,message_id,deleted_at) VALUES(?,?,?)", [run.ownerId, promptMessageId, now]);
+    await this.store.db.run("UPDATE push_outbox SET status='cancelled' WHERE status='pending' AND json_extract(payload_json,'$.messageId')=?", [promptMessageId]);
+    const report: SaReport = { conversationId, source: run.config.sourceBotId, owner: run.ownerId, promptMessageId, createdAt: now, text: payload.text, ...(payload.runs ? { runs: payload.runs } : {}) };
+    await this.write(key, report);
+    if (sent.event) events.push(sent.event);
+  }
+
+  /** Settles hidden SuperAgent report turns: a completed reply wins; failed or overdue turns fall back to the static report. */
+  private async settleSaReports() {
+    const rows = await this.store.db.serial(() =>
+      this.store.db.all<{ key: string }>("SELECT key FROM meta WHERE key GLOB ? ORDER BY rowid", [`${saReportPrefix}*`]),
+    );
+    for (const { key } of rows) {
+      let stop: { botId: string; conversationId: string; userId: string; messageId: string } | undefined;
+      let event: HubEvent | undefined;
+      try {
+        event = await this.store.db.transaction(async () => {
+          await this.admit();
+          const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
+          if (!row) return;
+          const report: SaReport = JSON.parse(row.value);
+          const replies = await this.store.db.all<{ id: string; status: string }>(
+            "SELECT id,status FROM messages WHERE conversation_id=? AND reply_to=? AND author_id=? AND author_type='bot' AND status!='deleted' ORDER BY created_at DESC, id DESC",
+            [report.conversationId, report.promptMessageId, report.source],
+          );
+          if (replies.some(reply => reply.status === "complete")) {
+            await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
+            return;
+          }
+          const delivery = await this.store.db.get<{ status: string; dispatched: number }>(
+            "SELECT status,dispatched FROM deliveries WHERE message_id=? AND bot_id=?", [report.promptMessageId, report.source]);
+          const failed = replies.some(reply => reply.status === "error") || (delivery && ["failed", "cancelled"].includes(delivery.status));
+          const expired = this.now() - report.createdAt >= PROJECT_SA_REPORT_TIMEOUT_MS;
+          if (!failed && !expired) return;
+          const target = await this.store.db.get(
+            `SELECT 1 FROM conversations c JOIN conversation_members m ON c.id=m.conversation_id
+            JOIN bots b ON m.member_id=b.id WHERE c.id=? AND c.owner_id=? AND c.hidden=0 AND c.archived=0 AND m.member_type='bot' AND b.id=? AND b.deleted_at IS NULL`,
+            [report.conversationId, report.owner, report.source],
+          );
+          if (!target) {
+            await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
+            return;
+          }
+          // Cancel an undelivered prompt so a late SuperAgent turn is skipped; stop one already dispatched.
+          await this.store.db.run("UPDATE deliveries SET status='cancelled' WHERE message_id=? AND bot_id=? AND status='pending'", [report.promptMessageId, report.source]);
+          if (delivery?.dispatched) stop = { botId: report.source, conversationId: report.conversationId, userId: report.owner, messageId: report.promptMessageId };
+          const result = await this.store.publishBotMessageInTransaction(report.source, {
+            conversationId: report.conversationId,
+            blocks: [{ type: "text", text: report.text, ...(report.runs?.length ? { workflowRuns: report.runs } : {}) }],
+          });
+          await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
+          return result.event;
+        });
+      } catch {
+        // Keep the durable pending record for the next tick; a transient failure must never drop the owner's report.
+        continue;
+      }
+      if (stop && this.stopTurn) await this.stopTurn(stop.botId, stop.conversationId, stop.userId, stop.messageId).catch(() => undefined);
+      if (event) this.store.emitCommitted([event]);
+    }
   }
 
   private async queueProgress(conversationId: string, previous: Run, run: Run) {

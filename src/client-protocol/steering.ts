@@ -4,6 +4,9 @@ import { idSchema, textSchema } from "./index.js";
 import { botSourceSchema } from "./bot-messages.js";
 import { workbenchContextSchema } from "./workbench.js";
 
+/** Worker accepts `messageId` on every `steer` call so an accepted steer can start a continuation reply under that user message. */
+export const STEER_CONTINUATION_CAPABILITY = "steering.continuation.v1";
+
 /** `control_forbidden`: a Bot steer whose text is a control command (issue #62); the Hub refuses those first. */
 export const steerReasonSchema = z.enum(["unsupported", "idle", "stale", "binding_changed", "queued", "not_ready", "uncertain", "control_forbidden"]);
 /** `background-review` is only an input target: Claude is reviewing a finished

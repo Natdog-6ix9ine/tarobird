@@ -3,7 +3,7 @@ import { AGENT_BUS_STAGE_EXTRA, agentBusStageRecordSchema } from "./agent-bus.js
 import { backgroundTaskNotice, backgroundTaskStatus } from "./background-task.js";
 import { queueNotice } from "./queue-notice.js";
 import { isTranscriptionMessage } from "./voice-presentation.js";
-import { isRunActive, anyRun, nativeRun } from "./run.js";
+import { isRunActive, anyRun, nativeRun, hasFoldedScopedRun } from "./run.js";
 import type { CardElement, Message } from "./index.js";
 import type { NotificationTopic, PushPayload } from "./push.js";
 
@@ -137,6 +137,8 @@ function digest(message: Message, copy: Copy): Digest {
  * images or audio; either enabled topic admits a mixed reply-with-files. */
 export function classifyNotification(message: Message): NotificationClass | undefined {
   if (message.authorType !== "bot" || !["complete", "error"].includes(message.status)) return;
+  // Folded sub-task/background results belong to the parent turn; only the parent's summary notifies.
+  if (hasFoldedScopedRun(message)) return;
   // Queue bookkeeping is neither an answer nor a request requiring attention.
   // The actual run or delivery failure publishes its own notification.
   if (message.blocks.some(block => block.type === "card" && queueNotice(block, message))) return;
@@ -151,6 +153,8 @@ export function classifyNotification(message: Message): NotificationClass | unde
     const stage = agentBusStageRecordSchema.safeParse(block.extra?.[AGENT_BUS_STAGE_EXTRA]);
     return stage.success && stage.data.status === "cancelled";
   })) return;
+  // A mid-turn segment sealed on an accepted steer is not the end of the reply.
+  if (message.blocks.some(block => block.type === "card" && nativeRun(block)?.continuedInMessageId)) return;
   const runs = message.blocks.flatMap(block => block.type === "card" ? anyRun(block) ?? [] : []);
   // Older Gateways can mark the envelope complete while artifacts are still
   // being delivered. Wait for the native run's actual terminal update.

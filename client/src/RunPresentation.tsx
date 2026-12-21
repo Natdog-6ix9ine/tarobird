@@ -34,7 +34,10 @@ import { isContextMaintenance } from "../../src/client-protocol/run.js";
 import { runThinkingPreview } from "../../src/client-protocol/run-thinking.js";
 import { runPlanPreview } from "../../src/client-protocol/run-plan.js";
 import { RunPlanList, RunPlanPanel } from "./RunPlanPanel.js";
+import { continuedInMessageId } from "./run-continuation.js";
 import { runReportExcerpt } from "./run-presentation.js";
+import { runProse } from "./run-presentation.js";
+import type { FoldedTask } from "./background-task-groups.js";
 import "./run-presentation.css";
 
 type View = { after: number; before?: number; tail?: boolean; history: number[]; query: string; expanded: Set<number>; scroll: number };
@@ -42,7 +45,7 @@ const views = new Map<string, View>(); // UI position only; never retain raw log
 function position(key: string): View { let value = views.get(key); if (!value) { value = { after: 0, history: [], query: "", expanded: new Set(), scroll: 0 }; views.set(key, value); } while (views.size > 64) views.delete(views.keys().next().value!); return value; }
 const activePhase = (phase: RunSummary["phase"]) => !["done", "partial", "error", "stopped", "interrupted"].includes(phase);
 
-export function RunPresentation({ run, block, message, connection, backgroundSource, compact = false, compactReturnFocus }: { compactReturnFocus?: React.RefObject<HTMLButtonElement | null>; compact?: boolean; run: RunSummary; block: Extract<Block, { type: "card" }>; message: Message; connection: HubConnection; backgroundSource?: BackgroundSource }) {
+export function RunPresentation({ run, block, message, connection, backgroundSource, compact = false, compactReturnFocus, foldedLabel }: { compactReturnFocus?: React.RefObject<HTMLButtonElement | null>; compact?: boolean; run: RunSummary; block: Extract<Block, { type: "card" }>; message: Message; connection: HubConnection; backgroundSource?: BackgroundSource; foldedLabel?: string }) {
   const requestStop = useContext(TurnStopContext);
   const turnProcess = useContext(TurnProcessContext);
   useLocale(); const hostActive = useContext(RuntimeHostActiveContext);
@@ -84,11 +87,12 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     };
     stopWidthSettle(); settle.frame = requestAnimationFrame(follow);
   };
-  const goalTurnEnded = isGoalTurnEnded(block, run);
+  const continued = !scoped && continuedInMessageId(block) !== undefined;
+  const goalTurnEnded = !continued && isGoalTurnEnded(block, run);
   const taskLabel = scopedTaskLabelSchema.safeParse(block.extra?.scopedTask);
   const scopeUnsupported = scoped && state.runScopesAvailable === false;
   const sync = scopedJournal(block, run);
-  const active = !message.historyContext && activePhase(run.phase);
+  const active = !continued && !message.historyContext && activePhase(run.phase);
   const thinking = runThinkingPreview(block, run);
   const planPreview = runPlanPreview(block, run);
   const disconnected = active && (state.status !== "online" || !state.bots.find(bot => bot.id === message.authorId)?.online);
@@ -99,7 +103,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const reportedStopping = active && run.phase === "stopping";
   const stopState = stopWait ? stopOutcome(stopWait, connection.stopReceipt(), stopExpired === stopWait) : reportedStopping ? "waiting" : undefined;
   const waiting = active && stopState === "waiting";
-  const phase = interrupted ? "interrupted" : message.status === "error" && run.phase === "done" ? "error" : waiting ? "stopping" : run.phase;
+  const phase: RunSummary["phase"] = continued ? "done" : interrupted ? "interrupted" : message.status === "error" && run.phase === "done" ? "error" : waiting ? "stopping" : run.phase;
   const [now, setNow] = useState(Date.now);
   const ticking = active && !disconnected && !interrupted && !scopeUnsupported && hostActive;
   useEffect(() => {
@@ -117,7 +121,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   }, [stopWait]);
   // A retry is a new explicit click on this card, for this run's Bot only.
   const stop = async () => {
-    if (message.historyContext || scoped || waiting || disconnected) return;
+    if (continued || message.historyContext || scoped || waiting || disconnected) return;
     const previous = stopWait;
     let request: StopWait | undefined;
     const beforeSend = () => { request = { receipt: connection.stopReceipt() }; setStopWait(request); setError(""); };
@@ -129,9 +133,10 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     catch { setStopWait(current => current === request ? previous : current); setError(t("停止请求未发送，请恢复连接后重试。")); }
   };
   const notice = backgroundTaskNotice(block);
-  const finished = phase === "done" && message.status === "complete" && !notice?.delivery && (!notice?.status || notice.status === "done") && !scopeUnsupported;
-  const { prose, intermediate } = useMemo(() => runOutput(block, finished), [block, finished]);
-  const backgroundNote = block.elements.find(entry => entry.id === "run_background_note")?.text;
+  const finished = continued ? !scopeUnsupported : phase === "done" && message.status === "complete" && !notice?.delivery && (!notice?.status || notice.status === "done") && !scopeUnsupported;
+  const { prose: rawProse, intermediate } = useMemo(() => runOutput(block, finished), [block, finished]);
+  const prose = useMemo(() => continued ? rawProse.filter(entry => entry.id !== "run_empty_answer") : rawProse, [continued, rawProse]);
+  const backgroundNote = continued ? undefined : block.elements.find(entry => entry.id === "run_background_note")?.text;
   const previous = useRef({ key, finished });
   useLayoutEffect(() => {
     const settled = previous.current.key === key && !previous.current.finished && finished;
@@ -158,7 +163,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   const phaseLabel = notice?.delivery === "unconfirmed" ? t("交付未确认") : scopeUnsupported && active ? t("最后状态待确认") : disconnected ? t("连接中断，当前状态待确认") : active && run.current && phase === "working" ? runEntryTitle(run.current) : phase === "done" && backgroundNote ? t("本轮已回复") : scoped && phase === "partial" ? t("最终状态未确认") : goalTurnEnded ? t("本轮已结束") : runPhaseLabel(phase);
   const [reveal, setReveal] = useState<{ key: string; expanded: boolean }>();
   const revealKey = key + (finished ? ":done" : active && !interrupted ? ":live" : ":attention");
-  const revealed = reveal?.key === revealKey ? reveal.expanded : !finished;
+  const revealed = reveal?.key === revealKey ? reveal.expanded : foldedLabel === undefined && !finished;
   const detailId = useId(), processId = useId();
   const panelTrigger = useRef<HTMLButtonElement>(null);
   const [overflowSlot, setOverflowSlot] = useState<HTMLSpanElement | null>(null);
@@ -226,13 +231,13 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
     const status = notice?.delivery === "unconfirmed" ? t("交付未确认") : uncertain ? t("待确认") : phase === "done" ? t("完成") : phase === "error" ? t("失败") : ["stopped", "interrupted"].includes(phase) ? t("已停止") : ["waiting_approval", "waiting_answer"].includes(phase) ? t("等待") : t("运行中");
     return <>
       <button type="button" className="background-task-row" data-phase={phase} aria-controls={detailId} aria-expanded={!!revealed}
-        title={name + " · " + phaseLabel} onClick={() => { if (revealed) open(undefined); setReveal({ key: revealKey, expanded: !revealed }); }}>
+        title={foldedLabel ?? name + " · " + phaseLabel} onClick={() => { if (revealed) open(undefined); setReveal({ key: revealKey, expanded: !revealed }); }}>
         {taskLabel.data?.kind === "background" ? <Terminal size={16}/> : <Bot size={16}/>}
-        <span className="background-task-name">{name}</span>
-        <span className="background-task-state">
+        <span className="background-task-name">{foldedLabel ?? name}</span>
+        {foldedLabel === undefined && <><span className="background-task-state">
           <TaskStatusIcon status={uncertain ? "unknown" : phase} />{status}
         </span>
-        <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time>
+        <time title={t(ticking ? "本次运行总耗时" : "截至最近一次事件")}>{formatRunDuration(elapsed)}</time></>}
         <ChevronRight size={14} aria-hidden="true"/>
       </button>
       <div id={detailId} className="background-disclosure" inert={!revealed}>
@@ -261,7 +266,7 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
       {readers}
     </>;
   }
-  return <section ref={card} tabIndex={-1} className={`native-run${scoped ? " is-scoped" : ""}`} aria-label={t("运行回复")} data-phase={phase}>
+  return <section ref={card} tabIndex={-1} className={`native-run${scoped ? " is-scoped" : ""}${continued ? " is-continued" : ""}`} data-continued={continued || undefined} aria-label={t("运行回复")} data-phase={phase}>
     <div className="native-run-heading">
     {scoped && <span className="run-scope-heading"><GitBranch size={14}/>{t(notice ? "后台任务" : "子代理")}</span>}
     {processButton}
@@ -294,6 +299,25 @@ export function RunPresentation({ run, block, message, connection, backgroundSou
   </section>;
 }
 
+export function FoldedTaskSteps({ tasks, connection }: { tasks: FoldedTask[]; connection: HubConnection }) {
+  useLocale();
+  return <div className="folded-task-steps">{tasks.map(({ message, block, run }) => {
+    const name = scopedTaskLabelSchema.safeParse(block.extra?.scopedTask).data?.label || t("后台任务");
+    const label = t("子任务完成 · {0}", name);
+    return run ? <RunPresentation key={message.id} run={run} block={block} message={message} connection={connection} compact foldedLabel={label}/>
+      : <details key={message.id}><summary>{label}</summary>{runProse(block).map((entry, index) => <MarkdownText key={entry.id ?? index} text={entry.text!} reply/>)}</details>;
+  })}</div>;
+}
+
+export function FoldedTaskFallback({ tasks, connection }: { tasks: FoldedTask[]; connection: HubConnection }) {
+  useLocale();
+  const [open, setOpen] = useState(false);
+  return <div className="folded-task-dock"><details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><ChevronRight size={14} aria-hidden="true"/>{t("{0} 个子任务已完成", tasks.length)}</summary>
+    {open && <FoldedTaskSteps tasks={tasks} connection={connection}/>}
+  </details></div>;
+}
+
 /** The newest lines of the public thinking summary, in a thought bubble under the run status. */
 function ThinkingPreview({ text, live }: { text: string; live: boolean }) {
   return <div className="run-thinking-preview" data-live={live || undefined}>
@@ -324,7 +348,7 @@ function RunDetails({ inline, enabled = true, overflowSlot, panel, goalTurnEnded
   const latestRun = useRef(run); latestRun.current = run;
   const trailingAttempt = useRef({ runId: run.id, revision: -1 });
   if (trailingAttempt.current.runId !== run.id) trailingAttempt.current = { runId: run.id, revision: -1 };
-  const liveDetails = useRef(activePhase(run.phase)); liveDetails.current = activePhase(run.phase) && message.status !== "error";
+  const liveDetails = useRef(activePhase(phase)); liveDetails.current = activePhase(phase) && message.status !== "error";
   const terminalPollUntil = useRef(0);
   const refreshDetails = useRef<(() => void) | undefined>(undefined);
   const connectionState = useSyncExternalStore(notify => connection.subscribe(notify), () => connection.state);
@@ -334,9 +358,9 @@ function RunDetails({ inline, enabled = true, overflowSlot, panel, goalTurnEnded
     // Only recent terminal records need catch-up. Opening historical details
     // performs one read; completion metadata can still invalidate it later.
     const age = Date.now() + (connectionState.serverTimeOffset ?? 0) - (run.endedAt ?? run.updatedAt);
-    terminalPollUntil.current = activePhase(run.phase) ? 0 : Date.now() + Math.max(0, 10_000 - Math.max(0, age));
-  }, [run.phase, run.endedAt, run.updatedAt, connectionState.serverTimeOffset]);
-  const disconnected = activePhase(run.phase) && (online !== "online" || !connectionState.bots.find(bot => bot.id === message.authorId)?.online);
+    terminalPollUntil.current = activePhase(phase) ? 0 : Date.now() + Math.max(0, 10_000 - Math.max(0, age));
+  }, [phase, run.endedAt, run.updatedAt, connectionState.serverTimeOffset]);
+  const disconnected = activePhase(phase) && (online !== "online" || !connectionState.bots.find(bot => bot.id === message.authorId)?.online);
   const live = activePhase(phase) && !disconnected;
   const age = Math.max(0, observedNow - run.updatedAt);
   const updateDate = new Date(run.updatedAt), updateAt = updateDate.toLocaleString(locale === "en" ? "en-GB" : localeIntlTag(locale), { hourCycle: "h23" });
@@ -423,7 +447,7 @@ function RunDetails({ inline, enabled = true, overflowSlot, panel, goalTurnEnded
         entries.push(...part.entries); if (entries.length > RUN_ENTRY_LIMIT) throw new Error("run_limit");
         if (part.next === null) break; if (part.next <= cursor) throw new Error("invalid_cursor"); cursor = part.next;
       } while (alive.current);
-      const blob = new Blob([JSON.stringify({ run, captureStartedAt: startedAt, captureFinishedAt: new Date().toISOString(), live: activePhase(run.phase), detailsPending: !!sync?.pending, entries }, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify({ run, captureStartedAt: startedAt, captureFinishedAt: new Date().toISOString(), live: activePhase(phase), detailsPending: !!sync?.pending, entries }, null, 2)], { type: "application/json" });
       if (await exportAttachment(blob, `run-${run.id}.json`)) setNotice(t("过程记录已导出"));
     } catch { if (alive.current) setNotice(t("导出失败，请重试。")); }
     finally { if (alive.current) setExporting(false); }

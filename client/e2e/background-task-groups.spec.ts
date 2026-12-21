@@ -20,7 +20,7 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await page.emulateMedia({ colorScheme: theme });
   const root = await mkdtemp(path.join(os.tmpdir(), "background-groups-app-")), stateDir = path.join(root, "bot"); await mkdir(stateDir);
-  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude", locale: "zh" }));
+  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude", locale: "zh", subagentWakeParent: false }));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
   const secret = randomBytes(32).toString("base64url"); await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('bot','CC1',?,'claude')", [hashSecret(secret)]);
   let gateway: GatewayChannel | undefined;
@@ -78,7 +78,7 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await video.trigger.click();
     await expect(video.reader).toBeVisible();
     await expect(video.reader).toContainText("素材_1.md");
-    await card.locator(".run-overflow-trigger").click();
+    await video.trigger.locator("..").getByRole("button", { name: "其他选项", exact: true }).click();
     await video.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await expect(video.trigger).toBeFocused();
     await video.row.click();
@@ -100,6 +100,7 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await expect(heading).toContainText("3 个后台任务 · 3 完成");
     await expect(first.reader).toBeVisible();
     await expect(first.reader).toContainText("素材_0.md");
+    await first.trigger.locator("..").getByRole("button", { name: "其他选项", exact: true }).click();
     await first.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await expect(first.trigger).toBeFocused();
     await expect(heading).toHaveAttribute("aria-expanded", "true");

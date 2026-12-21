@@ -11,10 +11,37 @@ import type { CoreChannelLike } from "./types.js";
 
 type ScopedEvent = Extract<EngineStreamEvent, { type: "scoped" }>;
 type Notification = Extract<EngineStreamEvent, { type: "task_notification" }>;
-type Context = { channel: CoreChannelLike; chatId: string; conversationKey: string; replyTo?: string; replyInThread?: boolean; locale: Locale };
+export type ScopedScopeStartInfo = {
+  scope: RunScope;
+  taskId?: string;
+  origin: "bound" | "unattributed";
+  attached: boolean;
+  foregroundEnded: boolean;
+};
+export type ScopedScopeSettledReport = {
+  scope: RunScope;
+  taskId?: string;
+  origin: "bound" | "unattributed";
+  status: string;
+  text: string;
+  attached: boolean;
+  foregroundEnded: boolean;
+};
+type Context = {
+  channel: CoreChannelLike;
+  chatId: string;
+  conversationKey: string;
+  replyTo?: string;
+  replyInThread?: boolean;
+  locale: Locale;
+  foldIntoParent?: boolean;
+  onScopeStarted?: (info: ScopedScopeStartInfo) => void;
+  onScopeSettled?: (report: ScopedScopeSettledReport) => void;
+};
 type Foreground = { apply(event: EngineStreamEvent): Promise<void>; isFinished?(): boolean };
 type ScopeState = {
   owner: object; groupId: string; context: Context; scope: RunScope; origin: "bound" | "unattributed";
+  taskId?: string; reportedStart?: boolean;
   record: RunRecord; status: string; body: string; detached: boolean; background: boolean; closed: boolean;
   messageId?: string; tail: Promise<unknown>; timer?: ReturnType<typeof setTimeout>; touchedAt: number;
 };
@@ -46,7 +73,7 @@ function childFinishedBody(state: ScopeState): string {
   const note = hostT(state.context.locale, "子代理执行已结束。");
   return state.body.includes(note) ? state.body : [state.body, note].filter(Boolean).join("\n\n");
 }
-function card(state: ScopeState, finalBody?: string, finalStatus?: string): Record<string, unknown> | null {
+function card(state: ScopeState, finalBody?: string, finalStatus?: string, foldOverride?: boolean): Record<string, unknown> | null {
   const { locale } = state.context;
   const body = finalBody ?? (state.body || statusText(state));
   const header = state.background ? renderBackgroundTaskHeader(locale, finalStatus ?? (state.closed ? state.status : "running"))
@@ -56,7 +83,10 @@ function card(state: ScopeState, finalBody?: string, finalStatus?: string): Reco
   // Only bound background subagents share a parent-turn group. Review scopes
   // carry the final report and remain standalone, as do unattributed scopes.
   const group = state.background && state.origin === "bound" && state.scope.kind === "subagent" ? { appScopedGroup: { version: 1, groupId: state.groupId, scopeId: state.scope.id } } : {};
-  return rendered ? { ...rendered, ...(state.scope.label?.trim() ? { appScopedTask: { version: 1, label: state.scope.label.trim().slice(0, 500), kind: state.scope.kind } } : {}), ...group, appRun: { summary: summarizeRun(state.record, state.status), entries: state.record.entries, background: true } } : null;
+  const fold = Boolean((foldOverride ?? state.context.foldIntoParent) && state.origin === "bound");
+  const summary = summarizeRun(state.record, state.status);
+  if (fold) summary.foldIntoParent = true;
+  return rendered ? { ...rendered, ...(state.scope.label?.trim() ? { appScopedTask: { version: 1, label: state.scope.label.trim().slice(0, 500), kind: state.scope.kind } } : {}), ...group, appRun: { summary, entries: state.record.entries, background: true, ...(fold ? { foldIntoParent: true } : {}) } } : null;
 }
 async function publish(state: ScopeState, finalCard?: Record<string, unknown>): Promise<boolean> {
   // Older Hubs treat static fallback cards as completed messages. Never publish
@@ -133,7 +163,10 @@ export function createScopedRunPresentation(context: Context): {
       const forgotten = reg.forgotten.get(id);
       if (forgotten) {
         if (forgotten.owner === owner && forgotten.foregroundOnly && canAttach) {
-          if (closesRoot) rememberSkipped(reg, id, owner);
+          if (closesRoot) {
+            rememberSkipped(reg, id, owner);
+            context.onScopeSettled?.({ scope, taskId: event.taskId, origin: event.origin, status: event.event.type === "scope_status" ? event.event.status : "done", text: "", attached: true, foregroundEnded: !foregroundActive });
+          }
           await options.foreground!.apply(event);
         }
         return true;
@@ -146,14 +179,23 @@ export function createScopedRunPresentation(context: Context): {
         // existing live root or the original foreground controller's journal.
         if (reg.states.size >= MAX_SCOPES) {
           rememberSkipped(reg, id, owner, canAttach && !closesRoot);
+          context.onScopeStarted?.({ scope, taskId: event.taskId, origin: event.origin, attached: canAttach, foregroundEnded: !foregroundActive });
+          if (closesRoot && (scope.kind === "subagent" || canAttach || (event.event.type === "scope_status" && event.event.status !== "done"))) {
+            context.onScopeSettled?.({ scope, taskId: event.taskId, origin: event.origin, status: event.event.type === "scope_status" ? event.event.status : "done", text: "", attached: canAttach, foregroundEnded: !foregroundActive });
+          }
           if (canAttach) await options.foreground!.apply(event);
           return true;
         }
-        state = { owner, groupId, context, scope, origin: event.origin, record: createRunRecord(), status: "running", body: "", detached: false, background: scope.kind === "background" || !!event.detached, closed: false, tail: Promise.resolve(), touchedAt: Date.now() };
+        state = { owner, groupId, context, scope, origin: event.origin, ...(event.taskId ? { taskId: event.taskId } : {}), record: createRunRecord(), status: "running", body: "", detached: false, background: scope.kind === "background" || !!event.detached, closed: false, tail: Promise.resolve(), touchedAt: Date.now() };
         state.record.rootScopeId = scope.id;
         // Claim before any asynchronous publication: one stdout batch can invoke
         // this callback repeatedly without awaiting the first invocation.
         reg.states.set(id, state);
+      }
+      if (event.taskId && !state.taskId) state.taskId = event.taskId;
+      if (!state.reportedStart) {
+        state.reportedStart = true;
+        context.onScopeStarted?.({ scope, taskId: state.taskId, origin: state.origin, attached: !state.detached && canAttach, foregroundEnded: !foregroundActive });
       }
       if (state.closed) return true;
       state.touchedAt = Date.now();
@@ -161,7 +203,10 @@ export function createScopedRunPresentation(context: Context): {
       const attached = !state.detached && canAttach;
       if (attached) {
         const pending = options.foreground!.apply(event);
-        if (closesRoot) { state.closed = true; forget(reg, id, state); }
+        if (closesRoot) {
+          state.closed = true; forget(reg, id, state);
+          context.onScopeSettled?.({ scope, taskId: state.taskId, origin: state.origin, status: event.event.type === "scope_status" ? event.event.status : "done", text: "", attached: true, foregroundEnded: !foregroundActive });
+        }
         await pending; return true;
       }
       const firstDetached = !state.detached; state.detached = true;
@@ -183,10 +228,14 @@ export function createScopedRunPresentation(context: Context): {
         state.body = inner.text.slice(-12_000) || state.body;
       }
       if (isRoot && inner.type === "scope_status" && inner.status !== "running") {
+        const rawBody = state.body;
         state.closed = true;
         state.status = inner.status === "done" ? scope.kind === "background" ? "delivering" : "done"
           : inner.status === "stopped" ? "interrupted" : inner.status === "unknown" ? "partial" : inner.status;
         if (scope.kind === "subagent" && inner.status === "done") state.body = childFinishedBody(state);
+        if (scope.kind === "subagent" || inner.status !== "done") {
+          context.onScopeSettled?.({ scope, taskId: state.taskId ?? event.taskId, origin: state.origin, status: inner.status, text: rawBody, attached: false, foregroundEnded: !foregroundActive });
+        }
       }
       if (firstDetached || state.closed || (isRoot && inner.type === "result")) await flush(state);
       else schedule(state);
@@ -197,7 +246,7 @@ export function createScopedRunPresentation(context: Context): {
 
 /** Final text/files retain their established delivery path. Reuse a process
  * card only when its callback, conversation and provenance agree exactly. */
-export async function finishScopedRunPresentation(input: Pick<Context, "channel" | "conversationKey" | "replyTo">, event: Notification, deliveryConfirmed = true): Promise<boolean> {
+export async function finishScopedRunPresentation(input: Pick<Context, "channel" | "conversationKey" | "replyTo" | "foldIntoParent">, event: Notification, deliveryConfirmed = true): Promise<boolean> {
   if (!event.scopeId || input.channel.profile !== "gateway") return false;
   const state = registries.get(input.channel)?.states.get(key(input.conversationKey, event.scopeId));
   if (!state?.detached || state.origin !== event.origin || (state.origin === "bound" && state.context.replyTo !== input.replyTo)) return false;
@@ -224,10 +273,11 @@ export async function finishScopedRunPresentation(input: Pick<Context, "channel"
     }
     if ((event.settlesCurrentTurn || event.suppressUserDelivery) && !state.messageId) return false;
     const finalStatus = state.status === "done" ? "completed" : state.status === "error" ? "failed" : state.status === "interrupted" ? "interrupted" : "unknown";
-    const finalCard = card(state, body, finalStatus);
+    const fold = Boolean((input.foldIntoParent ?? state.context.foldIntoParent) && state.origin === "bound");
+    const finalCard = card(state, body, finalStatus, fold);
     if (!finalCard) { state.body = statusText(state); await publish(state); return false; }
-    // A card carrying the user-facing report never collapses into a group row.
-    if (!event.settlesCurrentTurn && !event.suppressUserDelivery) delete finalCard.appScopedGroup;
+    // A card carrying the user-facing report never collapses into a group row unless folded into the parent turn.
+    if (!event.settlesCurrentTurn && !event.suppressUserDelivery && !fold) delete finalCard.appScopedGroup;
     if (!deliveryConfirmed && finalCard.appBackgroundTask) finalCard.appBackgroundTask = { ...(finalCard.appBackgroundTask as object), delivery: "unconfirmed" };
     return await publish(state, finalCard);
   });

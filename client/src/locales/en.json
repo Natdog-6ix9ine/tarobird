@@ -3285,6 +3285,8 @@
   "关联请求": "Linked request",
   "后台任务已启动": "Background task started",
   "后台任务完成": "Background task completed",
+  "子任务完成 · {0}": "Subtask completed · {0}",
+  "{0} 个子任务已完成": "Completed subtasks: {0}",
   "后台任务失败": "Background task failed",
   "后台任务已停止": "Background task stopped",
   "后台任务更新": "Background task update",

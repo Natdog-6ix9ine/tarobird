@@ -41,6 +41,8 @@ export interface CoreActiveRun {
   sourceMessageId?: string;
   /** True while preparing attachments / transcribing audio before any engine turn starts. */
   preparingMedia?: boolean;
+  /** Seal the current run-card segment and start a new reply under an accepted steering user message. */
+  splitForSteer?: (steerMessageId: string) => Promise<{ sealedMessageId: string; messageId: string } | undefined>;
 }
 
 export interface CoreQueuePolicy {

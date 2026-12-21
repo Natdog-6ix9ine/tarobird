@@ -232,6 +232,9 @@ export function gatewaySteering(bridge: ReviewTargetBridge, runtime: CoreService
             void channel.transport.request("steer.outcome", { conversationId: p.conversationId, userId: p.userId, requestId: p.requestId, targetId: p.targetId, application }).catch(() => channel.transport.options.onWarning?.("steering_outcome_delivery_failed"));
           } } : {}),
         });
+        if (accepted && p.messageId && isCurrentTurn()) {
+          await run.splitForSteer?.(p.messageId).catch(() => undefined);
+        }
         return accepted ? { outcome: "accepted", ...source } : { outcome: "rejected", reason: "not_ready" };
       } catch (error) {
         return error instanceof EngineSteeringRejectedError

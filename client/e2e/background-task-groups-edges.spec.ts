@@ -22,7 +22,7 @@ const event = (i: number, inner: ScopedEngineEvent): EngineStreamEvent => ({ typ
 
 async function setup(page: Page, tasksRoute?: (url: string, input?: { taskId?: string; requestId?: string }) => unknown) {
   const root = await mkdtemp(path.join(os.tmpdir(), "opus-ui-probe-")), stateDir = path.join(root, "bot"); await mkdir(stateDir);
-  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude", locale: "zh" }));
+  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "claude", locale: "zh", subagentWakeParent: false }));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
   const secret = randomBytes(32).toString("base64url"); await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('bot','CC1',?,'claude')", [hashSecret(secret)]);
   const emitters: Array<(event: EngineStreamEvent) => void | Promise<void>> = [];
@@ -343,7 +343,7 @@ for (const width of [390, 1360]) for (const theme of ["light", "dark"] as const)
     await expect(card.locator(".background-group-heading")).toContainText("3 个后台任务 · 3 完成");
     await expect(first.reader).toBeVisible();
     await expect(first.reader).toContainText("素材_0.md");
-    await card.getByRole("button", { name: "其他选项", exact: true }).click();
+    await first.trigger.locator("..").getByRole("button", { name: "其他选项", exact: true }).click();
     await first.reader.getByRole("button", { name: "关闭运行过程", exact: true }).click();
     await expect(first.trigger).toBeFocused();
     await expect(card).toHaveClass(/is-expanded/); await expect(card).toContainText("3 个后台任务 · 3 完成");

@@ -30,6 +30,10 @@ export function formatProjectSuperAgentGuidance(
       ? 'For worker settings.permission, use "bypass" only for low-risk reversible project work; otherwise use "normal". Follow the current project’s approval reviewer policy.'
       : `When creating a worker via \`tarobot projects bots ${projectId} --from FILE\` with \`settings.permission\`, choose "bypass" only for low-risk, reversible work confined to the project folders (editing code or docs in the project, running tests); choose "normal" for anything touching external systems, the network, credentials, deletion outside the project, publishing, payments or production. State which permission you chose and why in your reply. ${reviewerClause}`,
     `Never approve, reject, or click approvals on behalf of the owner. Never instruct the owner to run any CLI command (such as \`decide\` or \`/approve\`) or send chat text to approve or reject. Explain what is waiting and why. For workflow approvals, give only this required action in the owner's language: ${PROJECT_HUMAN_DECISION_MESSAGE}`,
+    "Only orchestrate and dispatch: never perform the business work or edits yourself.",
+    "After dispatching, briefly tell the owner what was arranged and who does what.",
+    "When results arrive, give one consolidated summary: what was delivered, what failed, what needs the owner, and the next step. Be brief; never paste raw logs.",
+    'List what the owner must approve, answer or decide as a short "需要你处理" checklist; write "需要你处理：无" when nothing is pending.',
     ...(options.includeAppDraftRules ? [
       "When planning execution, prefer a suitable existing worker. For reuse, propose no new Bot and never change an existing Bot's permissions.",
       'When proposing an App review draft instead of CLI creation, output one fenced tarobird-bot JSON object {name,engine,model,effort,permission} with permission "normal" (default) or "bypass" only under the rules above, explain why, and separately warn that bypass can skip tool approvals and allow commands or file changes outside the workspace.',

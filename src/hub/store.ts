@@ -10,7 +10,7 @@ import { nativeInputProgressSchema } from "../client-protocol/native-input.js";
 import { steeringApplicationSchema } from "../client-protocol/steering-outcome.js";
 import { deletedMessage, deleteMessagesSchema, personalMessageEvent, messageEventId } from "../client-protocol/message-deletion.js";
 import { MAX_CLEAR_MESSAGES, MESSAGE_CLEAR_ACTIVE, clearMessagesInputSchema, hasPendingCardAction, type ClearMessagesInput, type ClearMessagesPlan, type ClearMessagesResult } from "../client-protocol/message-clear.js";
-import { isRunActive, anyRun, nativeRun, scopedJournal, runSummarySchema } from "../client-protocol/run.js";
+import { isRunActive, anyRun, nativeRun, scopedJournal, runSummarySchema, hasFoldedScopedRun } from "../client-protocol/run.js";
 import { RUN_PLAN_ACTIVITY, runPlanActivity, runPlanPreview } from "../client-protocol/run-plan.js";
 import { runChangesSummarySchema } from "../client-protocol/run-changes.js";
 import { backgroundTaskGroup } from "../client-protocol/background-task-group.js";
@@ -1449,6 +1449,18 @@ export class HubStore {
       const note = reason === "interrupted" ? "处理因实例重启而中断，以上内容已保留，待确认操作已关闭。" : "处理未完成，以上内容已保留，待确认操作已关闭。";
       const actionable = (elements: CardElement[]): boolean => elements.some((e) => Boolean(e.actionId && !e.disabled) || actionable(e.children ?? []));
       const rows = await this.db.all<MessageRow>("SELECT * FROM messages WHERE conversation_id=? AND reply_to=? AND author_id=? AND author_type='bot' AND status!='deleted'", [input.conversation_id, messageId, botId]);
+      const seenIds = new Set(rows.map((r) => r.id));
+      for (let i = 0; i < rows.length; i++) {
+        const decoded = this.decodeMessage(rows[i]!);
+        for (const b of decoded.blocks) {
+          const nextId = b.type === "card" ? nativeRun(b)?.continuedInMessageId : undefined;
+          if (nextId && !seenIds.has(nextId)) {
+            seenIds.add(nextId);
+            const nextRow = await this.db.get<MessageRow>("SELECT * FROM messages WHERE id=? AND conversation_id=? AND author_id=? AND author_type='bot' AND status!='deleted'", [nextId, input.conversation_id, botId]);
+            if (nextRow) rows.push(nextRow);
+          }
+        }
+      }
       for (const row of rows) {
         const old = this.decodeMessage(row);
         if (!["pending", "streaming"].includes(old.status) && !old.blocks.some((b) => b.type === "card" && (actionable(b.elements) || activeAnswerFollowup(answerFollowup(b)) || (anyRun(b) && isRunActive(anyRun(b)!.phase)) || transcriptionState(b)?.active === true))) continue;
@@ -1537,8 +1549,38 @@ export class HubStore {
               AND json_extract(b.value,'$.extra.schema')='2.0' AND json_extract(b.value,'$.layout.padding')='8px 12px 8px 12px'
               AND json_array_length(b.value,'$.elements')=2 AND json_extract(b.value,'$.elements[1].value.cctb_lark')='stop')))
         AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.reply_to AND d.bot_id=m.author_id AND d.status='pending')`, [botId, ...activeRunPhases, before, ...activeRunPhases, before, before, before, before, before]);
+      const pendingContinuations = new Map<string, Set<string>>();
+      const isPendingContinuation = async (conversationId: string, id: string): Promise<boolean> => {
+        let ids = pendingContinuations.get(conversationId);
+        if (!ids) {
+          ids = new Set();
+          const roots = await this.db.all<{ id: string; blocks_json: string }>(
+            `SELECT m.id, m.blocks_json FROM messages m JOIN deliveries d ON d.message_id=m.reply_to AND d.bot_id=m.author_id
+             WHERE m.conversation_id=? AND m.author_id=? AND m.author_type='bot' AND m.status!='deleted' AND d.status='pending'`,
+            [conversationId, botId],
+          );
+          const queue = [...roots];
+          while (queue.length) {
+            const current = queue.shift()!;
+            let blocks: unknown;
+            try { blocks = JSON.parse(current.blocks_json); } catch { continue; }
+            if (!Array.isArray(blocks)) continue;
+            for (const b of blocks) {
+              const nextId = b && typeof b === "object" ? (b as { extra?: { nativeRun?: { continuedInMessageId?: unknown } } }).extra?.nativeRun?.continuedInMessageId : undefined;
+              if (typeof nextId === "string" && nextId && !ids.has(nextId)) {
+                ids.add(nextId);
+                const next = await this.db.get<{ id: string; blocks_json: string }>("SELECT id, blocks_json FROM messages WHERE id=? AND conversation_id=? AND author_id=? AND author_type='bot' AND status!='deleted'", [nextId, conversationId, botId]);
+                if (next) queue.push(next);
+              }
+            }
+          }
+          pendingContinuations.set(conversationId, ids);
+        }
+        return ids.has(id);
+      };
       const events: HubEvent[] = [];
       for (const row of rows) {
+        if (await isPendingContinuation(row.conversation_id, row.id)) continue;
         const old = this.decodeMessage(row);
         // A first publication replayed from the old worker's outbox receives a
         // new Hub createdAt. The run's own start time identifies its attachment.
@@ -1799,7 +1841,7 @@ export class HubStore {
       const frame = (row: MessageHeader, message: Message): SnapshotFrame => {
         const meta = activity!.get(row.id);
         const planActivity = runPlanActivity(message);
-        return { v: 1, type: "snapshot.message", id, index: count++, message, contentSeq: planActivity?.contentSeq ?? meta?.contentSeq ?? 0, contentAt: planActivity?.contentAt ?? meta?.contentAt ?? row.created_at, unreadSeq: meta?.unreadSeq ?? 0 };
+        return { v: 1, type: "snapshot.message", id, index: count++, message, contentSeq: planActivity?.contentSeq ?? meta?.contentSeq ?? 0, contentAt: planActivity?.contentAt ?? meta?.contentAt ?? row.created_at, unreadSeq: hasFoldedScopedRun(message) ? 0 : meta?.unreadSeq ?? 0 };
       };
       // A personal tombstone only needs metadata. Reading the full body before
       // hiding it makes reconnect cost grow with history the user has cleared.

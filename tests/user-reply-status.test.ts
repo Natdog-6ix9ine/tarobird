@@ -47,8 +47,32 @@ describe("per-prompt reply status", () => {
     expect(state([prompt])).toBeUndefined();
     expect(state([prompt, reply("working")])?.[0].state).toBe("replying");
   });
-  it("does not treat a steering message as a separate run", () => {
-    expect(state([user("prompt", { blocks: [{ type: "steering", botId: "a", targetId: "run", outcome: "accepted" }] }), reply("done")])).toBeUndefined();
+  it("leaves unsplit or rejected steering messages unmarked, marks answered interjections, and settles sealed segments", () => {
+    const steerBlocks = (outcome: "pending" | "accepted" | "rejected" = "accepted", extra: Partial<Extract<Block, { type: "steering" }>> = {}): Block[] => [
+      { type: "text", text: "改用表格" },
+      { type: "steering", botId: "a", targetId: "run", outcome, ...extra },
+    ];
+    // Old Host / unsplit steer: the reply still points at the initial prompt, not the steering record.
+    expect(userReplyStatuses([
+      user("initial"),
+      reply("working", { replyTo: "initial" }),
+      user("steer_unsplit", { blocks: steerBlocks() }),
+    ], "chat", online).get("steer_unsplit")).toBeUndefined();
+    // New Host interjection: sealed segment settles initial prompt to done; new reply answers the steering message.
+    const sealed = reply("working", { id: "reply_1", replyTo: "initial" }, { continuedInMessageId: "reply_2" } as Partial<RunSummary>);
+    const liveContinuation = reply("answering", { id: "reply_2", replyTo: "steer_live", status: "streaming" });
+    const liveMap = userReplyStatuses([user("initial"), sealed, user("steer_live", { blocks: steerBlocks() }), liveContinuation], "chat", online);
+    expect(liveMap.get("initial")).toEqual([{ botId: "a", messageId: "reply_1", state: "done" }]);
+    expect(liveMap.get("steer_live")).toEqual([{ botId: "a", messageId: "reply_2", state: "replying" }]);
+    // Even if the Bot later goes offline, the sealed segment remains done (never unconfirmed).
+    expect(userReplyStatuses([user("initial"), sealed], "chat", new Set()).get("initial")).toEqual([{ botId: "a", messageId: "reply_1", state: "done" }]);
+    const doneContinuation = reply("done", { id: "reply_2", replyTo: "steer_live" });
+    expect(userReplyStatuses([user("initial"), sealed, user("steer_live", { blocks: steerBlocks() }), doneContinuation], "chat", online).get("steer_live"))
+      .toEqual([{ botId: "a", messageId: "reply_2", state: "done" }]);
+    // Rejected, dropped, or cancelled steering messages never appear answered.
+    expect(state([user("prompt", { blocks: steerBlocks("rejected") }), reply("done")])).toBeUndefined();
+    expect(state([user("prompt", { blocks: steerBlocks("accepted", { application: { status: "dropped" } }) }), reply("done")])).toBeUndefined();
+    expect(state([user("prompt", { blocks: steerBlocks("accepted", { mode: "message", nativeInput: { state: "cancelled" } }) }), reply("done")])).toBeUndefined();
   });
   it("marks durable delivery failure but never disconnect as a failed reply", () => {
     expect(state([user(), reply("working", { blocks: [{ type: "text", text: "worker failed" }], status: "error" })])?.[0].state).toBe("error");

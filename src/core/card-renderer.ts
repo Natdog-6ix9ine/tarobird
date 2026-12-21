@@ -398,8 +398,8 @@ export function renderCoreRunCard(state: CoreRunState, locale: Locale = "zh"): R
     ));
   }
 
-  if (state.status === "done" && state.nativeRun) {
-    const started = new Set(state.nativeRun.entries.filter(e => e.name === "background_task_started").map(e => e.callId));
+  if (state.status === "done" && state.nativeRun && !state.nativeRun.continuedInMessageId) {
+    const started = new Set([...(state.nativeRun.inheritedBackgroundTasks ?? []), ...state.nativeRun.entries.filter(e => e.name === "background_task_started").map(e => e.callId)]);
     for (const entry of state.nativeRun.entries) if (entry.name === "background_task_finished") started.delete(entry.callId);
     if (started.size) elements.push(markdownElement(hostT(locale, "本轮回复结束时，仍有 {0} 个后台任务未收到结束回执。后续回报将单独显示。", started.size), "run_background_note"));
   }
@@ -478,7 +478,7 @@ export function renderCoreRunCard(state: CoreRunState, locale: Locale = "zh"): R
   ) {
     const prefix = state.status === "partial" ? `${labels.partialWarning}\n\n` : "";
     elements.push(markdownElement(`⚠️ ${truncate(prefix + state.errorText.trim(), CORE_CARD_ANSWER_MAX)}`));
-  } else if (state.status === "done" && elements.length === 1) {
+  } else if (state.status === "done" && elements.length === 1 && !state.nativeRun?.continuedInMessageId) {
     elements.push(markdownElement(`_${labels.empty}_`, "run_empty_answer"));
   }
 
@@ -1245,7 +1245,7 @@ export function renderCoreRunCardCompact(state: CoreRunState, locale: Locale = "
   ) {
     const prefix = state.status === "partial" ? `${labels.partialWarning}\n\n` : "";
     elements.push(markdownElement(`⚠️ ${truncate(prefix + state.errorText.trim(), 600)}`));
-  } else if (state.status === "done" && !answer) {
+  } else if (state.status === "done" && !answer && !state.nativeRun?.continuedInMessageId) {
     elements.push(markdownElement(`_${labels.empty}_`, "run_empty_answer"));
   }
 

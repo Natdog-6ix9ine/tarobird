@@ -39,6 +39,8 @@ export const runSummarySchema = z.object({
   count: z.number().int().nonnegative(), completed: z.number().int().nonnegative(), failed: z.number().int().nonnegative(),
   current: runEntrySchema.optional(), truncated: z.boolean(),
   model: short.optional(), effort: short.optional(), detailsUnavailable: z.boolean().optional(),
+  continuedInMessageId: z.string().regex(/^[\w-]{1,128}$/).optional(),
+  foldIntoParent: z.boolean().optional(),
 }).strict();
 export type RunSummary = z.infer<typeof runSummarySchema>;
 export function isRunActive(phase: RunSummary["phase"]): boolean {
@@ -63,10 +65,18 @@ export function isGoalTurnEnded(block: { extra?: Record<string, unknown> }, run:
   const marker = goalTurnEndedSchema.safeParse(block.extra?.goalTurnEnded);
   return marker.success && marker.data.runId === run.id && marker.data.revision === run.revision;
 }
+/** Read-only scoped/background run summary attached to a notification card. */
+export function scopedRun(block: { extra?: Record<string, unknown> }): RunSummary | undefined {
+  const parsed = runSummarySchema.safeParse(block.extra?.scopedRun);
+  return parsed.success ? parsed.data : undefined;
+}
+/** True when a card message is a sub-task result folded into its parent turn's process view. */
+export function hasFoldedScopedRun(message: { blocks: ReadonlyArray<{ type: string; extra?: Record<string, unknown> }> }): boolean {
+  return message.blocks.some(block => block.type === "card" && scopedRun(block)?.foldIntoParent === true);
+}
 /** Explicitly opt in to read-only scoped reports for rendering and lifecycle. */
 export function anyRun(block: { extra?: Record<string, unknown> }): RunSummary | undefined {
-  const scoped = runSummarySchema.safeParse(block.extra?.scopedRun);
-  return nativeRun(block) ?? (scoped.success ? scoped.data : undefined);
+  return nativeRun(block) ?? scopedRun(block);
 }
 
 // Kept outside the strict v1 summary so old clients can still parse nativeRun.

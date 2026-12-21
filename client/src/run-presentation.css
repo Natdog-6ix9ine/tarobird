@@ -4,6 +4,7 @@
 .run-action-count{flex:none}
 @keyframes run-shimmer{0%{background-position:100% 50%}100%{background-position:0% 50%}}
 .native-run-status.is-live .run-phase-label{background:linear-gradient(90deg,var(--muted) 0%,var(--muted) 35%,var(--text) 50%,var(--muted) 65%,var(--muted) 100%);background-size:240% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;animation:run-shimmer 2.2s linear infinite}
+.native-run.is-continued .native-run-status.is-live .run-phase-label{animation:none;background:none;color:inherit;-webkit-text-fill-color:currentColor}
 .run-current-output,.run-intermediate{margin:4px 0 8px;color:var(--muted);font-size:.9em;line-height:1.55;overflow-wrap:anywhere}
 .native-run-status time{font-variant-numeric:tabular-nums}
 .run-state-dot{width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
@@ -262,3 +263,13 @@ button.background-chip:hover{color:var(--text);text-decoration:underline;text-un
 :root .message .native-run.is-scoped .scoped-task-description .card-text>.markdown{font-size:inherit;line-height:inherit}
 .scoped-task-description .markdown :is(h1,h2,h3,h4,h5,h6){font-size:1em;font-weight:600}
 @media(max-width:760px),(hover:none) and (pointer:coarse){.scoped-task-description-heading>button{min-height:44px}}
+.folded-task-steps{min-width:0;margin-block:4px}
+.folded-task-steps .background-task-name{flex:1}
+.folded-task-dock{position:sticky;top:0;z-index:3;height:0;display:flex;justify-content:flex-end;pointer-events:none}
+.folded-task-dock>details{pointer-events:auto;align-self:flex-start;max-width:100%;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--text);box-shadow:var(--shadow);font-size:12px}
+.folded-task-dock summary{cursor:pointer}
+.folded-task-dock>details>summary{display:flex;align-items:center;gap:4px;min-height:32px;padding:0 10px;white-space:nowrap;list-style:none}
+.folded-task-dock>details>summary::-webkit-details-marker{display:none}
+.folded-task-dock>details[open]>summary>svg{transform:rotate(90deg)}
+.folded-task-dock .folded-task-steps{width:min(360px,65vw);max-height:min(42dvh,360px);overflow:auto;overscroll-behavior:contain;padding:0 6px}
+@media(max-width:760px){.folded-task-dock>details>summary{min-height:44px}.folded-task-dock .folded-task-steps{width:min(300px,76vw)}}

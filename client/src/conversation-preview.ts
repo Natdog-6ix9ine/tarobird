@@ -1,5 +1,6 @@
 import { blocksText, type Block, type Message } from "../../src/client-protocol/index.js";
-import { isContextMaintenance, isRunActive, nativeRun } from "../../src/client-protocol/run.js";
+import { isContextMaintenance, isRunActive } from "../../src/client-protocol/run.js";
+import { clientNativeRun } from "./run-continuation.js";
 import { t } from "./i18n.js";
 
 export type ConversationPreviewStatus = { key: "running" | "delivering"; seq: number };
@@ -16,9 +17,9 @@ export function projectConversationPreview(message: Pick<Message, "blocks" | "au
   const preview = message ? conversationBlocksPreview(message.blocks) : "";
   const visible = message?.blocks.filter(block => block.type !== "steering" && !(block.type === "card" && block.extra?.promptQueue));
   const block = visible?.length === 1 ? visible[0] : undefined;
-  const run = block?.type === "card" ? nativeRun(block) : undefined;
+  const run = block?.type === "card" ? clientNativeRun(block) : undefined;
   const key = systemRunPreview(preview);
-  const status = message?.authorType === "bot" && block?.type === "card" && block.summary?.trim() === preview && run && key
+  const status = message?.authorType === "bot" && block?.type === "card" && block.summary?.trim() === preview && run && !run.continuedInMessageId && key
     && (key === "delivering" ? run.phase === "delivering" || run.phase === "stopping" : isRunActive(run.phase) && run.phase !== "delivering");
   return { preview, previewStatus: status ? { key, seq } : null };
 }
@@ -48,9 +49,9 @@ export function conversationBlocksPreview(blocks: Block[]): string {
         return images === 1 ? t("[图片]") : t("[{0} 张图片]", String(images));
       }
       if (block.type !== "card") return blocksText([block]);
-      const run = nativeRun(block), current = run?.current;
+      const run = clientNativeRun(block), current = run?.current;
       // The generic card summary must not hide live foreground maintenance.
-      if (run?.phase === "working" && current?.status === "running" && isContextMaintenance(current)) {
+      if (run && !run.continuedInMessageId && run.phase === "working" && current?.status === "running" && isContextMaintenance(current)) {
         return current.name === "context_checkpoint" ? t("正在整理上下文摘要") : t("正在压缩上下文");
       }
       return block.summary?.trim() || blocksText([block]);

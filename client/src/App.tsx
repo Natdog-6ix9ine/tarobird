@@ -162,6 +162,7 @@ import { BrandName } from "./BrandScenes.js";
 import { DirectEmpty, WelcomeHome } from "./ChatEmpty.js";
 import { blocksText, messageSchema, type Conversation, type Message } from "../../src/client-protocol/index.js";
 import { isRunActive, runSummarySchema } from "../../src/client-protocol/run.js";
+import { isMessageContinued, orderInterjectionMessages } from "./run-continuation.js";
 import { HubConnection, type Bot } from "./connection.js";
 import { addGlobalListener, subscribeMediaQuery } from "./global-event-hub.js";
 import { WorkspaceMessageRow } from "./WorkspaceMessageRow.js";
@@ -180,6 +181,7 @@ import { ArchivedConversations } from "./ArchivedConversations.js";
 import { ConversationFiles } from "./ConversationFiles.js";
 import { BackgroundTaskGroup, BackgroundTaskDock } from "./BackgroundTaskGroup.js";
 import { groupBackgroundTasks, taskCounts } from "./background-task-groups.js";
+import { FoldedTaskFallback } from "./RunPresentation.js";
 import { EngineTasks, swarmMemberStateLabel } from "./EngineTasks.js";
 import { PromptQueue, useSteeringCapability } from "./PromptQueue.js";
 import { DispatchNotice, DispatchTickets } from "./DispatchTickets.js";
@@ -208,7 +210,8 @@ const newId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const copiesReadableMessages = () => ["ios", "android"].includes(nativePlatform());
 // Avatar presence comes only from explicit reply states; being online never means "working".
 // Host audio transcription is not a Bot reply, so it never shows Bot typing dots.
-const presence = (message: Message) => message.authorType !== "bot" || isAgentBusRecord(message) || isTranscriptionMessage(message) ? "" : message.status === "streaming" ? " is-working" : message.status === "pending" ? " is-pending" : "";
+// Sealed interjection segments (`continuedInMessageId`) no longer stream; turn-active tracks the latest segment.
+const presence = (message: Message) => message.authorType !== "bot" || isAgentBusRecord(message) || isTranscriptionMessage(message) || isMessageContinued(message) ? "" : message.status === "streaming" ? " is-working" : message.status === "pending" ? " is-pending" : "";
 const Workbench = lazy(() => import("./Workbench.js").then(module => ({default:module.Workbench})));
 
 const EMPTY_PLUGIN_STORE: PluginStoreState = { allowThirdParty: false, developerMode: false, installed: {} };
@@ -383,9 +386,9 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   }, [messages, selected]);
   // The newest finished Bot message of this conversation: when it changes, a reply has just ended.
   const lastBotReply = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index--) { const message = messages[index]!; if (message.conversationId === selected && message.authorType === "bot" && !["streaming", "pending"].includes(message.status)) return `${message.id}:${message.status}`; }
+    for (let index = messages.length - 1; index >= 0; index--) { const message = messages[index]!; if (message.conversationId === selected && message.authorType === "bot" && !backgroundGroups.folded.ids.has(message.id) && !isMessageContinued(message) && !["streaming", "pending"].includes(message.status)) return `${message.id}:${message.status}`; }
     return "";
-  }, [messages, selected]);
+  }, [messages, selected, backgroundGroups.folded.ids]);
   const replySource = reply && messages.find(message => message.id === reply.id && message.conversationId === selected);
   const replyReady = !reply || messagesReady && !!replySource;
   const [searchBot, setSearchBot] = useState(""); const [searchFrom, setSearchFrom] = useState(""); const [searchTo, setSearchTo] = useState(""); const [searchFiles, setSearchFiles] = useState(false);
@@ -407,7 +410,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     [connection, queued, messages, state.status, state.user?.id],
   );
   const displayedMessages = useMemo(
-    () => (pendingMessages.length ? [...backgroundGroups.messages, ...pendingMessages] : backgroundGroups.messages),
+    () => orderInterjectionMessages(pendingMessages.length ? [...backgroundGroups.messages, ...pendingMessages] : backgroundGroups.messages),
     [backgroundGroups.messages, pendingMessages],
   );
   const offlinePending = pane ? queued.filter(item => !item.sent && !item.syncing && !item.error).length : state.outbox;
@@ -936,6 +939,9 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     if (index >= 0) virtualizer.resizeItem(index, row.offsetHeight);
   } } : undefined, [replyWidthDesktop, phone, virtualizer]);
   const messageHeight = virtualizer.getTotalSize();
+  const virtualRows = virtualizer.getVirtualItems();
+  const mountedMessageIds = backgroundGroups.folded.tasks.length ? new Set(virtualRows.map(item => displayedMessages[item.index]?.id)) : undefined;
+  const foldedFallback = backgroundGroups.folded.tasks.filter(task => !task.parentId || !mountedMessageIds?.has(task.parentId));
   const tailMessageId = displayedMessages.at(-1)?.id;
   const [tailElement, setTailElement] = useState<HTMLElement | null>(null);
   const measureTail = useCallback((node: HTMLElement | null) => {
@@ -2154,7 +2160,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   // Discussion notes have always used this durable ID prefix, including old Hub history.
   // Like topic/input messages they belong to one run, so ordinary resend would
   // bypass note routing and silently create a recipient-less record. Quote/copy remain available.
-  const canRetry = (message: Message) => !message.botSource && !message.groupDiscussion && !message.clientMsgId?.startsWith("gdnote_") && (message.authorType === "user" || message.authorType === "bot" && message.status === "error" && !!current?.botIds.includes(message.authorId) && messages.some((m) => m.id === message.replyTo && m.authorType === "user" && !m.botSource && !m.groupDiscussion && !m.clientMsgId?.startsWith("gdnote_")));
+  const canRetry = (message: Message) => !isMessageContinued(message) && !message.botSource && !message.groupDiscussion && !message.clientMsgId?.startsWith("gdnote_") && (message.authorType === "user" || message.authorType === "bot" && message.status === "error" && !!current?.botIds.includes(message.authorId) && messages.some((m) => m.id === message.replyTo && m.authorType === "user" && !m.botSource && !m.groupDiscussion && !m.clientMsgId?.startsWith("gdnote_")));
   // The sheet belongs to the visible phone chat it was opened in. Leaving it (other
   // conversation or host, inbox, search, rotation to the desktop layout) closes it.
   const composerAppearance = `${preferences.palette}:${preferences.fontSize}:${preferences.appFont}:${preferences.layoutDensity}`;
@@ -2225,7 +2231,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
       dialog?.close(); composer.current?.focus(); closeSheet();
     },
     forward: () => {
-      const message = sheetMessage; if (!message || !["complete", "error"].includes(message.status)) return;
+      const message = sheetMessage; if (!message || !isMessageContinued(message) && !["complete", "error"].includes(message.status)) return;
       forwardTrigger.current = sheetOrigin.current?.trigger ?? null; closeSheet(); setForwarding(message);
     },
     retry: () => { const message = sheetMessage; if (!message || retryBlocked || !canRetry(message)) return; closeSheet(); report(retryMessage(message)); },
@@ -2576,7 +2582,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
         // of a pull are still near it. Rejoin only on an intentional return.
         if ((scrollingTowardLatest.current || scrollbarOrigin.current !== undefined && node.scrollTop > scrollbarOrigin.current) && node.scrollHeight - node.scrollTop - node.clientHeight <= 2) { followLatest.current = true; setShowLatest(false); setFocusTarget(undefined); }
         syncRailPosition();
-      }}>{phone && <div className="conversation-intro"><ShieldCheck size={14}/>{t("仅已授权设备可访问")}</div>}{messagesReady && group && current && !messages.length && !pendingMessages.length && !attentionQueued.length && <div className="conversation-empty"><MessageSquare size={28}/><h2>{current.parentId ? t("从这个话题开始") : t("默认讨论")}</h2><p>{current.parentId ? t("这里的消息只属于「{0}」。", current.title) : t("日常交流留在这里，不同事项可以新建话题。")}</p>{!group.archived && !current.parentId && !conversations.some((c) => c.parentId === group.id) && <button onClick={() => setNewChat({ kind: "topic", group })}><Plus size={16}/>{t("创建第一个话题")}</button>}</div>}{messagesReady && current?.historyOrigin && <ConversationHistoryOrigin conversation={current} source={conversations.find(value => value.id === current.historyOrigin?.sourceConversationId)} open={selectChat}/>}{messagesReady && !group && current && !current.historyOrigin && !messages.length && !pendingMessages.length && !attentionQueued.length && <DirectEmpty botId={current.botIds[0] ?? "unknown"} name={labels.get(current.botIds[0] ?? "") ?? activeBot?.name ?? current.title} archived={!!current.archived} online={state.status === "online"} draftEmpty={!draft} commands={() => { if (draft) return; changeDraft("/"); composer.current?.focus(); }} attach={attachments.show} dispatcher={isDispatcher(activeBot)}/>}<div ref={historyRows} className="virtual-messages" style={{ height: Math.max(0, virtualizer.getTotalSize() - readingScroll.shift), transform: readingScroll.shift ? `translateY(${-readingScroll.shift}px)` : undefined }}><TurnStopContext.Provider value={turnStop.request}><MessageOverlayContext.Provider value={retainMessageOverlay}><ReplyWidthContext.Provider value={replyWidth}>{virtualizer.getVirtualItems().map((item) => {
+      }}>{phone && <div className="conversation-intro"><ShieldCheck size={14}/>{t("仅已授权设备可访问")}</div>}{messagesReady && group && current && !messages.length && !pendingMessages.length && !attentionQueued.length && <div className="conversation-empty"><MessageSquare size={28}/><h2>{current.parentId ? t("从这个话题开始") : t("默认讨论")}</h2><p>{current.parentId ? t("这里的消息只属于「{0}」。", current.title) : t("日常交流留在这里，不同事项可以新建话题。")}</p>{!group.archived && !current.parentId && !conversations.some((c) => c.parentId === group.id) && <button onClick={() => setNewChat({ kind: "topic", group })}><Plus size={16}/>{t("创建第一个话题")}</button>}</div>}{messagesReady && current?.historyOrigin && <ConversationHistoryOrigin conversation={current} source={conversations.find(value => value.id === current.historyOrigin?.sourceConversationId)} open={selectChat}/>}{messagesReady && !group && current && !current.historyOrigin && !messages.length && !pendingMessages.length && !attentionQueued.length && <DirectEmpty botId={current.botIds[0] ?? "unknown"} name={labels.get(current.botIds[0] ?? "") ?? activeBot?.name ?? current.title} archived={!!current.archived} online={state.status === "online"} draftEmpty={!draft} commands={() => { if (draft) return; changeDraft("/"); composer.current?.focus(); }} attach={attachments.show} dispatcher={isDispatcher(activeBot)}/>}{foldedFallback.length > 0 && <FoldedTaskFallback key={selected} tasks={foldedFallback} connection={connection}/>}<div ref={historyRows} className="virtual-messages" style={{ height: Math.max(0, virtualizer.getTotalSize() - readingScroll.shift), transform: readingScroll.shift ? `translateY(${-readingScroll.shift}px)` : undefined }}><TurnStopContext.Provider value={turnStop.request}><MessageOverlayContext.Provider value={retainMessageOverlay}><ReplyWidthContext.Provider value={replyWidth}>{virtualRows.map((item) => {
   const message = displayedMessages[item.index]!;
   const bot = botsById.get(message.authorId);
   const original = message.replyTo ? messagesById.get(message.replyTo) : undefined;
@@ -2636,6 +2642,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     referenceAvailable={!message.forwardedFrom || conversationIdSet.has(message.forwardedFrom.conversationId)}
     backgroundGroup={backgroundGroup}
     turnGroups={backgroundGroups.byTurn.get(message.id)}
+    foldedTasks={backgroundGroups.folded.byParent.get(message.id)}
     taskTarget={backgroundGroups.taskTargets.get(message.id)}
     userReplies={message.authorType === "user" ? replyStatuses.get(message.id) : undefined}
     labels={labels}

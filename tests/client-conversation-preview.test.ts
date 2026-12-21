@@ -56,6 +56,27 @@ describe("localized system preview provenance", () => {
     expect(conversationActivityPreview(activity)).toBe("Compacting context"); expect(activity.previewStatus).toBeNull();
     expect(conversationActivityPreview({ preview: "任务处理中", lastContentSeq: 1 })).toBe("任务处理中");
   });
+  it("does not treat a sealed interjection segment as an active running or maintenance preview", () => {
+    const record = createRunRecord();
+    recordRunEvent(record, { type: "context_compaction", id: "maintenance", status: "started" });
+    const sealedSummary = { ...summarizeRun(record, "running"), continuedInMessageId: "msg_next" };
+    const sealedMessage = {
+      authorType: "bot" as const,
+      blocks: [{ type: "card" as const, summary: "任务处理中", elements: [{ type: "markdown" as const, id: "md_0", text: "前半段摘要" }], extra: { nativeRun: sealedSummary } }],
+    };
+    const projected = projectConversationPreview(sealedMessage, 8);
+    expect(projected.previewStatus).toBeNull();
+    expect(projected.preview).toBe("任务处理中");
+    const sealedWithProseSummary: Extract<Block, { type: "card" }> = {
+      type: "card", summary: "前半段摘要", elements: [{ type: "markdown", id: "md_0", text: "前半段摘要" }], extra: { nativeRun: sealedSummary },
+    };
+    expect(conversationBlocksPreview([sealedWithProseSummary])).toBe("前半段摘要");
+    const steerUser = {
+      authorType: "user" as const,
+      blocks: [{ type: "text" as const, text: "改用简洁三点列表" }, { type: "steering" as const, botId: "bot_1", targetId: "run_1", outcome: "accepted" as const }],
+    };
+    expect(projectConversationPreview(steerUser, 9)).toEqual({ preview: "改用简洁三点列表", previewStatus: null });
+  });
 });
 
 describe("conversation navigation excerpts", () => {
