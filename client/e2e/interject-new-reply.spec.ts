@@ -267,8 +267,8 @@ for (const phone of [false, true]) {
       // Single-Bot direct chat hides the author header.
       await expect(sealedRow.locator(".message-meta > strong")).toBeHidden();
 
-      // Wait until the composer's steering capability has observed the live target (Codex defaults to supplement).
-      await expect(page.getByRole("radio", { name: /^(补充当前|补充)$/ })).toBeChecked({ timeout: 10_000 });
+      // W1: a normal Send steers by default for Codex; no supplement/queue radio is shown.
+      await expect(page.getByRole("radio", { name: /^(补充当前|补充)$/ })).toHaveCount(0);
 
       // 2. Interject while the Bot is replying: normal Send steers the live turn.
       await composer.fill("不用展开渠道明细了，直接用三点列表给出核心结论");
@@ -464,7 +464,7 @@ for (const phone of [false, true]) {
       await composer.fill("开始第二轮测算");
       await page.getByRole("button", { name: "发送消息", exact: true }).click();
       await expect.poll(() => activeTurn?.currentReplyId).toBe("reply_2_part1");
-      await expect(page.getByRole("radio", { name: /^(补充当前|补充)$/ })).toBeChecked({ timeout: 10_000 });
+      await expect(page.getByRole("radio", { name: /^(补充当前|补充)$/ })).toHaveCount(0);
 
       await composer.fill("补充约束：只看华东区");
       await page.getByRole("button", { name: "发送消息", exact: true }).click();
