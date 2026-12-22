@@ -15,7 +15,7 @@ import { assertWindowsRuntimeAdmission } from "./windows-state-admission.js";
 import { planDirectoryRecovery, verifyDirectoryRecovery } from "./directory-recovery.js";
 import { runBotMessagesCommand } from "./bot-messages.js";
 import { agentHandoffSendSchema, agentHandoffWaitSchema, agentWorkflowCommandSchema } from "../client-protocol/agent-handoff.js";
-import { PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, createProjectSchema, projectEditSchema, projectFlowCommandSchema, projectBotCommandSchema, projectRunPlanSchema } from "../client-protocol/projects.js";
+import { withProjectStatusLabels, PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, createProjectSchema, projectEditSchema, projectFlowCommandSchema, projectBotCommandSchema, projectRunPlanSchema } from "../client-protocol/projects.js";
 import { allowedEnginesOption, runTicketsCommand } from "./tickets.js";
 import { runAttachmentsCommand } from "./attachments.js";
 import { runMessagesCommand } from "./messages.js";
@@ -1041,7 +1041,8 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
       const payload = input && v.from ? input.parse((sub === "run" || sub === "workflows") && v.from === "-" ? await readProjectPlan() : await readJson(v.from)) : undefined;
       const route = `/api/projects${needsId ? `/${argument}` : ""}${sub === "workflows" || sub === "bots" || sub === "run" || sub === "catalog" ? `/${sub}` : ""}`;
       try {
-        await output(await management.client.request(route, payload ? "POST" : "GET", payload));
+        const result = await management.client.request(route, payload ? "POST" : "GET", payload);
+        await output(sub === "workflows" || sub === "run" ? withProjectStatusLabels(result) : result);
       } catch (error) {
         if (error instanceof HostCliError && error.code === PROJECT_DUPLICATE_ERROR) {
           throw Object.assign(new Error(PROJECT_DUPLICATE_MESSAGE), { code: error.code, cause: error });

@@ -300,6 +300,21 @@ export type ProjectNodeProgress = z.infer<typeof nodeProgressSchema>;
 export function projectNodeRunning(node: Pick<ProjectNodeProgress, "state" | "startedAt" | "finishedAt" | "attention">) {
   return node.state === "queued" && node.startedAt !== undefined && node.finishedAt === undefined && !node.attention;
 }
+/** Plain-Chinese node status for SuperAgent-facing output; `state` alone
+ * conflates "queued, not started" with "started and running". */
+export function projectNodeStatusLabel(node: Pick<ProjectNodeProgress, "state" | "startedAt" | "finishedAt" | "attention">): string {
+  if (node.attention) return "等你处理";
+  if (projectNodeRunning(node)) return "运行中";
+  switch (node.state) {
+    case "queued": return node.finishedAt !== undefined ? "已完成" : "排队中";
+    case "waiting": return "等待上游";
+    case "approval": return "等待审批";
+    case "completed": return "已完成";
+    case "skipped": return "已跳过";
+    case "failed": return "失败";
+    case "paused": return "已暂停";
+  }
+}
 const workflowGoal = z.string().trim().min(1).max(16000);
 const workflowInstruction = agentWorkflowConfigSchema.shape.steps.element.shape.instruction;
 export const projectRunPlanSchema = z.strictObject({
@@ -507,4 +522,39 @@ export function groupWorkflowFamilies(
     || right.latest.createdAt - left.latest.createdAt,
   );
   return families;
+}
+
+/** Plain-Chinese workflow status for SuperAgent-facing output. Mirrors the
+ * App's flow label so the SA never reads `state: "queued"` as "not started"
+ * while its nodes are already running. */
+export function projectFlowStatusLabel(flow: Pick<ProjectFlow, "state" | "displayState" | "issue" | "pauseMode" | "progress">): string {
+  if (flow.issue === "stopping") return "正在停止";
+  if (flow.issue === "manual_pause") return "已暂停";
+  if (flow.pauseMode === "interrupt") return "暂停中";
+  if (flow.progress?.some(item => item.attention)) return "等你处理";
+  if (flow.issue === "pausing") return "暂停中";
+  if (flow.issue === "approval_required" || flow.progress?.some(item => item.state === "approval")) return "等待审批";
+  const running = (flow.state === "queued" || flow.state === "ready") && (flow.displayState === "running" || !!flow.progress?.some(projectNodeRunning));
+  if (flow.issue === "stopped") return "已停止";
+  if (running) return "运行中";
+  if (flow.state === "draft") return "草稿";
+  if (flow.state === "queued") return "排队中";
+  if (flow.state === "ready") return "待执行";
+  return flow.state === "completed" ? "已完成" : flow.state === "paused" ? "已暂停" : "失败";
+}
+
+/** Adds resolved `status` labels to workflow listings printed for the SA. */
+export function withProjectStatusLabels(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  const label = (item: unknown) => {
+    const parsed = projectFlowSchema.safeParse(item);
+    if (!parsed.success) return item;
+    const flow = parsed.data;
+    return { ...(item as object), status: projectFlowStatusLabel(flow),
+      ...(flow.progress ? { progress: flow.progress.map((node, index) => ({ ...((item as { progress: object[] }).progress[index] ?? {}), status: projectNodeStatusLabel(node) })) } : {}) };
+  };
+  if (Array.isArray(record.items)) return { ...record, items: record.items.map(label) };
+  if ("state" in record && "id" in record) return label(record);
+  return value;
 }
