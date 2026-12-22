@@ -7999,5 +7999,19 @@
   "放弃并重新编辑": "Discard and edit again",
   "这一步超过 12 小时没有回复，工作流已暂停。继续后会接着等待原任务，不会重新派发。": "This step has not replied for over 12 hours, so the workflow is paused. Continuing keeps waiting for the same task without sending it again.",
   "配对已批准，正在完成本机记录；如果持续失败，请重新打开 App。": "Pairing approved. Finishing the local record; if this keeps failing, reopen the app.",
-  "该主机版本较旧，不支持工程": "This host is too old to support projects."
+  "该主机版本较旧，不支持工程": "This host is too old to support projects.",
+  "草稿": "Draft",
+  "运行中，结束后可编辑": "Running — editable after completion",
+  "显示已归档": "Show archived",
+  "运行 {0} 次": "{0} runs",
+  "运行历史": "Run history",
+  "第 {0} 版": "Revision {0}",
+  "尚未运行": "Not run yet",
+  "此工作流正在运行，结束后再归档。": "This workflow is running. Archive it after it finishes.",
+  "编辑工作流": "Edit workflow",
+  "重新执行": "Run again",
+  "检查并继续": "Review and continue",
+  "历史快照 · 只读": "Historical snapshot · read-only",
+  "将同时停止这个 Bot 在本对话中开的 {0} 个子任务。工作流不受影响。": "This will also stop {0} sub-tasks started by this Bot in this conversation. Workflows are not affected.",
+  "将在当前回复结束后处理": "Will be handled after the current reply finishes"
 }

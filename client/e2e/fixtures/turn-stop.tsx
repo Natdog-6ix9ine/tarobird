@@ -29,6 +29,24 @@ function Fixture() {
       await new Promise<void>(resolve => { evidence.releaseLookup = resolve; });
       return { supported: true, foregroundStopScope: "subagents", tasks: [{id:"native",label:"原生后台检查",kind:"subagent",mode:"background",status:"running",canStop:true,updatedAt:1}] };
     }) as HubConnection["http"];
+  }, verifiedTasks: () => {
+    connection.state.engineTasksAvailable = true;
+    connection.http = (async () => {
+      evidence.lookups++;
+      return { supported: true, foregroundStopScope: "subagents", tasks: [{id:"native",label:"原生后台检查",kind:"subagent",mode:"background",status:"running",canStop:true,updatedAt:1}] };
+    }) as HubConnection["http"];
+  }, emptyTasks: () => {
+    connection.state.engineTasksAvailable = true;
+    connection.http = (async () => {
+      evidence.lookups++;
+      return { supported: true, foregroundStopScope: "subagents", tasks: [] };
+    }) as HubConnection["http"];
+  }, unverifiedTasks: () => {
+    connection.state.engineTasksAvailable = true;
+    connection.http = (async () => {
+      evidence.lookups++;
+      return { supported: true, tasks: [{id:"native",label:"未声明范围",kind:"subagent",mode:"background",status:"running",canStop:true,updatedAt:1}] };
+    }) as HubConnection["http"];
   } } });
   return mounted ? <Pane chat={chat} visible={visible}/> : null;
 }

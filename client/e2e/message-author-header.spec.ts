@@ -41,6 +41,10 @@ test("single-assistant chats hide the reply author header while multi-bot groups
     await botRow.hover();
     await expect(botRow.locator(".message-actions")).toHaveCSS("opacity", "1");
     await expect(botRow.locator(".message-meta > time")).toHaveCSS("opacity", "1");
+    const replySourceAction = botRow.locator(".message-actions").getByRole("button", { name: "查看回复对应的消息" });
+    await expect(replySourceAction).toBeVisible();
+    await replySourceAction.click();
+    await expect(userRow).toHaveClass(/focused-message/);
     await page.mouse.move(1, 1);
     await expect(botRow.locator(".message-actions")).toHaveCSS("opacity", "0");
     await expect(botRow.locator(".message-meta > time")).toHaveCSS("opacity", "0");

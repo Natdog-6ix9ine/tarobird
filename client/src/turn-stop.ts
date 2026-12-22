@@ -14,9 +14,14 @@ export function affectedBackgroundTasks(snapshot?: EngineTaskSnapshot) {
 }
 
 /** Only a worker that lists its tasks and declares its stop scope verifies what
- * a stop reaches. Any other answer is unverified, and the user confirms first. */
+ * a stop reaches. An unverified snapshot alone never blocks stopping. */
 export function stopScopeUnverified(snapshot?: EngineTaskSnapshot) {
   return !snapshot?.supported || !snapshot.foregroundStopScope;
+}
+
+/** Show the confirmation dialog only for verified affected tasks in this chat. */
+export function shouldConfirmTurnStop(tasks: readonly { id: string; label: string }[]): boolean {
+  return tasks.length > 0;
 }
 
 /** Engines whose foreground turn stop also interrupts running background work. */

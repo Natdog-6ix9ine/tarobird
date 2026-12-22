@@ -3,6 +3,9 @@ import type { NativeInputCapability } from "../../src/client-protocol/native-inp
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronRight, ArrowRight, CornerDownLeft, GripVertical, ListOrdered, Pause, Play, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { blocksText, type Message } from "../../src/client-protocol/index.js";
+import { isAgentBusRecord } from "./agent-bus-record.js";
+import { isMessageContinued } from "./run-continuation.js";
+import { isTranscriptionMessage } from "../../src/client-protocol/voice-presentation.js";
 import { promptQueueSnapshotSchema, type PromptQueueSnapshot, type PromptQueueAction } from "../../src/client-protocol/prompt-queue.js";
 import { steerStatusSchema } from "../../src/client-protocol/steering.js";
 import type { HubConnection } from "./connection.js";
@@ -30,6 +33,86 @@ const receiptCheckedErrors = new Set([
 
 function isReceiptCheckedQueueError(code: string): boolean {
   return receiptCheckedErrors.has(code) || code.startsWith("queue_steer_");
+}
+
+const SILENT_STEER_REFUSAL_REASONS = new Set(["unsupported", "idle", "stale", "not_ready", "queued"]);
+
+export function isSilentSteerQueueRefusal(code: string): boolean {
+  return ["queue_steer_idle", "queue_steer_stale", "queue_steer_not_ready", "queue_steer_queued", "queue_already_dispatched"].includes(code);
+}
+
+/** Hide rejected steer records that were immediately re-sent as normal messages. */
+export function filterSupersededSteerMessages(messages: readonly Message[], supersededIds?: ReadonlySet<string>): Message[] {
+  const isCandidate = (m: Message) => m.authorType === "user" && !m.botSource
+    && m.blocks.some(b => b.type === "steering" && b.outcome === "rejected" && SILENT_STEER_REFUSAL_REASONS.has(b.reason ?? ""));
+  if (!messages.some(isCandidate)) return messages as Message[];
+  const consumed = new Set<string>();
+  return messages.filter((message, index) => {
+    if (!isCandidate(message)) return true;
+    if (supersededIds?.has(message.id)) return false;
+    const text = blocksText(message.blocks);
+    for (let j = index + 1; j < messages.length; j++) {
+      const next = messages[j]!;
+      if (next.conversationId !== message.conversationId || next.authorType !== "user" || next.authorId !== message.authorId || next.botSource) continue;
+      if (next.blocks.some(b => b.type === "steering") || consumed.has(next.id)) continue;
+      if (next.createdAt - message.createdAt <= 30_000 && blocksText(next.blocks) === text) {
+        consumed.add(next.id);
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export type ObservedQueueState = {
+  supported: boolean;
+  loaded: boolean;
+  waitingIds: readonly string[];
+  dispatchedIds: readonly string[];
+};
+
+/** User messages waiting behind an active foreground reply show a subtle inline hint. */
+export function waitingNextTurnMessageIds(
+  messages: readonly Message[],
+  conversationId: string,
+  activeReply: boolean,
+  queueState?: ObservedQueueState,
+): Set<string> {
+  const result = new Set<string>();
+  if (!activeReply) return result;
+  let activeReplyIndex = -1;
+  const repliedTargets = new Set<string>();
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.conversationId !== conversationId || m.authorType !== "bot" || m.status === "deleted" || m.forwardedFrom) continue;
+    if (m.replyTo) repliedTargets.add(m.replyTo);
+    if (activeReplyIndex < 0 && !isAgentBusRecord(m) && !isTranscriptionMessage(m) && !isMessageContinued(m)
+      && ["pending", "streaming"].includes(m.status)
+      && !m.blocks.some(b => b.type === "card" && (b.extra?.scopedRun !== undefined || b.extra?.backgroundTask !== undefined))) {
+      activeReplyIndex = i;
+    }
+  }
+  const waitingSet = queueState?.loaded && queueState.supported ? new Set(queueState.waitingIds) : undefined;
+  const dispatchedSet = queueState?.loaded && queueState.supported ? new Set(queueState.dispatchedIds) : undefined;
+  let latestKnownQueueIndex = -1;
+  if (waitingSet && dispatchedSet) {
+    for (let i = 0; i < messages.length; i++) {
+      const id = messages[i]!.id;
+      if (waitingSet.has(id) || dispatchedSet.has(id)) latestKnownQueueIndex = i;
+    }
+  }
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.conversationId !== conversationId || m.authorType !== "user" || m.status !== "complete" || m.botSource || m.groupDiscussion || m.historyContext) continue;
+    if (m.blocks.some(b => b.type === "steering") || m.blocks.some(b => b.type === "card" && (b.extra?.promptQueue || b.extra?.queueNotice))) continue;
+    if (repliedTargets.has(m.id) || dispatchedSet?.has(m.id)) continue;
+    if (waitingSet) {
+      if (waitingSet.has(m.id) || activeReplyIndex >= 0 && i > Math.max(activeReplyIndex, latestKnownQueueIndex)) result.add(m.id);
+    } else if (activeReplyIndex >= 0 && i > activeReplyIndex) {
+      result.add(m.id);
+    }
+  }
+  return result;
 }
 
 function queueMutationError(cause: HubHttpError, editing: boolean): string {
@@ -127,7 +210,7 @@ export function useSteeringCapability(connection: HubConnection, conversationId:
   return status === "online" && active && supported?.scope === scope ? { supported: supported.value, sendBehavior: supported.sendBehavior, nativeInput: supported.nativeInput, targetId: supported.targetId, idle: supported.idle } : { supported: false };
 }
 
-export function PromptQueue({ connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate, steering, onSteerError, quickSteerRef }: {
+export function PromptQueue({ connection, conversationId, botId, phone, active, available, online, cacheRevision, messageCount, locate, steering, onSteerError, quickSteerRef, openRequest, onOpenRequestConsumed, onQueueStateChange }: {
   connection: HubConnection; conversationId: string; botId: string; phone: boolean; active: boolean; available: boolean; online: boolean; cacheRevision: number;
   /** How many messages the conversation shows: it changes when one arrives or leaves, which is when the queue changes. */
   messageCount: number;
@@ -136,6 +219,9 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
   onSteerError?: (text: string) => void;
   /** Set while the next queued message can be inserted now; returns true once it starts. */
   quickSteerRef?: MutableRefObject<(() => boolean) | undefined>;
+  openRequest?: number;
+  onOpenRequestConsumed?: (id: number) => void;
+  onQueueStateChange?: (state: ObservedQueueState) => void;
 }) {
   useLocale();
   const local = localState(connection, `${conversationId}:${botId}`);
@@ -194,6 +280,25 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
     void load();
     return () => { scope.current.abort(); readRequest.current?.abort(); clearTimeout(changeRead.current.timer); changeRead.current.timer = undefined; };
   }, [load]);
+  useEffect(() => {
+    if (!openRequest || !active || !available) return;
+    setOpen(true);
+    onOpenRequestConsumed?.(openRequest);
+    void load(true);
+  }, [openRequest, active, available, onOpenRequestConsumed, load]);
+  const onQueueStateRef = useRef(onQueueStateChange); onQueueStateRef.current = onQueueStateChange;
+  useEffect(() => {
+    if (!active || !available || !snapshot) {
+      onQueueStateRef.current?.({ supported: false, loaded: false, waitingIds: [], dispatchedIds: [] });
+      return;
+    }
+    onQueueStateRef.current?.({
+      supported: snapshot.supported,
+      loaded: true,
+      waitingIds: snapshot.items.filter(item => item.state === "queued").map(item => item.message.id),
+      dispatchedIds: snapshot.items.filter(item => item.state === "dispatched").map(item => item.message.id),
+    });
+  }, [active, available, snapshot]);
   // The timer is for what happens to a waiting entry without a new message: the Bot takes it, or another
   // device moves it. An empty queue can only gain an entry through a message, and that is read below, so
   // an idle conversation asks the Host nothing. Until a first reading exists the timer also retries.
@@ -246,6 +351,11 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
       if (cause instanceof HubHttpError && cause.status >= 400 && cause.status < 500 && ![408, 429].includes(cause.status)
         && (!checkingReceipt || isReceiptCheckedQueueError(cause.code))) {
         setPending(undefined); setCancellation(undefined);
+        if (operation.action.type === "steer" && isSilentSteerQueueRefusal(cause.code)) {
+          setError("");
+          busyRef.current = false; await load();
+          return;
+        }
         const message = queueMutationError(cause, operation.action.type === "edit");
         setError(message);
         if (!open && operation.action.type === "steer") onSteerError?.(message);
@@ -322,14 +432,15 @@ export function PromptQueue({ connection, conversationId, botId, phone, active, 
     return () => { if (quickSteerRef.current === run) quickSteerRef.current = undefined; };
   }, [quickSteerRef, quickSteerId]);
   const preview = (item: typeof items[number]) => textOnly(item.message) || blocksText(item.message.blocks) || t("附件消息");
-  // Unsupported/old hosts expose no dead controls. An open view may remain long
-  // enough to explain a live capability change or retain the user's edit.
-  if (!active || !available || !open && !edit && !pending && (!snapshot?.supported || !waiting.length)) return null;
+  // Hide the queue trigger unless there are >=2 waiting items, an unfinished
+  // local edit/receipt, or the owner explicitly opens the panel.
+  const showTrigger = !!snapshot && (snapshot.supported && waiting.length >= 2 || !!edit || !!pending);
+  if (!active || !available || !open && !showTrigger) return null;
   const refreshButton = <button type="button" className="icon-button prompt-queue-refresh" disabled={!online || busy || loading} aria-label={t("刷新待执行消息")} onClick={() => void load(true)}><RefreshCw size={16}/></button>;
-  return <div className="prompt-queue" data-state={!online ? "offline" : waiting.length > 0 && !nextReady ? "paused" : undefined} ref={root}>
-    <button ref={trigger} type="button" className="prompt-queue-trigger" aria-label={t("管理待执行消息，共 {0} 条", waiting.length)} aria-haspopup="dialog" onClick={() => { setOpen(true); void load(true); }}><ListOrdered size={15}/><span className="prompt-queue-total">{t("待执行 {0}", waiting.length)}</span><span className="prompt-queue-compact-total" aria-hidden="true">{t("待执行")}<b className="prompt-queue-count">{waiting.length}</b></span>{waiting[0] && <small className="prompt-queue-next"><span className="prompt-queue-preview-full">{nextReady ? t("下一条：{0}", preview(nextReady).replace(/\s+/g, " ")) : t("全部已暂停")}</span><span className="prompt-queue-preview-compact" aria-hidden="true">{nextReady ? preview(nextReady).replace(/\s+/g, " ") : t("全部已暂停")}</span></small>}{!online && <small>{t("离线")}</small>}<ChevronRight size={14}/></button>
-    {quickSteerItem && <button type="button" className="prompt-queue-quick-steer" disabled={!canAct} title={t("将下一条待执行消息直接转为插入当前回答")} aria-label={t("将下一条待执行消息转为插入")} onClick={() => void steerQueued(quickSteerItem.message.id)}><CornerDownLeft size={13} aria-hidden="true"/><span>{t("转为插入")}</span></button>}
-    {open && <CreationDialog title={t("待执行消息")} closeLabel={t("关闭待执行消息")} className="prompt-queue-panel" headerActions={phone ? refreshButton : undefined} back={phone} showHost={false} returnFocus={trigger} close={() => { setOpen(false); setCancellation(undefined); }}>
+  return <div className={`prompt-queue${showTrigger ? "" : " is-dialog-only"}`} data-state={!online ? "offline" : waiting.length > 0 && !nextReady ? "paused" : undefined} ref={root}>
+    {showTrigger && <button ref={trigger} type="button" className="prompt-queue-trigger" aria-label={t("管理待执行消息，共 {0} 条", waiting.length)} aria-haspopup="dialog" onClick={() => { setOpen(true); void load(true); }}><ListOrdered size={15}/><span className="prompt-queue-total">{t("待执行 {0}", waiting.length)}</span><span className="prompt-queue-compact-total" aria-hidden="true">{t("待执行")}<b className="prompt-queue-count">{waiting.length}</b></span>{waiting[0] && <small className="prompt-queue-next"><span className="prompt-queue-preview-full">{nextReady ? t("下一条：{0}", preview(nextReady).replace(/\s+/g, " ")) : t("全部已暂停")}</span><span className="prompt-queue-preview-compact" aria-hidden="true">{nextReady ? preview(nextReady).replace(/\s+/g, " ") : t("全部已暂停")}</span></small>}{!online && <small>{t("离线")}</small>}<ChevronRight size={14}/></button>}
+    {showTrigger && quickSteerItem && <button type="button" className="prompt-queue-quick-steer" disabled={!canAct} title={t("将下一条待执行消息直接转为插入当前回答")} aria-label={t("将下一条待执行消息转为插入")} onClick={() => void steerQueued(quickSteerItem.message.id)}><CornerDownLeft size={13} aria-hidden="true"/><span>{t("转为插入")}</span></button>}
+    {open && <CreationDialog title={t("待执行消息")} closeLabel={t("关闭待执行消息")} className="prompt-queue-panel" headerActions={phone ? refreshButton : undefined} back={phone} showHost={false} returnFocus={showTrigger ? trigger : undefined} close={() => { setOpen(false); setCancellation(undefined); }}>
       <div className="prompt-queue-intro">
         {!phone && <p className="prompt-queue-help">{t("尚未开始执行的消息，可调整执行顺序。")}</p>}
         <div className="prompt-queue-status"><span role="status" data-quiet={phone && online && !loading && notice.quiet || undefined}>{busy ? t("正在保存…") : loading ? t("正在刷新…") : !online ? t("离线时仅可查看，恢复连接后才能修改。") : notice.text}</span>{!phone && refreshButton}</div>

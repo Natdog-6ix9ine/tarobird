@@ -8,7 +8,12 @@ import { WorkflowChatApproval } from "./WorkflowAttention.js";
 import { workflowReportPreview } from "./workflow-report-preview.js";
 import "./workflow-report.css";
 
-export const WorkflowReportsContext = createContext<{ project?: Project; flows: ProjectFlow[]; attention?: WorkflowAttention[] }>({ flows: [] });
+export const WorkflowReportsContext = createContext<{
+  project?: Project;
+  flows: ProjectFlow[];
+  attention?: WorkflowAttention[];
+  openRun?: (runId: string, projectId?: string) => void;
+}>({ flows: [] });
 
 function WorkflowReportContent({ message, flows, children }: {
   message: Message; flows: ProjectFlow[]; children?: (display: Message) => ReactNode;

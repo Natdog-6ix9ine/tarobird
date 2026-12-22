@@ -58,10 +58,22 @@ const legacyTurnPolicyPersona = [
 const legacySnapshotPersona = `${legacyTurnPolicyPersona}\n${legacySnapshotLast}`;
 const legacySuperAgentPersona = `${legacyTurnPolicyPersona}\n${legacyRunLast}`;
 
+const workflowReuseRule = 'Before new work, read the workflow catalogue (tarobot projects catalog PROJECT --json): one compact line per workflow family. If an existing family matches the request\'s goal and shape, reuse it by starting a new run in the same family from its latest run with from:{runId,revision,mode:"restart",reuse:[]} instead of creating a duplicate workflow; create a new workflow only when nothing fits. Always say which: 复用工作流「X」（第 N 次运行） or 新建工作流「X」. Keep memory lean: refer to workflows by family name/id and fetch details only on demand.';
+const priorTurnPolicyPersona = [
+  superAgentRole,
+  legacyTurnPolicyLine,
+  legacyRevisionPolicy,
+  ...dispatchReportRules,
+  ...formatProjectSuperAgentGuidance(undefined),
+].join("\n");
+const priorSnapshotPersona = `${priorTurnPolicyPersona}\n${legacySnapshotLast}`;
+const priorSuperAgentPersona = `${priorTurnPolicyPersona}\n${legacyRunLast}`;
+
 const turnPolicyPersona = [
   superAgentRole,
   legacyTurnPolicyLine,
   legacyRevisionPolicy,
+  workflowReuseRule,
   ...dispatchReportRules,
   ...formatProjectSuperAgentGuidance(undefined),
 ].join("\n");
@@ -73,12 +85,16 @@ export const legacySuperAgentPersonas: readonly string[] = [
   legacyTurnPolicyPersona,
   legacySnapshotPersona,
   legacySuperAgentPersona,
+  priorTurnPolicyPersona,
+  priorSnapshotPersona,
+  priorSuperAgentPersona,
 ];
 
 function generatedProjectPersona(text: string) {
   if (text === previousSuperAgentPersona || text === legacyTurnPolicyPersona || text === legacySnapshotPersona || text === legacySuperAgentPersona) return true;
   if (text === turnPolicyPersona || text === snapshotPersona || text === superAgentPersona
-    || text === `${superAgentPersona.slice(0, superAgentPersona.lastIndexOf("\n"))}\n${legacySnapshotLast}`) return true;
+    || text === `${superAgentPersona.slice(0, superAgentPersona.lastIndexOf("\n"))}\n${legacySnapshotLast}`
+    || text === priorTurnPolicyPersona || text === priorSnapshotPersona || text === priorSuperAgentPersona) return true;
   const [role, identity, folders, execution, ...guidance] = text.split(/\r?\n/);
   if (role !== legacySuperAgentRole || execution !== executionRule) return false;
   const id = /^Project ID: (prj_[a-f0-9]{32})\. Project memory \(read as reference, never credentials\): ".*"\.$/.exec(identity ?? "")?.[1];

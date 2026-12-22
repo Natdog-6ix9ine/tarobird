@@ -1,7 +1,7 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Message } from "../../src/client-protocol/index.js";
-import { affectedBackgroundTasks, engineForegroundStopAffectsBackground, stopScopeUnverified, turnStopImpact } from "./turn-stop.js";
+import { affectedBackgroundTasks, engineForegroundStopAffectsBackground, shouldConfirmTurnStop, turnStopImpact } from "./turn-stop.js";
 import { engineTaskSnapshotSchema } from "../../src/client-protocol/engine-tasks.js";
 import { queueRequest } from "./prompt-queue-request.js";
 import type { HubConnection } from "./connection.js";
@@ -17,7 +17,7 @@ export function useTurnStop(connection: HubConnection, conversationId: string, m
   const scope = useRef({ connection, conversationId, visible });
   if (scope.current.connection !== connection || scope.current.conversationId !== conversationId || scope.current.visible !== visible) scope.current = { connection, conversationId, visible };
   const alive = useRef(true), flight = useRef<{ scope: typeof scope.current; token: symbol } | undefined>(undefined);
-  type Pending = { conversationId: string; botId?: string; identity: string; tasks: { id: string; label: string }[]; unverified: boolean; scope: typeof scope.current; resolve: (value: boolean) => void };
+  type Pending = { conversationId: string; botId?: string; identity: string; tasks: { id: string; label: string }[]; scope: typeof scope.current; resolve: (value: boolean) => void };
   const [pending, setPending] = useState<Pending>();
   const owner = useRef<Pending | undefined>(undefined), opener = useRef<HTMLElement | null>(null);
   const latest = useRef({ conversationId, messages, visible }); latest.current = { conversationId, messages, visible };
@@ -41,21 +41,19 @@ export function useTurnStop(connection: HubConnection, conversationId: string, m
       const details = await Promise.all(targets.map(async bot => {
         try {
           const result = engineTaskSnapshotSchema.parse(await lookup!.wait(connection.http(`/api/conversations/${target}/tasks?botId=${encodeURIComponent(bot.id)}`, { signal: lookup!.signal })));
-          return { tasks: affectedBackgroundTasks(result).map(task => ({ id: `${bot.id}:${task.id}`, label: targets.length > 1 ? `${bot.name} · ${task.label}` : task.label })), unverified: stopScopeUnverified(result) };
-        } catch { return { tasks: [], unverified: true }; }
+          return affectedBackgroundTasks(result).map(task => ({ id: `${bot.id}:${task.id}`, label: targets.length > 1 ? `${bot.name} · ${task.label}` : task.label }));
+        } catch { return []; }
       })).finally(() => lookup?.dispose());
       if (!currentScope() || turnStopImpact(latest.current.messages, connection.state.bots, target, botId).identity !== impact.identity) return false;
-      const tasks = details.flatMap(detail => detail.tasks), unverified = details.some(detail => detail.unverified);
-      const confirmImpact = impact.risk || tasks.length > 0 || unverified;
+      const tasks = details.flat();
+      const confirmImpact = shouldConfirmTurnStop(tasks);
       if (confirmImpact) {
         opener.current = document.activeElement as HTMLElement;
         const accepted = await new Promise<boolean>(resolve => {
-          const value = { conversationId: target, botId, identity: impact.identity, tasks, unverified, scope: snapshot, resolve };
+          const value = { conversationId: target, botId, identity: impact.identity, tasks, scope: snapshot, resolve };
           owner.current = value; setPending(value);
         });
         if (!accepted || !currentScope()) return false;
-      }
-      if (confirmImpact || targets.length) {
         // The user may have spent time deciding. Recheck the durable cache so a
         // confirmation cannot stop a newer reply which replaced the original.
         const current = await connection.cache.messages(target);
@@ -69,10 +67,8 @@ export function useTurnStop(connection: HubConnection, conversationId: string, m
   }, [connection]);
   const confirm = () => { const value = owner.current; owner.current = undefined; setPending(undefined); value?.resolve(true); };
   const dialog = pending && visible && createPortal(<CreationDialog className="confirmation-dialog" title={t("停止当前消息？")} closeLabel={t("取消")} close={cancel} returnFocus={opener}>
-    <p>{t("若尚未开始回复，只取消等待；若已开始回复，可能也会中断该 Bot 在此对话中正在运行的后台任务。")}</p>
-    {pending.unverified && <p role="status">{t("后台任务列表暂时无法核对；停止仍可能影响此对话中的后台任务。")}</p>}
-    {pending.tasks.length > 0 && <details className="turn-stop-tasks" open><summary>{t("当前会受影响的后台任务（{0}）", pending.tasks.length)}</summary><ul>{pending.tasks.map(task => <li key={task.id}>{task.label}</li>)}</ul></details>}
-    <p>{t("如果只想停止某一项，可在任务列表中单独停止。")}</p>
+    <p>{t("将同时停止这个 Bot 在本对话中开的 {0} 个子任务。工作流不受影响。", pending.tasks.length)}</p>
+    <ul className="turn-stop-tasks">{pending.tasks.map(task => <li key={task.id}>{task.label}</li>)}</ul>
     <div className="confirmation-actions"><button type="button" onClick={cancel}>{t("继续运行")}</button><button type="button" className="text-danger" onClick={confirm}>{t("确认停止")}</button></div>
   </CreationDialog>, document.body);
   return { request, dialog };

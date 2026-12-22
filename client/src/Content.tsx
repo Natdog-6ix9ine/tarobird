@@ -29,6 +29,8 @@ import { questionDraftKey } from "./question-draft.js";
 import { MessageLinkPreview } from "./LinkPreview.js";
 import { cardLayoutStyle } from "./card-layout.js";
 import { MarkdownText } from "./MarkdownText.js";
+import { readWorkflowRef } from "../../src/client-protocol/projects.js";
+import { extractWorkflowRunIds, ProjectBotMessageProvider, useProjectWorkflowMarkdown, WorkflowRefCard } from "./teamwork/WorkflowRefCard.js";
 import { noteMessagePress, selectMessageBubble } from "./message-text-selection.js";
 import "./message-text-selection.css";
 import { t, useLocale } from "./i18n.js";
@@ -360,20 +362,28 @@ function Card({ block, connection, message, backgroundSource, caption }: { capti
   const reply = config !== null && typeof config === "object" && !Array.isArray(config) && typeof config.streaming_mode === "boolean";
   const questions = elements.flatMap(element => { const data = nativeQuestionData(element); return data ? data.questions : []; });
   const background = message.authorType === "bot" ? backgroundTaskNotice(block) : undefined;
+  const projectWorkflowActive = useProjectWorkflowMarkdown(true);
+  const workflowRef = message.authorType === "bot" ? readWorkflowRef(block) : undefined;
+  const showBlockWorkflowRef = Boolean(
+    workflowRef
+    && (projectWorkflowActive || workflowRef.projectId)
+    && !(caption && extractWorkflowRunIds(caption).includes(workflowRef.runId))
+    && !elements.some(element => element.text && extractWorkflowRunIds(element.text).includes(workflowRef.runId)),
+  );
   const repeatedQuestionTitle = questions.length > 0 && (!!block.title && (/^(?:问题|Question)\s*\d+$/i.test(block.title.trim()) || questions.some(question => question.header.trim() === block.title!.trim())));
   // Match the existing producer's receipt signature so saved submissions also
   // use status-sized text. Other card titles and the answer body keep their type.
   const submittedAnswer = (block.summary === "已提交" || block.summary === "Submitted") && block.title === `✅ ${block.summary}`;
   return <section className={`rich-card template-${block.template ?? "default"}${reply || background ? " reply-card" : ""}`}>
     {block.title && !repeatedQuestionTitle && !(elements.length === 1 && elements[0]?.type === "markdown" && elements[0].text?.trim() === block.title.trim()) && <header className="card-header" style={submittedAnswer ? { fontSize: 12 } : undefined}>{block.title}</header>}
-    <div className="card-body" style={cardLayoutStyle({ type: "column", layout: block.layout })}>{caption?.trim() && <div className="card-text"><MarkdownText text={caption} reply={message.authorType === "bot"}/></div>}{images && images.length > 1 ? <div className="image-grid" aria-label={t("图片批次")}>{images.map((image, i) => <AttachmentImage key={`${image.id}:${i}`} connection={connection} id={image.id} title={image.title}/>)}</div> : elements.map((element, i) => background && element.id === "background_context" ? <BackgroundTaskReference key={element.id} notice={background} message={message} source={backgroundSource}/> : element === transcript ? <VoiceTranscript key={element.id ?? i} text={element.text ?? ""} style={cardLayoutStyle(element)}/> : <Element key={element.id ?? i} replyProse={message.authorType === "bot" && (!reply || i > 0)} element={element} connection={connection} messageId={message.id} values={values} change={(key, value) => setValues((old) => ({ ...old, [key]: value }))} act={act}/>)}{error && <p role="alert" className="error-text">{error}</p>}</div>
+    <div className="card-body" style={cardLayoutStyle({ type: "column", layout: block.layout })}>{showBlockWorkflowRef && <WorkflowRefCard workflowRef={workflowRef}/>}{caption?.trim() && <div className="card-text"><MarkdownText text={caption} reply={message.authorType === "bot"}/></div>}{images && images.length > 1 ? <div className="image-grid" aria-label={t("图片批次")}>{images.map((image, i) => <AttachmentImage key={`${image.id}:${i}`} connection={connection} id={image.id} title={image.title}/>)}</div> : elements.map((element, i) => background && element.id === "background_context" ? <BackgroundTaskReference key={element.id} notice={background} message={message} source={backgroundSource}/> : element === transcript ? <VoiceTranscript key={element.id ?? i} text={element.text ?? ""} style={cardLayoutStyle(element)}/> : <Element key={element.id ?? i} replyProse={message.authorType === "bot" && (!reply || i > 0)} element={element} connection={connection} messageId={message.id} values={values} change={(key, value) => setValues((old) => ({ ...old, [key]: value }))} act={act}/>)}{error && <p role="alert" className="error-text">{error}</p>}</div>
   </section>;
 }
 export const MessageContent = memo(function MessageContent({ message, connection, reference, backgroundSource }: { backgroundSource?: BackgroundSource; message: Message; connection: HubConnection; reference?: ReactNode }) {
   useLocale();
   const groupedBlocks = new Set<number>();
   const rejectedInput = message.authorType === "user" && message.blocks.some(block => block.type === "steering" && block.outcome === "rejected");
-  return <MessageOverlayOwnerContext.Provider value={messageRowKey(message)}><div className={`message-blocks${reference ? " has-reference" : ""}`} onMouseDown={noteMessagePress} onClick={selectMessageBubble}>{reference}<ImageGalleryContext.Provider value={messageImages(message.blocks)}>{message.blocks.map((block, i) => {
+  return <ProjectBotMessageProvider message={message}><MessageOverlayOwnerContext.Provider value={messageRowKey(message)}><div className={`message-blocks${reference ? " has-reference" : ""}`} onMouseDown={noteMessagePress} onClick={selectMessageBubble}>{reference}<ImageGalleryContext.Provider value={messageImages(message.blocks)}>{message.blocks.map((block, i) => {
     if (groupedBlocks.has(i)) return null;
     // Caption and images are already one persisted message. Give them one
     // visual surface too, including existing batch deliveries in history.
@@ -390,7 +400,7 @@ export const MessageContent = memo(function MessageContent({ message, connection
           groupedBlocks.add(j);
           elements.push({ type: "image", attachmentId: image.attachmentId, text: image.title });
         }
-        return <Card key={i} block={{ type: "card", elements }} caption={block.text} connection={connection} message={message}/>;
+        return <Card key={i} block={{ type: "card", elements, ...(block.extra ? { extra: block.extra } : {}) }} caption={block.text} connection={connection} message={message}/>;
       }
     }
     // Keep a Bot's caption and consecutive files on one delivery surface. This
@@ -413,7 +423,7 @@ export const MessageContent = memo(function MessageContent({ message, connection
       // Reuse card typography (including authored line breaks) without rewriting
       // history or treating a slash-prefixed quote as an executable command.
       case "text": return message.authorType === "bot"
-        ? <Card key={i} block={{ type: "card", elements: [{ type: "markdown", text: block.text }] }} connection={connection} message={message}/>
+        ? <Card key={i} block={{ type: "card", elements: [{ type: "markdown", text: block.text }], ...(block.extra ? { extra: block.extra } : {}) }} connection={connection} message={message}/>
         : rejectedInput ? <details className="steering-rejected-input" key={i}><summary>{message.blocks.some(b => b.type === "steering" && b.mode === "message") ? t("未发送的消息") : t("未投递的补充")}</summary><MarkdownText text={block.text}/></details> : <MarkdownText key={i} text={block.text}/>;
       case "card": {
         const widget = readWidget(block);
@@ -445,5 +455,5 @@ export const MessageContent = memo(function MessageContent({ message, connection
       case "usage": return <div key={i} className="usage-footer">{[block.model, block.effort, block.contextPercent !== undefined ? t("上下文 {0}%", block.contextPercent) : "", block.outputTokens !== undefined ? `${block.outputTokens} tokens` : ""].filter(Boolean).join(" · ")}</div>;
       case "run": return <div key={i} className="run-status"><LoaderCircle size={14} className="spin"/>{block.phase} · {Math.round(block.elapsedMs / 1000)}s</div>;
     }
-  })}</ImageGalleryContext.Provider>{message.previewUrl && <MessageLinkPreview url={message.previewUrl} preview={message.linkPreview} style={message.previewStyle} connection={connection}/>}</div></MessageOverlayOwnerContext.Provider>;
+  })}</ImageGalleryContext.Provider>{message.previewUrl && <MessageLinkPreview url={message.previewUrl} preview={message.linkPreview} style={message.previewStyle} connection={connection}/>}</div></MessageOverlayOwnerContext.Provider></ProjectBotMessageProvider>;
 });

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { HubPromptQueue } from "../../src/hub/prompt-queue.js";
+import { EngineSteeringRejectedError } from "../../src/codex/adapter.js";
 import { hashSecret } from "../../src/hub/auth.js";
 import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
@@ -25,6 +26,16 @@ async function pair(page: Page, hub: HubServer, title: string, offlineHistory = 
   await waitForClientOnline(page);
   if (offlineHistory) await showDisconnectedBots(page);
   await selectConversation(page, title);
+}
+
+async function openSingleQueueFromMenu(page: Page) {
+  const trigger = page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true }).filter({ visible: true });
+  if (await trigger.count()) {
+    await trigger.last().click();
+    return;
+  }
+  await page.getByRole("button", { name: "更多聊天操作", exact: true }).filter({ visible: true }).last().click();
+  await page.getByRole("button", { name: "待执行消息", exact: true }).filter({ visible: true }).last().click();
 }
 
 test("an owned queued prompt can cross an immutable Bus goal without offering edits to the goal", async ({ page }) => {
@@ -233,7 +244,8 @@ for (const platform of ["MacIntel", "Win32"]) for (const adhd of [false, true]) 
     }
     const composer = page.locator(".composer textarea").filter({ visible: true });
     await composer.fill("主输入框草稿");
-    const trigger = page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true }); await trigger.click();
+    await expect(page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true })).toHaveCount(0);
+    await openSingleQueueFromMenu(page);
     const panel = page.getByRole("dialog", { name: "待执行消息", exact: true });
     await panel.getByRole("button", { name: "编辑第 1 条消息", exact: true }).click();
     const editor = panel.getByRole("textbox", { name: "编辑待执行消息", exact: true });
@@ -275,7 +287,7 @@ for (const platform of ["MacIntel", "Win32"]) for (const adhd of [false, true]) 
     expect((await queue.read("owner", "alpha", chat.id)).revision).toBe(initial.revision);
     expect(blocksText((await hub.store.messageForUser("owner", message.id)).blocks)).toBe("hello 中文");
     await panel.getByRole("button", { name: "关闭待执行消息", exact: true }).click();
-    await expect(composer).toHaveValue("主输入框草稿"); await trigger.click();
+    await expect(composer).toHaveValue("主输入框草稿"); await openSingleQueueFromMenu(page);
     await expect(editor).toHaveValue(edited);
     const save = panel.getByRole("button", { name: "保存修改", exact: true });
     const originalSaveFill = await save.evaluate(el => getComputedStyle(el).backgroundColor);
@@ -378,11 +390,10 @@ test("slow queue reads remain usable while polling and manual refresh continue",
       await route.continue().catch(() => {});
     });
     await pair(page, hub, chat.title, true);
-    const trigger = page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true });
-    await expect(trigger).toBeVisible({ timeout: 8500 });
-    await trigger.click();
+    await expect(page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true })).toHaveCount(0);
+    await openSingleQueueFromMenu(page);
     const panel = page.getByRole("dialog", { name: "待执行消息", exact: true });
-    await expect(panel).toContainText("尚未执行的内容");
+    await expect(panel).toContainText("尚未执行的内容", { timeout: 8500 });
     const snapshot = await queue.read("owner", "alpha", chat.id);
     await queue.mutate("owner", chat.id, { botId: "alpha", requestId: "remote-edit", revision: snapshot.revision, action: { type: "edit", messageId: message.id, text: "另一台设备修改的内容" } });
     await panel.getByRole("button", { name: "刷新待执行消息", exact: true }).click();
@@ -438,8 +449,9 @@ test("manual refresh reads fresh state while an older snapshot is still in fligh
     const chat = await hub.store.createConversation("owner", ["alpha"], "刷新读取最新状态", "create");
     const message = (await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "pending", text: "修改前的文字", attachments: [] })).message;
     await pair(page, hub, chat.title, true);
-    await page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true }).click();
+    await openSingleQueueFromMenu(page);
     const panel = page.getByRole("dialog", { name: "待执行消息", exact: true });
+    await expect(panel).toContainText("修改前的文字");
     await expect(panel.getByRole("status")).not.toHaveText("正在刷新…");
     let first = true;
     await page.route(`**/api/conversations/${chat.id}/queue?*`, async route => {
@@ -473,8 +485,9 @@ for (const phone of [false, true]) {
       const chat = await hub.store.createConversation("owner", ["alpha"], "取消前核对内容", "create");
       const message = (await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "pending", text: "我准备取消的旧任务", attachments: [] })).message;
       await pair(page, hub, chat.title, true);
-      await page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true }).click();
+      await openSingleQueueFromMenu(page);
       const panel = page.getByRole("dialog", { name: "待执行消息", exact: true });
+      await expect(panel).toContainText("我准备取消的旧任务");
       await panel.getByRole("button", { name: "编辑第 1 条消息", exact: true }).click();
       await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }));
       await panel.getByRole("button", { name: "复制文字", exact: true }).click();
@@ -509,8 +522,9 @@ for (const phone of [false, true]) {
       const chat = await hub.store.createConversation("owner", ["alpha"], "取消确认期间开始执行", "create");
       const message = (await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "pending", text: "即将交给 Bot 的任务", attachments: [] })).message;
       await pair(page, hub, chat.title, true);
-      await page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true }).click();
+      await openSingleQueueFromMenu(page);
       const panel = page.getByRole("dialog", { name: "待执行消息", exact: true });
+      await expect(panel).toContainText("即将交给 Bot 的任务");
       await panel.getByRole("button", { name: "取消第 1 条待执行消息", exact: true }).click();
       await expect(panel.getByRole("button", { name: "确认取消排队", exact: true })).toBeEnabled();
       expect((await queue.claim("alpha", true, false)).map(item => item.id)).toEqual([message.id]);
@@ -562,7 +576,8 @@ test("host queue: desktop and phone share authoritative order, edits, cancellati
     await send("第一项先保持运行"); await expect.poll(() => calls.length).toBe(1);
     await expect(desktop.locator(".composer-steer")).toHaveCount(0);
     await send(secondPrompt);
-    await expect(desktop.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true })).toBeVisible();
+    await expect(desktop.locator(".message.user").filter({ hasText: secondPrompt }).locator(".user-queued-hint")).toHaveText("将在当前回复结束后处理");
+    await expect(desktop.getByRole("button", { name: /管理待执行消息，共/ })).toHaveCount(0);
     await expect(composer(desktop)).toHaveValue("");
     await desktop.locator('input[type="file"][multiple]').setInputFiles({ name: "queue-context.txt", mimeType: "text/plain", buffer: Buffer.from("Preserve this attachment") });
     await expect(desktop.getByRole("region", { name: "待发送的附件", exact: true })).toContainText("queue-context.txt");
@@ -769,8 +784,9 @@ test("an edit losing the head claim preserves text without offering a conflictin
     const chat = await hub.store.createConversation("owner", ["alpha"], "编辑争用", "create");
     const message = (await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "pending", text: "原内容", attachments: [] })).message;
     await pair(page, hub, chat.title);
-    await page.getByRole("button", { name: "管理待执行消息，共 1 条", exact: true }).click();
+    await openSingleQueueFromMenu(page);
     const panel = page.getByRole("dialog", { name: "待执行消息", exact: true });
+    await expect(panel).toContainText("原内容");
     await panel.getByRole("button", { name: "编辑第 1 条消息", exact: true }).click();
     const editor = panel.getByRole("textbox", { name: "编辑待执行消息", exact: true });
     await editor.fill("应保留的修改");
@@ -785,4 +801,80 @@ test("an edit losing the head claim preserves text without offering a conflictin
     await expect(panel.getByRole("button", { name: "保存修改", exact: true })).toBeDisabled();
     expect(blocksText((await hub.store.messageForUser("owner", message.id)).blocks)).toBe("原内容");
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("queue steer refused as queue_steer_idle when reply just ended shows no red error banner or alert", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "queue-steer-idle-"));
+  const stateDir = path.join(root, "bot");
+  await mkdir(stateDir);
+  await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex", locale: "zh" }));
+  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve("dist") });
+  const turns: string[] = [];
+  let releaseTurn1: (() => void) | undefined;
+  const secret = randomBytes(32).toString("base64url");
+  await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('alpha','Codex',?,'codex')", [hashSecret(secret)]);
+  const chat = await hub.store.createConversation("owner", ["alpha"], "队列插入结束边界", "create");
+  const gateway = await attachGateway({
+    stateDir,
+    url: hub.instanceUrl.replace("http", "ws") + "/instance",
+    secret,
+    botId: "alpha",
+    engine: "codex",
+    runtime: createCoreServiceRuntime(),
+    bridge: {
+      supportsSteering: () => true,
+      steerActiveTurn: async () => {
+        releaseTurn1?.();
+        throw new EngineSteeringRejectedError("idle");
+      },
+      handleAuthorizedMessage: async input => {
+        turns.push(input.text);
+        if (turns.length === 1) {
+          await input.onEngineEvent?.({ type: "assistant_text", text: "第一轮仍在回答", delta: true });
+          await new Promise<void>(resolve => {
+            releaseTurn1 = resolve;
+            input.abortSignal?.addEventListener("abort", resolve, { once: true });
+          });
+          return { text: "第一轮已结束" };
+        }
+        return { text: `后续正常回复：${input.text}` };
+      },
+    },
+  });
+  try {
+    await pair(page, hub, chat.title);
+    const input = page.getByRole("textbox", { name: "消息", exact: true });
+    await input.fill("第一轮任务");
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect(page.getByRole("main").getByText("第一轮仍在回答", { exact: true })).toBeVisible();
+
+    // Queue two items explicitly via the advanced menu so the queue trigger (>=2 items) is shown.
+    for (const text of ["排队项一", "排队项二"]) {
+      await input.fill(text);
+      await page.getByRole("button", { name: "更多聊天操作", exact: true }).click();
+      await page.getByRole("button", { name: "作为下一轮发送", exact: true }).click();
+      await expect(input).toHaveValue("");
+    }
+    await expect(page.getByRole("button", { name: "管理待执行消息，共 2 条", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "将下一条待执行消息转为插入", exact: true })).toBeVisible();
+
+    const queueResponses: Array<{ status: number; body: any }> = [];
+    page.on("response", async res => {
+      if (res.request().method() === "POST" && res.url().includes(`/api/conversations/${chat.id}/queue`)) {
+        queueResponses.push({ status: res.status(), body: await res.json().catch(() => undefined) });
+      }
+    });
+    await page.getByRole("button", { name: "将下一条待执行消息转为插入", exact: true }).click();
+
+    await expect.poll(() => queueResponses).toEqual([{ status: 409, body: { error: "queue_steer_idle" } }]);
+    await expect(page.getByRole("main").getByText("后续正常回复：排队项一", { exact: true })).toBeVisible();
+    await expect(page.getByRole("main").getByText("后续正常回复：排队项二", { exact: true })).toBeVisible();
+    await expect(page.locator(".error-banner")).toHaveCount(0);
+    await expect(page.getByText(/当前回答已结束，消息已保留在待执行队列中/)).toHaveCount(0);
+  } finally {
+    releaseTurn1?.();
+    await gateway.disconnect();
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

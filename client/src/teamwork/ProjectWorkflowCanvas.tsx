@@ -6,7 +6,7 @@ import { ArrowRight, ArrowDown, Circle, Grid2X2, Play, Plus, Redo2, Save, Undo2,
 import { Profiles } from "../Avatar.js";
 import { WorkflowArtifactActions } from "./WorkflowArtifactActions.js";
 import {
-  PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_NODE_LIMIT, PROJECT_REVIEW_LIMIT, projectGraphSchema, projectNodeRunning, returnSegment, type Project, type ProjectFlow, type ProjectFlowCommand,
+  groupWorkflowFamilies, PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_NODE_LIMIT, PROJECT_REVIEW_LIMIT, projectGraphSchema, projectNodeRunning, returnSegment, type Project, type ProjectFlow, type ProjectFlowCommand,
   type ProjectGraph, type TeamworkEdge, type TeamworkLayoutPreset, type TeamworkNode, type projectTemplateSchema,
 } from "../../../src/client-protocol/projects.js";
 import { connectionOutcome, topologyRelation } from "../../../src/client-protocol/teamwork-relations.js";
@@ -95,6 +95,7 @@ export function flowLabel(flow: ProjectFlow) {
   if (flow.issue === "approval_rejected") return running ? t("运行中 · 部分分支被拒绝") : t("部分分支被拒绝");
   if (flow.issue === "stopped") return t("已停止");
   if (running) return t("运行中");
+  if (flow.state === "draft") return t("草稿");
   if (flow.state === "queued") return "排队中";
   if (flow.state === "ready") return t("待执行");
   return flow.state === "completed" ? t("已完成") : flow.state === "paused" ? t("已暂停") : t("失败");
@@ -139,6 +140,11 @@ function WorkflowArtifacts({ projectId, flow }: { projectId: string; flow: Proje
   </section>;
 }
 
+function flowDraft(source: ProjectFlow): Draft {
+  const baseSteps = source.steps ?? Array.from({ length: source.total }, () => "");
+  return { name: source.name, steps: baseSteps, graph: repairGraphLayout(source.graph ?? sequential(baseSteps), true) };
+}
+
 export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, quote, target, back, openConversation, actions }: Props) {
   const [draft, setDraft] = useState(() => "proposal" in target ? proposalDraft(project, target.proposal) : "template" in target ? templateDraft(target.template) : example("example" in target ? target.example : "empty"));
   const [text, setText] = useState("");
@@ -154,10 +160,18 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
   const flow = editing ? undefined : flows.find(item => item.id === active?.id) ?? active;
   const inactive = flow && !["ready", "queued"].includes(flow.state);
   const revisable = !!(inactive && flow?.graph && !project.archived && !flow.supersededBy && flow.issue !== "stop_unconfirmed");
-  const family = flow ? flows.filter(item => (item.rootId ?? item.id) === (flow.rootId ?? flow.id)) : [];
-  const steps = flow ? flow.steps ?? Array.from({ length: flow.total }, () => "") : draft.steps;
-  const graph = flow ? repairGraphLayout(flow.graph ?? sequential(steps)) : draft.graph;
-  const editable = !busy && !project.archived && !flow;
+  const family = flow
+    ? flows
+      .filter(item => (item.rootId ?? item.id) === (flow.rootId ?? flow.id))
+      .sort((left, right) => (right.generation ?? 1) - (left.generation ?? 1) || right.createdAt - left.createdAt)
+    : [];
+  const visibleFamilies = groupWorkflowFamilies(flows, { includeArchived: true }).filter(
+    item => !item.archived || (flow && (flow.rootId ?? flow.id) === item.id),
+  );
+  const currentDraft = flow ? flowDraft(flow) : draft;
+  const steps = currentDraft.steps;
+  const graph = currentDraft.graph;
+  const editable = !busy && !project.archived && (!flow || revisable);
   const index = graph.nodes.findIndex(item => item.id === selected);
   const node = graph.nodes[index], line = graph.edges.find(item => item.id === selected);
   const outgoing = graph.edges.filter(item => item.fromNodeId === line?.fromNodeId);
@@ -177,21 +191,36 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
   const reset = () => { refit(value => value + 1); select(undefined); setAdding(false); setNotice(""); };
   const change = (next: Draft) => {
     if (!editable) return;
-    setUndo(previous => [...previous.slice(-39), draft]); setRedo([]); setDraft(next); setNotice("");
+    const base = currentDraft;
+    if (flow && revisable) {
+      setEditing({ source: flow, mode: "edit" });
+      setText(flow.goal ?? "");
+    }
+    setUndo(previous => [...previous.slice(-39), base]); setRedo([]); setDraft(next); setNotice("");
   };
-  const update = (next: ProjectGraph) => change({ ...draft, graph: next });
+  const beginGoalEdit = (nextGoal: string) => {
+    if (!editable) return;
+    if (flow && revisable) {
+      setDraft(currentDraft);
+      setEditing({ source: flow, mode: "edit" });
+      setUndo([]);
+      setRedo([]);
+    }
+    setText(nextGoal);
+  };
+  const update = (next: ProjectGraph) => change({ ...currentDraft, graph: next });
   const replaceNode = (values: Partial<TeamworkNode>) => update({ ...graph, nodes: graph.nodes.map(item => item === node ? { ...item, ...values } : item) });
   const load = (key: string) => {
     const template = templates.find(item => item.id === key);
     const next = template ? templateDraft(template) : example(key);
-    setUndo(previous => [...previous.slice(-39), draft]); setRedo([]); setActive(undefined); setDraft(next); setText(""); reset();
+    setUndo(previous => [...previous.slice(-39), currentDraft]); setRedo([]); setEditing(undefined); setConfirming(false); setActive(undefined); setDraft(next); setText(""); reset();
   };
   const add = (botId: string) => {
     if (!editable || graph.nodes.length >= PROJECT_NODE_LIMIT) return;
     const id = crypto.randomUUID();
     const added = { id, botId, title: t("任务 {0}", steps.length + 1), ...findOpenPositionForNewNode(graph.nodes) };
     const nodes = resolveSoftOverlap([...graph.nodes, added], id);
-    change({ ...draft, steps: [...steps, ""], graph: { ...graph, nodes, layoutPreset: "free" } }); reset(); select(id);
+    change({ ...currentDraft, steps: [...steps, ""], graph: { ...graph, nodes, layoutPreset: "free" } }); reset(); select(id);
   };
   const connect = (from: string, to: string, fromPort?: TeamworkEdge["fromPort"], toPort?: TeamworkEdge["toPort"], outlet?: string) => {
     if (!editable) return;
@@ -230,32 +259,43 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
     const edges = graph.edges.filter(item => item !== line && item.fromNodeId !== node?.id && item.toNodeId !== node?.id &&
       !(item.relation === "review_loop" && item.toNodeId === line?.fromNodeId && item.fromNodeId === line?.toNodeId));
     const retained = edges.filter(item=>item.relation!=="review_loop"||returnSegment(edges,item.toNodeId,item.fromNodeId).length).map(item=>item.branch&&!edges.some(other=>item!==other&&other.fromNodeId===item.fromNodeId&&other.branch)?{...item,branch:undefined}:item);
-    change({ ...draft, steps: steps.filter((_, at) => at !== index), graph: { ...graph, nodes, edges: retained } }); select(undefined);
+    change({ ...currentDraft, steps: steps.filter((_, at) => at !== index), graph: { ...graph, nodes, edges: retained } }); select(undefined);
   };
   const revise = (mode: RevisionSource["mode"], nodeId?: string) => {
     if (!revisable || !flow?.graph || !flow.steps) return;
-    setDraft({ name: flow.name, steps: flow.steps, graph: repairGraphLayout(flow.graph, true) }); setText(flow.goal ?? "");
+    setDraft(flowDraft(flow)); setText(flow.goal ?? "");
     setEditing({ source: flow, mode, nodeId }); setUndo([]); setRedo([]); reset();
     setConfirming(mode !== "edit");
   };
   const plan = editing ? revisionPlan(editing.source, graph, steps, text, editing.mode, editing.nodeId) : undefined;
   const names = (ids: string[]) => graph.nodes.filter(item => ids.includes(item.id)).map(item => item.title).join("、") || "无";
   const cancelEdit = () => { setEditing(undefined); setConfirming(false); setUndo([]); setRedo([]); setDraft(example("empty")); setText(""); reset(); };
-  const start = () => {
-    if (empty || unassigned.length) return;
-    const from = editing && plan ? { runId: editing.source.id, revision: editing.source.revision ?? 0, mode: editing.mode, nodeId: editing.nodeId, reuse: plan.reuse } : undefined;
-    const input = { name: draft.name.trim(), text: text.trim(), steps: steps.map(instruction => ({ instruction })), graph, from };
-    const key = JSON.stringify(input);
+  const submit = (action: "start" | "save", sourceOverride?: ProjectFlow) => {
+    const baseDraft = sourceOverride ? flowDraft(sourceOverride) : currentDraft;
+    const baseGraph = baseDraft.graph;
+    const baseSteps = baseDraft.steps;
+    const baseText = (sourceOverride ? (sourceOverride.goal ?? "") : text).trim();
+    if (!baseGraph.nodes.length || unassigned.length || !baseDraft.name.trim()) return;
+    if (action === "start" && !baseText) return;
+    const activeEdit = sourceOverride ? { source: sourceOverride, mode: "edit" as const, nodeId: undefined } : editing;
+    const activePlan = activeEdit ? revisionPlan(activeEdit.source, baseGraph, baseSteps, baseText, activeEdit.mode, activeEdit.nodeId) : undefined;
+    const from = activeEdit && activePlan
+      ? { runId: activeEdit.source.id, revision: activeEdit.source.revision ?? 0, mode: activeEdit.mode, nodeId: activeEdit.nodeId, reuse: activePlan.reuse }
+      : undefined;
+    const input = { name: baseDraft.name.trim(), text: baseText, steps: baseSteps.map(instruction => ({ instruction })), graph: baseGraph, from };
+    const key = JSON.stringify([action, input]);
     if (request.current?.key !== key) request.current = { key, requestId: crypto.randomUUID() };
-    run({ action: "start", ...input, requestId: request.current.requestId }, started => {
-      request.current = undefined; setActive(started); cancelEdit();
+    run({ action, ...input, requestId: request.current.requestId }, created => {
+      request.current = undefined; setActive(created); cancelEdit();
     });
   };
+  const start = () => submit("start");
+  const save = () => submit("save");
   const isolated = graph.nodes.length > 1 && graph.nodes.some(item => !graph.edges.some(link => link.fromNodeId === item.id || link.toNodeId === item.id));
   const parsed = projectGraphSchema.safeParse(graph);
   const missingCondition = graph.nodes.some((item, at) => !steps[at]?.trim() && graph.edges.some(edge => edge.fromNodeId === item.id && edge.branch));
   const incomplete=graph.nodes.some(item=>item.outcomes?.some(option=>!option.when.trim()||!graph.edges.some(link=>link.fromNodeId===item.id&&link.outcome===option.id)));
-  const valid=editable&&!!draft.name.trim()&&parsed.success&&!missingCondition;
+  const valid=editable&&!!currentDraft.name.trim()&&parsed.success&&!missingCondition;
   const saveGroup=(name:string)=>{
     const members=graph.nodes.filter(item=>item.group===name);
     const ids=new Set(members.map(item=>item.id));
@@ -275,35 +315,38 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
     const name=(saved.name.slice(0,30)+" · "+(graph.nodes.length+1));
     const members=saved.graph.nodes.map(item=>({...item,group:name,id:ids.get(item.id)!,x:item.x+offset}));
     const links=saved.graph.edges.map(item=>({...item,id:crypto.randomUUID(),fromNodeId:ids.get(item.fromNodeId)!,toNodeId:ids.get(item.toNodeId)!}));
-    change({...draft,steps:[...steps,...saved.steps],graph:{...graph,nodes:[...graph.nodes,...members],edges:[...graph.edges,...links]}});reset();
+    change({...currentDraft,steps:[...steps,...saved.steps],graph:{...graph,nodes:[...graph.nodes,...members],edges:[...graph.edges,...links]}});reset();
   };
   const graphKey = JSON.stringify(parsed.data), stepKey = JSON.stringify(steps.map(value => value.trim()));
-  const saved = valid && templates.some(template => template.name === draft.name.trim() && JSON.stringify(template.steps) === stepKey && JSON.stringify(template.graph) === graphKey);
+  const saved = valid && !flow && templates.some(template => template.name === currentDraft.name.trim() && JSON.stringify(template.steps) === stepKey && JSON.stringify(template.graph) === graphKey);
   return <div className="pw-editor">
     <div className="pw-bar">
       <button type="button" disabled={busy} onClick={back}>{t("返回列表")}</button>
       <select disabled={busy || !!editing} value={flow?.id ?? ""} aria-label={t("运行记录")} onChange={event => { setActive(flows.find(item => item.id === event.target.value)); reset(); }}>
         {!project.archived && <option value="">{t("新建工作流")}</option>}
         {flow && !flows.some(item => item.id === flow.id) && <option value={flow.id}>{flow.name}</option>}
-        {flows.filter(item => !item.supersededBy || item.id === flow?.id).map(item => <option key={item.id} value={item.id}>{item.name} · {flowLabel(item)} · {new Date(item.createdAt).toLocaleString()}</option>)}
+        {visibleFamilies.map(group => {
+          const item = (flow && group.runs.find(entry => entry.id === flow.id)) ?? group.latest;
+          return <option key={group.id} value={item.id}>{item.name} · {flowLabel(item)} · {new Date(item.createdAt).toLocaleString()}</option>;
+        })}
       </select>
-      {flow && family.length > 1 && <select aria-label="运行历史" value={flow.id} disabled={busy} onChange={event => { setActive(family.find(item => item.id === event.target.value)); reset(); }}>
-        {family.map(item => <option key={item.id} value={item.id}>第 {item.generation ?? 1} 版 · {item.supersededBy ? "历史" : "当前"} · {flowLabel(item)}</option>)}
+      {flow && family.length > 1 && <select aria-label={t("运行历史")} value={flow.id} disabled={busy} onChange={event => { setActive(family.find(item => item.id === event.target.value)); reset(); }}>
+        {family.map(item => <option key={item.id} value={item.id}>{t("第 {0} 版", item.generation ?? 1)} · {item.supersededBy ? t("历史") : t("当前")} · {flowLabel(item)}</option>)}
       </select>}
-      {editing && <><strong>修订第 {editing.source.generation ?? 1} 版</strong><button disabled={busy} onClick={cancelEdit}>放弃修改</button></>}
-      {!project.archived && !editing && <select aria-label={t("复用工作流步骤")} disabled={busy} value="" onChange={event => load(event.target.value)}>
+      {editing && <><strong>{t("第 {0} 版", editing.source.generation ?? 1)}</strong><button disabled={busy} onClick={cancelEdit}>{t("放弃修改")}</button></>}
+      {!project.archived && !editing && <select aria-label={t("复用工作流步骤")} disabled={busy || !!(flow && !inactive)} value="" onChange={event => load(event.target.value)}>
         <option disabled value="">{t("选择步骤模板")}</option>
         {templates.map(item => <option key={item.id} value={item.id}>{item.name} · {item.steps.length}</option>)}
         <option value="brief">{t("产品简报")}</option><option value="parallel">{t("并行开发与验收")}</option><option value="discussion">{t("多方讨论")}</option><option value="empty">{t("空白工作流")}</option>
       </select>}
-      {!project.archived && !flow && <>{!empty && <button disabled={busy || graph.nodes.length >= PROJECT_NODE_LIMIT} onClick={() => { select(undefined); setAdding(true); }}><Plus size={15}/>{t("添加节点")}</button>}
-        <button disabled={!valid || saved} onClick={() => run({ action: "saveDraft", name: draft.name, steps, graph })}><Save size={15}/>{saved ? t("已保存") : t("保存模板")}</button>
+      {editable && <>{!empty && <button disabled={busy || graph.nodes.length >= PROJECT_NODE_LIMIT} onClick={() => { select(undefined); setAdding(true); }}><Plus size={15}/>{t("添加节点")}</button>}
+        {!flow && <button disabled={!valid || saved} onClick={() => run({ action: "saveDraft", name: currentDraft.name, steps, graph })}><Save size={15}/>{saved ? t("已保存") : t("保存模板")}</button>}
         {!empty&&<GroupEditor graph={graph} update={update} save={saveGroup}/>}
         {templates.some(item=>item.graph)&&<select aria-label="插入组合节点" value="" onChange={event=>insertGroup(event.target.value)}><option disabled value="">插入组合</option>{templates.filter(item=>item.graph).map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select>}
         <div className="pw-group">{([ ["horizontal", ArrowRight, t("横向流")], ["vertical", ArrowDown, t("竖向流")], ["ring", Circle, t("环形围坐")], ["tidy", Grid2X2, t("自由微整")] ] as const).map(([preset, Icon, label]) =>
           <button key={preset} aria-label={label} title={label} onClick={() => { update(arrange(graph, preset)); reset(); }}><Icon size={15}/><span>{label}</span></button>)}</div>
-        <div className="pw-group"><button aria-label={t("撤销")} disabled={!undo.length} onClick={() => { setRedo([...redo, draft]); setDraft(undo.at(-1)!); setUndo(undo.slice(0, -1)); reset(); }}><Undo2 size={16}/></button>
-          <button aria-label={t("重做")} disabled={!redo.length} onClick={() => { setUndo([...undo, draft]); setDraft(redo.at(-1)!); setRedo(redo.slice(0, -1)); reset(); }}><Redo2 size={16}/></button></div></>}
+        {!flow && <div className="pw-group"><button aria-label={t("撤销")} disabled={!undo.length} onClick={() => { setRedo([...redo, draft]); setDraft(undo.at(-1)!); setUndo(undo.slice(0, -1)); reset(); }}><Undo2 size={16}/></button>
+          <button aria-label={t("重做")} disabled={!redo.length} onClick={() => { setUndo([...undo, draft]); setDraft(redo.at(-1)!); setRedo(redo.slice(0, -1)); reset(); }}><Redo2 size={16}/></button></div>}</>}
       <details className="pw-folders"><summary>{t("工作空间")}</summary><div>{project.folders.map(folder => <p key={folder}>{folder}</p>)}<p>{t("工程记忆")} · {project.memory}</p></div></details>
     </div>
     <div className="pw-body">
@@ -318,10 +361,10 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
       {!adding && (node || line) && <aside className="pw-inspector">
         <div className="prj-row"><strong>{node ? t("节点详情") : t("连线详情")}</strong><button aria-label={t("关闭")} onClick={() => select(undefined)}><X size={16}/></button></div>
         {node && <><label>{t("节点名称")}<input disabled={!editable} value={node.title} maxLength={60} onChange={event => replaceNode({ title: event.target.value })}/></label>
-          {flow || project.archived ? <p>{t("执行 Bot")} · {assignee(node)}</p> : <>
-            <WorkerPicker key={node.id} workers={workers} actions={actions} current={node.botId} pick={botId => replaceNode({ botId })}/>
+          {!editable ? <p>{t("执行 Bot")} · {assignee(node)}</p> : <>
+            <WorkerPicker key={node.id} workers={workers} actions={actions} current={node.botId ?? (flow || editing ? project.executorId : undefined)} pick={botId => replaceNode({ botId })}/>
             {worker(node) && unassigned.length > 0 && <button type="button" disabled={busy} className="pw-assign-all" onClick={() => update({ ...graph,
-              nodes: graph.nodes.map(item => worker(item) ? item : { ...item, botId: node.botId }) })}>{t("用于其余未分配节点")}</button>}
+              nodes: graph.nodes.map(item => worker(item) ? item : { ...item, botId: node.botId ?? project.executorId }) })}>{t("用于其余未分配节点")}</button>}
           </>}
           {worker(node) && <small>{t("当前模型")} · {actions.model(worker(node)?.id)}</small>}
           <label>上下文策略<select value={node.context ?? "auto"} disabled={!editable} onChange={event => replaceNode({ context: event.target.value as TeamworkNode["context"] })}>
@@ -329,9 +372,9 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
           </select></label>
           {progress?.conversationId && <><small>{progress.reused ? "复用上版结果" : progress.continued ? "延续上次节点对话" : "独立节点对话"}</small>
             <button type="button" disabled={busy} onClick={() => openConversation(progress.conversationId!)}>{t("查看节点对话")}</button></>}
-          {revisable && <button disabled={busy} onClick={() => revise("node", node.id)}>从此节点重跑</button>}
+          {revisable && flow?.state !== "draft" && <button disabled={busy} onClick={() => revise("node", node.id)}>从此节点重跑</button>}
           <label>{branching ? t("判断条件（必填）") : t("节点提示词（可选）")}<textarea disabled={!editable} value={steps[index]} rows={4} maxLength={2000} placeholder={branching ? t("例如：验收通过走 IF，否则走 ELSE。") : t("留空沿用本次任务目标。上游结果自动传入。")}
-            onChange={event => change({ ...draft, steps: steps.map((value, at) => index === at ? event.target.value : value) })}/></label>
+            onChange={event => change({ ...currentDraft, steps: steps.map((value, at) => index === at ? event.target.value : value) })}/></label>
           {branching && <small>系统要求首行返回 IF 或 ELSE，无法判定时暂停。</small>}
           {editable&&<OutcomeEditor node={node} graph={graph} project={project} workerApproval={Boolean(worker(node)?.approval)} update={update}/>}
           {progress&&<ExecutionDetails progress={progress} node={node}/>}
@@ -343,8 +386,8 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
           {progress?.issue && <p role="alert">{issueText(progress.issue)}</p>}
         </>}
         {line && <><strong>{edgeLabel(line, graph)}</strong><p>{graph.nodes.find(item => item.id === line.fromNodeId)?.title} → {graph.nodes.find(item => item.id === line.toNodeId)?.title}</p>
-          <LinkDetails link={line} graph={graph} flow={flow} update={update}/>
-          {!line.outcome&&!flow&&line.relation !== "review_loop" && (outgoing.length === 2 && outgoing.every(item => item.relation !== "review_loop") ? <>
+          <LinkDetails link={line} graph={graph} flow={flow} editable={editable} update={update}/>
+          {!line.outcome&&editable&&line.relation !== "review_loop" && (outgoing.length === 2 && outgoing.every(item => item.relation !== "review_loop") ? <>
             <label>{t("连线条件")}<select value={line.branch ?? ""} disabled={!editable} onChange={event => setBranch(event.target.value)}>
               <option value="">{t("并行执行")}</option><option value="IF">IF</option><option value="ELSE">ELSE</option>
             </select></label>
@@ -366,15 +409,20 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
     </CreationDialog>}
     {flow ? <div className="pw-command">
       <div className="pw-row"><strong>{flow.name}</strong><span role="status">{flowLabel(flow)} · {flow.step}/{flow.total}</span>
+        {!inactive && <span className="pw-readonly-hint">{t("运行中，结束后可编辑")}</span>}
         {flow.issue === "manual_pause" && flow.progress?.some(item => item.issue === "interrupted") && <span>继续时将重试已中断的节点。</span>}
         {reviewCount > 0 && <span>{t("退回 {0} 次", reviewCount)}</span>}
         {flow.issue && !["stopped", "manual_pause", "pausing", "stopping", "approval_required", "approval_rejected"].includes(flow.issue) && <span role="alert">{issueText(flow.issue)}</span>}
         {!project.archived && <button disabled={busy} onClick={() => quote(flow)}>{t("引用到工程对话")}</button>}
         {!project.archived && inactive && !templates.some(template => template.id === flow.id) && <button disabled={busy} onClick={() => run({ action: "saveTemplate", runId: flow.id })}>{t("保存步骤为模板")}</button>}
-        {flow.supersededBy ? <span>历史快照 · 只读</span> : !project.archived && <>
+        {flow.supersededBy ? <span>{t("历史快照 · 只读")}</span> : !project.archived && <>
+          {flow.state === "draft" && <>
+            <textarea rows={1} aria-label={t("任务描述")} maxLength={16000} placeholder={t("输入本次任务目标，按连线执行…")} value={flow.goal ?? ""} disabled={busy} onChange={event => beginGoalEdit(event.target.value)}/>
+            <button className="primary" disabled={!valid || incomplete || !(flow.goal ?? "").trim() || isolated || !!unassigned.length || adding} onClick={() => submit("start", flow)}><Play size={14}/>{t("启动工作流")}</button>
+          </>}
           {(flow.state === "paused" || flow.issue === "stopped") && flow.issue !== "stop_unconfirmed" && !pending.length && <button className="primary" disabled={busy} onClick={() => flow.changedNodes?.length ? revise("edit") : run({ action: "resume", runId: flow.id, revision: flow.revision })}>
             {flow.changedNodes?.length ? "配置已变，检查续跑" : flow.issue === "review_limit" ? "允许再回流一轮" : flow.issue?.startsWith("missing_") ? "重新判断" : "继续执行"}</button>}
-          {revisable && <><button disabled={busy} onClick={() => revise("edit")}>编辑工作流</button><button disabled={busy} onClick={() => revise("restart")}>重新执行</button></>}
+          {revisable && flow.state !== "draft" && <><button disabled={busy} onClick={() => revise("edit")}>{t("编辑工作流")}</button><button disabled={busy} onClick={() => revise("restart")}>{t("重新执行")}</button></>}
           {!inactive && !flow.issue && <button disabled={busy} title="不再派发新节点，等待已派发的节点完成" onClick={() => run({ action: "pause", runId: flow.id })}>暂停</button>}
           {flow.pauseMode === "drain" && <button disabled={busy} title="中断已派发的节点，继续时重试。已完成的操作不会撤销。" onClick={() => run({ action: "pause", runId: flow.id, mode: "interrupt" })}>立即暂停</button>}
           {(!inactive || flow.state === "paused") && flow.pauseMode !== "interrupt" && <button disabled={busy} onClick={() => run({ action: "stop", runId: flow.id })}>{flow.issue === "stopping" || flow.issue === "stop_unconfirmed" ? "重试中断" : "停止"}</button>}
@@ -402,9 +450,10 @@ export function ProjectWorkflowCanvas({ project, flows, templates, busy, run, qu
       })}
       {inactive && (flow.artifacts || flow.result) && <WorkflowArtifacts key={flow.id} projectId={project.id} flow={flow}/>}
     </div> : !project.archived && <div className="pw-command">
-      <div className="pw-row"><input aria-label={t("工作流名称")} maxLength={80} placeholder={t("工作流名称")} value={draft.name} disabled={busy} onChange={event => setDraft({ ...draft, name: event.target.value })}/>
+      <div className="pw-row"><input aria-label={t("工作流名称")} maxLength={80} placeholder={t("工作流名称")} value={draft.name} disabled={busy} onChange={event => change({ ...draft, name: event.target.value })}/>
         <textarea rows={1} aria-label={t("任务描述")} maxLength={16000} placeholder={t("输入本次任务目标，按连线执行…")} value={text} disabled={busy} onChange={event => setText(event.target.value)}/>
-        <button className="primary" disabled={!valid||incomplete||!text.trim()||isolated||!!unassigned.length||adding} onClick={() => editing ? setConfirming(true) : start()}><Play size={14}/>{editing ? "检查并继续" : t("启动工作流")}</button>{incomplete&&<small>请填写出口条件并连接所有出口</small>}</div>
+        <button type="button" disabled={!valid||incomplete||isolated||!!unassigned.length||adding} onClick={save}><Save size={14}/>{t("保存")}</button>
+        <button className="primary" disabled={!valid||incomplete||!text.trim()||isolated||!!unassigned.length||adding} onClick={() => editing && editing.source.state !== "draft" ? setConfirming(true) : start()}><Play size={14}/>{editing && editing.source.state !== "draft" ? t("检查并继续") : t("启动工作流")}</button>{incomplete&&<small>请填写出口条件并连接所有出口</small>}</div>
       <div className="pw-row pw-help">{unassigned.length ? <button type="button" disabled={busy} onClick={() => { setAdding(false); select(unassigned[0]!.id); }}>{t("分配执行 Bot")} · {unassigned.length}</button>
         : <span>{empty ? t("为第一个节点选择 Bot") : missingCondition ? t("请在分支起点填写判断条件。") : isolated ? t("请连接孤立节点或将其删除。") : t("拖动圆点连线，反向连接可设置返工。")}</span>}<span>{t("{0} 个节点 · {1} 条连线", graph.nodes.length, graph.edges.length)}</span></div>
     </div>}

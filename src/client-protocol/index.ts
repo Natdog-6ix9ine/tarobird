@@ -84,7 +84,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string(), silent: z.boolean().optional(), workflowRuns: z.array(z.object({
     id: idSchema, revision: z.number().int().nonnegative(),
     gate: z.object({ nodeId: idSchema, round: z.number().int().nonnegative() }).optional(),
-  })).max(128).optional() }),
+  })).max(128).optional(), extra: extraSchema.optional() }),
   z.object({ type: z.literal("image"), attachmentId: idSchema, title: z.string().optional(), groupId: idSchema.optional() }),
   z.object({ type: z.literal("file"), attachmentId: idSchema, name: z.string(), size: z.number().nonnegative(), mime: z.string() }),
   z.object({ type: z.literal("audio"), attachmentId: idSchema, name: z.string().optional(), recording: z.boolean().optional() }),

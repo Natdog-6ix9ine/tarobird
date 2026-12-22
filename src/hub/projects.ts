@@ -70,6 +70,60 @@ async function ensureDirectory(parent: string, name: string) {
   return dir;
 }
 
+export async function updateWorkflowFamilyFlagsInTransaction<TRun extends {
+  id: string;
+  ownerId: string;
+  rootId?: string;
+  supersededBy?: string;
+  revision: number;
+  archived?: boolean;
+  pinned?: boolean;
+}>(
+  store: HubStore,
+  userId: string,
+  basePrefix: string,
+  runId: string,
+  change: { archived?: boolean; pinned?: boolean },
+  canArchive?: (run: TRun) => boolean,
+): Promise<TRun> {
+  const targetRow = await store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [basePrefix + runId]);
+  const targetState = targetRow ? (JSON.parse(targetRow.value) as { run?: TRun }) : undefined;
+  const targetRun = targetState?.run;
+  if (!targetRun || targetRun.ownerId !== userId || targetRun.id !== runId) {
+    throw new HubError("agent_workflow_run_not_found", 404);
+  }
+  const familyId = targetRun.rootId ?? targetRun.id;
+  const rows = await store.db.all<{ key: string; value: string }>("SELECT key, value FROM meta WHERE key GLOB ? ORDER BY rowid DESC", [basePrefix + "*"]);
+  const familyEntries: { key: string; state: Record<string, unknown> & { run: TRun } }[] = [];
+  for (const row of rows) {
+    const parsed = JSON.parse(row.value) as Record<string, unknown> & { run?: TRun };
+    if (!parsed.run || parsed.run.ownerId !== userId) continue;
+    if ((parsed.run.rootId ?? parsed.run.id) === familyId) {
+      familyEntries.push({ key: row.key, state: parsed as Record<string, unknown> & { run: TRun } });
+    }
+  }
+  if (change.archived === true && canArchive) {
+    for (const entry of familyEntries) {
+      if (!canArchive(entry.state.run)) throw new HubError("project_workflow_active", 409);
+    }
+  }
+  for (const entry of familyEntries) {
+    const run = entry.state.run;
+    if (change.archived !== undefined) {
+      if (change.archived) run.archived = true;
+      else delete run.archived;
+    }
+    if (change.pinned !== undefined) {
+      if (change.pinned) run.pinned = true;
+      else delete run.pinned;
+    }
+    run.revision = (run.revision ?? 0) + 1;
+    await store.db.run("UPDATE meta SET value=? WHERE key=?", [JSON.stringify(entry.state), entry.key]);
+  }
+  const head = familyEntries.find(entry => !entry.state.run.supersededBy)?.state.run ?? familyEntries[0]?.state.run ?? targetRun;
+  return head;
+}
+
 export class Projects {
   constructor(private readonly store: HubStore, private readonly stateDir: string) {}
 

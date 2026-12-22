@@ -158,11 +158,13 @@ export function LinkDetails({
   link,
   graph,
   flow,
+  editable = !flow,
   update,
 }: {
   link: TeamworkEdge;
   graph: ProjectGraph;
   flow?: ProjectFlow;
+  editable?: boolean;
   update: (next: ProjectGraph) => void;
 }) {
   const parent = graph.nodes.find(item => item.id === link.fromNodeId);
@@ -177,7 +179,7 @@ export function LinkDetails({
           {condition.name} · {condition.when}
         </p>
       )}
-      {!flow && parent?.outcomes && (
+      {editable && parent?.outcomes && (
         <label>
           来源出口
           <select value={link.outcome} onChange={event => patch({ outcome: event.target.value })}>
@@ -191,18 +193,18 @@ export function LinkDetails({
       )}
       <label>
         交接内容
-        <select disabled={!!flow} value={link.payload ?? "full"} onChange={event => patch({ payload: event.target.value as TeamworkEdge["payload"] })}>
+        <select disabled={!editable} value={link.payload ?? "full"} onChange={event => patch({ payload: event.target.value as TeamworkEdge["payload"] })}>
           <option value="full">全部文本</option>
           <option value="summary">前 600 字</option>
           <option value="none">仅触发，不传文本</option>
         </select>
       </label>
-      {(!flow || link.note) && (
+      {(editable || link.note) && (
         <label>
           交接补充
           <textarea
             rows={3}
-            disabled={!!flow}
+            disabled={!editable}
             maxLength={800}
             value={link.note ?? ""}
             onChange={event => patch({ note: event.target.value || undefined })}

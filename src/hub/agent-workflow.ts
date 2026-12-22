@@ -21,6 +21,7 @@ import {
   type ProjectFlowCommand,
   type ProjectGraph,
   type WorkflowAttention,
+  type WorkflowRef,
 } from "../client-protocol/projects.js";
 import {
   advanceProjectGraph as advanceGraph,
@@ -40,7 +41,7 @@ import { workspaceSnapshot } from "./project-changes.js";
 import type { HubDatabase } from "./database.js";
 import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controller.js";
 import { HubError, type HubStore } from "./store.js";
-import { projectHasExecutionWorker, projectHasWorker, requireProjectLoan, workflowProjects } from "./projects.js";
+import { projectHasExecutionWorker, projectHasWorker, requireProjectLoan, updateWorkflowFamilyFlagsInTransaction, workflowProjects } from "./projects.js";
 import {
   formatAutoApprovalAuditLine,
   gateMessageId,
@@ -89,7 +90,8 @@ export async function assertHumanProjectDecisionDeviceInTransaction(
 }
 
 type Guard = () => Promise<void>;
-type Run = NonNullable<AgentWorkflowState["run"]> & {
+type Run = Omit<NonNullable<AgentWorkflowState["run"]>, "state"> & {
+  state: ProjectFlow["state"];
   revision: number;
   queued: boolean;
   ownerId: string;
@@ -115,6 +117,8 @@ type Run = NonNullable<AgentWorkflowState["run"]> & {
   rootId?: string;
   generation?: number;
   supersededBy?: string;
+  archived?: boolean;
+  pinned?: boolean;
   fingerprints?: string[];
   sourceDigest?: string;
 };
@@ -128,6 +132,74 @@ const dispatchIntentKey = (intentId: string) => `project-dispatch-intent:v1:${in
 /** A busy or unreachable SuperAgent gets this long to answer a final report prompt before the static fallback posts. */
 export const PROJECT_SA_REPORT_TIMEOUT_MS = 2 * 60_000;
 
+/** The compact workflow catalogue keeps the SuperAgent context small: one line per workflow family, never outputs or logs. */
+export const PROJECT_WORKFLOW_CATALOG_LIMIT = 30;
+export const PROJECT_WORKFLOW_CATALOG_GOAL_CHARS = 80;
+export const PROJECT_WORKFLOW_CATALOG_NODE_LIMIT = 6;
+
+/** One reusable workflow family as seen by the SuperAgent catalogue. */
+export type ProjectWorkflowCatalogItem = {
+  familyId: string;
+  name: string;
+  goalSummary: string;
+  nodes: string[];
+  lastRunId: string;
+  lastState: ProjectFlow["state"];
+  lastRunAt: number;
+  runCount: number;
+};
+
+type CatalogRun = Pick<Run, "id" | "config" | "text" | "state" | "createdAt" | "finishedAt" | "rootId" | "graph">;
+
+function catalogWorkerName(project: Pick<Project, "name" | "executorId" | "workers">, botId: string) {
+  return project.workers?.find(worker => worker.id === botId)?.name
+    ?? (botId === project.executorId ? `${project.name} · Bot` : botId);
+}
+
+/** Groups runs into workflow families (rootId), newest family first, capped and compact: no results, outputs or logs. */
+export function projectWorkflowCatalog(runs: CatalogRun[], project: Pick<Project, "name" | "executorId" | "workers">) {
+  const families = new Map<string, { latest: CatalogRun; lastRunAt: number; runCount: number }>();
+  for (const run of runs) {
+    const familyId = run.rootId ?? run.id;
+    const lastRunAt = run.finishedAt ?? run.createdAt ?? 0;
+    const entry = families.get(familyId);
+    if (!entry) {
+      families.set(familyId, { latest: run, lastRunAt, runCount: 1 });
+      continue;
+    }
+    entry.runCount++;
+    if (lastRunAt > entry.lastRunAt) {
+      entry.latest = run;
+      entry.lastRunAt = lastRunAt;
+    }
+  }
+  const items: ProjectWorkflowCatalogItem[] = [...families.entries()].map(([familyId, { latest, lastRunAt, runCount }]) => {
+    const nodes = (latest.graph?.nodes ?? []).map((node, index) => {
+      const fallback = latest.config.steps[index]?.instruction.trim().split(/\r?\n/, 1)[0] ?? "";
+      const title = (node.title || fallback || `步骤 ${index + 1}`).replace(/[\r\n\u2028\u2029]+/g, " ").trim().slice(0, 40);
+      const botId = node.botId ?? latest.config.steps[index]?.targetBotId ?? "";
+      const worker = botId ? catalogWorkerName(project, botId) : "未分配";
+      return `${title}→${worker}`.slice(0, 80);
+    }).slice(0, PROJECT_WORKFLOW_CATALOG_NODE_LIMIT);
+    const goal = (latest.text ?? "").replace(/[\r\n\u2028\u2029]+/g, " ").trim();
+    return {
+      familyId,
+      name: latest.config.name,
+      goalSummary: goal.length > PROJECT_WORKFLOW_CATALOG_GOAL_CHARS
+        ? `${goal.slice(0, PROJECT_WORKFLOW_CATALOG_GOAL_CHARS - 1)}…`
+        : goal,
+      nodes,
+      lastRunId: latest.id,
+      lastState: latest.state,
+      lastRunAt,
+      runCount,
+    };
+  });
+  return items
+    .sort((left, right) => right.lastRunAt - left.lastRunAt || left.familyId.localeCompare(right.familyId))
+    .slice(0, PROJECT_WORKFLOW_CATALOG_LIMIT);
+}
+
 type Report = {
   due: number;
   conversationId: string;
@@ -136,6 +208,7 @@ type Report = {
   entries: string[];
   completed?: number;
   runs?: { id: string; revision: number; gate?: { nodeId: string; round: number } }[];
+  workflowRef?: WorkflowRef;
   standalone?: boolean;
   silent?: boolean;
 };
@@ -149,6 +222,7 @@ type SaReport = {
   createdAt: number;
   text: string;
   runs?: { id: string; revision: number }[];
+  workflowRef?: WorkflowRef;
 };
 
 const isActive = (run: Run | undefined) => run?.state === "ready" || run?.state === "queued";
@@ -248,11 +322,34 @@ function reportEntry(run: Run, now: number) {
   return lines.filter(Boolean).join("\n\n");
 }
 
+function workflowRefState(run: Run): string {
+  const progress = run.progress ?? run.sequential;
+  if (run.issue === "approval_required" || progress?.some(item => item.state === "approval" || Boolean(item.attention))) return "approval";
+  if (run.state === "completed") return "completed";
+  if (run.issue === "stopped") return "stopped";
+  if (run.state === "paused") return "paused";
+  if (run.state === "failed") return "failed";
+  return "running";
+}
+
+function workflowRefForRun(projectId: string, run: Run): WorkflowRef {
+  const progress = run.progress ?? run.sequential;
+  const total = run.config.steps.length;
+  const completed = progress
+    ? progress.filter(node => node.state === "completed" || node.state === "skipped").length
+    : run.state === "completed"
+      ? total
+      : Math.min(run.step, total);
+  const rawName = run.config.name.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
+  const name = hasSecretLikeContent(run.config.name) || !rawName ? "工作流" : rawName;
+  return { projectId, runId: run.id, name, state: workflowRefState(run), completed, total };
+}
+
 /** The existing static report for one finished run, kept as the guaranteed fallback. */
-function finalReportPayload(run: Run, now: number) {
+function finalReportPayload(run: Run, now: number, workflowRef?: WorkflowRef) {
   const text = [reportEntry(run, now), "工作流更新 · 1｜在工程对话上方打开「工作流」，查看「产物」或处理待办。"].join("\n\n");
   const runs = run.artifacts ? [{ id: run.id, revision: run.revision }] : undefined;
-  return { text, ...(runs ? { runs } : {}) };
+  return { text, ...(runs ? { runs } : {}), ...(workflowRef ? { workflowRef } : {}) };
 }
 
 const nodeStateLabel: Record<string, string> = {
@@ -400,6 +497,8 @@ function projectFlow(run: Run, fingerprints?: Map<string, string>): ProjectFlow 
     rootId: run.rootId,
     generation: run.generation,
     supersededBy: run.supersededBy,
+    ...(run.archived ? { archived: true } : {}),
+    ...(run.pinned ? { pinned: true } : {}),
     changedNodes:
       fingerprints && run.fingerprints
         ? run.graph?.nodes.flatMap((node, index) =>
@@ -615,7 +714,7 @@ export class AgentWorkflows {
       return {
         items: rows.flatMap(({ conversationId, value }) => {
           const { config, run } = JSON.parse(value) as RecordState;
-          return config ? [{ conversationId, name: config.name, state: run?.state }] : [];
+          return config ? [{ conversationId, name: config.name, state: run?.state === "draft" ? undefined : run?.state }] : [];
         }),
       };
     });
@@ -628,7 +727,7 @@ export class AgentWorkflows {
       await this.store.requireOwner(userId);
       await this.store.requireMember(userId, conversationId);
       const key = `${prefix}${conversationId}`;
-      const state = await this.read(key);
+      const state = await this.read(key) as AgentWorkflowState & { run?: Run & { state: NonNullable<AgentWorkflowState["run"]>["state"] } };
       if (!command) return state;
       if (command.action === "save") {
         const { config } = command;
@@ -801,9 +900,26 @@ export class AgentWorkflows {
   }
 
   async projectRuns(userId: string, project: Project, guard: Guard, localHost: string, command?: ProjectFlowCommand, actor?: ProjectDecisionActor, registerWorkers?: () => Promise<void>) {
-    const runId = command?.action === "start" ? command.from?.runId : command && "runId" in command ? command.runId : undefined;
+    const runId = (command?.action === "start" || command?.action === "save") ? command.from?.runId : command && "runId" in command ? command.runId : undefined;
     const task = () => this.projectCommand(userId, project, guard, localHost, command, actor, registerWorkers);
     return runId ? this.exclusive(prefix + project.conversationId + ":" + runId, task) : task();
+  }
+
+  /** Compact workflow families for the SuperAgent: one line per family, newest first, never run outputs or logs. */
+  async workflowCatalog(userId: string, projectId: string, guard: Guard) {
+    return this.store.db.serial(async () => {
+      await guard();
+      await this.store.requireOwner(userId);
+      const project = (await workflowProjects(this.store, userId)).find(item => item.id === projectId);
+      if (!project) throw new HubError("project_not_found", 404);
+      await this.store.requireMember(userId, project.conversationId);
+      const rows = await this.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ?", [`${prefix}${project.conversationId}:*`]);
+      const runs = rows.flatMap(row => {
+        const { run } = JSON.parse(row.value) as RecordState;
+        return run && run.ownerId === userId && run.config ? [run] : [];
+      });
+      return { items: projectWorkflowCatalog(runs, project) };
+    });
   }
 
   private async isInteractiveOwnerInTransaction(userId: string, actor?: ProjectDecisionActor): Promise<boolean> {
@@ -848,8 +964,26 @@ export class AgentWorkflows {
         await this.write(templates + id, template);
         return template;
       }
+      if (command.action === "archive" || command.action === "unarchive" || command.action === "pin" || command.action === "unpin") {
+        const change = command.action === "archive"
+          ? { archived: true }
+          : command.action === "unarchive"
+            ? { archived: false }
+            : { pinned: command.action === "pin" ? (command.pinned ?? true) : false };
+        const updated = await updateWorkflowFamilyFlagsInTransaction<Run>(
+          this.store,
+          userId,
+          base,
+          command.runId,
+          change,
+          member => !isActive(member) && !member.progress?.some((node, idx) => isProtectedUnresolvedGate(member, node, idx)),
+        );
+        return projectFlow(updated, await this.fingerprints(project));
+      }
       if (!this.messages.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
-      const id = command.action === "start" ? `flow_${digest(JSON.stringify([userId, project.id, command.requestId])).slice(0, 40)}` : command.runId;
+      const id = (command.action === "start" || command.action === "save")
+        ? `flow_${digest(JSON.stringify([userId, project.id, command.requestId])).slice(0, 40)}`
+        : command.runId;
       const key = base + id;
       const state = await this.read(key);
       if (command.action === "saveTemplate") {
@@ -866,7 +1000,8 @@ export class AgentWorkflows {
         await this.write(templates + id, template);
         return template;
       }
-      if (command.action === "start") {
+      if (command.action === "start" || command.action === "save") {
+        const isDraftSave = command.action === "save";
         const steps = command.steps.map((step, index) => {
           const botId = command.graph?.nodes[index]?.botId;
           if (botId) {
@@ -888,6 +1023,7 @@ export class AgentWorkflows {
         // V1-12: Normalize new sequential starts into linear graph execution.
         const sequentialOrigin = !command.graph;
         const effectiveGraph = command.graph ? repairGraphLayout(command.graph, !!command.from) : sequentialProjectGraph(steps);
+        const expectedState = isDraftSave ? "draft" : "ready";
         if (state.run) {
           const expectedGraph = state.run.sequentialOrigin || command.graph ? effectiveGraph : undefined;
           const savedGraph = state.run.graph;
@@ -896,7 +1032,8 @@ export class AgentWorkflows {
             ? horizontalGraph(savedGraph) : savedGraph;
           const legacySequential = state.run.sequentialOrigin === undefined && !state.run.graph && !state.run.progress;
           if (
-            state.run.sourceDigest !== sourceDigest
+            (state.run.state === "draft") !== isDraftSave
+            || state.run.sourceDigest !== sourceDigest
             || state.run.ownerId !== userId
             || state.run.text !== command.text
             || (state.run.sequentialOrigin ?? legacySequential) !== sequentialOrigin
@@ -924,7 +1061,7 @@ export class AgentWorkflows {
           text: command.text,
           ...(loans.length ? { loans } : {}),
           step: 0,
-          state: "ready",
+          state: expectedState,
           queued: false,
           revision: 0,
           ownerId: userId,
@@ -1004,6 +1141,8 @@ export class AgentWorkflows {
           next.nodeRevision = from.mode === "node";
           next.rootId = previous.rootId ?? previous.id;
           next.generation = (previous.generation ?? 1) + 1;
+          if (previous.pinned) next.pinned = true;
+          if (previous.archived) next.archived = true;
           next.progress = graph.nodes.map((node, index): NodeRun => {
             const old = previous.graph!.nodes.findIndex(item => item.id === node.id);
             const saved = old >= 0 ? previous.progress![old] : undefined;
@@ -1045,7 +1184,7 @@ export class AgentWorkflows {
         if (steps.some((_, index) => outstanding.has(protectedWorkKey(state.run!, index)))) {
           throw new HubError(PROJECT_DUPLICATE_ERROR, 409);
         }
-        await this.write(snapshotPrefix + id, baseline);
+        if (!isDraftSave) await this.write(snapshotPrefix + id, baseline);
       } else {
         const run = state.run;
         if (!run || run.ownerId !== userId || run.id !== id) throw new HubError("agent_workflow_run_not_found", 404);
@@ -1358,7 +1497,8 @@ export class AgentWorkflows {
       return;
     }
     const now = this.now();
-    const payload = finalReportPayload(run, now);
+    const workflowRef = await this.projectWorkflowRef(conversationId, run);
+    const payload = finalReportPayload(run, now, workflowRef);
     const clientMsgId = `projectsa_${digest(`${conversationId}:${run.id}:${run.revision}`).slice(0, 32)}`;
     let sent;
     try {
@@ -1374,7 +1514,16 @@ export class AgentWorkflows {
     // existing personal-hidden marker (also suppresses pushes/search and the prompt queue).
     await this.store.db.run("INSERT OR IGNORE INTO message_deletions(user_id,message_id,deleted_at) VALUES(?,?,?)", [run.ownerId, promptMessageId, now]);
     await this.store.db.run("UPDATE push_outbox SET status='cancelled' WHERE status='pending' AND json_extract(payload_json,'$.messageId')=?", [promptMessageId]);
-    const report: SaReport = { conversationId, source: run.config.sourceBotId, owner: run.ownerId, promptMessageId, createdAt: now, text: payload.text, ...(payload.runs ? { runs: payload.runs } : {}) };
+    const report: SaReport = {
+      conversationId,
+      source: run.config.sourceBotId,
+      owner: run.ownerId,
+      promptMessageId,
+      createdAt: now,
+      text: payload.text,
+      ...(payload.runs ? { runs: payload.runs } : {}),
+      ...(payload.workflowRef ? { workflowRef: payload.workflowRef } : {}),
+    };
     await this.write(key, report);
     if (sent.event) events.push(sent.event);
   }
@@ -1420,7 +1569,12 @@ export class AgentWorkflows {
           if (delivery?.dispatched) stop = { botId: report.source, conversationId: report.conversationId, userId: report.owner, messageId: report.promptMessageId };
           const result = await this.store.publishBotMessageInTransaction(report.source, {
             conversationId: report.conversationId,
-            blocks: [{ type: "text", text: report.text, ...(report.runs?.length ? { workflowRuns: report.runs } : {}) }],
+            blocks: [{
+              type: "text",
+              text: report.text,
+              ...(report.runs?.length ? { workflowRuns: report.runs } : {}),
+              ...(report.workflowRef ? { extra: { workflowRef: report.workflowRef } } : {}),
+            }],
           });
           await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
           return result.event;
@@ -1432,6 +1586,13 @@ export class AgentWorkflows {
       if (stop && this.stopTurn) await this.stopTurn(stop.botId, stop.conversationId, stop.userId, stop.messageId).catch(() => undefined);
       if (event) this.store.emitCommitted([event]);
     }
+  }
+
+  private async projectWorkflowRef(conversationId: string, run: Run): Promise<WorkflowRef | undefined> {
+    if (run.createdAt === undefined || !run.ownerId) return undefined;
+    const projects = await workflowProjects(this.store, run.ownerId);
+    const project = projects.find(item => item.conversationId === conversationId && item.botId === run.config.sourceBotId);
+    return project ? workflowRefForRun(project.id, run) : undefined;
   }
 
   private async queueProgress(conversationId: string, previous: Run, run: Run) {
@@ -1468,6 +1629,8 @@ export class AgentWorkflows {
       report.entries.push(`${heading}运行中 · 「${title(first)}」${more}`);
     }
     for (const index of completed) report.entries.push(`${heading} · 「${title(index)}」已完成`);
+    const workflowRef = await this.projectWorkflowRef(conversationId, run);
+    if (workflowRef) report.workflowRef = workflowRef;
     await this.write(key, report);
   }
 
@@ -1628,6 +1791,8 @@ export class AgentWorkflows {
     report.completed = (report.completed ?? 0) + Number(run.state === "completed");
     report.entries.push(reportEntry(run, this.now()));
     if (run.artifacts && (report.runs?.length ?? 0) < 128) (report.runs ??= []).push({ id: run.id, revision: run.revision });
+    const workflowRef = await this.projectWorkflowRef(conversationId, run);
+    if (workflowRef) report.workflowRef = workflowRef;
     if ((run.state !== "completed" && !groupedStop) || report.entries.length >= 12) report.due = this.now();
     await this.write(key, report);
   }
@@ -1655,7 +1820,13 @@ export class AgentWorkflows {
         const text = report.standalone ? report.entries.join("\n") : [...report.entries, `${summary}｜在工程对话上方打开「工作流」，查看「产物」或处理待办。`].join("\n\n");
         const result = await this.store.publishBotMessageInTransaction(report.source, {
           conversationId: report.conversationId,
-          blocks: [{ type: "text", text, ...(report.silent ? { silent: true } : {}), ...(report.runs?.length ? { workflowRuns: report.runs } : {}) }],
+          blocks: [{
+            type: "text",
+            text,
+            ...(report.silent ? { silent: true } : {}),
+            ...(report.runs?.length ? { workflowRuns: report.runs } : {}),
+            ...(report.workflowRef ? { extra: { workflowRef: report.workflowRef } } : {}),
+          }],
         });
         return result.event;
       });

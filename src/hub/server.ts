@@ -3111,7 +3111,7 @@ export class HubServer {
         await reply(200, await this.auth.prepareProjectDecisionPresence(actionDigest, token ?? "", session, botProvenance));
         return;
       }
-      const projectRoute = /^\/api\/projects(?:\/(prj_[a-f0-9]{32})(\/workflows|\/bots|\/run)?)?$/.exec(route);
+      const projectRoute = /^\/api\/projects(?:\/(prj_[a-f0-9]{32})(\/workflows|\/bots|\/run|\/catalog)?)?$/.exec(route);
       if (projectRoute && (req.method === "GET" || req.method === "POST")) {
         await requireOwner();
         const projectId = projectRoute[1];
@@ -3154,6 +3154,10 @@ export class HubServer {
           Object.assign(project, { approvalBotId: undefined, executorId: undefined, workers: undefined,
             approvalMode: undefined, gateApprovalMode: undefined, approvalPolicy: undefined, policyGeneration: undefined }, current);
         };
+        if (projectRoute[2] === "/catalog") {
+          if (req.method !== "GET") throw new HubError("method_not_allowed", 405);
+          await reply(200, await this.agentWorkflows.workflowCatalog(userId, projectId, validateResourceInQueue)); return;
+        }
         if (projectRoute[2] === "/run") {
           if (req.method !== "POST") throw new HubError("method_not_allowed", 405);
           if (!this.botManager || !this.botMessages.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);

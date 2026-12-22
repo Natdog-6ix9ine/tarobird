@@ -2,6 +2,7 @@ import "./reply-typography.css";
 import { WorkbenchLink } from "./WorkbenchEntry.js";
 import { useBotLabels } from "./BotReferences.js";
 import { annotateBotReferences } from "./bot-references.js";
+import { annotateWorkflowReferences, renderPendingWorkflowReferences, useProjectWorkflowMarkdown, WorkflowRefCard } from "./teamwork/WorkflowRefCard.js";
 import { Fragment, memo, useMemo, startTransition, useEffect, useRef, useState, type ReactElement } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
@@ -28,6 +29,11 @@ const components: Components = {
     return <WorkbenchLink href={href} target="_blank" rel="noopener noreferrer">{children}</WorkbenchLink>;
   },
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  span: (props) => {
+    const runId = (props as { "data-workflow-run-id"?: string })["data-workflow-run-id"];
+    if (runId) return <WorkflowRefCard runId={runId} />;
+    return <span {...props} />;
+  },
   table: MarkdownTable,
   th: ({ children, style }) => <th style={style} scope="col"><span className="markdown-table-cell">{children}</span></th>,
   td: ({ children, style }) => <td style={style}><span className="markdown-table-cell">{children}</span></td>,
@@ -38,16 +44,26 @@ const previewComponents: Components = {
   ...components,
   a: ({ children, className }) => <span className={className?.split(" ").includes("markdown-image-link") ? "markdown-image-label" : "markdown-preview-link"}>{children || t("外部图片")}</span>,
   pre: ({ children }) => <div className="code-block"><pre>{children}</pre></div>,
+  span: (props) => {
+    const runId = (props as { "data-workflow-run-id"?: string })["data-workflow-run-id"];
+    if (runId) return <span>{runId}</span>;
+    return <span {...props} />;
+  },
   table: ({ children }) => <div className="table-scroll"><table>{children}</table></div>,
 };
 type Chunk = { fingerprint: string; tree: Root };
 const TreeChunk = memo(function TreeChunk({ chunk, preview }: { chunk: Chunk; preview?: boolean }) {
   useLocale();
   const labels = useBotLabels();
-  const tree = useMemo(() => annotateBotReferences(chunk.tree, labels), [chunk.tree, labels]);
+  const workflowRefs = useProjectWorkflowMarkdown(!preview);
+  const tree = useMemo(() => {
+    const annotated = annotateBotReferences(chunk.tree, labels);
+    return workflowRefs ? annotateWorkflowReferences(annotated) : annotated;
+  }, [chunk.tree, labels, workflowRefs]);
   return <div className="markdown-chunk">{toJsxRuntime(tree, { Fragment, jsx, jsxs, components: preview ? previewComponents : components, ignoreInvalidStyle: true }) as ReactElement}</div>;
 });
 function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) {
+  const workflowRefs = useProjectWorkflowMarkdown(!preview);
   const [initial] = useState(() => cachedMarkdown(text));
   const job = useRef<ReturnType<typeof createMarkdownJob> | null>(null); const previous = useRef<Chunk[]>(initial ?? []);
   const paintFrame = useRef<number | undefined>(undefined), shown = useRef(initial?.length ?? 0), paintRevision = useRef(0);
@@ -77,7 +93,7 @@ function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) 
   }, [text]);
   // If a platform blocks workers, preserve readable escaped content instead of
   // stalling the composer with a synchronous full-document parse.
-  if (failed || !chunks.length) return <><div className="markdown-pending">{text}</div>{failed && <button type="button" className="markdown-retry" title={t("重新加载此消息的排版")} onClick={event => {
+  if (failed || !chunks.length) return <><div className="markdown-pending">{workflowRefs ? renderPendingWorkflowReferences(text) : text}</div>{failed && <button type="button" className="markdown-retry" title={t("重新加载此消息的排版")} onClick={event => {
     const root = event.currentTarget.closest<HTMLElement>(".markdown");
     if (root) { root.tabIndex = -1; root.addEventListener("blur", () => root.removeAttribute("tabindex"), { once: true }); root.focus({ preventScroll: true }); }
     cancelPaint(); shown.current = 0; setChunks([]); setFailed(false); job.current?.retry();

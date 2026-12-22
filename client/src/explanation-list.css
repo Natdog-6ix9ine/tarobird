@@ -17,7 +17,7 @@
 .settings-help .explanation-list{margin-top:4px}
 .turn-stop-tasks{font-size:13px;line-height:1.6;margin:16px 0}
 .turn-stop-tasks>summary{cursor:pointer;color:var(--text)}
-.turn-stop-tasks>ul{max-height:25dvh;overflow:auto;overscroll-behavior:contain;padding-left:22px;margin:8px 0;overflow-wrap:anywhere}
+ul.turn-stop-tasks,.turn-stop-tasks>ul{max-height:25dvh;overflow:auto;overscroll-behavior:contain;padding-left:22px;margin:10px 0 14px;overflow-wrap:anywhere}
 @media(max-width:760px){
   .creation-dialog.confirmation-dialog{width:100%;max-width:100%}
   .confirmation-dialog .confirmation-actions>button{flex:1;min-width:0}

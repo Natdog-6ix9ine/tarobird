@@ -1,5 +1,5 @@
 import { memo, type ReactNode } from "react";
-import { Check, Copy, Forward, LoaderCircle, MessageSquare, RotateCcw } from "lucide-react";
+import { Check, Copy, Forward, LoaderCircle, MessageSquare, Reply, RotateCcw } from "lucide-react";
 import type { Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { BackgroundTaskGroup, taskGroupOpenedOutsideTurn } from "./BackgroundTaskGroup.js";
@@ -289,6 +289,16 @@ export const WorkspaceMessageRow = memo(function WorkspaceMessageRow({
                   <Forward size={13} />
                   <span>{t("转发")}</span>
                 </button>
+                {message.authorType === "bot" && message.replyTo && (
+                  <button
+                    aria-label={t("查看回复对应的消息")}
+                    title={t("查看回复对应的消息")}
+                    disabled={!original || original.conversationId !== message.conversationId || original.status === "deleted"}
+                    onClick={() => onLocate(message.conversationId, message.replyTo!)}
+                  >
+                    <Reply size={13} />
+                  </button>
+                )}
                 <GoogleExport connection={connection} messageId={message.id} />
                 {canRetryMessage && (
                   <button

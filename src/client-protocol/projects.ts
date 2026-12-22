@@ -317,6 +317,12 @@ export const projectFlowCommandSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("saveDraft"), name: agentWorkflowConfigSchema.shape.name, graph: positionedGraphSchema,
     steps: z.array(z.string().trim().max(2000)).min(1).max(PROJECT_NODE_LIMIT) }),
   z.strictObject({ action: z.literal("saveTemplate"), runId: idSchema }),
+  z.strictObject({ action: z.literal("save"), requestId: idSchema, name: agentWorkflowConfigSchema.shape.name,
+    from: z.strictObject({ runId: idSchema, revision: z.number().int().nonnegative(),
+      mode: z.enum(["edit", "restart", "node"]), nodeId: idSchema.optional(), reuse: z.array(idSchema).max(PROJECT_NODE_LIMIT) }).optional(),
+    text: z.string().trim().max(16000).default(""), steps: z.array(z.union([
+      agentWorkflowConfigSchema.shape.steps.element, z.strictObject({ instruction: workflowInstruction }),
+    ])).min(1).max(PROJECT_NODE_LIMIT), graph: positionedGraphSchema.optional() }),
   z.strictObject({ action: z.literal("start"), requestId: idSchema, name: agentWorkflowConfigSchema.shape.name,
     from: z.strictObject({ runId: idSchema, revision: z.number().int().nonnegative(),
       mode: z.enum(["edit", "restart", "node"]), nodeId: idSchema.optional(), reuse: z.array(idSchema).max(PROJECT_NODE_LIMIT) }).optional(),
@@ -328,10 +334,14 @@ export const projectFlowCommandSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("decide"), runId: idSchema, nodeId: idSchema, round: z.number().int().min(0), approve: z.boolean(),
     envelopeDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(), presenceToken: z.string().min(16).max(256).optional() }),
   z.strictObject({ action: z.literal("stop"), runId: idSchema }),
+  z.strictObject({ action: z.literal("archive"), runId: idSchema }),
+  z.strictObject({ action: z.literal("unarchive"), runId: idSchema }),
+  z.strictObject({ action: z.literal("pin"), runId: idSchema, pinned: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("unpin"), runId: idSchema }),
 ]).refine(command => !("steps" in command) || (command.graph ? command.graph.nodes.length === command.steps.length : command.steps.length <= 5), "Workflow step count mismatch")
   .refine(command => !("steps" in command) || !command.graph || command.graph.nodes.every((node, index) => {
     const step = command.steps[index];
-    if (node.outcomes && command.action === "start" && node.outcomes.some(item => !item.when || !command.graph?.edges.some(edge => edge.fromNodeId === node.id && edge.outcome === item.id))) return false;
+    if (node.outcomes && (command.action === "start" || command.action === "save") && node.outcomes.some(item => !item.when || !command.graph?.edges.some(edge => edge.fromNodeId === node.id && edge.outcome === item.id))) return false;
     return !command.graph?.edges.some(edge => edge.fromNodeId === node.id && edge.branch) || !!(typeof step === "string" ? step : step?.instruction)?.trim();
   }), "A branch requires a condition");
 export const projectFlowSchema = z.object({
@@ -344,9 +354,10 @@ export const projectFlowSchema = z.object({
     fileCounts: z.object({ added: z.number().int().nonnegative(), modified: z.number().int().nonnegative(), deleted: z.number().int().nonnegative() }).optional(),
   }).optional(),
   revision: z.number().int().optional(), parentId: idSchema.optional(), rootId: idSchema.optional(), generation: z.number().int().optional(), supersededBy: idSchema.optional(),
+  archived: z.boolean().optional(), pinned: z.boolean().optional(),
   changedNodes: z.array(idSchema).optional(),
   id: idSchema, name: z.string(), step: z.number().int(), total: z.number().int(),
-  state: z.enum(["ready", "queued", "paused", "completed", "failed"]),
+  state: z.enum(["draft", "ready", "queued", "paused", "completed", "failed"]),
   displayState: z.literal("running").optional(),
   pauseMode: z.enum(["drain", "interrupt"]).optional(),
   result: z.string().optional(), issue: z.string().optional(), createdAt: z.number().int(),
@@ -399,8 +410,101 @@ export const workflowAttentionSchema = z.array(z.object({
   conversationId: idSchema, messageId: idSchema, version: z.number().int().optional(), title: z.string().optional(), detail: z.string().optional(),
 }));
 export type WorkflowAttention = z.infer<typeof workflowAttentionSchema>[number];
+export const WORKFLOW_RUN_ID_REGEX = /^flow_[0-9a-f]{40}$/;
+export const workflowRefSchema = z.object({
+  projectId: idSchema.optional(),
+  runId: idSchema,
+  name: z.string().max(200).optional(),
+  state: z.string().min(1).max(64).optional(),
+  completed: z.number().int().nonnegative().optional(),
+  total: z.number().int().nonnegative().optional(),
+});
+export type WorkflowRef = z.infer<typeof workflowRefSchema>;
+export function readWorkflowRef(block: { extra?: Record<string, unknown> } | undefined): WorkflowRef | undefined {
+  const candidate = block?.extra?.workflowRef;
+  if (candidate === undefined) return undefined;
+  const parsed = workflowRefSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
 export type Project = z.infer<typeof projectSchema>;
 export type CreateProject = z.infer<typeof createProjectSchema>;
 export type ProjectEdit = z.infer<typeof projectEditSchema>;
 export type ProjectFlow = z.infer<typeof projectFlowSchema>;
 export type ProjectFlowCommand = z.infer<typeof projectFlowCommandSchema>;
+
+export type WorkflowFamily = {
+  id: string;
+  name: string;
+  latest: ProjectFlow;
+  runs: ProjectFlow[];
+  runCount: number;
+  lastRunAt?: number;
+  lastActivityAt: number;
+  archived: boolean;
+  pinned: boolean;
+};
+
+function flowActivityAt(flow: Pick<ProjectFlow, "createdAt" | "finishedAt" | "progress">): number {
+  let latest = Math.max(flow.createdAt, flow.finishedAt ?? 0);
+  if (flow.progress) {
+    for (const node of flow.progress) {
+      latest = Math.max(latest, node.finishedAt ?? 0, node.startedAt ?? 0, node.submittedAt ?? 0);
+    }
+  }
+  return latest;
+}
+
+export function groupWorkflowFamilies(
+  flows: readonly ProjectFlow[],
+  options: { includeArchived?: boolean } = {},
+): WorkflowFamily[] {
+  const byFamily = new Map<string, ProjectFlow[]>();
+  for (const flow of flows) {
+    const familyId = flow.rootId ?? flow.id;
+    const list = byFamily.get(familyId);
+    if (list) list.push(flow);
+    else byFamily.set(familyId, [flow]);
+  }
+  const families: WorkflowFamily[] = [];
+  for (const [id, members] of byFamily) {
+    const sorted = [...members].sort((left, right) =>
+      Number(Boolean(left.supersededBy)) - Number(Boolean(right.supersededBy))
+      || (right.generation ?? 1) - (left.generation ?? 1)
+      || flowActivityAt(right) - flowActivityAt(left),
+    );
+    const latest = sorted[0]!;
+    const runs = [
+      latest,
+      ...members
+        .filter(item => item !== latest)
+        .sort((left, right) =>
+          (right.generation ?? 1) - (left.generation ?? 1)
+          || flowActivityAt(right) - flowActivityAt(left),
+        ),
+    ];
+    const archived = Boolean(latest.archived ?? runs.some(item => item.archived));
+    if (archived && !options.includeArchived) continue;
+    const pinned = Boolean(latest.pinned ?? runs.some(item => item.pinned));
+    const executed = runs.filter(item => item.state !== "draft");
+    const lastRunAt = executed.length ? Math.max(...executed.map(flowActivityAt)) : undefined;
+    const lastActivityAt = Math.max(...runs.map(flowActivityAt));
+    families.push({
+      id,
+      name: latest.name,
+      latest,
+      runs,
+      runCount: executed.length,
+      lastRunAt,
+      lastActivityAt,
+      archived,
+      pinned,
+    });
+  }
+  families.sort((left, right) =>
+    Number(left.archived) - Number(right.archived)
+    || Number(right.pinned) - Number(left.pinned)
+    || right.lastActivityAt - left.lastActivityAt
+    || right.latest.createdAt - left.latest.createdAt,
+  );
+  return families;
+}
