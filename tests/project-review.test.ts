@@ -98,7 +98,12 @@ it("does not grant on a recommendation, rejection, changed version, self-review,
     if (scenario === "version") message.version++;
     if (scenario === "deny") waitHandoff.mockResolvedValue({ status: "completed", text: JSON.stringify({ decision: "deny", reason: "拒绝" }) });
     if (scenario === "malformed") waitHandoff.mockResolvedValue({ status: "completed", text: "ok" });
-    if (scenario === "timeout") input.now += 61000;
+    if (scenario === "timeout") {
+      waitHandoff.mockResolvedValueOnce({ status: "pending", text: "" });
+      input.now += 61000;
+      expect((await poll())?.result.state).toBe("pending");
+      input.now += 60000;
+    }
     if (scenario === "raced") db.get.mockResolvedValue(false);
     if (scenario === "unsupported") button.value.projectCommand = "pwd; echo 1";
     const state = (await poll())?.result.state;

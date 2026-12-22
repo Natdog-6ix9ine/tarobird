@@ -42,6 +42,7 @@ import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controlle
 import { HubError, type HubStore } from "./store.js";
 import { projectHasExecutionWorker, projectHasWorker, requireProjectLoan, workflowProjects } from "./projects.js";
 import {
+  formatAutoApprovalAuditLine,
   gateMessageId,
   hasSecretLikeContent,
   resolveWorkerSnapshot,
@@ -136,6 +137,7 @@ type Report = {
   completed?: number;
   runs?: { id: string; revision: number; gate?: { nodeId: string; round: number } }[];
   standalone?: boolean;
+  silent?: boolean;
 };
 
 /** One hidden SuperAgent turn for a finished workflow run and the static report held as its fallback. */
@@ -1474,23 +1476,147 @@ export class AgentWorkflows {
     for (const [index, node] of run.progress.entries()) {
       const before = previous.progress?.[index];
       const decision = node.decidedBy;
-      const automatic = decision?.kind === "reviewer-auto" && decision.action === "approve"
+      const autoApprove = decision?.kind === "reviewer-auto" && decision.action === "approve"
+        && (before?.round !== node.round || before.decidedBy?.at !== decision.at);
+      const autoDeny = decision?.kind === "reviewer-auto" && decision.action === "reject"
         && (before?.round !== node.round || before.decidedBy?.at !== decision.at);
       const waiting = node.state === "approval" && node.gateReview?.state !== "pending"
         && (before?.state !== "approval" || before.round !== node.round || before.gateReview?.state === "pending");
-      if (!automatic && !waiting) continue;
+      if (!autoApprove && !autoDeny && !waiting) continue;
       const { id: nodeId, title } = run.graph.nodes[index]!;
       const label = hasSecretLikeContent(title) ? `步骤 ${index + 1}` : title;
       const name = hasSecretLikeContent(run.config.name) ? "工作流" : `工作流「${run.config.name}」`;
-      const reason = decision?.reason && !hasSecretLikeContent(decision.reason) ? decision.reason : "允许派发";
-      const text = automatic ? `审批员已自动放行「${label}」：${reason}`
-        : `${run.issue === "approval_required" ? `⏸ ${name}已暂停待处理 · ` : ""}待你审批：${label}`;
+      const riskLevel = node.gateReview?.riskLevel ?? node.review?.result.riskLevel;
+      let text: string;
+      let silent = false;
+      if (autoApprove) {
+        silent = true;
+        text = formatAutoApprovalAuditLine({
+          outcome: "allow",
+          riskLevel,
+          target: label,
+          rationale: decision?.reason ?? "允许派发",
+          hasSecret: hasSecretLikeContent,
+        });
+      } else if (autoDeny) {
+        silent = true;
+        text = formatAutoApprovalAuditLine({
+          outcome: "deny",
+          riskLevel,
+          target: label,
+          rationale: decision?.reason ?? "已拒绝派发",
+          hasSecret: hasSecretLikeContent,
+        });
+      } else {
+        const pausePrefix = run.issue === "approval_required" ? `⏸ ${name}已暂停待处理 · ` : "";
+        const escalatedAudit =
+          node.gateReview?.state === "escalate"
+            ? ` · ${formatAutoApprovalAuditLine({
+                outcome: "escalate",
+                riskLevel: node.gateReview.riskLevel,
+                rationale: node.gateReview.reason,
+                hasSecret: hasSecretLikeContent,
+              })}`
+            : "";
+        text = `${pausePrefix}待你审批：${label}${escalatedAudit}`;
+      }
       const report: Report = {
-        conversationId, source: run.config.sourceBotId, owner: run.ownerId, due: this.now(), standalone: true,
+        conversationId,
+        source: run.config.sourceBotId,
+        owner: run.ownerId,
+        due: this.now(),
+        standalone: true,
+        ...(silent ? { silent: true } : {}),
         entries: [text.replace(/[\r\n\u2028\u2029]+/g, " ")],
         ...(waiting ? { runs: [{ id: run.id, revision: run.revision, gate: { nodeId, round: node.round } }] } : {}),
       };
       await this.write(`${reportPrefix}${conversationId}:${run.id}:${run.revision}:${index}`, report);
+    }
+  }
+
+  private async queueCardReports(conversationId: string, previous: Run, run: Run) {
+    if (run.createdAt === undefined || run.reviewer?.mode !== "auto") return;
+    const nodes = run.progress ?? run.sequential;
+    const priorNodes = previous.progress ?? previous.sequential;
+    if (!nodes) return;
+    for (const [index, node] of nodes.entries()) {
+      const before = priorNodes?.[index];
+      const rawTitle = run.graph?.nodes[index]?.title ?? `步骤 ${index + 1}`;
+      const label = hasSecretLikeContent(rawTitle) ? `步骤 ${index + 1}` : rawTitle;
+
+      for (const record of node.cardDecisions ?? []) {
+        if (record.actor !== "reviewer-auto" || record.review?.state !== "allow") continue;
+        if (record.receiptOutcome !== "pending" && record.receiptOutcome !== "confirmed") continue;
+        const alreadyReported = before?.cardDecisions?.some(
+          item => item.requestId === record.requestId && item.actor === "reviewer-auto" && item.review?.state === "allow",
+        );
+        if (alreadyReported) continue;
+        const text = formatAutoApprovalAuditLine({
+          outcome: "allow",
+          riskLevel: record.review.riskLevel,
+          target: label,
+          rationale: record.reason ?? record.review.reason,
+          hasSecret: hasSecretLikeContent,
+        });
+        await this.write(`${reportPrefix}${conversationId}:card:${run.id}:${index}:${node.round}:${record.requestId}:allow`, {
+          conversationId,
+          source: run.config.sourceBotId,
+          owner: run.ownerId,
+          due: this.now(),
+          standalone: true,
+          silent: true,
+          entries: [text.replace(/[\r\n\u2028\u2029]+/g, " ")],
+        } satisfies Report);
+      }
+
+      const rev = node.review;
+      if (!rev || rev.messageId.startsWith("gate_") || rev.result.retired || rev.reconciling) continue;
+      if (rev.result.state === "deny") {
+        const sameDeny =
+          before?.review?.messageId === rev.messageId
+          && before.review.version === rev.version
+          && before.review.result.state === "deny";
+        if (!sameDeny) {
+          const text = formatAutoApprovalAuditLine({
+            outcome: "deny",
+            riskLevel: rev.result.riskLevel,
+            target: label,
+            rationale: rev.result.reason,
+            hasSecret: hasSecretLikeContent,
+          });
+          await this.write(`${reportPrefix}${conversationId}:card:${run.id}:${index}:${node.round}:${rev.messageId}:deny`, {
+            conversationId,
+            source: run.config.sourceBotId,
+            owner: run.ownerId,
+            due: this.now(),
+            standalone: true,
+            silent: true,
+            entries: [text.replace(/[\r\n\u2028\u2029]+/g, " ")],
+          } satisfies Report);
+        }
+      } else if (rev.result.state === "escalate") {
+        const sameEscalate =
+          before?.review?.messageId === rev.messageId
+          && before.review.result.state === "escalate"
+          && !before.review.reconciling;
+        if (!sameEscalate) {
+          const text = formatAutoApprovalAuditLine({
+            outcome: "escalate",
+            riskLevel: rev.result.riskLevel,
+            target: label,
+            rationale: rev.result.reason,
+            hasSecret: hasSecretLikeContent,
+          });
+          await this.write(`${reportPrefix}${conversationId}:card:${run.id}:${index}:${node.round}:${rev.messageId}:escalate`, {
+            conversationId,
+            source: run.config.sourceBotId,
+            owner: run.ownerId,
+            due: this.now(),
+            standalone: true,
+            entries: [text.replace(/[\r\n\u2028\u2029]+/g, " ")],
+          } satisfies Report);
+        }
+      }
     }
   }
 
@@ -1529,7 +1655,7 @@ export class AgentWorkflows {
         const text = report.standalone ? report.entries.join("\n") : [...report.entries, `${summary}｜在工程对话上方打开「工作流」，查看「产物」或处理待办。`].join("\n\n");
         const result = await this.store.publishBotMessageInTransaction(report.source, {
           conversationId: report.conversationId,
-          blocks: [{ type: "text", text, ...(report.runs?.length ? { workflowRuns: report.runs } : {}) }],
+          blocks: [{ type: "text", text, ...(report.silent ? { silent: true } : {}), ...(report.runs?.length ? { workflowRuns: report.runs } : {}) }],
         });
         return result.event;
       });
@@ -1560,6 +1686,7 @@ export class AgentWorkflows {
           await this.queueProgress(conversationId, run!, latest.run);
           await this.write(key, latest);
           await this.queueGateReports(conversationId, run!, latest.run);
+          await this.queueCardReports(conversationId, run!, latest.run);
           if (run!.createdAt !== undefined && updates.state === "paused" && updates.issue !== "approval_required") {
             await this.queueReport(conversationId, latest.run);
           }
@@ -1703,6 +1830,7 @@ export class AgentWorkflows {
                   const nodeStep = run!.config.steps[index]!;
                   if (needsCardReview && node.attention && node.state === "queued" && node !== run!.progress![index] && project.approvalMode === reviewer.mode) {
                     let updatedCardDecisions = node.cardDecisions;
+                    const graphNodeForCard = run!.graph?.nodes[index];
                     const next = await reviewProjectCard({
                       project,
                       owner: run!.ownerId,
@@ -1719,6 +1847,13 @@ export class AgentWorkflows {
                       isActionInFlight: this.isActionInFlight,
                       onCardDecision: (record: ProjectCardDecisionRecord) => {
                         updatedCardDecisions = upsertCardDecisionRecord(updatedCardDecisions, record);
+                      },
+                      planContext: {
+                        goal: run!.text,
+                        nodeId: graphNodeForCard?.id,
+                        nodeTitle: graphNodeForCard?.title,
+                        instruction: nodeStep.instruction,
+                        acceptance: graphNodeForCard?.acceptance,
                       },
                       guard: reviewGuard,
                     });
@@ -1915,6 +2050,7 @@ export class AgentWorkflows {
                   await this.queueProgress(conversationId, run!, latestState.run);
                   await this.write(key, latestState);
                   await this.queueGateReports(conversationId, run!, latestState.run);
+                  await this.queueCardReports(conversationId, run!, latestState.run);
                   return latestState.run;
                 });
                 if (committedRun) {
@@ -2079,6 +2215,10 @@ export class AgentWorkflows {
                     isActionInFlight: this.isActionInFlight,
                     onCardDecision: record => {
                       updatedCardDecisions = upsertCardDecisionRecord(updatedCardDecisions, record);
+                    },
+                    planContext: {
+                      goal: run.text,
+                      instruction: step.instruction,
                     },
                     guard,
                   });

@@ -4,7 +4,7 @@ import { backgroundTaskNotice, backgroundTaskStatus } from "./background-task.js
 import { queueNotice } from "./queue-notice.js";
 import { isTranscriptionMessage } from "./voice-presentation.js";
 import { isRunActive, anyRun, nativeRun, hasFoldedScopedRun } from "./run.js";
-import type { CardElement, Message } from "./index.js";
+import { isSilentBotMessage, type CardElement, type Message } from "./index.js";
 import type { NotificationTopic, PushPayload } from "./push.js";
 
 /** Shared by Hub push admission and desktop notifications. Pure: no Node or DOM. */
@@ -138,7 +138,7 @@ function digest(message: Message, copy: Copy): Digest {
 export function classifyNotification(message: Message): NotificationClass | undefined {
   if (message.authorType !== "bot" || !["complete", "error"].includes(message.status)) return;
   // Folded sub-task/background results belong to the parent turn; only the parent's summary notifies.
-  if (hasFoldedScopedRun(message)) return;
+  if (hasFoldedScopedRun(message) || isSilentBotMessage(message)) return;
   // Queue bookkeeping is neither an answer nor a request requiring attention.
   // The actual run or delivery failure publishes its own notification.
   if (message.blocks.some(block => block.type === "card" && queueNotice(block, message))) return;

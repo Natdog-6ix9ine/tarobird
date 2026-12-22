@@ -71,7 +71,7 @@ it("defaults new project SuperAgents to engine-aware bypass while keeping execut
     expect(project.workers).toEqual([{ id: project.approvalBotId, name: "审批员", approval: false }]);
     expect(await savedPermission(project.approvalBotId!, engine)).toBe("normal");
     const reviewerInstructions = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.approvalBotId!)), "utf8");
-    expect(reviewerInstructions).toMatch(/Do NOT use any tools/i);
+    expect(reviewerInstructions).toMatch(/You may run read-only checks only; never modify anything/i);
 
     const saInstructions = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.botId)), "utf8");
     expect(saInstructions).toMatch(/settings\.permission.*"bypass".*"normal".*approval reviewer/i);
@@ -236,7 +236,7 @@ it("auto-dispatches an allowed gate with bounded redacted evidence, records appr
   reviewAnswered = true;
   await tick();
   expect(await projectReports(project.conversationId)).toEqual([
-    { type: "text", text: "审批员已自动放行「审校建议」：纯文本写作建议，无副作用" },
+    { type: "text", text: "自动审批：允许 · 「审校建议」纯文本写作建议，无副作用", silent: true },
   ]);
   const dispatchedCalls = handoff.mock.calls.filter(call => call[2].targetBotId === publisherId);
   expect(dispatchedCalls).toHaveLength(1);
@@ -313,7 +313,7 @@ it("stops the gated node on deny, waits on escalate or timeout, and never auto-d
     }]);
   }
 
-  // 3. auto + timeout (> 60s) -> escalates to human
+  // 3. auto + timeout (> 120s) -> escalates to human
   {
     const { publisherId, handoff, waitHandoff, start, status, tick, attention } = await setupGateScenario("timeout", "auto");
     waitHandoff.mockImplementation(async (_owner, _chat, identity) => identity.requestId.startsWith("handoff_review_")
@@ -321,7 +321,9 @@ it("stops the gated node on deny, waits on escalate or timeout, and never auto-d
       : { status: "completed", text: "draft ok" });
     const run = await start("auto_timeout");
     await tick(); await tick(); await tick(); // sends gate review at current time
-    await tick(61_000); // exceeds 60s review budget
+    await tick(61_000); // still within 120s review budget (allows read-only checks)
+    expect(await status(run.id)).toMatchObject({ state: "queued" });
+    await tick(60_000); // exceeds 120s review budget -> escalates
     expect(await status(run.id)).toMatchObject({ state: "paused", issue: "approval_required" });
     expect(handoff.mock.calls.some(call => call[2].targetBotId === publisherId)).toBe(false);
     expect((await attention()).filter(item => item.flowId === run.id)).toMatchObject([{

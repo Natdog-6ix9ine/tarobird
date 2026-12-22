@@ -1639,8 +1639,15 @@ describe("P1c V1 security & correctness regression suite", { timeout: 30_000 }, 
     expect(secretState.progress?.[1]?.review?.reason).toContain("疑似凭据");
     expect(handoff.mock.calls.some(c => c[2].targetBotId === project.approvalBotId)).toBe(false);
 
-    // Case 2: Oversize upstream (> 4000 chars) forbids auto-allow and escalates instead of truncating and auto-allowing!
+    // Case 2: Oversize upstream (> 4000 chars) is sent with <guardian_truncated ... /> markers + conservative guidance rather than pre-rejected by length!
     upstreamText = "长".repeat(4200);
+    reviewerReply = JSON.stringify({
+      risk_level: "high",
+      user_authorization: "low",
+      outcome: "escalate",
+      rationale: "上游输入存在截断，按保守原则转交人工确认",
+    });
+    handoff.mockClear();
     const cleanGraph = projectGraphSchema.parse({
       nodes: [
         { id: "up", title: "长文本生成", botId: upId, x: 0, y: 0 },
@@ -1671,10 +1678,14 @@ describe("P1c V1 security & correctness regression suite", { timeout: 30_000 }, 
         steps: [{ instruction: "生成长文" }, { instruction: "缩写为三句" }, { instruction: "通过" }, { instruction: "打回" }],
       })),
     );
-    for (let i = 0; i < 4; i++) await workflows.tick();
+    for (let i = 0; i < 5; i++) await workflows.tick();
+    const oversizeReviewerCall = handoff.mock.calls.find(c => c[2].targetBotId === project.approvalBotId)!;
+    expect(oversizeReviewerCall[2].text).toContain('<guardian_truncated omitted_chars=\\"200\\" />');
+    expect(oversizeReviewerCall[2].text).toContain("Truncated data -> be more conservative");
     const oversizeState = projectFlowsSchema.parse(await workflows.projectRuns("owner", await hub!.projects.get("owner", project.id, guard), guard, host)).items.find(r => r.id === runOversize.id)!;
     expect(oversizeState).toMatchObject({ state: "paused", issue: "approval_required" });
-    expect(oversizeState.progress?.[1]?.review?.reason).toContain("超出自动审阅长度上限");
+    expect(oversizeState.progress?.[1]?.review?.reason).toContain("截断");
+    reviewerReply = JSON.stringify({ decision: "allow", reason: "纯文本总结" });
 
     // Case 3: Normal size envelope carries acceptance + outcomes + edge note to reviewer AND exact handoffText matches dispatched bytes!
     upstreamText = "简短背景内容";

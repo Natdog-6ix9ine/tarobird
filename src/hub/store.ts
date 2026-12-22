@@ -25,7 +25,7 @@ import { isGeneratedVoiceFilename } from "../client-protocol/voice-presentation.
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { conversationExecutionSchema } from "../client-protocol/conversation-engine.js";
-import { MAX_FRAME_BYTES, idSchema, blocksText, conversationOriginSchema, conversationSchema, eventSchema, messageSchema, type Block, type CardElement, type ClientFrame, type Conversation, type HubEvent, type Json, type Message } from "../client-protocol/index.js";
+import { MAX_FRAME_BYTES, idSchema, blocksText, isSilentBotMessage, conversationOriginSchema, conversationSchema, eventSchema, messageSchema, type Block, type CardElement, type ClientFrame, type Conversation, type HubEvent, type Json, type Message } from "../client-protocol/index.js";
 import type { SnapshotFrame } from "../client-protocol/snapshot.js";
 import { enqueueEventPush } from "./push/model.js";
 import { HubDatabase, type SqlValue } from "./database.js";
@@ -1841,7 +1841,7 @@ export class HubStore {
       const frame = (row: MessageHeader, message: Message): SnapshotFrame => {
         const meta = activity!.get(row.id);
         const planActivity = runPlanActivity(message);
-        return { v: 1, type: "snapshot.message", id, index: count++, message, contentSeq: planActivity?.contentSeq ?? meta?.contentSeq ?? 0, contentAt: planActivity?.contentAt ?? meta?.contentAt ?? row.created_at, unreadSeq: hasFoldedScopedRun(message) ? 0 : meta?.unreadSeq ?? 0 };
+        return { v: 1, type: "snapshot.message", id, index: count++, message, contentSeq: planActivity?.contentSeq ?? meta?.contentSeq ?? 0, contentAt: planActivity?.contentAt ?? meta?.contentAt ?? row.created_at, unreadSeq: hasFoldedScopedRun(message) || isSilentBotMessage(message) ? 0 : meta?.unreadSeq ?? 0 };
       };
       // A personal tombstone only needs metadata. Reading the full body before
       // hiding it makes reconnect cost grow with history the user has cleared.

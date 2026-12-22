@@ -1,5 +1,5 @@
 import { parseCoreApprovalTextCommand, PROJECT_TEXT_APPROVAL_NOTICE } from "../client-protocol/approval-text.js";
-import { projectReadOnlyCommand } from "./project-command.js";
+import { projectApprovalCommand } from "./project-command.js";
 import { deliverEngineQuestion } from "./engine-question.js";
 import { pairQuestionInputs } from "./question-pair.js";
 import { deliverBackgroundTaskResponse } from "./background-task-delivery.js";
@@ -87,7 +87,7 @@ function authorizeCorePendingDecision(input: {
   const { pending, actor } = input;
   const projectWorkflow = pending.projectWorkflow;
   if (input.projectAuto === true) {
-    const allowedCommand = projectReadOnlyCommand(pending.approvalToolName, pending.approvalToolInput);
+    const allowedCommand = projectApprovalCommand(pending.approvalToolName, pending.approvalToolInput);
     if (
       actor?.projectAuto === true
       && !pending.askUserQuestionInput

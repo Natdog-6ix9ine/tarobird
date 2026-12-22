@@ -1,4 +1,4 @@
-import { projectReadOnlyCommand } from "./project-command.js";
+import { projectApprovalCommand } from "./project-command.js";
 import { addCodexWebSources, renderCodexWebCitations, type CodexWebCitationOptions } from "../runtime/codex-web-citations.js";
 import { summarizeRun, type RunRecord } from "./run-record.js";
 import type { EngineStreamEvent, EngineApprovalScopes } from "../codex/adapter.js";
@@ -2011,7 +2011,7 @@ export function renderCoreApprovalCard(input: CoreApprovalCardInput): Record<str
     elements.push({
       tag: "column_set",
       columns: [
-        ...(approvalScope(input.approvalScopes, "once") ? [approvalButtonColumn(input.requestId, "allow_once", approvalScopeLabel(input.approvalScopes, "once", input.locale ?? "zh"), "primary", input.replyInThread, projectReadOnlyCommand(input.toolName, input.toolInput))] : []),
+        ...(approvalScope(input.approvalScopes, "once") ? [approvalButtonColumn(input.requestId, "allow_once", approvalScopeLabel(input.approvalScopes, "once", input.locale ?? "zh"), "primary", input.replyInThread, projectApprovalCommand(input.toolName, input.toolInput))] : []),
         ...(approvalScope(input.approvalScopes, "session") ? [approvalButtonColumn(input.requestId, "allow_session", approvalScopeLabel(input.approvalScopes, "session", input.locale ?? "zh"), "default", input.replyInThread)] : []),
         approvalButtonColumn(input.requestId, "deny", labels.deny, "danger", input.replyInThread),
       ],

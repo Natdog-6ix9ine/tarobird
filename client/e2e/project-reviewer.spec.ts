@@ -138,7 +138,7 @@ for (const verdict of ["approve", "reject", "auto"] as const) {
     }
     await page.locator(".prj-item .prj-title").filter({ hasText: project.name }).first().click({ timeout: 18000 });
     if (verdict === "auto") {
-      await expect(page.locator(".conversation-main .markdown").filter({ hasText: "审批员已自动放行「核对文档」：只读取文档" })).toHaveCount(1);
+      await expect(page.locator(".conversation-main .markdown").filter({ hasText: "自动审批：允许 · 「核对文档」只读取文档" })).toHaveCount(1);
       expect(dispatched).toContain(autoWorkerId);
       return;
     }
@@ -241,6 +241,8 @@ test("separates legacy manual and new auto projects, splits card and gate polici
   await expect(bot).toHaveValue("");
   await expect(cardMode).toBeDisabled();
   await expect(gateMode).toBeDisabled();
+  await expect(panel.getByLabel("审批规则（可选）")).toHaveValue("");
+  await expect(panel.getByLabel("审批规则（可选）")).toBeDisabled();
   await expect(bot.locator(`option[value="${legacyProject.botId}"],option[value="${legacyProject.executorId}"]`)).toHaveCount(0);
   await expect(bot.locator(`option[value="${workerId}"]`)).toHaveCount(1);
   await expect(bot.locator(`option[value="${reusableId}"]`)).toHaveCount(1);
@@ -253,8 +255,8 @@ test("separates legacy manual and new auto projects, splits card and gate polici
 
   await cardMode.selectOption("auto");
   await expect(gateMode).toHaveValue("manual");
-  await expect(panel.locator("code")).toHaveText(["pwd", "Get-Location", "echo TaroBird"]);
-  await expect(panel).toContainText("精确匹配");
+  await expect(panel.getByLabel("审批规则（可选）")).toBeEnabled();
+  await expect(panel).toContainText("常规低中风险工程操作自动单次放行");
   await expect(panel).toContainText("不会静默提升已启动流程的权限");
 
   await gateMode.selectOption("auto");
@@ -278,7 +280,7 @@ test("separates legacy manual and new auto projects, splits card and gate polici
   } finally {
     pending.resolve();
   }
-  await expect(panel.getByRole("status")).toContainText("工具卡：受限自动放行");
+  await expect(panel.getByRole("status")).toContainText("工具卡：AI 自动审批");
   await expect(panel.getByRole("status")).toContainText("派发门禁：AI 自动放行/拒绝");
   await expect(bot.locator(`option[value="${reusableId}"]`)).toHaveCount(1);
 
@@ -328,10 +330,15 @@ test("an unavailable reviewer selected by explicit worker identity stays visible
   await expect(panel.getByRole("status")).toHaveText("当前：工程核查 · 工具卡：仅建议 · 派发门禁：本人确认");
   expect(await hub.projects.get("owner", legacyProject.id, guard)).toMatchObject({ approvalBotId: workerId, approvalMode: "suggest" });
 
+  const beforeGen = (await hub.projects.get("owner", legacyProject.id, guard)).policyGeneration ?? 0;
   await cardMode.selectOption("auto");
   await gateMode.selectOption("suggest");
+  await panel.getByLabel("审批规则（可选）").fill("本地代码编辑与测试直接放行；git push 转交我确认。");
   await panel.getByRole("button", { name: "确认开启自动审批策略" }).click();
-  await expect(panel.getByRole("status")).toHaveText("当前：工程核查 · 工具卡：受限自动放行 · 派发门禁：AI 建议+本人确认");
+  await expect(panel.getByRole("status")).toHaveText("当前：工程核查 · 工具卡：AI 自动审批 · 派发门禁：AI 建议+本人确认");
+  const savedWithPolicy = await hub.projects.get("owner", legacyProject.id, guard);
+  expect(savedWithPolicy.approvalPolicy).toBe("本地代码编辑与测试直接放行；git push 转交我确认。");
+  expect(savedWithPolicy.policyGeneration).toBeGreaterThan(beforeGen);
 
   await hub.store.deleteBot("owner", workerId, "工程核查", guard);
   await open(page, "工程甲");
@@ -340,6 +347,8 @@ test("an unavailable reviewer selected by explicit worker identity stays visible
   await expect(panel.getByRole("alert")).toContainText("不可用");
   await expect(cardMode).toBeDisabled();
   await expect(gateMode).toBeDisabled();
+  await expect(panel.getByLabel("审批规则（可选）")).toHaveValue("本地代码编辑与测试直接放行；git push 转交我确认。");
+  await expect(panel.getByLabel("审批规则（可选）")).toBeDisabled();
   await bot.selectOption("");
   await panel.getByRole("button", { name: "撤销修改" }).click();
   await expect(bot).toHaveValue(workerId);

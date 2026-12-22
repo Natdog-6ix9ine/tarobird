@@ -34,7 +34,7 @@ import { activeQuestionDrafts, questionDraftPrefix, questionDraftSchema, type Qu
 import { messageAttention, type MessageAttention } from "./attention.js";
 import { projectReply, projectWorkingReply, type BotReply } from "./agent-state.js";
 import { shareDraftSchema, type ShareDraft, type SavedShareDraft } from "../../src/client-protocol/share-drafts.js";
-import { eventSchema, messageSchema, type ClientFrame, type Conversation, type HubEvent, type Message } from "../../src/client-protocol/index.js";
+import { eventSchema, isSilentBotMessage, messageSchema, type ClientFrame, type Conversation, type HubEvent, type Message } from "../../src/client-protocol/index.js";
 import { applyMessageDelta, messageStreamSchema } from "../../src/client-protocol/stream.js";
 import { snapshotFrameSchema, type SnapshotFrame, type SnapshotBegin } from "../../src/client-protocol/snapshot.js";
 import { PersistentDownloadCheckpoints, type DownloadChunk, type StoredDownloadCheckpoint } from "./download-checkpoints.js";
@@ -1753,7 +1753,7 @@ export class ClientCache {
             if (message.status !== "deleted") {
               activity.at = Math.max(activity.at, contentAt ?? message.createdAt, message.createdAt);
               if (contentSeq >= activity.lastContentSeq) { Object.assign(activity, projectConversationPreview(message, contentSeq)); activity.lastContentSeq = contentSeq; }
-              if (unreadSeq > state.readSeq && !foldedTaskBlock(message)) activity.unread[message.id] = unreadSeq;
+              if (unreadSeq > state.readSeq && !foldedTaskBlock(message) && !isSilentBotMessage(message)) activity.unread[message.id] = unreadSeq;
             }
             staged = await staged.continue();
           }
@@ -1850,7 +1850,7 @@ export class ClientCache {
           if (message.status !== "deleted" && old && message.authorType === "user" && old.activitySeq !== undefined && old.activitySeq === activity.lastContentSeq) {
             Object.assign(activity, projectConversationPreview(message, activity.lastContentSeq));
           }
-          if (foldedTaskBlock(message)) delete activity.unread[message.id];
+          if (foldedTaskBlock(message) || isSilentBotMessage(message)) delete activity.unread[message.id];
           else if (!planActivity && message.authorType === "bot" && ["complete", "error"].includes(message.status) && (!old || old.status === "streaming" || old.status === "pending")) activity.unread[message.id] = event.seq;
           if (message.status === "deleted" && old?.status !== "deleted") {
             delete activity.unread[message.id];

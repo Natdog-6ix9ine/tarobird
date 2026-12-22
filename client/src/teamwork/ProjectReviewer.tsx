@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
-import { effectiveProjectGateMode, type Project } from "../../../src/client-protocol/projects.js";
+import { effectiveProjectGateMode, PROJECT_APPROVAL_POLICY_MAX_CHARS, type Project } from "../../../src/client-protocol/projects.js";
 import type { Bot } from "../connection.js";
 import { t } from "../i18n.js";
 import type { WorkerActions } from "./ProjectWorkers.js";
@@ -12,17 +12,22 @@ export function ProjectReviewer({ project, actions, bots }: { project: Project; 
   const savedId = project.approvalBotId ?? "";
   const savedMode: "suggest" | "auto" = savedId && project.approvalMode === "auto" ? "auto" : "suggest";
   const savedGateMode: "manual" | "suggest" | "auto" = effectiveProjectGateMode(project);
+  const savedPolicy = project.approvalPolicy ?? "";
   const [botId, setBotId] = useState(savedId);
   const [mode, setMode] = useState<"suggest" | "auto">(savedMode);
   const [gateMode, setGateMode] = useState<"manual" | "suggest" | "auto">(savedGateMode);
+  const [policy, setPolicy] = useState(savedPolicy);
 
   useEffect(() => {
     setBotId(savedId);
     setMode(savedMode);
     setGateMode(savedGateMode);
-  }, [project.id, savedId, savedMode, savedGateMode]);
+    setPolicy(savedPolicy);
+  }, [project.id, savedId, savedMode, savedGateMode, savedPolicy]);
 
-  const changed = botId !== savedId || (Boolean(botId) && (mode !== savedMode || gateMode !== savedGateMode));
+  const trimmedPolicy = policy.trim();
+  const policyChanged = trimmedPolicy !== savedPolicy;
+  const changed = botId !== savedId || (Boolean(botId) && (mode !== savedMode || gateMode !== savedGateMode || policyChanged));
   const workers = project.workers ?? [];
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   const groups = [
@@ -49,7 +54,7 @@ export function ProjectReviewer({ project, actions, bots }: { project: Project; 
   const canSave = changed && !actions.busy && !unavailable;
   const current = candidates.find(item => item.id === savedId)?.name ?? byId.get(savedId)?.name ?? savedId;
 
-  const cardModeLabel = (value: "suggest" | "auto") => value === "auto" ? t("工具卡：受限自动放行") : t("工具卡：仅建议");
+  const cardModeLabel = (value: "suggest" | "auto") => value === "auto" ? t("工具卡：AI 自动审批") : t("工具卡：仅建议");
   const gateModeLabel = (value: "manual" | "suggest" | "auto") =>
     value === "auto" ? t("派发门禁：AI 自动放行/拒绝") : value === "suggest" ? t("派发门禁：AI 建议+本人确认") : t("派发门禁：本人确认");
   const needsFallback = (id: string) => id && byId.get(id)?.engine !== "deepseek";
@@ -121,7 +126,7 @@ export function ProjectReviewer({ project, actions, bots }: { project: Project; 
             onChange={event => setMode(event.target.value === "auto" ? "auto" : "suggest")}
           >
             <option value="suggest">{t("仅给建议（由本人点击确认）")}</option>
-            <option value="auto">{t("受限自动放行（白名单只读命令）")}</option>
+            <option value="auto">{t("AI 自动审批（低中风险放行，高风险转交确认）")}</option>
           </select>
         </label>
         <label>
@@ -140,6 +145,18 @@ export function ProjectReviewer({ project, actions, bots }: { project: Project; 
             <option value="auto">{t("审批 Bot 自动放行或拒绝（新工程默认，无人工否决窗口）")}</option>
           </select>
         </label>
+        <label className="prj-reviewer-policy">
+          {t("审批规则（可选）")}
+          <textarea
+            aria-label={t("审批规则（可选）")}
+            rows={3}
+            maxLength={PROJECT_APPROVAL_POLICY_MAX_CHARS}
+            value={policy}
+            disabled={actions.busy || !botId || unavailable}
+            placeholder={t("例如：工程目录内的代码编辑、测试和依赖安装直接放行；git push、发布部署或删除工程外文件需转交我确认。")}
+            onChange={event => setPolicy(event.target.value)}
+          />
+        </label>
       </div>
       {botId !== savedId && needsFallback(botId) && <p className="prj-reviewer-fallback">{t("未保存的更改")}：{warning}</p>}
       {unavailable ? (
@@ -150,14 +167,9 @@ export function ProjectReviewer({ project, actions, bots }: { project: Project; 
         <>
           <p>
             <strong>{t("单次工具卡：")}</strong>
-            {mode === "suggest" ? (
-              t("独立审批 Bot 先给出建议，再由你本人在待审批面板中决定。")
-            ) : (
-              <>
-                {t("仅在审批 Bot 同意时自动放行与低风险只读白名单精确匹配的命令：")}<code>pwd</code>、<code>Get-Location</code>、
-                <code>echo TaroBird</code>{t("。其他工具操作不会自动放行，将给建议或转交你本人确认。")}
-              </>
-            )}
+            {mode === "suggest"
+              ? t("独立审批 Bot 先给出建议，再由你本人在待审批面板中决定。")
+              : t("由独立审批 Bot 综合评估操作风险与你的授权记录：常规低中风险工程操作自动单次放行，高风险未明确授权项转交你本人确认，极高风险项直接拒绝。")}
           </p>
           <p>
             <strong>{t("节点派发门禁：")}</strong>
@@ -194,6 +206,7 @@ export function ProjectReviewer({ project, actions, bots }: { project: Project; 
               setBotId(savedId);
               setMode(savedMode);
               setGateMode(savedGateMode);
+              setPolicy(savedPolicy);
             }}
           >
             {t("撤销修改")}
@@ -203,7 +216,15 @@ export function ProjectReviewer({ project, actions, bots }: { project: Project; 
             className="primary"
             disabled={!canSave}
             onClick={() => {
-              if (canSave) actions.change({ action: "reviewer", botId: botId || null, mode, ...(botId ? { gateMode } : {}) });
+              if (canSave) {
+                actions.change({
+                  action: "reviewer",
+                  botId: botId || null,
+                  mode,
+                  ...(botId ? { gateMode } : {}),
+                  ...(botId && policyChanged ? { approvalPolicy: trimmedPolicy } : {}),
+                });
+              }
             }}
           >
             {!botId ? t("确认清除") : mode === "auto" || gateMode === "auto" ? t("确认开启自动审批策略") : t("确认设置")}

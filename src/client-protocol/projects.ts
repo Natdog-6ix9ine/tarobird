@@ -6,6 +6,7 @@ import { agentWorkflowConfigSchema } from "./agent-handoff.js";
 import { createBotSchema } from "./bots.js";
 
 export const PROJECTS_CAPABILITY = "projects.v1";
+export const PROJECT_APPROVAL_POLICY_MAX_CHARS = 4000;
 export const PROJECT_DUPLICATE_ERROR = "project_pending_duplicate";
 export const PROJECT_DUPLICATE_MESSAGE = "相同任务正在等待你的审批，审批后再试";
 export const PROJECT_HUMAN_DECISION_ERROR = "project_human_decision_required";
@@ -57,7 +58,13 @@ const workerSettings = z.strictObject({
   effort: createBotSchema.shape.effort.default(""), capabilityIds: createBotSchema.shape.capabilityIds, permission: createBotSchema.shape.permission,
 }).refine(settings => createBotSchema.safeParse({ ...settings, requestId: "worker", name: "worker" }).success);
 export const projectBotCommandSchema = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("reviewer"), botId: idSchema.nullable(), mode: z.enum(["suggest", "auto"]), gateMode: z.enum(["manual", "suggest", "auto"]).optional() }),
+  z.strictObject({
+    action: z.literal("reviewer"),
+    botId: idSchema.nullable(),
+    mode: z.enum(["suggest", "auto"]),
+    gateMode: z.enum(["manual", "suggest", "auto"]).optional(),
+    approvalPolicy: z.string().trim().max(PROJECT_APPROVAL_POLICY_MAX_CHARS).optional(),
+  }),
   z.strictObject({ action: z.literal("reuse"), botId: idSchema, approval: z.boolean() }),
   z.strictObject({ action: z.literal("share"), botId: idSchema, borrowable: z.boolean() }),
   z.strictObject({ action: z.literal("create"), requestId: idSchema, name: createBotSchema.shape.name, approval: z.boolean(), settings: workerSettings.optional(),
@@ -76,6 +83,7 @@ export const projectSchema = createProjectSchema.omit({ requestId: true }).exten
   workers: z.array(workerSchema).optional(),
   approvalBotId: idSchema.optional(), approvalMode: z.enum(["suggest", "auto"]).optional(),
   gateApprovalMode: z.enum(["manual", "suggest", "auto"]).optional(),
+  approvalPolicy: z.string().trim().max(PROJECT_APPROVAL_POLICY_MAX_CHARS).optional(),
   policyGeneration: z.number().int().nonnegative().optional(),
 });
 export const projectListSchema = z.object({ items: z.array(projectSchema) });
@@ -230,7 +238,14 @@ export function graphIssue({ nodes, edges }: { nodes: TeamworkNode[]; edges: Tea
   }
 }
 
-export const workflowReviewSchema = z.object({ state: z.enum(["pending", "allow", "deny", "escalate"]), bot: z.string(), reason: z.string().optional(), retired: z.boolean().optional() });
+export const workflowReviewSchema = z.object({
+  state: z.enum(["pending", "allow", "deny", "escalate"]),
+  bot: z.string(),
+  reason: z.string().optional(),
+  riskLevel: z.enum(["low", "medium", "high", "critical"]).optional(),
+  userAuthorization: z.enum(["high", "medium", "low", "unknown"]).optional(),
+  retired: z.boolean().optional(),
+});
 export const nodeDecisionAuditSchema = z.object({
   kind: z.enum(["human", "reviewer-auto"]),
   action: z.enum(["approve", "reject"]),

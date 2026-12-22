@@ -287,7 +287,7 @@ function WorkflowOverview({ center, project, show, actions, example, configure, 
         onChange={event => setAutoExecute(event.target.checked)}/>{t("自动执行")}</label>
       <small>{t("开启后，SuperAgent 会直接启动明确的工程任务，风险操作仍需审批。")}</small>
     </section>}
-    {!project.archived && <ProjectReviewer key={JSON.stringify([project.id, project.approvalBotId, project.approvalMode])}
+    {!project.archived && <ProjectReviewer key={JSON.stringify([project.id, project.approvalBotId, project.approvalMode, project.gateApprovalMode, project.approvalPolicy])}
       project={project} actions={actions} bots={center.connection.state.bots}/>}
     <div className="prj-columns">
       <section><h3>{t("工程 Bot")} · {bots.length}</h3>

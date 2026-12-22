@@ -81,7 +81,7 @@ export interface CardElement {
   layout?: Record<string, Json>; extra?: Record<string, Json>;
 }
 export const blockSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("text"), text: z.string(), workflowRuns: z.array(z.object({
+  z.object({ type: z.literal("text"), text: z.string(), silent: z.boolean().optional(), workflowRuns: z.array(z.object({
     id: idSchema, revision: z.number().int().nonnegative(),
     gate: z.object({ nodeId: idSchema, round: z.number().int().nonnegative() }).optional(),
   })).max(128).optional() }),
@@ -156,6 +156,10 @@ export const pairingSchema = z.object({ deviceId: idSchema, name: z.string().min
 export const uploadFieldsSchema = z.object({ conversationId: idSchema, name: z.string().min(1).max(255).refine((s) => !/[\\/\x00-\x1f]/.test(s) && s !== "." && s !== "..", "Invalid filename"), size: fileSizeSchema, mime: z.string().max(128).regex(/^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/), sha256: z.string().regex(/^[a-f0-9]{64}$/), recording: z.boolean().optional() }).strict();
 export const uploadSchema = uploadFieldsSchema.refine((u) => !u.recording || /^audio\//i.test(u.mime), "recording_requires_audio_mime");
 export type Upload = z.infer<typeof uploadSchema>;
+
+export function isSilentBotMessage(message: { blocks: ReadonlyArray<{ type: string; silent?: boolean }> }): boolean {
+  return message.blocks.length > 0 && message.blocks.every((block) => block.type === "text" && block.silent === true);
+}
 
 export function blocksText(blocks: Block[]): string {
   const elementText = (e: CardElement): string => [e.text, ...(e.options?.map((o, i) => `${i + 1}. ${o.label}`) ?? []), ...(e.children?.map(elementText) ?? [])].filter(Boolean).join("\n");

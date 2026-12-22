@@ -3152,7 +3152,7 @@ export class HubServer {
           const current = await this.projects.getInTransaction(userId, projectId, validateResourceInQueue);
           if (current.archived && req.method === "POST") throw new HubError("project_archived", 409);
           Object.assign(project, { approvalBotId: undefined, executorId: undefined, workers: undefined,
-            approvalMode: undefined, gateApprovalMode: undefined, policyGeneration: undefined }, current);
+            approvalMode: undefined, gateApprovalMode: undefined, approvalPolicy: undefined, policyGeneration: undefined }, current);
         };
         if (projectRoute[2] === "/run") {
           if (req.method !== "POST") throw new HubError("method_not_allowed", 405);
