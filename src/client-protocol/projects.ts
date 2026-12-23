@@ -391,6 +391,7 @@ export const projectFlowSchema = z.object({
   changedNodes: z.array(idSchema).optional(),
   id: idSchema, name: z.string(), step: z.number().int(), total: z.number().int(),
   state: z.enum(["draft", "ready", "queued", "paused", "completed", "failed"]),
+  outcome: z.enum(["success", "issues", "failed"]).optional(),
   displayState: z.literal("running").optional(),
   pauseMode: z.enum(["drain", "interrupt"]).optional(),
   result: z.string().optional(), issue: z.string().optional(), createdAt: z.number().int(),
@@ -545,7 +546,7 @@ export function groupWorkflowFamilies(
 /** Plain-Chinese workflow status for SuperAgent-facing output. Mirrors the
  * App's flow label so the SA never reads `state: "queued"` as "not started"
  * while its nodes are already running. */
-export function projectFlowStatusLabel(flow: Pick<ProjectFlow, "state" | "displayState" | "issue" | "pauseMode" | "progress">): string {
+export function projectFlowStatusLabel(flow: Pick<ProjectFlow, "state" | "displayState" | "issue" | "pauseMode" | "progress" | "outcome">): string {
   if (flow.issue === "stopping") return "正在停止";
   if (flow.issue === "manual_pause") return "已暂停";
   if (flow.pauseMode === "interrupt") return "暂停中";
@@ -558,7 +559,7 @@ export function projectFlowStatusLabel(flow: Pick<ProjectFlow, "state" | "displa
   if (flow.state === "draft") return "草稿";
   if (flow.state === "queued") return "排队中";
   if (flow.state === "ready") return "待执行";
-  return flow.state === "completed" ? "已完成" : flow.state === "paused" ? "已暂停" : "失败";
+  return flow.state === "completed" ? (flow.outcome === "issues" ? "已完成 · 有问题" : "已完成") : flow.state === "paused" ? "已暂停" : "失败";
 }
 
 /** Adds resolved `status` labels to workflow listings printed for the SA. */

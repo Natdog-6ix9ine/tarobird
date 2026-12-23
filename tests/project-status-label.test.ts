@@ -18,6 +18,17 @@ it("keeps queued-unstarted, approval and finished states distinct", () => {
   expect(projectNodeStatusLabel({ state: "queued", startedAt: 2, finishedAt: 3 })).toBe("已完成");
 });
 
+it("labels a completed flow with failure caveats as 已完成 · 有问题", () => {
+  const issues = flow({ state: "completed", outcome: "issues" });
+  expect(issues.outcome).toBe("issues");
+  expect(projectFlowStatusLabel(issues)).toBe("已完成 · 有问题");
+  expect(flowLabel(issues)).toBe("已完成 · 有问题");
+  expect(projectFlowStatusLabel(flow({ state: "completed", outcome: "success" }))).toBe("已完成");
+  expect(flowLabel(flow({ state: "completed", outcome: "success" }))).toBe("已完成");
+  expect(projectFlowStatusLabel(flow({ state: "failed", outcome: "failed" }))).toBe("失败");
+  expect(projectFlowStatusLabel(flow({ state: "queued" }))).toBe("排队中");
+});
+
 it("adds status to listings without dropping unknown fields", () => {
   const out = withProjectStatusLabels({ items: [{ ...flow({ displayState: "running", progress: [{ state: "queued", round: 0, startedAt: 2 }] }), extra: 1 }], templates: [] }) as { items: Record<string, unknown>[] };
   expect(out.items[0]).toMatchObject({ status: "运行中", extra: 1, progress: [{ status: "运行中", state: "queued" }] });

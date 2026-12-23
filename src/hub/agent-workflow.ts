@@ -57,6 +57,20 @@ import {
   reviewProjectGate,
   upsertCardDecisionRecord,
 } from "./project-review.js";
+import {
+  extractNodeCaveats,
+  extractNodeSideEffects,
+  formatOwnerActionNotice,
+  formatSaCaveatNotice,
+  formatSideEffectLine,
+  shouldAppendOwnerActionNotice,
+  shouldAppendSaCaveatNotice,
+  stripWorkflowRunIds,
+} from "./sa-report-audit.js";
+
+// X3's report tests import these from agent-workflow; keep one shared implementation.
+export { extractNodeCaveats, formatSaCaveatNotice, shouldAppendSaCaveatNotice };
+export { saReportClaimsSuccess } from "./sa-report-audit.js";
 
 export type ProjectDecisionActor = {
   deviceId?: string;
@@ -239,6 +253,13 @@ type SaReport = {
   runs?: { id: string; revision: number }[];
   workflowRef?: WorkflowRef;
   caveats?: string[];
+  ownerActions?: string[];
+};
+
+type RunAudit = {
+  caveats: string[];
+  sideEffects: string[];
+  ownerActions: string[];
 };
 
 type ObservePass = {
@@ -309,7 +330,9 @@ function reportEntry(run: Run, now: number) {
   const hasCompletedBranch = Boolean(flow.progress?.some(item => item.state === "completed"));
   const status =
     flow.state === "completed"
-      ? `✅ ${name}已完成`
+      ? flow.outcome === "issues"
+        ? `⚠️ ${name}已完成 · 有问题`
+        : `✅ ${name}已完成`
       : flow.issue === "stopped"
         ? `⏹ ${name}已停止`
         : flow.state === "paused"
@@ -349,6 +372,14 @@ function reportEntry(run: Run, now: number) {
       : [flow.result && reportPreview(flow.result)])];
   if (flow.artifacts) {
     lines.push(flow.artifacts.dir ? "完整结果见工作流画布「产物」或 `最终结果.md`。" : "产物未能写入，请在工作流画布中查看完整结果。");
+  }
+  const sideEffects = flowSideEffects(flow);
+  const caveats = flowCaveats(flow);
+  if (sideEffects.length) {
+    lines.push(`### 未清理的改动（需确认是否回滚）\n\n${sideEffects.map(item => `- ${formatSideEffectLine(item)}`).join("\n")}`);
+  }
+  if (caveats.length) {
+    lines.push(`### 节点结果中的问题\n\n${caveats.map(item => `- ${item}`).join("\n")}`);
   }
   return lines.filter(Boolean).join("\n\n");
 }
@@ -422,55 +453,13 @@ function nodeFailureReason(node: NonNullable<ProjectFlow["progress"]>[number]): 
   return parts.length ? parts.join("；") : undefined;
 }
 
-const WORKFLOW_RUN_ID_IN_TEXT = /flow_[0-9a-f]{40}/g;
-const stripWorkflowRunIds = (text: string) => text.replace(WORKFLOW_RUN_ID_IN_TEXT, "（运行）");
+const nodeResultText = (node: NonNullable<ProjectFlow["progress"]>[number] | undefined) =>
+  node?.result || node?.history?.at(-1)?.text || "";
 
-const CAVEAT_MAX_CHARS = 160;
-const CAVEAT_NEGATED_PHRASE = /(?:无|没有|未发现|未见|零)\s*(?:任何)?\s*(?:失败|错误|警告)(?:项|个|条|情况)?|0\s*(?:项|个|条|次)?\s*(?:失败|错误|警告)|no\s+(?:failures?|errors?|warnings?)|zero\s+(?:failures?|errors?|warnings?)|0\s+failed/gi;
-const CAVEAT_SIGNAL = /失败|\bfail(?:ed|s|ing|ure|ures)?\b|\berrors?\b|错误|未执行|未运行|未跑|未测试|未验证|没有执行|没有运行|没有测试|\bskip(?:ped|ping)?\b|跳过|not\s+(?:run|executed|tested|verified)|\bcannot\b|can't|\bcould\s+not\b|\bunable\s+to\b|无法|警告|\bwarn(?:ing|ings|ed)?\b|non-?zero\s+exit|exit\s+(?:code|status)\s*[:=]?\s*[1-9]\d*|退出码\s*[:：=]?\s*[1-9]|非零退出|返回非零|超时|\btimed?\s*out\b|✗/i;
-
-function splitCaveatClauses(text: string): string[] {
-  const clauses: string[] = [];
-  let current = "";
-  let depth = 0;
-  for (const ch of text) {
-    if (ch === "(" || ch === "（" || ch === "[" || ch === "【") depth++;
-    else if (ch === ")" || ch === "）" || ch === "]" || ch === "】") depth = Math.max(0, depth - 1);
-    if (depth === 0 && /[\n\r。；;，,!！?？]/.test(ch)) {
-      if (current.trim()) clauses.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-  if (current.trim()) clauses.push(current.trim());
-  return clauses;
-}
-
-/** Deterministic caveat scan over a node's complete result text (never a truncated preview). */
-export function extractNodeCaveats(text: string): string[] {
-  if (!text?.trim()) return [];
-  const hits: string[] = [];
-  const seen = new Set<string>();
-  for (const clause of splitCaveatClauses(text)) {
-    const cleaned = clause.replace(CAVEAT_NEGATED_PHRASE, " ").replace(/\s+/g, " ").trim();
-    if (!cleaned || !CAVEAT_SIGNAL.test(cleaned)) continue;
-    const display = cleaned.length > CAVEAT_MAX_CHARS ? `${cleaned.slice(0, CAVEAT_MAX_CHARS - 1)}…` : cleaned;
-    const key = display.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    hits.push(display);
-    if (hits.length >= 8) break;
-  }
-  return hits;
-}
-
-function saReportCaveats(run: Run): string[] {
-  const flow = projectFlow(run);
+function flowCaveats(flow: ProjectFlow): string[] {
   const caveats: string[] = [];
   for (const node of flow.progress ?? []) {
-    const full = node.result || node.history?.at(-1)?.text || "";
-    for (const hit of extractNodeCaveats(full)) {
+    for (const hit of extractNodeCaveats(nodeResultText(node))) {
       const text = stripWorkflowRunIds(hit);
       if (!caveats.includes(text)) caveats.push(text);
       if (caveats.length >= 12) return caveats;
@@ -479,44 +468,62 @@ function saReportCaveats(run: Run): string[] {
   return caveats;
 }
 
-const CAVEAT_TOKEN_STOP = new Set([
-  "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "was", "were", "be", "been",
-  "with", "by", "at", "as", "it", "its", "this", "that", "these", "those", "from", "all", "any", "has",
-  "have", "had", "will", "would", "can", "could", "should", "may", "might", "do", "does", "did", "also",
-  "current", "currently", "only", "some", "more", "most", "into", "than", "then", "so", "but", "if", "when",
-  "while", "which", "who", "what", "where", "why", "how",
-]);
-
-function caveatMentioned(caveat: string, reply: string): boolean {
-  const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
-  const normalizedCaveat = normalize(caveat);
-  const normalizedReply = normalize(reply);
-  if (!normalizedCaveat || !normalizedReply) return false;
-  if (normalizedReply.includes(normalizedCaveat)) return true;
-  const main = caveat.replace(/[（(][^）)]*[）)]/g, " ");
-  const tokens = [...new Set((main.toLowerCase().match(/[a-z][a-z0-9_.-]*|\d+/g) ?? [])
-    .filter(token => (/^\d+$/.test(token) || token.length >= 2) && !CAVEAT_TOKEN_STOP.has(token)))];
-  if (!tokens.length) return false;
-  return tokens.every(token => normalizedReply.includes(token));
+function flowSideEffects(flow: ProjectFlow): string[] {
+  const effects: string[] = [];
+  for (const node of flow.progress ?? []) {
+    for (const hit of extractNodeSideEffects(nodeResultText(node))) {
+      const text = stripWorkflowRunIds(hit);
+      if (!effects.includes(text)) effects.push(text);
+      if (effects.length >= 8) return effects;
+    }
+  }
+  return effects;
 }
 
-export function saReportClaimsSuccess(text: string): boolean {
-  const cleaned = text.replace(/未(?:全部)?完成|未成功|没有成功|尚未完成|未能完成|未通过|无法完成|不成功|部分完成|未全部通过|没完成|没有完成/g, " ");
-  return /无失败项?|无失败|没有失败|没有发现(?:任何)?(?:失败|错误|问题)|全部成功|均成功|全部通过|全部测试通过|全部完成|已全部完成|顺利完成|成功完成|已完成|已交付|一切正常|无异常|没有问题|任务完成|no\s+failures?|0\s+failed|all\s+(?:tests?\s+)?(?:passed|pass|green|successful|succeeded)|everything\s+(?:passed|succeeded|worked)/i.test(cleaned);
+/** Host-computed 需要你处理 list: gates/questions, failed or blocked nodes, node-result caveats and leftover side effects. */
+function buildRunAudit(flow: ProjectFlow): RunAudit {
+  const caveats = flowCaveats(flow);
+  const sideEffects = flowSideEffects(flow);
+  const ownerActions: string[] = [];
+  const pushAction = (value: string) => {
+    const clean = reportPreviewLine(stripWorkflowRunIds(value), 240);
+    if (clean && !ownerActions.includes(clean)) ownerActions.push(clean);
+  };
+  const nodes = flow.graph?.nodes ?? [];
+  const progress = flow.progress ?? [];
+  for (const [index, node] of progress.entries()) {
+    const title = nodes[index]?.title ?? `步骤 ${index + 1}`;
+    if (node.state === "approval" && !node.approved) {
+      const gateReason = node.gateReview?.reason?.trim();
+      pushAction(`审批「${title}」${gateReason ? `：${gateReason}` : ""}`);
+    } else if (node.issue === "approval_rejected") {
+      pushAction(`决定是否修改或重试被拒绝的分支「${title}」`);
+    } else if (node.issue === "project_bot_not_borrowable") {
+      pushAction(`重新开启借用或更换「${title}」的执行 Bot`);
+    } else if (node.issue === "stop_unconfirmed") {
+      pushAction(`确认「${title}」是否已停止，勿重复执行`);
+    } else if (node.issue === "missing_or_failed_reply" || node.issue === "connection_or_permission" || node.issue === "interrupted") {
+      pushAction(`决定是否重试失败的节点「${title}」`);
+    } else if (node.gateReview?.state === "escalate" || node.gateReview?.state === "deny") {
+      pushAction(`查看「${title}」的审批结论${node.gateReview.reason ? `：${node.gateReview.reason}` : ""}`);
+    } else if (node.attention) {
+      pushAction(`回答「${title}」的提问`);
+    } else if (node.state === "failed") {
+      pushAction(`决定是否重试失败的节点「${title}」`);
+    } else if (node.issue) {
+      pushAction(`查看并决定「${title}」：${nodeFailureReason(node) ?? node.issue}`);
+    }
+  }
+  if (flow.issue === "approval_required" && !ownerActions.length) pushAction("在 App 的工作流待审批面板中确认待审批节点");
+  if (flow.issue === "review_limit") pushAction("打开工作流，决定是否再执行一轮");
+  if (flow.issue === "inactive_review_target") pushAction("修改返工目标或重新判断分支");
+  if (flow.issue === "manual_pause") pushAction("确认是否从断点继续");
+  if (flow.issue === "stopped") pushAction("确认是否从断点继续");
+  for (const caveat of caveats) pushAction(`处理：${caveat}`);
+  for (const effect of sideEffects) pushAction(`确认未清理的改动并决定是否回滚：${effect}`);
+  return { caveats, sideEffects, ownerActions: ownerActions.slice(0, 16) };
 }
 
-/** True when caveats existed, the SuperAgent mentioned none of them, and still claimed success. */
-export function shouldAppendSaCaveatNotice(caveats: readonly string[], reply: string): boolean {
-  if (!caveats.length) return false;
-  if (caveats.some(caveat => caveatMentioned(caveat, reply))) return false;
-  return saReportClaimsSuccess(reply);
-}
-
-export function formatSaCaveatNotice(caveats: readonly string[]): string {
-  const shown = caveats.slice(0, 3).map(caveat => reportPreviewLine(caveat, 90));
-  const more = caveats.length > 3 ? ` 等 ${caveats.length} 项` : "";
-  return `⚠ 节点结果里还有未转述的问题：${shown.join("；")}${more}`;
-}
 
 const observeSuggestionSchema = z.array(z.strictObject({
   title: z.string().trim().min(1).max(120),
@@ -577,15 +584,17 @@ export function formatObserveSuggestionMessage(suggestions: readonly ObserveSugg
 }
 
 /** One internal turn for the SuperAgent: enough structured facts to write the owner's project-lead summary. */
-function saReportPrompt(run: Run, now: number, caveats: readonly string[] = saReportCaveats(run)) {
-  const flow = projectFlow(run);
+function saReportPrompt(run: Run, now: number, audit: RunAudit, flow: ProjectFlow) {
+  const { caveats, sideEffects, ownerActions } = audit;
   const seconds = Math.max(0, Math.round(((flow.finishedAt ?? now) - flow.createdAt) / 1000));
   const duration = `${seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ` : ""}${seconds % 60} 秒`;
   const name = `工作流「${flow.name.replace(/[\r\n\u2028\u2029]+/g, " ")}」`;
   const hasCompletedBranch = Boolean(flow.progress?.some(item => item.state === "completed"));
   const status =
     flow.state === "completed"
-      ? "✅ 已完成"
+      ? flow.outcome === "issues"
+        ? "⚠️ 已完成 · 有问题"
+        : "✅ 已完成"
       : flow.issue === "stopped"
         ? "⏹ 已停止"
         : flow.state === "paused"
@@ -596,6 +605,7 @@ function saReportPrompt(run: Run, now: number, caveats: readonly string[] = saRe
   const lines: string[] = [
     "[内部任务 · 工作流结果汇报]",
     `${name}已结束：${status}，用时 ${duration}。`,
+    ...(flow.outcome ? [`结论（outcome）：${flow.outcome}`] : []),
     ...(run.text?.trim() ? [`目标：${reportPreviewLine(stripWorkflowRunIds(run.text), 600)}`] : []),
     "",
     "节点状态：",
@@ -603,33 +613,20 @@ function saReportPrompt(run: Run, now: number, caveats: readonly string[] = saRe
   const nodes = flow.graph?.nodes ?? [];
   const progress = flow.progress ?? [];
   if (!progress.length) lines.push("- （无节点记录）");
-  const ownerActions: string[] = [];
   for (const [index, node] of progress.entries()) {
     const title = nodes[index]?.title ?? `步骤 ${index + 1}`;
     const label = nodeStateLabel[node.state] ?? node.state;
     const reason = nodeFailureReason(node);
-    const preview = reportPreviewLine(stripWorkflowRunIds(node.result || node.history?.at(-1)?.text || ""), 360);
+    const preview = reportPreviewLine(stripWorkflowRunIds(nodeResultText(node)), 360);
     lines.push(`${index + 1}. ${title} — ${label}${reason ? `（${reason}）` : ""}${preview ? `：${preview}` : ""}`);
-    if (node.state === "approval" && !node.approved) {
-      const gateReason = node.gateReview?.reason?.trim();
-      ownerActions.push(`审批「${title}」${gateReason ? `：${gateReason}` : ""}`);
-    } else if (node.issue === "approval_rejected") {
-      ownerActions.push(`决定是否修改或重试被拒绝的分支「${title}」`);
-    } else if (node.issue === "project_bot_not_borrowable") {
-      ownerActions.push(`重新开启借用或更换「${title}」的执行 Bot`);
-    } else if (node.issue === "stop_unconfirmed") {
-      ownerActions.push(`确认「${title}」是否已停止，勿重复执行`);
-    } else if (node.issue === "missing_or_failed_reply" || node.issue === "connection_or_permission" || node.issue === "interrupted") {
-      ownerActions.push(`决定是否重试失败的节点「${title}」`);
-    } else if (node.gateReview?.state === "escalate" || node.gateReview?.state === "deny") {
-      ownerActions.push(`查看「${title}」的审批结论${node.gateReview.reason ? `：${node.gateReview.reason}` : ""}`);
-    }
   }
-  if (flow.issue === "approval_required" && !ownerActions.length) ownerActions.push("在 App 的工作流待审批面板中确认待审批节点");
-  if (flow.issue === "review_limit") ownerActions.push("打开工作流，决定是否再执行一轮");
-  if (flow.issue === "inactive_review_target") ownerActions.push("修改返工目标或重新判断分支");
-  if (flow.issue === "manual_pause") ownerActions.push("确认是否从断点继续");
-  if (flow.issue === "stopped") ownerActions.push("确认是否从断点继续");
+  if (sideEffects.length) {
+    lines.push(
+      "",
+      "未清理的副作用（从节点结果中提取；必须写进汇报并说明如何回滚）：",
+      ...sideEffects.map((effect, index) => `${index + 1}. ${formatSideEffectLine(effect)}`),
+    );
+  }
   if (caveats.length) {
     lines.push(
       "",
@@ -650,7 +647,11 @@ function saReportPrompt(run: Run, now: number, caveats: readonly string[] = saRe
   }
   lines.push(
     "",
-    "逐条如实转述节点结果中的失败、未执行、跳过、错误、警告、无法解决、非零退出和超时等未解决问题；存在「必须如实转述的问题」时不得省略，也禁止说「无失败项」「全部成功」或「一切正常」。",
+    "逐条如实转述节点结果中的失败、未执行、跳过、错误、警告、无法解决、非零退出、被拦截、缺少工具和超时等未解决问题；存在「必须如实转述的问题」时不得省略，也禁止说「无失败项」「全部成功」或「一切正常」。",
+    "你回复的第一行必须以状态开头：outcome=issues 用「已完成 · 有问题」，outcome=success 用「已完成」，outcome=failed 用「失败」（不得把 issues 写成「已完成」）。",
+    ownerActions.length
+      ? "「需要你处理」清单由系统根据节点与结果核对得出，必须逐条写进汇报，不得写成「无」；未清理的副作用也要写清改了什么、如何回滚。"
+      : "「需要你处理」清单由系统根据节点与结果核对得出；当前为空时可写「需要你处理：无」。",
     "Mention this run ID at most once in your reply (one standalone flow_… token renders as one workflow card); never repeat or invent flow_… IDs.",
     `运行 ID：${run.id}（revision ${run.revision}）`,
     "",
@@ -768,6 +769,11 @@ function projectFlow(run: Run, fingerprints?: Map<string, string>): ProjectFlow 
           ? "# 部分完成 · 含已拒绝分支"
           : "# 执行失败 · 部分结果";
     flow.result = [heading, ...(parts?.length ? parts : [run.result || "暂无节点结果。"])].join("\n\n");
+  }
+  if (run.state === "completed") {
+    flow.outcome = flowCaveats(flow).length ? "issues" : "success";
+  } else if (run.state === "failed") {
+    flow.outcome = "failed";
   }
   return flow;
 }
@@ -1679,6 +1685,8 @@ export class AgentWorkflows {
     const flow = await this.store.db.transaction(async () => {
       const latest = await this.read(key);
       if (latest.run?.id !== run.id || latest.run.revision !== run.revision || latest.run.artifacts) return projectFlow(latest.run ?? run);
+      // Per-node progress notes must never land after the run's final report: flush them first.
+      await this.flushPendingProgressNote(conversationId, events);
       latest.run.artifacts = artifacts;
       if (run.issue !== "stopped") await this.store.db.run("DELETE FROM meta WHERE key=?", [snapshotKey]);
       await this.write(key, latest);
@@ -1711,11 +1719,12 @@ export class AgentWorkflows {
     const now = this.now();
     const workflowRef = await this.projectWorkflowRef(conversationId, run);
     const payload = finalReportPayload(run, now, workflowRef);
-    const caveats = saReportCaveats(run);
+    const flow = projectFlow(run);
+    const audit = buildRunAudit(flow);
     const clientMsgId = `projectsa_${digest(`${conversationId}:${run.id}:${run.revision}`).slice(0, 32)}`;
     let sent;
     try {
-      sent = await this.store.sendMessageInTransaction(run.ownerId, { conversationId, clientMsgId, text: saReportPrompt(run, now, caveats), attachments: [], previewUrl: null });
+      sent = await this.store.sendMessageInTransaction(run.ownerId, { conversationId, clientMsgId, text: saReportPrompt(run, now, audit, flow), attachments: [], previewUrl: null });
     } catch {
       // Fall back to the durable static report when the SuperAgent chat cannot accept a turn.
       await this.queueReport(conversationId, run);
@@ -1736,7 +1745,8 @@ export class AgentWorkflows {
       text: payload.text,
       ...(payload.runs ? { runs: payload.runs } : {}),
       ...(payload.workflowRef ? { workflowRef: payload.workflowRef } : {}),
-      ...(caveats.length ? { caveats } : {}),
+      ...(audit.caveats.length ? { caveats: audit.caveats } : {}),
+      ...(audit.ownerActions.length ? { ownerActions: audit.ownerActions } : {}),
     };
     await this.write(key, report);
     if (sent.event) events.push(sent.event);
@@ -1767,19 +1777,21 @@ export class AgentWorkflows {
               const blocks = JSON.parse(completeReply.blocks_json);
               if (Array.isArray(blocks)) replyText = blocksText(blocks);
             } catch {
-              // A malformed reply body cannot mention any caveat; the honesty check still applies.
+              // A malformed reply body cannot mention any caveat; the Host checks still apply.
             }
             const caveats = report.caveats ?? [];
+            const ownerActions = report.ownerActions ?? [];
             await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
-            if (shouldAppendSaCaveatNotice(caveats, replyText)) {
-              const notice = await this.store.publishBotMessageInTransaction(report.source, {
-                conversationId: report.conversationId,
-                replyTo: completeReply.id,
-                blocks: [{ type: "text", text: formatSaCaveatNotice(caveats), silent: true }],
-              });
-              return notice.event;
-            }
-            return;
+            const noticeLines: string[] = [];
+            if (shouldAppendOwnerActionNotice(ownerActions, replyText)) noticeLines.push(formatOwnerActionNotice(ownerActions));
+            if (shouldAppendSaCaveatNotice(caveats, replyText)) noticeLines.push(formatSaCaveatNotice(caveats));
+            if (!noticeLines.length) return;
+            const notice = await this.store.publishBotMessageInTransaction(report.source, {
+              conversationId: report.conversationId,
+              replyTo: completeReply.id,
+              blocks: [{ type: "text", text: noticeLines.join("\n"), silent: true }],
+            });
+            return notice.event;
           }
           const delivery = await this.store.db.get<{ status: string; dispatched: number }>(
             "SELECT status,dispatched FROM deliveries WHERE message_id=? AND bot_id=?", [report.promptMessageId, report.source]);
@@ -2313,6 +2325,41 @@ export class AgentWorkflows {
     await this.write(key, report);
   }
 
+  /** Publishes one queued report record (caller already deleted its meta key and admitted the turn). */
+  private async publishReport(report: Report): Promise<HubEvent | undefined> {
+    const target = await this.store.db.get(
+      `SELECT 1 FROM conversations c JOIN conversation_members m ON c.id=m.conversation_id
+      JOIN bots b ON m.member_id=b.id WHERE c.id=? AND c.owner_id=? AND c.hidden=0 AND c.archived=0 AND m.member_type='bot' AND b.id=? AND b.deleted_at IS NULL`,
+      [report.conversationId, report.owner, report.source],
+    );
+    if (!target) return;
+    const summary = report.entries.length === 1 ? "工作流更新 · 1" : `工作流更新 · ${report.completed ?? 0} 已完成 / 共 ${report.entries.length} 条`;
+    const text = report.standalone ? report.entries.join("\n") : [...report.entries, `${summary}｜在工程对话上方打开「工作流」，查看「产物」或处理待办。`].join("\n\n");
+    const result = await this.store.publishBotMessageInTransaction(report.source, {
+      conversationId: report.conversationId,
+      blocks: [{
+        type: "text",
+        text,
+        ...(report.silent ? { silent: true } : {}),
+        ...(report.runs?.length ? { workflowRuns: report.runs } : {}),
+        ...(report.workflowRef ? { extra: { workflowRef: report.workflowRef } } : {}),
+      }],
+    });
+    return result.event;
+  }
+
+  /** Flushes a pending per-node progress note for this conversation before the run's final report. */
+  private async flushPendingProgressNote(conversationId: string, events: HubEvent[]) {
+    const key = `${reportPrefix}${conversationId}:progress`;
+    const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
+    if (!row) return;
+    const report: Report = JSON.parse(row.value);
+    await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
+    await this.admit();
+    const event = await this.publishReport(report);
+    if (event) events.push(event);
+  }
+
   private async flushReports() {
     const rows = await this.store.db.serial(() =>
       this.store.db.all<{ key: string }>("SELECT key FROM meta WHERE key GLOB ? AND json_extract(value,'$.due')<=? ORDER BY json_extract(value,'$.due'), rowid", [reportPrefix + "*", this.now()]),
@@ -2325,26 +2372,8 @@ export class AgentWorkflows {
         if (!row) return;
         const report: Report = JSON.parse(row.value);
         if (report.due > this.now()) return;
-        const target = await this.store.db.get(
-          `SELECT 1 FROM conversations c JOIN conversation_members m ON c.id=m.conversation_id
-          JOIN bots b ON m.member_id=b.id WHERE c.id=? AND c.owner_id=? AND c.hidden=0 AND c.archived=0 AND m.member_type='bot' AND b.id=? AND b.deleted_at IS NULL`,
-          [report.conversationId, report.owner, report.source],
-        );
         await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
-        if (!target) return;
-        const summary = report.entries.length === 1 ? "工作流更新 · 1" : `工作流更新 · ${report.completed ?? 0} 已完成 / 共 ${report.entries.length} 条`;
-        const text = report.standalone ? report.entries.join("\n") : [...report.entries, `${summary}｜在工程对话上方打开「工作流」，查看「产物」或处理待办。`].join("\n\n");
-        const result = await this.store.publishBotMessageInTransaction(report.source, {
-          conversationId: report.conversationId,
-          blocks: [{
-            type: "text",
-            text,
-            ...(report.silent ? { silent: true } : {}),
-            ...(report.runs?.length ? { workflowRuns: report.runs } : {}),
-            ...(report.workflowRef ? { extra: { workflowRef: report.workflowRef } } : {}),
-          }],
-        });
-        return result.event;
+        return this.publishReport(report);
       });
       if (event) this.store.emitCommitted([event]);
     }

@@ -24,6 +24,11 @@ it("keeps queued, unstarted work distinct from active work", () => {
   expect(flowLabel(flow("ready"))).toBe("待执行");
 });
 
+it("shows 已完成 · 有问题 for completed flows with a derived issues outcome", () => {
+  expect(flowLabel(projectFlowSchema.parse({ id: "flow_issues", name: "Tests", state: "completed", outcome: "issues", createdAt: 1, step: 2, total: 2 }))).toBe("已完成 · 有问题");
+  expect(flowLabel(projectFlowSchema.parse({ id: "flow_ok", name: "Tests", state: "completed", outcome: "success", createdAt: 1, step: 2, total: 2 }))).toBe("已完成");
+});
+
 it("does not label a finished node as running", () => {
   expect(projectNodeRunning({ state: "queued", startedAt: 2, finishedAt: 3 })).toBe(false);
   expect(flowLabel(flow("completed"))).toBe("已完成");

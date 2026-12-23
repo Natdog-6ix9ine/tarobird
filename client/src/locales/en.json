@@ -1219,6 +1219,7 @@
   "撰写": "Writing",
   "审阅": "Review",
   "已完成": "Completed",
+  "已完成 · 有问题": "Completed · with issues",
   "记录为运行中": "Recorded as running",
   "失败": "Failed",
   "Bot 当前离线，重新上线后可读取详细概览。": "This Bot is offline. Its dashboard will be available when it reconnects.",

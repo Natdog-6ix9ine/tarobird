@@ -7,6 +7,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { blocksText } from "../src/client-protocol/index.js";
 import { projectFlowCommandSchema, projectFlowSchema, projectFlowsSchema, formatProjectSuperAgentGuidance, type Project } from "../src/client-protocol/projects.js";
 import { AgentWorkflows, extractNodeCaveats, formatSaCaveatNotice, PROJECT_SA_REPORT_TIMEOUT_MS, shouldAppendSaCaveatNotice } from "../src/hub/agent-workflow.js";
+import { extractNodeSideEffects, formatOwnerActionNotice, shouldAppendOwnerActionNotice, undoHintForSideEffect } from "../src/hub/sa-report-audit.js";
 import { messageHostId, type BotMessages } from "../src/hub/bot-messages.js";
 import { HubDatabase } from "../src/hub/database.js";
 import { writeDeviceCapabilitiesInTransaction } from "../src/hub/local-controller.js";
@@ -232,6 +233,160 @@ it("does not append a warning when the SuperAgent restates at least one caveat",
   await f.tick();
   const messages = await f.visible();
   expect(messages.some(message => blocksText(message.blocks).includes("⚠ 节点结果里还有未转述的问题："))).toBe(false);
+  expect(messages.filter(message => blocksText(message.blocks).includes("需要你处理（系统核对）："))).toHaveLength(1);
+});
+
+it("extracts caveats and side effects and decides when the Host must append a notice", () => {
+  expect(extractNodeCaveats("posttest 有 9 项失败（判断为 Windows 平台既有问题），完整 npm test 未执行，npm ci 未运行")).toEqual([
+    "posttest 有 9 项失败（判断为 Windows 平台既有问题）",
+    "完整 npm test 未执行",
+    "npm ci 未运行",
+  ]);
+  expect(extractNodeCaveats("全部测试通过，无失败项，0 failed，没有错误")).toEqual([]);
+  expect(extractNodeCaveats("缺 Gitleaks 8.30.1，提交被 pre-commit 钩子拦住，exit code 2")).toEqual([
+    "缺 Gitleaks 8.30.1",
+    "提交被 pre-commit 钩子拦住",
+    "exit code 2",
+  ]);
+  const effects = extractNodeSideEffects("18 个项目文件已用 git add 显式暂存，git config user.name=JingJia 已写入，钩子 --check 已通过；只读检查，无副作用");
+  expect(effects).toEqual(["18 个项目文件已用 git add 显式暂存", "git config user.name=JingJia 已写入", "钩子 --check 已通过"]);
+  expect(extractNodeSideEffects("只读检查，无副作用；npm ci 未运行")).toEqual([]);
+  expect(undoHintForSideEffect("18 个项目文件已用 git add 显式暂存")).toContain("git restore --staged");
+  expect(undoHintForSideEffect("git config user.name=JingJia 已写入")).toContain("git config --local --unset");
+  expect(shouldAppendSaCaveatNotice(["posttest 有 9 项失败"], "交付完成：全部完成，无失败项。")).toBe(true);
+  expect(shouldAppendSaCaveatNotice(["posttest 有 9 项失败"], "已完成 · 有问题")).toBe(false);
+  expect(shouldAppendSaCaveatNotice(["posttest 有 9 项失败"], "posttest 有 9 项失败，需要你处理：无")).toBe(false);
+  expect(shouldAppendOwnerActionNotice(["处理：posttest 有 9 项失败"], "已完成。\n\n需要你处理：无")).toBe(true);
+  expect(shouldAppendOwnerActionNotice(["处理：posttest 有 9 项失败"], "**需要你处理：** 无")).toBe(true);
+  expect(shouldAppendOwnerActionNotice(["处理：posttest 有 9 项失败"], "**需要你处理**：\n- 无")).toBe(true);
+  expect(shouldAppendOwnerActionNotice(["处理：posttest 有 9 项失败"], "已完成。")).toBe(true);
+  expect(shouldAppendOwnerActionNotice(["处理：posttest 有 9 项失败"], "已完成。\n\n需要你处理：\n- 处理：posttest 有 9 项失败")).toBe(false);
+  expect(shouldAppendOwnerActionNotice([], "已完成。\n\n需要你处理：无")).toBe(false);
+  expect(formatSaCaveatNotice(["posttest 有 9 项失败", "完整 npm test 未执行"])).toBe("⚠ 节点结果里还有未转述的问题：posttest 有 9 项失败；完整 npm test 未执行");
+  expect(formatOwnerActionNotice(["处理：posttest 有 9 项失败"])).toBe("需要你处理（系统核对）：\n- 处理：posttest 有 9 项失败");
+});
+
+it("computes 需要你处理 on the Host, marks outcome issues and appends the system check when the SuperAgent says 无", async () => {
+  const f = await fixture();
+  await f.setOnline(true);
+  f.waitHandoff.mockResolvedValue({ status: "completed", text: `${"前置说明。".repeat(120)}\nposttest 有 9 项失败（判断为 Windows 平台既有问题），完整 npm test 未执行，缺 Gitleaks 8.30.1，提交被 pre-commit 钩子拦住` });
+  const single = { nodes: [{ id: "build", title: "构建验证", x: 0, y: 0 }], edges: [] };
+  const run = await f.start("caveats", single);
+  await f.complete(run.id);
+  const status = await f.status(run.id);
+  expect(status).toMatchObject({ state: "completed", outcome: "issues" });
+  const [prompt] = await f.prompts();
+  const promptText = JSON.parse(prompt!.blocks_json)[0].text as string;
+  expect(promptText).toContain("结论（outcome）：issues");
+  expect(promptText).toContain("已完成 · 有问题");
+  expect(promptText).toContain("必须如实转述的问题");
+  expect(promptText).toContain("posttest 有 9 项失败（判断为 Windows 平台既有问题）");
+  expect(promptText).toContain("完整 npm test 未执行");
+  expect(promptText).toContain("缺 Gitleaks 8.30.1");
+  expect(promptText).toContain("提交被 pre-commit 钩子拦住");
+  expect(promptText).toContain("禁止说「无失败项」「全部成功」");
+  expect(promptText).toContain("需要你处理：\n- 处理：posttest 有 9 项失败");
+  // The run ID appears exactly once in the prompt so the App renders a single card.
+  expect(promptText.match(/flow_[0-9a-f]{40}/g)).toEqual([run.id]);
+
+  const reply = await f.store.publishBotMessage("source", { conversationId: f.conversationId, replyTo: prompt!.id,
+    blocks: [{ type: "text", text: "交付总结：全部完成，无失败项。\n\n需要你处理：无" }] });
+  await f.store.acknowledgeDelivery("source", prompt!.id);
+  await f.tick();
+  const messages = await f.visible();
+  const notices = messages.filter(message => blocksText(message.blocks).includes("需要你处理（系统核对）："));
+  expect(notices).toHaveLength(1);
+  expect(notices[0]!.replyTo).toBe(reply.id);
+  expect(blocksText(notices[0]!.blocks)).toContain("需要你处理（系统核对）：\n- 处理：posttest 有 9 项失败");
+  expect(blocksText(notices[0]!.blocks)).toContain("⚠ 节点结果里还有未转述的问题：");
+  // Exactly one notice even if the tick runs again.
+  await f.tick();
+  expect((await f.visible()).filter(message => blocksText(message.blocks).includes("需要你处理（系统核对）："))).toHaveLength(1);
+});
+
+it("accepts a SuperAgent reply when the Host list is empty", async () => {
+  const f = await fixture();
+  await f.setOnline(true);
+  const single = { nodes: [{ id: "build", title: "构建验证", x: 0, y: 0 }], edges: [] };
+  const run = await f.start("clean", single);
+  await f.complete(run.id);
+  expect(await f.status(run.id)).toMatchObject({ state: "completed", outcome: "success" });
+  const [prompt] = await f.prompts();
+  const reply = await f.store.publishBotMessage("source", { conversationId: f.conversationId, replyTo: prompt!.id,
+    blocks: [{ type: "text", text: "已完成 · 「构建验证」通过。\n\n需要你处理：无" }] });
+  await f.store.acknowledgeDelivery("source", prompt!.id);
+  await f.tick();
+  const messages = await f.visible();
+  expect(messages.some(message => message.id === reply.id)).toBe(true);
+  expect(messages.some(message => blocksText(message.blocks).includes("需要你处理（系统核对）："))).toBe(false);
+  expect(messages.some(message => blocksText(message.blocks).includes("⚠ 节点结果里还有未转述的问题："))).toBe(false);
+});
+
+it("shows 已完成 · 有问题 in the static fallback report and lists side effects with rollback hints", async () => {
+  const f = await fixture();
+  await f.setOnline(false);
+  f.waitHandoff.mockResolvedValue({ status: "failed", text: "18 个项目文件已用 git add 显式暂存；git config user.name=JingJia 已写入；缺 Gitleaks 8.30.1，提交被 pre-commit 钩子拦住，提交未创建" });
+  const single = { nodes: [{ id: "commit", title: "提交当前改动", x: 0, y: 0 }], edges: [] };
+  const run = await f.start("commit-fail", single);
+  for (let index = 0; index < 8; index++) { await f.tick(); if ((await f.status(run.id)).state === "failed") break; }
+  expect(await f.status(run.id)).toMatchObject({ state: "failed", outcome: "failed" });
+  await f.tick();
+  const messages = await f.visible();
+  const report = messages.find(message => blocksText(message.blocks).includes("### 未清理的改动"));
+  expect(report).toBeDefined();
+  const text = blocksText(report!.blocks);
+  expect(text).toContain("18 个项目文件已用 git add 显式暂存");
+  expect(text).toContain("git config user.name=JingJia 已写入");
+  expect(text).toContain("回滚：在工程目录执行 `git restore --staged <文件>`");
+  expect(text).toContain("回滚：`git config --local --unset <键名>`");
+  expect(text).toContain("缺 Gitleaks 8.30.1");
+  expect(text).toContain("⚠️ 工作流「Flow」失败");
+});
+
+it("shows 已完成 · 有问题 in the static report when a completed node result has failure caveats", async () => {
+  const f = await fixture();
+  await f.setOnline(false);
+  f.waitHandoff.mockResolvedValue({ status: "completed", text: "运行完成；完整测试 npm test 失败（退出码 1），未运行 e2e" });
+  const single = { nodes: [{ id: "test", title: "完整测试", x: 0, y: 0 }], edges: [] };
+  const run = await f.start("tests", single);
+  await f.complete(run.id);
+  await f.tick();
+  expect(await f.status(run.id)).toMatchObject({ state: "completed", outcome: "issues" });
+  const report = (await f.visible()).find(message => blocksText(message.blocks).includes("工作流「Flow」"));
+  expect(report).toBeDefined();
+  const text = blocksText(report!.blocks);
+  expect(text).toContain("⚠️ 工作流「Flow」已完成 · 有问题");
+  expect(text).not.toContain("✅ 工作流「Flow」已完成");
+  expect(text).toContain("### 节点结果中的问题");
+  expect(text).toContain("完整测试 npm test 失败（退出码 1）");
+});
+
+it("never posts a node-completion note after the run's final report", async () => {
+  const f = await fixture();
+  await f.setOnline(true);
+  f.waitHandoff.mockResolvedValue({ status: "completed", text: "ok" });
+  const parallel = { nodes: [{ id: "a", title: "A", x: 0, y: 0 }, { id: "b", title: "B", x: 0, y: 300 }], edges: [] };
+  const run = await f.start("parallel", parallel);
+  for (let index = 0; index < 12; index++) { await f.tick(); if ((await f.status(run.id)).state === "completed") break; }
+  expect((await f.status(run.id)).state).toBe("completed");
+  const [prompt] = await f.prompts();
+  expect(prompt).toBeDefined();
+  // The pending per-node note was flushed before the final report prompt.
+  const before = await f.visible();
+  const note = before.find(message => blocksText(message.blocks).includes("「A」已完成") || blocksText(message.blocks).includes("「B」已完成"));
+  expect(note).toBeDefined();
+  expect(await f.db.get("SELECT 1 FROM meta WHERE key=?", [`project-workflow-report:${f.conversationId}:progress`])).toBeFalsy();
+  const reply = await f.store.publishBotMessage("source", { conversationId: f.conversationId, replyTo: prompt!.id,
+    blocks: [{ type: "text", text: "已完成 · 两个节点都完成了。\n\n需要你处理：无" }] });
+  await f.store.acknowledgeDelivery("source", prompt!.id);
+  await f.tick();
+  // Messages are ordered by rowid (insert order): no node note may exist after the final reply.
+  const laterNotes = await f.db.all<{ id: string }>(
+    "SELECT id FROM messages WHERE conversation_id=? AND rowid>(SELECT rowid FROM messages WHERE id=?) AND blocks_json LIKE '%工作流更新%'",
+    [f.conversationId, reply.id],
+  );
+  expect(laterNotes).toEqual([]);
+  expect((await f.visible()).some(message => message.id === reply.id)).toBe(true);
 });
 
 it("migrates every old SuperAgent persona variant to the new persona text", async () => {

@@ -98,6 +98,7 @@ export function flowLabel(flow: ProjectFlow) {
   if (flow.state === "draft") return t("草稿");
   if (flow.state === "queued") return "排队中";
   if (flow.state === "ready") return t("待执行");
+  if (flow.state === "completed" && flow.outcome === "issues") return t("已完成 · 有问题");
   return flow.state === "completed" ? t("已完成") : flow.state === "paused" ? t("已暂停") : t("失败");
 }
 
