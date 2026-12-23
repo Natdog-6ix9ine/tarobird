@@ -2,32 +2,39 @@ import { createHash } from "node:crypto";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { parseProjectBotDraft } from "../client-protocol/bot-draft.js";
 import { blocksText, idSchema, type Block, type HubEvent } from "../client-protocol/index.js";
+import { hasPendingCardAction } from "../client-protocol/message-clear.js";
 import {
   PROJECT_FRAMEWORK, PROJECT_ROUTER_PAYLOADS, PROJECT_ROUTER_PERMISSIONS, PROJECT_TASK_CONCURRENCY,
-  PROJECT_TASK_MAX_ATTEMPTS, PROJECT_UNVERIFIED_LABEL, projectRolesSchema, projectRouterRequestSchema, questionLabel,
+  PROJECT_REQUIREMENT_MAX_TASKS, PROJECT_TASK_MAX_ATTEMPTS, PROJECT_TASK_MAX_REWORKS, PROJECT_UNVERIFIED_LABEL,
+  projectRolesSchema, projectRouterRequestSchema, questionLabel, requirementLabel,
   type ProjectRouterRequest, type ProjectRouterRole, type ProjectTask, type Requirement, type RequirementQuestion,
 } from "../client-protocol/project-ledger.js";
 import { isRunActive, nativeRun, runSummarySchema } from "../client-protocol/run.js";
+import { ProjectGitError } from "./project-git.js";
+import { approvalButtons, closedLedgerCard, failureText, gitReason, ledgerCard, reviewReason, SENSITIVE_REVIEW, type LedgerCardInput } from "./project-ledger-cards.js";
+import type { ProjectLedgerGit } from "./project-ledger-git.js";
+import type { TaskReviewResult } from "./project-task-review.js";
 import { HubError, HubStore, newId } from "./store.js";
 
 const definition = z.object({ id: idSchema, botId: idSchema, conversationId: idSchema, framework: z.literal(PROJECT_FRAMEWORK),
   roles: projectRolesSchema, folders: z.array(z.string()).min(1), memory: z.string(), archived: z.boolean().default(false) });
 export type SourceProject = z.infer<typeof definition> & { ownerId: string };
 type Source = { hostId: string; hostName: string };
-type GitInput = { project: SourceProject; requirement: Requirement; task: ProjectTask };
-type Worktree = Required<Pick<ProjectTask, "branch" | "worktree" | "baseCommit">>;
-type MergeResult = { ok: boolean; result: string; verified?: boolean };
 export type ProjectMergeApproval = { id: string; taskIds: string[]; originalText: string; ownerMessageId: string; createdAt: number; acceptedAt?: number; cancelledAt?: number };
 type Decision = { id: string; requirementId: string; text: string; revision: number; createdAt: number };
 type Memory = { specs: { requirementId: string; seq: number; title: string; spec: string }[]; decisions: Decision[] };
+export type LedgerTaskCard = { ownerId: string; projectId: string; requirementText: string; messageId: string;
+  task: Required<Pick<ProjectTask, "id" | "attempts" | "botId" | "conversationId" | "inputMessageId" | "title" | "goal" | "acceptance">> };
 export interface ProjectLedgerOptions {
   store: HubStore;
   source: () => Promise<Source>;
-  stop: (botId: string, conversationId: string, inputMessageId: string) => Promise<void>;
-  /** Git adapters must recover/replay by stable task id, including a merge already applied before a restart. */
-  prepareWorktree: (input: GitInput) => Promise<Worktree>;
-  merge: (input: GitInput & { tasks: ProjectTask[]; approval: ProjectMergeApproval; signal: AbortSignal }) => Promise<MergeResult>;
+  stop: (ownerId: string, botId: string, conversationId: string, inputMessageId: string) => Promise<void>;
+  /** Every call must recover/replay by stable task id, including a merge already applied before a restart. */
+  git: ProjectLedgerGit;
+  /** Polled while the card is pending; an "owner" result shows the card in the owner's dialog. */
+  review: (card: LedgerTaskCard) => Promise<TaskReviewResult>;
   clock?: () => number;
 }
 
@@ -47,14 +54,20 @@ const requirementColumns = `id,project_id AS projectId,seq,title,original_text A
   planning_conversation_id AS planningConversationId,requirement_conversation_id AS requirementConversationId,created_at AS createdAt,updated_at AS updatedAt`;
 const taskColumns = `id,project_id AS projectId,requirement_id AS requirementId,kind,title,goal,acceptance,status,bot_id AS botId,
   conversation_id AS conversationId,input_message_id AS inputMessageId,branch,worktree,base_commit AS baseCommit,
-  attempts,result,verified,created_at AS createdAt,updated_at AS updatedAt`;
+  attempts,round,result,verified,created_at AS createdAt,updated_at AS updatedAt`;
 const questionColumns = `id,project_id AS projectId,requirement_id AS requirementId,round,text,options_json AS options,
   recommendation,status,answer,created_at AS createdAt,updated_at AS updatedAt`;
 const approvalColumns = `id,task_ids_json AS taskIds,original_text AS originalText,owner_message_id AS ownerMessageId,
   created_at AS createdAt,accepted_at AS acceptedAt,cancelled_at AS cancelledAt`;
 type WorkingTask = ProjectTask & { stopRequested: number; approvalId: string | null };
-type StopIntent = { id: string; botId?: string; conversationId?: string; inputMessageId?: string };
+type StopIntent = { id: string; ownerId: string; botId?: string; conversationId?: string; inputMessageId?: string };
 type Notice = { id: string; project_id: string; requirement_id: string | null; target: "owner" | "planning"; body: string };
+type Outcome = "done" | "cancelled" | "retry" | "decision";
+type Ended = { task: WorkingTask; outcome: Outcome; detail: string };
+type LedgerCard = { id: string; project_id: string; kind: "merge" | "approval"; task_id: string | null; approval_id: string | null;
+  source_message_id: string | null; request_id: string | null; state: string };
+/** Database evidence that the owner decided this card on an authenticated device. */
+type DecisionActor = { userId: string; role: "owner" | "member"; deviceId?: string; interactiveDecision: boolean };
 type Context = { author_id: string; author_type: string; bot_source_json: string | null; discussion_json: string | null;
   forwarded_json: string | null; blocks_json: string; rowid: number };
 const withoutNulls = <RecordType extends object>(row: RecordType) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)) as RecordType;
@@ -64,13 +77,19 @@ const approvalRecord = (row: ProjectMergeApproval): ProjectMergeApproval => with
 const runPhases = runSummarySchema.shape.phase.options.filter(isRunActive);
 const phaseParams = runPhases.map(() => "?").join(",");
 const retryableNotice = new Set(["conversation_archived", "bot_deleted", "bot_forbidden", "conversation_forbidden", "history_operation_pending"]);
-const work = new WeakMap<HubStore, Map<string, AbortController>>();
+const live = "('working','waiting_owner')";
+const MERGE_VERDICT = /集成结果[：:][ *]*(不通过|通过)/g;
+const NUDGE = "上一轮没有推进这个需求就结束了（可能是中断）。请用 status 和 memory.read 查看当前状态，然后用工具完成你这一步。";
+const MAX_NUDGES = 2;
+/** Message ids of everything the ledger posts in the owner's dialog. */
+export const LEDGER_MESSAGE_PREFIX = "msg_sa2_";
+const work = new WeakMap<HubStore, Set<string>>();
 
 export class ProjectLedger {
-  private readonly active: Map<string, AbortController>;
+  private readonly active: Set<string>;
 
   constructor(private readonly options: ProjectLedgerOptions) {
-    this.active = work.get(options.store) ?? new Map();
+    this.active = work.get(options.store) ?? new Set();
     work.set(options.store, this.active);
   }
 
@@ -163,7 +182,7 @@ export class ProjectLedger {
     return text;
   }
 
-  /** K5 supplies the authenticated Bot and current Gateway turn context, not model-supplied IDs. */
+  /** The Hub supplies the authenticated Bot and its live turn, never model-supplied IDs. */
   async route(botId: string, conversationId: string, contextMessageId: string, raw: ProjectRouterRequest): Promise<ProjectRouterResult> {
     const { requestId, operation, data } = projectRouterRequestSchema.parse(raw);
     const fingerprint = hash([botId, conversationId, contextMessageId, operation, stableInput(data)]);
@@ -220,6 +239,18 @@ export class ProjectLedger {
         await this.notice(projectId, `intake_${id}`, "planning", originalText, id);
         return changed({ requirement: await this.requirement(projectId, id) });
       }
+      case "requirement.amend": {
+        const { requirementId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
+        const words = this.ownerText(context, project);
+        const requirement = await this.requirement(projectId, requirementId);
+        if (["parked", "cancelled"].includes(requirement.status)) return conflict("project_requirement_state_conflict");
+        // Dispatched work keeps running; "ready" lets planning clarify, revise the spec, rework or dispatch.
+        if (["dispatched", "done"].includes(requirement.status)) await this.updateRequirement(requirementId, "ready");
+        await this.db.run("UPDATE sa2_tasks SET reworks=0 WHERE requirement_id=?", [requirementId]);
+        await this.notice(projectId, `amend_${requirementId}_${contextMessageId}`, "planning",
+          `主人对这个需求提出了补充或修改，原话如下。请先看当前状态，再决定修改规格、继续澄清、用 task.rework 退回原任务，或派发新任务。\n\n${words}`, requirementId);
+        return changed({ requirement: await this.requirement(projectId, requirementId) });
+      }
       case "requirement.park":
       case "requirement.resume": {
         const { requirementId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
@@ -230,7 +261,7 @@ export class ProjectLedger {
         if (park) {
           await this.withdraw(requirementId);
           await this.dropReviewNotices(requirementId);
-        } else await this.notice(projectId, `resume_${requirementId}_${rev.revision}`, "planning", "The owner resumed this requirement. Recheck current project state.", requirementId);
+        } else await this.notice(projectId, `resume_${requirementId}_${rev.revision}`, "planning", "主人恢复了这个需求。请重新查看当前状态，再继续。", requirementId);
         return changed({ requirement: await this.requirement(projectId, requirementId) });
       }
       case "clarify.request": {
@@ -280,7 +311,7 @@ export class ProjectLedger {
         const { spec } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const requirement = this.editable(bound);
         if (requirement.status !== "clarifying") return conflict("project_requirement_state_conflict");
-        await this.notice(projectId, newId("sa2_spec"), "planning", `Proposed specification:\n\n${spec}`, requirement.id);
+        await this.notice(projectId, newId("sa2_spec"), "planning", `需求 Bot 提交的规格草案，请核对后用 spec.save 保存：\n\n${spec}`, requirement.id);
         return changed();
       }
       case "spec.save": {
@@ -301,31 +332,56 @@ export class ProjectLedger {
         const { expectedRevision, tasks } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId) };
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
+        const { count } = (await this.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM sa2_tasks WHERE requirement_id=? AND kind!='merge'", [bound.id]))!;
+        if (count + tasks.length > PROJECT_REQUIREMENT_MAX_TASKS) return conflict("project_requirement_task_limit");
         const queued = [];
         for (const task of tasks) queued.push(await this.queueTask(project, bound, task));
         await this.updateRequirement(bound.id, "dispatched");
         return changed({ tasks: queued });
       }
+      case "task.rework": {
+        const { expectedRevision, taskId, goal, acceptance } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
+        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId) };
+        if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
+        const task = await this.task(projectId, taskId);
+        if (task.requirementId !== bound.id) return missing("project_task_not_found");
+        if (task.kind === "merge" || !["done", "needs_decision", "failed"].includes(task.status)) return conflict("project_task_state_conflict");
+        const merging = await this.db.get(`SELECT 1 FROM sa2_merge_approvals a JOIN sa2_tasks m ON m.approval_id=a.id
+          WHERE m.status NOT IN ('done','failed','cancelled') AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [taskId]);
+        if (merging) return conflict("project_task_merging");
+        const reworked = await this.db.run(`UPDATE sa2_tasks SET status='queued',goal=?,acceptance=?,attempts=0,round=round+1,reworks=reworks+1,
+          verified=0,input_message_id=NULL,updated_at=? WHERE id=? AND reworks<?`, [goal, acceptance, time, taskId, PROJECT_TASK_MAX_REWORKS]);
+        if (!reworked.changes) return conflict("project_task_rework_limit");
+        for (const { id } of await this.db.all<{ id: string }>(`SELECT id FROM sa2_merge_approvals a WHERE project_id=? AND accepted_at IS NULL AND cancelled_at IS NULL
+          AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [projectId, taskId])) await this.cancelApproval(id);
+        await this.updateRequirement(bound.id, "dispatched");
+        return changed({ task: await this.task(projectId, taskId) });
+      }
       case "task.stop": {
         const { taskId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const task = await this.task(projectId, taskId);
         if (task.requirementId !== bound?.id) return missing("project_task_not_found");
-        await this.stopTask(task, events, stops);
+        await this.stopTask(project, task, events, stops);
         return changed({ task: await this.task(projectId, taskId) });
       }
       case "stop.request": {
         const { requirementId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         await this.requirement(projectId, requirementId);
-        await this.stopRequirement(projectId, requirementId, events, stops);
+        await this.stopRequirement(project, requirementId, events, stops);
         return changed({ requirement: await this.requirement(projectId, requirementId) });
       }
       case "merge.request": {
         const { taskIds } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const originalText = this.ownerText(context, project);
-        await this.mergeSources(projectId, taskIds);
+        const sources = await this.mergeSources(projectId, taskIds);
         const id = newId("sa2_approval");
         await this.db.run("INSERT INTO sa2_merge_approvals(id,project_id,task_ids_json,owner_message_id,original_text,created_at) VALUES(?,?,?,?,?,?)",
           [id, projectId, JSON.stringify(taskIds), contextMessageId, originalText, time]);
+        const lines = [];
+        for (const task of sources) lines.push(`- ${requirementLabel((await this.requirement(projectId, task.requirementId)).seq)}：${task.title}（${task.branch}）`);
+        await this.postCard(project, { id: `merge_${id}`, kind: "merge", approvalId: id }, { requestId: id, title: "确认合并",
+          text: `把下面的改动合并到工程文件夹当前的分支：\n\n${lines.join("\n")}\n\nHost 会先在单独的目录里集成并重新测试，通过后才更新你的分支。`,
+          allow: "合并", deny: "暂不合并", createdAt: time }, events);
         return changed({ approval: await this.approval(projectId, id) });
       }
     }
@@ -386,27 +442,141 @@ export class ProjectLedger {
     return tasks;
   }
 
-  /** Host owner endpoint only. No router operation calls this method. */
-  async acceptMerge(ownerId: string, projectId: string, approvalId: string): Promise<ProjectTask> {
-    return this.db.transaction(async () => {
-      await this.store.requireOwner(ownerId);
-      const project = await this.project(ownerId, { id: projectId });
-      const approval = await this.approval(projectId, approvalId);
-      if (approval.cancelledAt !== undefined) return conflict("project_merge_approval_cancelled");
-      const existing = await this.db.get<ProjectTask>(`SELECT ${taskColumns} FROM sa2_tasks WHERE project_id=? AND approval_id=?`, [projectId, approvalId]);
-      if (existing) return taskRecord(existing);
-      const tasks = await this.mergeSources(projectId, approval.taskIds);
-      const requirement = await this.requirement(projectId, tasks[0]!.requirementId);
-      const queued = await this.queueTask(project, requirement, { kind: "merge", title: "Merge approved tasks",
-        goal: `Integrate the approved tasks: ${approval.taskIds.join(", ")}`, acceptance: "Retest the integrated result before updating the base branch." }, approvalId);
-      await this.db.run("UPDATE sa2_merge_approvals SET accepted_at=? WHERE id=?", [this.now(), approvalId]);
-      await this.bump(projectId);
-      return queued;
+  /** The owner's click on a ledger card. The caller holds db.transaction and has verified the deciding device. */
+  async decideCardInTransaction(input: { cardId: string; requestId: string; allow: boolean; actor: DecisionActor; events: HubEvent[] }): Promise<{ deliverTo?: string }> {
+    const { cardId, requestId, allow, actor, events } = input;
+    await this.store.requireOwner(actor.userId);
+    const card = await this.db.get<LedgerCard>(`SELECT c.* FROM sa2_cards c JOIN sa2_projects p ON p.project_id=c.project_id
+      WHERE c.id=? AND p.owner_id=? AND c.state='pending'`, [cardId, actor.userId]);
+    if (!card || requestId !== (card.approval_id ?? card.request_id)) return conflict("project_approval_stale");
+    const project = await this.project(actor.userId, { id: card.project_id });
+    let deliverTo: string | undefined;
+    if (card.kind === "merge") {
+      if (allow) await this.acceptMerge(project, card.approval_id!);
+      else await this.db.run("UPDATE sa2_merge_approvals SET cancelled_at=? WHERE id=?", [this.now(), card.approval_id!]);
+    } else {
+      const task = await this.workingTask(card.task_id!);
+      const source = await this.store.queuedMessageInTransaction(card.source_message_id!);
+      const element = approvalButtons(source.blocks).find(button => button.requestId === requestId && button.decision === (allow ? "allow_once" : "deny"))?.element;
+      if (!task?.conversationId || !task.botId || task.stopRequested || source.status === "deleted" || source.replyTo !== task.inputMessageId || !element?.actionId)
+        return conflict("project_approval_stale");
+      const target = { conversationId: task.conversationId, messageId: source.id, messageVersion: source.version, actionId: element.actionId };
+      const clientActionId = `sa2_decision_${hash(card.id).slice(0, 40)}`;
+      await this.store.enqueueActionInTransaction(actor.userId, clientActionId, { v: 1, type: "interaction.submit", ...target, values: {}, clientActionId },
+        task.botId, task.conversationId, { ...target, userId: actor.userId, tag: "button", name: element.name ?? element.actionId, value: element.value ?? {},
+          values: {}, decisionActor: actor });
+      deliverTo = task.botId;
+    }
+    await this.closeCard(card, card.kind === "merge" ? allow ? "已确认合并" : "暂不合并" : allow ? "已允许一次" : "已拒绝", "answered", events, actor.deviceId);
+    if (card.task_id) await this.syncWaiting(card.task_id);
+    await this.bump(project.id);
+    return { deliverTo };
+  }
+
+  private async acceptMerge(project: SourceProject, approvalId: string) {
+    const approval = await this.approval(project.id, approvalId);
+    if (approval.cancelledAt !== undefined || approval.acceptedAt !== undefined) return conflict("project_approval_stale");
+    const tasks = await this.mergeSources(project.id, approval.taskIds);
+    const requirement = await this.requirement(project.id, tasks[0]!.requirementId);
+    await this.queueTask(project, requirement, { kind: "merge", title: `合并：${tasks.map(task => task.title).join("、")}`.slice(0, 120),
+      goal: `集成已批准的任务：${approval.taskIds.join("、")}`, acceptance: "集成结果重新测试通过后，才更新主分支。" }, approvalId);
+    await this.db.run("UPDATE sa2_merge_approvals SET accepted_at=? WHERE id=?", [this.now(), approvalId]);
+  }
+
+  private async cancelApproval(approvalId: string) {
+    await this.db.run("UPDATE sa2_merge_approvals SET cancelled_at=? WHERE id=? AND accepted_at IS NULL", [this.now(), approvalId]);
+  }
+
+  private async postCard(project: SourceProject, card: { id: string; kind: LedgerCard["kind"]; taskId?: string; approvalId?: string; sourceMessageId?: string; requestId?: string },
+    content: LedgerCardInput, events: HubEvent[]) {
+    const id = await this.ownerNotice(project, card.id, ledgerCard(content), events);
+    await this.db.run("INSERT INTO sa2_cards(id,project_id,kind,task_id,approval_id,source_message_id,request_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+      [id, project.id, card.kind, card.taskId ?? null, card.approvalId ?? null, card.sourceMessageId ?? null, card.requestId ?? null, content.createdAt]);
+  }
+
+  private async closeCard(card: LedgerCard, outcome: string, state: "answered" | "cancelled", events: HubEvent[], deviceId?: string) {
+    await this.db.run("UPDATE sa2_cards SET state=? WHERE id=?", [state, card.id]);
+    const message = await this.store.queuedMessageInTransaction(card.id);
+    if (message.status === "deleted") return;
+    events.push(await this.store.updateQueuedMessageInTransaction({ ...message, version: message.version + 1,
+      blocks: closedLedgerCard(message.blocks, outcome, state, this.now(), deviceId) }));
+  }
+
+  private async syncWaiting(taskId: string) {
+    return this.db.run(`UPDATE sa2_tasks SET status=CASE status WHEN 'working' THEN 'waiting_owner' ELSE 'working' END,updated_at=? WHERE id=? AND status IN ${live}
+      AND (status='waiting_owner')!=EXISTS(SELECT 1 FROM sa2_cards WHERE task_id=? AND state='pending')`, [this.now(), taskId, taskId]);
+  }
+
+  /** Close cards whose approval was handled elsewhere, cancelled, or lost with its turn. */
+  private async closeStaleCards(project: SourceProject) {
+    const cards = await this.db.serial(() => this.db.all<LedgerCard>("SELECT * FROM sa2_cards WHERE project_id=? AND state='pending'", [project.id]));
+    for (const { id } of cards) await this.turnTransaction(async events => {
+      const card = await this.db.get<LedgerCard>("SELECT * FROM sa2_cards WHERE id=? AND state='pending'", [id]);
+      if (!card) return;
+      if (card.kind === "merge") {
+        if ((await this.approval(project.id, card.approval_id!)).cancelledAt === undefined) return;
+      } else {
+        const task = await this.workingTask(card.task_id!);
+        const source = await this.store.queuedMessageInTransaction(card.source_message_id!);
+        if (task && !task.stopRequested && source.replyTo === task.inputMessageId && source.status !== "deleted"
+          && approvalButtons(source.blocks).some(button => button.requestId === card.request_id)) return;
+      }
+      await this.closeCard(card, "这项确认已失效", "cancelled", events);
+      if (card.task_id) await this.syncWaiting(card.task_id);
+      await this.bump(project.id);
     });
   }
 
-  private async stopTask(task: ProjectTask, events: HubEvent[], stops: StopIntent[]) {
-    if (task.status === "working" || task.status === "queued" && task.kind === "merge" && task.attempts > 0) {
+  /** Approvals raised inside a hidden task conversation: the approval Bot first, then the owner. */
+  private async reviewCards(project: SourceProject, id: string) {
+    const found = await this.db.serial(async () => {
+      const task = await this.workingTask(id);
+      if (!task?.inputMessageId || !task.botId || !task.conversationId || task.stopRequested) return;
+      const rows = await this.db.all<{ id: string; blocks_json: string }>(`SELECT id,blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=?
+        AND reply_to=? AND status NOT IN ('deleted','error') AND (instr(blocks_json,'cctb_lark')>0 OR instr(blocks_json,'tarocub_questions')>0)
+        AND NOT EXISTS(SELECT 1 FROM sa2_cards WHERE source_message_id=messages.id)`, [task.conversationId, task.botId, task.inputMessageId]);
+      const cards = rows.map(row => ({ id: row.id, blocks: JSON.parse(row.blocks_json) as Block[] })).filter(row => hasPendingCardAction(row.blocks));
+      return cards.length ? { task, cards, requirement: await this.requirement(project.id, task.requirementId) } : undefined;
+    });
+    if (!found) return;
+    const { task, cards, requirement } = found;
+    for (const { id: messageId, blocks } of cards) {
+      const [button] = approvalButtons(blocks);
+      if (!button) {
+        // A question to the owner belongs to planning: end this turn and hand the question over.
+        const question = blocksText(blocks).trim();
+        await this.stopTurn({ ...task, ownerId: project.ownerId });
+        await this.finish({ task, outcome: "decision", detail: `执行 Bot 提出了需要主人决定的问题：\n\n${question}` });
+        return;
+      }
+      const verdict = await this.options.review({ ownerId: project.ownerId, projectId: project.id, requirementText: requirement.originalText, messageId,
+        task: { id: task.id, attempts: task.attempts, botId: task.botId!, conversationId: task.conversationId!, inputMessageId: task.inputMessageId!,
+          title: task.title, goal: task.goal, acceptance: task.acceptance } });
+      if (verdict.state !== "owner") continue;
+      try {
+        await this.turnTransaction(async events => {
+          const current = await this.workingTask(id);
+          const source = await this.store.queuedMessageInTransaction(messageId);
+          const buttons = approvalButtons(source.blocks).filter(item => item.requestId === button.requestId);
+          if (!current || current.stopRequested || current.inputMessageId !== task.inputMessageId || source.status === "deleted" || !buttons.length
+            || await this.db.get("SELECT 1 FROM sa2_cards WHERE source_message_id=? AND request_id=?", [messageId, button.requestId])) return;
+          const sensitive = SENSITIVE_REVIEW.test(verdict.reason);
+          const shown = sensitive ? "内容没有显示在这里，只能拒绝。" : blocksText(source.blocks).trim().slice(0, 3000);
+          await this.postCard(project, { id: `card_${messageId}_${button.requestId}`, kind: "approval", taskId: id, sourceMessageId: messageId, requestId: button.requestId },
+            { requestId: button.requestId, title: `需要你批准：${task.title}`,
+              text: `${requirementLabel(requirement.seq)} 的执行 Bot 请求执行一项操作。\n\n原因：${reviewReason(verdict.reason)}\n\n${shown}`,
+              ...(!sensitive && buttons.some(item => item.decision === "allow_once") ? { allow: "允许一次" } : {}), deny: "拒绝", createdAt: this.now() }, events);
+          await this.syncWaiting(id);
+          await this.bump(project.id);
+        });
+      } catch (error) {
+        if (!(error instanceof HubError && retryableNotice.has(error.code))) throw error;
+      }
+    }
+  }
+
+  private async stopTask(project: SourceProject, task: ProjectTask, events: HubEvent[], stops: StopIntent[]) {
+    if (["working", "waiting_owner"].includes(task.status)) {
       await this.db.run("UPDATE sa2_tasks SET stop_requested=1,updated_at=? WHERE id=?", [this.now(), task.id]);
       if (task.inputMessageId && task.botId && task.conversationId) {
         const cancelled = await this.db.run(`UPDATE deliveries SET status='cancelled'
@@ -416,27 +586,27 @@ export class ProjectLedger {
           return;
         }
       }
-      stops.push(task);
-    } else if (["queued", "waiting_owner", "needs_decision"].includes(task.status)) {
+      stops.push({ ...task, ownerId: project.ownerId });
+    } else if (["queued", "needs_decision"].includes(task.status)) {
       await this.db.run("UPDATE sa2_tasks SET status='cancelled',updated_at=? WHERE id=?", [this.now(), task.id]);
       await this.finishRequirement(task.requirementId);
     }
   }
 
-  private async stopRequirement(projectId: string, requirementId: string, events: HubEvent[], stops: StopIntent[]) {
+  private async stopRequirement(project: SourceProject, requirementId: string, events: HubEvent[], stops: StopIntent[]) {
     await this.updateRequirement(requirementId, "cancelled");
     await this.withdraw(requirementId);
     await this.dropReviewNotices(requirementId);
-    const tasks = await this.db.all<ProjectTask>(`SELECT ${taskColumns} FROM sa2_tasks WHERE project_id=? AND requirement_id=?`, [projectId, requirementId]);
-    for (const task of tasks) await this.stopTask(taskRecord(task), events, stops);
+    const tasks = await this.db.all<ProjectTask>(`SELECT ${taskColumns} FROM sa2_tasks WHERE project_id=? AND requirement_id=?`, [project.id, requirementId]);
+    for (const task of tasks) await this.stopTask(project, taskRecord(task), events, stops);
     const approvals = await this.db.all<{ id: string; accepted_at: number | null }>(`SELECT a.id,a.accepted_at FROM sa2_merge_approvals a
       WHERE a.project_id=? AND a.cancelled_at IS NULL AND EXISTS (SELECT 1 FROM json_each(a.task_ids_json) ids
-        JOIN sa2_tasks source ON source.id=ids.value WHERE source.requirement_id=?)`, [projectId, requirementId]);
+        JOIN sa2_tasks source ON source.id=ids.value WHERE source.requirement_id=?)`, [project.id, requirementId]);
     for (const approval of approvals) {
-      if (approval.accepted_at === null) await this.db.run("UPDATE sa2_merge_approvals SET cancelled_at=? WHERE id=?", [this.now(), approval.id]);
+      if (approval.accepted_at === null) await this.cancelApproval(approval.id);
       else {
         const merge = await this.db.get<ProjectTask>(`SELECT ${taskColumns} FROM sa2_tasks WHERE approval_id=? AND requirement_id!=?`, [approval.id, requirementId]);
-        if (merge) await this.stopTask(taskRecord(merge), events, stops);
+        if (merge) await this.stopTask(project, taskRecord(merge), events, stops);
       }
     }
   }
@@ -458,13 +628,13 @@ export class ProjectLedger {
     return result;
   }
 
-  private async ownerNotice(project: SourceProject, key: string, text: string, events: HubEvent[]) {
+  private async ownerNotice(project: SourceProject, key: string, content: string | Block[], events: HubEvent[]) {
     const conversation = await this.store.conversationInTransaction(project.conversationId);
     if (conversation.archived) throw new HubError("conversation_archived", 409);
     await this.store.requireHistoryUnfencedInTransaction(project.conversationId);
     const sent = await this.store.publishBotMessageInTransaction(project.botId, {
-      id: `msg_sa2_${hash(key).slice(0, 40)}`, conversationId: project.conversationId,
-      status: "complete", version: 1, blocks: [{ type: "text", text }],
+      id: `${LEDGER_MESSAGE_PREFIX}${hash(key).slice(0, 40)}`, conversationId: project.conversationId,
+      status: "complete", version: 1, blocks: typeof content === "string" ? [{ type: "text", text: content }] : content,
     });
     if (sent.event) events.push(sent.event);
     return sent.message.id;
@@ -510,7 +680,7 @@ export class ProjectLedger {
         const { decisionRevision } = await this.revision(project.id);
         if (!slot && reviewRevision < decisionRevision) {
           const notice = await this.notice(project.id, `review_${question.id}_${decisionRevision}`, "planning",
-            `Decisions changed since ${label} was prepared. Read project memory and call question.review to keep or withdraw ${question.id}.`, head.id);
+            `${label} 准备好之后，工程里又有了新决定。请用 memory.read 核对，再用 question.review 保留或撤回 ${question.id}。`, head.id);
           if (notice.changes) await this.bump(project.id);
           return;
         }
@@ -534,30 +704,29 @@ export class ProjectLedger {
         if (!(error instanceof HubError && ["source_project_not_found", "conversation_forbidden"].includes(error.code))) throw error;
       });
       if (!project) return;
-      const turns = await this.db.serial(() => this.db.all<{ id: string }>("SELECT id FROM sa2_tasks WHERE project_id=? AND status='working' AND input_message_id IS NOT NULL", [project.id]));
-      const stopping = [];
-      for (const { id } of turns) {
-        const turn = await this.db.transaction(() => this.settle(project, id));
-        if (turn) stopping.push(this.stopTurn(turn));
-      }
+      const turns = await this.db.serial(() => this.db.all<{ id: string }>("SELECT id FROM sa2_tasks WHERE project_id=? AND status IN ('working','waiting_owner') AND input_message_id IS NOT NULL", [project.id]));
+      const settling = turns.map(({ id }) => this.settle(project, id));
+      await Promise.all(settling);
+      await this.closeStaleCards(project);
+      await this.recoverRouters(project, source);
       await this.advanceQuestions(project);
       await this.flushPendingNotices(project, source);
       const tasks = await this.claim(project);
-      await Promise.all([this.writeMemory(project), ...stopping, ...tasks.map(task => this.start(project, task, source))]);
+      await Promise.all([this.writeMemory(project), ...tasks.map(task => this.start(project, task, source))]);
       await this.flushPendingNotices(project, source);
     }));
   }
 
   private async workingTask(id: string) {
-    return this.db.get<WorkingTask>(`SELECT ${taskColumns},stop_requested AS stopRequested,approval_id AS approvalId FROM sa2_tasks WHERE id=? AND status='working'`, [id]);
+    return this.db.get<WorkingTask>(`SELECT ${taskColumns},stop_requested AS stopRequested,approval_id AS approvalId FROM sa2_tasks WHERE id=? AND status IN ${live}`, [id]);
   }
 
   private async claim(project: SourceProject) {
     return this.db.transaction(async () => {
       const running = await this.db.all<WorkingTask>(`SELECT ${taskColumns},stop_requested AS stopRequested,approval_id AS approvalId
-        FROM sa2_tasks WHERE project_id=? AND status='working'`, [project.id]);
+        FROM sa2_tasks WHERE project_id=? AND status IN ${live}`, [project.id]);
       const toStart = running.filter(task => !task.inputMessageId);
-      let slots = PROJECT_TASK_CONCURRENCY - running.length;
+      let slots = PROJECT_TASK_CONCURRENCY - running.filter(task => task.status === "working").length;
       const nextMerge = running.some(task => task.kind === "merge") ? undefined : await this.db.get<{ id: string }>(
         "SELECT id FROM sa2_tasks WHERE project_id=? AND status='queued' AND kind='merge' ORDER BY rowid LIMIT 1", [project.id]);
       const queued = slots > 0 ? await this.db.all<{ id: string }>(`SELECT id FROM sa2_tasks WHERE project_id=? AND status='queued'
@@ -577,73 +746,88 @@ export class ProjectLedger {
   }
 
   private async start(project: SourceProject, snapshot: WorkingTask, source: Source) {
-    const existing = this.active.get(snapshot.id);
-    if (existing) {
-      if (snapshot.stopRequested) existing.abort();
-      return;
-    }
-    const controller = new AbortController();
-    this.active.set(snapshot.id, controller);
-    const sameAttempt = (current?: WorkingTask): current is WorkingTask => !!current && current.attempts === snapshot.attempts && !current.inputMessageId;
+    if (this.active.has(snapshot.id)) return;
+    this.active.add(snapshot.id);
+    const sameAttempt = (current?: WorkingTask): current is WorkingTask => !!current && current.round === snapshot.round
+      && current.attempts === snapshot.attempts && !current.inputMessageId;
+    const finish = (outcome: Outcome, detail?: string) => this.db.transaction(async () => {
+      const fresh = await this.workingTask(snapshot.id);
+      if (sameAttempt(fresh)) await this.finishTask(fresh, fresh.stopRequested ? "cancelled" : outcome, detail);
+    });
     try {
-      const current = await this.db.serial(() => this.workingTask(snapshot.id));
-      if (!sameAttempt(current)) return;
-      if (current.stopRequested) controller.abort();
-      const requirement = await this.db.serial(() => this.requirement(project.id, current.requirementId));
-      const { stopRequested: _stop, approvalId, ...fields } = current;
-      const task = taskRecord(fields);
+      const prepared = await this.db.serial(async () => {
+        const task = await this.workingTask(snapshot.id);
+        if (!sameAttempt(task)) return;
+        return { task, requirement: await this.requirement(project.id, task.requirementId), branches: task.kind === "merge" ? await this.mergeBranches(task) : [] };
+      });
+      if (!prepared) return;
+      const { task, requirement, branches } = prepared;
+      if (task.stopRequested) return await finish("cancelled");
+      let place: Partial<Pick<ProjectTask, "branch" | "worktree" | "baseCommit">> = task;
+      let text = `${task.title}\n\n目标：\n${task.goal}\n\n验收标准：\n${task.acceptance}`;
       if (task.kind === "merge") {
-        const merge = await this.db.transaction(async () => {
-          if (!approvalId) return conflict("project_merge_approval_required");
-          const approval = await this.approval(project.id, approvalId);
-          if (approval.acceptedAt === undefined || approval.cancelledAt !== undefined) return conflict("project_merge_approval_required");
-          const fresh = await this.workingTask(task.id);
-          if (!sameAttempt(fresh)) return;
-          if (fresh.stopRequested) controller.abort();
-          const conversationId = task.conversationId ?? await this.hidden(project, task.botId!, task.title, `sa2_work_${task.id}`);
-          if (!task.conversationId) {
-            await this.db.run("UPDATE sa2_tasks SET conversation_id=?,updated_at=? WHERE id=?", [conversationId, this.now(), task.id]);
-            await this.bump(project.id);
-          }
-          return { approval, conversationId, tasks: await Promise.all(approval.taskIds.map(id => this.task(project.id, id))) };
-        });
-        if (!merge) return;
-        const result = await this.options.merge({ project, requirement, task: { ...task, conversationId: merge.conversationId },
-          tasks: merge.tasks, approval: merge.approval, signal: controller.signal });
-        await this.db.transaction(async () => {
-          const fresh = await this.workingTask(task.id);
-          if (sameAttempt(fresh)) await this.finishTask(fresh, result.ok ? "done" : fresh.stopRequested ? "cancelled" : "retry", result.result, result.ok && result.verified === true);
-        });
-        return;
+        const integrated = await this.options.git.integrate({ project, task, branches });
+        if (integrated.status === "already_merged") return await finish("done", `这些改动已经在 ${integrated.baseBranch} 分支里。`);
+        place = { worktree: integrated.worktree, baseCommit: integrated.baseCommit };
+        text = `${task.title}\n\n当前工作目录是集成目录，里面正在把 ${branches.join("、")} 合并到 ${integrated.baseBranch}。\n\n`
+          + (integrated.status === "conflict" ? `先解决这些文件的冲突，保留双方的意图，不留冲突标记：\n${integrated.conflictingFiles.map(name => `- ${name}`).join("\n")}\n\n` : "")
+          + "运行工程已有的测试和构建；没有测试就实际运行或检查受影响的功能。集成引起的失败就在这里修好。不要运行 git commit、merge 或 push，Host 会提交。\n\n"
+          + "报告做了哪些检查和结果。最后单独一行写「集成结果：通过」或「集成结果：不通过」。";
+      } else if (task.kind === "write") {
+        if (!task.worktree) place = await this.options.git.prepare({ project, requirement, task });
+        text += `\n\n工作目录：${place.worktree}（分支 ${place.branch}）`;
       }
-      const prepared = !current.stopRequested && task.kind === "write" && !task.worktree
-        ? await this.options.prepareWorktree({ project, requirement, task }) : undefined;
+      if (task.result) text += `\n\n上一次的结果：\n${task.result}`;
       await this.turnTransaction(async events => {
         const fresh = await this.workingTask(task.id);
         if (!sameAttempt(fresh)) return;
-        if (fresh.stopRequested) {
-          await this.finishTask(fresh, "cancelled");
-          return;
-        }
-        const workspace = prepared?.worktree ?? task.worktree ?? project.folders[0];
-        const conversation = task.conversationId ?? await this.hidden(project, task.botId!, task.title, `sa2_work_${task.id}`, workspace);
-        const text = `${task.title}\n\nGoal:\n${task.goal}\n\nAcceptance:\n${task.acceptance}${task.result ? `\n\nPrevious attempt:\n${task.result}` : ""}`;
-        const inputId = await this.sendToBot(project, source, conversation, task.botId!, `sa2_run_${task.id}_${task.attempts}`, text, events);
+        if (fresh.stopRequested) return this.finishTask(fresh, "cancelled");
+        const conversation = task.conversationId ?? await this.hidden(project, task.botId!, task.title, `sa2_work_${task.id}`, place.worktree ?? project.folders[0]);
+        const inputId = await this.sendToBot(project, source, conversation, task.botId!, `sa2_run_${task.id}_${task.round}_${task.attempts}`, text, events);
         await this.db.run(`UPDATE sa2_tasks SET conversation_id=?,input_message_id=?,branch=?,worktree=?,base_commit=?,updated_at=? WHERE id=?`,
-          [conversation, inputId, prepared?.branch ?? task.branch ?? null, prepared?.worktree ?? task.worktree ?? null,
-            prepared?.baseCommit ?? task.baseCommit ?? null, this.now(), task.id]);
+          [conversation, inputId, place.branch ?? null, place.worktree ?? null, place.baseCommit ?? null, this.now(), task.id]);
         await this.bump(project.id);
       });
-    } catch {
-      await this.db.transaction(async () => {
-        const fresh = await this.workingTask(snapshot.id);
-        if (sameAttempt(fresh)) await this.finishTask(fresh, fresh.stopRequested && fresh.kind !== "merge" ? "cancelled" : "retry",
-          fresh.kind === "merge" ? "The merge adapter could not confirm the outcome." : "The Host could not prepare or start the task.");
-      });
+    } catch (error) {
+      await finish(error instanceof ProjectGitError && error.code !== "git_timeout" ? "decision" : "retry", failureText(error));
     } finally { this.active.delete(snapshot.id); }
   }
 
-  private async activeReplies(task: WorkingTask) {
+  private async mergeBranches(task: WorkingTask) {
+    const approval = task.approvalId ? await this.approval(task.projectId, task.approvalId) : undefined;
+    if (!approval?.acceptedAt || approval.cancelledAt !== undefined) return conflict("project_merge_approval_required");
+    const branches = [];
+    for (const id of approval.taskIds) branches.push((await this.task(task.projectId, id)).branch!);
+    return branches;
+  }
+
+  /** A router turn can end without its tool call: an interrupted run, or a model that forgot. Without this the requirement would wait forever. */
+  private async recoverRouters(project: SourceProject, source: Source) {
+    const waiting = await this.db.serial(() => this.db.all<{ id: string }>(`SELECT id FROM sa2_requirements r WHERE project_id=? AND status IN ('planning','clarifying','ready')
+      AND NOT EXISTS(SELECT 1 FROM sa2_questions WHERE requirement_id=r.id AND status IN ('prepared','asked'))
+      AND NOT EXISTS(SELECT 1 FROM sa2_notices WHERE requirement_id=r.id AND delivered_at IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM sa2_tasks WHERE requirement_id=r.id AND status IN ('queued','working','waiting_owner'))`, [project.id]));
+    for (const { id } of waiting) await this.turnTransaction(async events => {
+      const requirement = await this.requirement(project.id, id);
+      const inputs = await this.db.all<{ id: string; conversation_id: string; bot_id: string; status: string; blocks_json: string }>(
+        `SELECT m.id,m.conversation_id,m.blocks_json,d.bot_id,d.status FROM messages m JOIN deliveries d ON d.message_id=m.id
+          WHERE m.conversation_id IN (?,?) ORDER BY m.rowid DESC LIMIT ?`,
+        [requirement.planningConversationId!, requirement.requirementConversationId ?? null, MAX_NUDGES + 1]);
+      for (const input of inputs) {
+        if (input.status === "pending" || await this.activeReplies({ conversationId: input.conversation_id, botId: input.bot_id, inputMessageId: input.id })) return;
+      }
+      const [last] = inputs;
+      if (!last) return;
+      if (inputs.length > MAX_NUDGES && inputs.slice(0, MAX_NUDGES).every(input => blocksText(JSON.parse(input.blocks_json) as Block[]) === NUDGE)) {
+        await this.notice(project.id, `stalled_${last.id}`, "owner",
+          `${requirementLabel(requirement.seq)}「${requirement.title}」停住了：${last.bot_id === project.roles.planning ? "规划" : "需求"} Bot 连续几轮没有推进。你可以补充一句要求让它继续，或者让我停止这个需求。`);
+        return;
+      }
+      await this.sendToBot(project, source, last.conversation_id, last.bot_id, `sa2_nudge_${last.id}`, NUDGE, events);
+    }).catch(error => { if (!(error instanceof HubError && retryableNotice.has(error.code))) throw error; });
+  }
+
+  private async activeReplies(task: Pick<ProjectTask, "conversationId" | "botId" | "inputMessageId">) {
     return this.db.get(`SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.author_type='bot' AND m.author_id=? AND m.reply_to=? AND m.status!='deleted'
       AND (m.status IN ('pending','streaming') OR EXISTS(SELECT 1 FROM json_each(m.blocks_json) b WHERE json_extract(b.value,'$.type')='card'
       AND (json_extract(b.value,'$.extra.nativeRun.phase') IN (${phaseParams}) OR json_extract(b.value,'$.extra.scopedRun.phase') IN (${phaseParams})))) LIMIT 1`,
@@ -675,38 +859,99 @@ export class ProjectLedger {
   }
 
   private async settle(project: SourceProject, id: string) {
+    if (this.active.has(id)) return;
+    this.active.add(id);
+    try {
+      const turn = await this.db.serial(() => this.endedTurn(id));
+      if (!turn) return;
+      if (turn.stop) return await this.stopTurn({ ...turn.stop, ownerId: project.ownerId });
+      if (turn.running) return await this.reviewCards(project, id);
+      await this.finish(await this.conclude(project, turn.ended!));
+    } finally { this.active.delete(id); }
+  }
+
+  private async endedTurn(id: string): Promise<{ stop?: WorkingTask; running?: true; ended?: Ended } | undefined> {
     const task = await this.workingTask(id);
-    if (!task?.inputMessageId || task.projectId !== project.id) return;
+    if (!task?.inputMessageId) return;
     const delivery = await this.db.get<{ status: string }>("SELECT status FROM deliveries WHERE message_id=? AND bot_id=?", [task.inputMessageId, task.botId!]);
-    const stop = task.stopRequested ? task : undefined;
-    if (!delivery || delivery.status === "pending" || await this.activeReplies(task)) return stop;
-    if (!["accepted", "failed", "cancelled"].includes(delivery.status)) return stop;
+    if (!delivery || !["accepted", "failed", "cancelled"].includes(delivery.status) || await this.activeReplies(task))
+      return task.stopRequested ? { stop: task } : { running: true };
     const summary = await this.replySummary(task);
-    const outcome = stop ? "cancelled" : delivery.status === "accepted" && !summary.failed ? "done" : "retry";
-    await this.finishTask(task, outcome, summary.result);
-    return;
+    return { ended: { task, detail: summary.result, outcome: task.stopRequested ? "cancelled" : delivery.status === "accepted" && !summary.failed ? "done" : "retry" } };
+  }
+
+  /** Git work that turns a finished executor turn into a result. Repeatable: a crash before finish() runs it again. */
+  private async conclude(project: SourceProject, ended: Ended): Promise<Ended> {
+    const { task, detail } = ended;
+    const as = (outcome: Outcome, note: string): Ended => ({ task, outcome, detail: detail ? `${note}\n\n${detail}` : note });
+    try {
+      if (task.kind === "merge") {
+        if (ended.outcome === "cancelled") await this.options.git.discard({ project, task }).catch(() => undefined);
+        return ended.outcome === "done" ? await this.concludeMerge(project, ended, as) : ended;
+      }
+      if (ended.outcome !== "done") return ended;
+      if (task.kind === "create_bot") {
+        const draft = parseProjectBotDraft(detail);
+        return draft ? { task, outcome: "done", detail: `${detail.slice(0, detail.indexOf("```tarobird-bot")).trim()}\n\n\`\`\`tarobird-bot\n${JSON.stringify(draft)}\n\`\`\``.trim() }
+          : as("retry", "没有给出可用的 Bot 草案：需要且只能有一个 tarobird-bot 代码块。");
+      }
+      if (task.kind !== "write") return ended;
+      const requirement = await this.db.serial(() => this.requirement(project.id, task.requirementId));
+      const { commits, changedFiles } = await this.options.git.commit({ project, requirement, task });
+      if (!commits.length) return as("done", "没有产生代码改动。");
+      const shown = changedFiles.slice(0, 20).map(name => `- ${name}`).join("\n");
+      return { task, outcome: "done", detail: `${detail}\n\n已提交到分支 ${task.branch}，改动 ${changedFiles.length} 个文件：\n${shown}${changedFiles.length > 20 ? "\n- …" : ""}`.trim() };
+    } catch (error) {
+      return as(error instanceof ProjectGitError && error.code !== "git_timeout" && task.kind === "merge" ? "decision" : "retry", failureText(error));
+    }
+  }
+
+  private async concludeMerge(project: SourceProject, { task, detail }: Ended, as: (outcome: Outcome, note: string) => Ended): Promise<Ended> {
+    const branches = await this.db.serial(() => this.mergeBranches(task));
+    const integrated = await this.options.git.integrate({ project, task, branches });
+    if (integrated.status === "already_merged") return as("done", `已合并到 ${integrated.baseBranch} 分支。`);
+    if (integrated.status === "conflict") return as("retry", `还有冲突没有解决：${integrated.conflictingFiles.join("、")}`);
+    if ([...detail.matchAll(MERGE_VERDICT)].at(-1)?.[1] !== "通过") return as("retry", "集成后的检查没有通过，或者没有写明结论。");
+    if (integrated.baseCommit !== task.baseCommit) return as("retry", gitReason("base_moved"));
+    if ((await this.db.serial(() => this.workingTask(task.id)))?.stopRequested) return { task, outcome: "cancelled", detail };
+    const finished = await this.options.git.finish({ project, task, mergeCommit: integrated.mergeCommit });
+    if (finished.status === "fast_forwarded") return as("done", `已合并到 ${finished.baseBranch} 分支（${finished.head.slice(0, 8)}）。`);
+    const files = finished.overlappingFiles?.length ? `\n${finished.overlappingFiles.map(name => `- ${name}`).join("\n")}` : "";
+    return as(["base_moved", "integration_dirty", "merge_commit_changed"].includes(finished.reason) ? "retry" : "decision", gitReason(finished.reason) + files);
+  }
+
+  private async finish({ task, outcome, detail }: Ended) {
+    await this.db.transaction(async () => {
+      const fresh = await this.workingTask(task.id);
+      if (fresh?.inputMessageId === task.inputMessageId) await this.finishTask(fresh!, outcome !== "done" && fresh!.stopRequested ? "cancelled" : outcome, detail);
+    });
   }
 
   private async stopTurn(task: StopIntent) {
-    this.active.get(task.id)?.abort();
     if (!task.botId || !task.conversationId || !task.inputMessageId) return;
     const key = `stop:${task.id}`;
     if (this.active.has(key)) return;
-    this.active.set(key, new AbortController());
-    try { await this.options.stop(task.botId, task.conversationId, task.inputMessageId); }
+    this.active.add(key);
+    try { await this.options.stop(task.ownerId, task.botId, task.conversationId, task.inputMessageId); }
     catch { /* Retry from the durable intent; the RPC is not terminal evidence. */ }
     finally { this.active.delete(key); }
   }
 
-  private async finishTask(task: WorkingTask, outcome: "done" | "cancelled" | "retry", detail?: string, verified = false) {
-    const status = outcome === "retry" ? task.attempts >= PROJECT_TASK_MAX_ATTEMPTS ? "needs_decision" : "queued" : outcome;
+  private async finishTask(task: WorkingTask, outcome: Outcome, detail?: string) {
+    const status = outcome === "decision" ? "needs_decision" : outcome === "retry" ? task.attempts >= PROJECT_TASK_MAX_ATTEMPTS ? "needs_decision" : "queued" : outcome;
     const label = `${PROJECT_UNVERIFIED_LABEL}\n\n`;
-    const result = outcome === "done" && !verified ? `${label}${(detail ?? "").slice(-(20_000 - label.length))}` : detail?.slice(-20_000);
-    await this.db.run(`UPDATE sa2_tasks SET status=?,result=?,verified=?,stop_requested=?,updated_at=?${status === "queued" ? ",input_message_id=NULL" : ""} WHERE id=?`,
-      [status, result || null, Number(verified), status === "queued" && task.kind === "merge" ? task.stopRequested : 0, this.now(), task.id]);
+    const result = outcome === "done" && task.kind !== "create_bot" ? `${label}${(detail ?? "").slice(-(20_000 - label.length))}` : detail?.slice(-20_000);
+    await this.db.run(`UPDATE sa2_tasks SET status=?,result=?,stop_requested=0,updated_at=?${status === "queued" ? ",input_message_id=NULL" : ""} WHERE id=?`,
+      [status, result || null, this.now(), task.id]);
     if (status !== "queued") {
-      const caption = status === "needs_decision" ? `Needs an owner decision after ${task.attempts} attempts` : status === "done" ? "Task completed" : "Task cancelled";
-      await this.notice(task.projectId, `result_${task.id}_${task.attempts}`, "owner", `${caption}: ${task.title} (${task.id})${result ? `\n\n${result}` : ""}`);
+      const { seq } = await this.requirement(task.projectId, task.requirementId);
+      const key = `${task.id}_${task.round}_${task.attempts}`;
+      const caption = status === "needs_decision" ? `任务需要你决定（已尝试 ${task.attempts} 次）` : status === "done" ? task.kind === "create_bot" ? "Bot 草案待你确认" : "任务完成" : "任务已停止";
+      const next = status === "needs_decision" ? "\n\n告诉我怎么处理就行，比如修改要求、重试或停止。" : status === "done" && task.kind === "write" ? "\n\n要合并到主分支，直接告诉我。" : "";
+      await this.notice(task.projectId, `result_${key}`, "owner", `${requirementLabel(seq)} · ${caption}：${task.title}${result ? `\n\n${result}` : ""}${next}`);
+      if (status !== "cancelled") await this.notice(task.projectId, `outcome_${key}`, "planning",
+        `任务 ${task.id}「${task.title}」${status === "done" ? "已完成" : "没有完成，正在等主人决定"}。\n\n${result ?? ""}\n\n`
+        + (status === "done" ? "结果满足规格就不用再做什么，直接结束。确实缺了规格里的内容，才用 task.rework 退回；后续依赖它的任务可以现在派发。" : "主人已收到通知，等主人的话转过来再处理。"), task.requirementId);
     }
     await this.finishRequirement(task.requirementId);
     await this.bump(task.projectId);
@@ -715,7 +960,7 @@ export class ProjectLedger {
   private async writeMemory(project: SourceProject) {
     const key = `memory:${project.id}`;
     if (this.active.has(key)) return;
-    this.active.set(key, new AbortController());
+    this.active.add(key);
     const destination = path.join(project.memory, "SOURCE-LEDGER.md");
     const temp = path.join(project.memory, `.${newId("source_ledger")}.tmp`);
     try {
@@ -724,8 +969,8 @@ export class ProjectLedger {
         return dirty && { revision: dirty.decision_revision, memory: await this.memory(project.id) };
       });
       if (!snapshot) return;
-      const document = ["# Source project ledger", "## Specifications", ...snapshot.memory.specs.map(spec => `### ${spec.seq}. ${spec.title}\n\n${spec.spec}`),
-        "## Decisions", ...snapshot.memory.decisions.map(decision => `- ${decision.requirementId}: ${decision.text}`)].join("\n\n") + "\n";
+      const document = ["# 工程账本", "## 需求规格", ...snapshot.memory.specs.map(spec => `### ${requirementLabel(spec.seq)}：${spec.title}\n\n${spec.spec}`),
+        "## 决定", ...snapshot.memory.decisions.map(decision => `- ${decision.requirementId}: ${decision.text}`)].join("\n\n") + "\n";
       await writeFile(temp, document, { flag: "wx", mode: 0o600 });
       await rename(temp, destination);
       await this.db.transaction(() => this.db.run("UPDATE sa2_projects SET memory_revision=? WHERE project_id=?", [snapshot.revision, project.id]));

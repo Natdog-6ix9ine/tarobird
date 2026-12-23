@@ -30,7 +30,7 @@
   "tarobotHostUpdate": {
     "format": 1,
     "minHubSchema": 1,
-    "maxHubSchema": 28
+    "maxHubSchema": 29
   },
   "engines": {
     "node": ">=22.12.0"
@@ -143,7 +143,7 @@
     "deepseek-harness-plugin/LICENSE",
     "scripts/install-skills.sh"
   ],
-  "tarobotHubSchema": 28,
+  "tarobotHubSchema": 29,
   "tarobotHostCapabilities": [
     "service-extra-environment-v1",
     "pi-state-v1",

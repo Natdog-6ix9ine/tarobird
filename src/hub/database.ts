@@ -50,7 +50,7 @@ export class HubDatabase {
       await result.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA journal_size_limit=8388608;");
       await result.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       const version = await result.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'");
-      if (version && !["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28"].includes(version.value)) throw new Error("unsupported_hub_schema_version");
+      if (version && !["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"].includes(version.value)) throw new Error("unsupported_hub_schema_version");
       await result.transaction(async () => {
         await result.exec(SCHEMA);
         if (version && Number(version.value) < 27) {
@@ -254,7 +254,7 @@ export class HubDatabase {
           for (const id of nodeChats) await result.run("UPDATE conversations SET origin='project-node' WHERE id=? AND origin IS NULL", [id]);
           await result.run("INSERT OR REPLACE INTO meta VALUES('conversation_origin_backfill_v1','1')");
         }
-        await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','28')");
+        await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','29')");
       });
       return result;
     } catch (error) { await result.close().catch(() => undefined); throw error; }
@@ -501,9 +501,8 @@ CREATE INDEX IF NOT EXISTS action_deliveries_pending ON action_deliveries(bot_id
 CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT, kind TEXT NOT NULL, detail_json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id,created_at);
 
--- Additive SA2 ledger storage; installing these tables alone changes no old
--- state. Wire-up must coordinate the runtime schema fence before enabling new
--- SA2 turns: a pre-SA2 Host must not consume their durable deliveries.
+-- SA2 ledger storage. Schema 29 fences older Hosts out: they would run a
+-- router Bot's durable deliveries without the router limits.
 CREATE TABLE IF NOT EXISTS sa2_projects (
  project_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
  decision_revision INTEGER NOT NULL DEFAULT 0, memory_revision INTEGER NOT NULL DEFAULT 0, question_slot TEXT
@@ -519,7 +518,8 @@ CREATE TABLE IF NOT EXISTS sa2_tasks (
  requirement_id TEXT NOT NULL REFERENCES sa2_requirements(id), kind TEXT NOT NULL,
  title TEXT NOT NULL, goal TEXT NOT NULL, acceptance TEXT NOT NULL, status TEXT NOT NULL,
  bot_id TEXT, conversation_id TEXT UNIQUE, input_message_id TEXT, branch TEXT, worktree TEXT, base_commit TEXT,
- attempts INTEGER NOT NULL DEFAULT 0, result TEXT, verified INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0, round INTEGER NOT NULL DEFAULT 1, reworks INTEGER NOT NULL DEFAULT 0,
+ result TEXT, verified INTEGER NOT NULL DEFAULT 0,
  stop_requested INTEGER NOT NULL DEFAULT 0, approval_id TEXT UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sa2_tasks_project_status ON sa2_tasks(project_id,status);
@@ -553,6 +553,15 @@ CREATE TABLE IF NOT EXISTS sa2_merge_approvals (
  created_at INTEGER NOT NULL, accepted_at INTEGER, cancelled_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS sa2_merge_approvals_project ON sa2_merge_approvals(project_id);
+-- Decision cards the Host shows in the owner's dialog: a merge approval, or a
+-- card relayed from a task's hidden conversation. id is the message id.
+CREATE TABLE IF NOT EXISTS sa2_cards (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES sa2_projects(project_id), kind TEXT NOT NULL,
+ task_id TEXT REFERENCES sa2_tasks(id), approval_id TEXT UNIQUE REFERENCES sa2_merge_approvals(id),
+ source_message_id TEXT, request_id TEXT, state TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL,
+ UNIQUE(source_message_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS sa2_pending_cards ON sa2_cards(project_id) WHERE state='pending';
 -- Ticket settlement checks one input's replies repeatedly, not the worker
 -- conversation's full history. Keep the result order in the same small range.
 CREATE INDEX IF NOT EXISTS messages_bot_replies ON messages(conversation_id,reply_to,author_id,created_at,id) WHERE author_type='bot' AND status!='deleted';

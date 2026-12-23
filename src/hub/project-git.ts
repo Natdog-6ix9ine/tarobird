@@ -81,7 +81,7 @@ type PendingMerge = MergeTip & { conflicts?: MergeConflict[] };
 type MergeMetadata = { mergeId: string; baseBranch: string; baseCommit: string; branches: string[]; checkedOut?: true; pending?: PendingMerge; readyCommit?: string };
 
 const GLOBAL_ARGS = [
-  "-c", "core.quotepath=false", "--no-pager", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null",
+  "-c", "core.quotepath=false", "-c", "core.longpaths=true", "--no-pager", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null",
   "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.protectNTFS=true", "-c", "core.protectHFS=true",
   "-c", "submodule.recurse=false", "-c", "rerere.enabled=false", "-c", "merge.autoStash=false",
   "-c", "merge.verifySignatures=false", "-c", "merge.conflictStyle=merge", "-c", "commit.gpgSign=false",

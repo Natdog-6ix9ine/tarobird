@@ -414,8 +414,8 @@ describe("HubHostResources attribution, isolation, bounds, desktop detection, an
 
       await verifyIndexedPlan(hub);
 
-      // Reopening an existing store automatically creates the index without bumping schema_version past the latest (28).
-      expect((await hub.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'"))?.value).toBe("28");
+      // Reopening an existing store automatically creates the index without bumping schema_version past the latest (29).
+      expect((await hub.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'"))?.value).toBe("29");
       await hub.store.db.exec("DROP INDEX messages_active_bot_turns");
       await hub.close();
 
@@ -428,7 +428,7 @@ describe("HubHostResources attribution, isolation, bounds, desktop detection, an
         ],
         hostResourcesBotPids: () => new Map([["bot_q", 6001]]),
       });
-      expect((await hub.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'"))?.value).toBe("28");
+      expect((await hub.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'"))?.value).toBe("29");
       await verifyIndexedPlan(hub);
     } finally {
       await hub.close();

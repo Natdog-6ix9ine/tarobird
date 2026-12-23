@@ -320,6 +320,6 @@ it("does not opt an old project into the ledger or bump its schema version", asy
   await expect(call("sa", home, input, "status")).rejects.toThrow("source_project_not_found");
   await ledger.sweep();
   expect(await latestInput("sa", home)).toBe(input);
-  expect(await store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "28" });
+  expect(await store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
   expect(await store.db.get("SELECT 1 FROM sa2_projects")).toBeUndefined();
 });

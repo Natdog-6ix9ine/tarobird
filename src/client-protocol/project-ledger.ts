@@ -12,6 +12,10 @@ export type ProjectRoles = z.infer<typeof projectRolesSchema>;
 
 export const PROJECT_TASK_CONCURRENCY = 4;
 export const PROJECT_TASK_MAX_ATTEMPTS = 3;
+/** Returns of one task that planning may make on its own; new words from the owner reset the count. */
+export const PROJECT_TASK_MAX_REWORKS = 2;
+/** Stops a planning loop from dispatching work without end. */
+export const PROJECT_REQUIREMENT_MAX_TASKS = 20;
 export const PROJECT_UNVERIFIED_LABEL = "未经独立验收";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -40,6 +44,8 @@ export const projectTaskSchema = z.strictObject({
   branch: z.string().max(200).optional(), worktree: z.string().max(4096).optional(),
   baseCommit: z.string().regex(/^[0-9a-f]{40,64}$/).optional(),
   attempts: z.number().int().min(0).max(PROJECT_TASK_MAX_ATTEMPTS),
+  /** Starts at 1; each return to the same task (rework) begins a new round with fresh attempts. */
+  round: z.number().int().positive(),
   result: z.string().max(20_000).optional(),
   /** True only with an independent check; an executor's own claim leaves it false. */
   verified: z.boolean(),
@@ -76,6 +82,7 @@ export const PROJECT_ROUTER_PAYLOADS = {
   "memory.read": empty,
   // The owner's words are copied by the Host, so these carry no text.
   "requirement.submit": z.strictObject({ title: text(120) }),
+  "requirement.amend": z.strictObject({ requirementId: idSchema }),
   "requirement.park": z.strictObject({ requirementId: idSchema }),
   "requirement.resume": z.strictObject({ requirementId: idSchema }),
   "answer.submit": z.strictObject({ questionId: idSchema }),
@@ -91,6 +98,7 @@ export const PROJECT_ROUTER_PAYLOADS = {
     })).min(1).max(8),
   }),
   "task.stop": z.strictObject({ taskId: idSchema }),
+  "task.rework": z.strictObject({ expectedRevision: revision, taskId: idSchema, goal: text(20_000), acceptance: text(8000) }),
   "decision.record": z.strictObject({ text: text(4000) }),
   "question.prepare": z.strictObject({ text: text(4000), options: z.array(text(400)).max(6).default([]), recommendation: z.string().trim().max(1000).optional() }),
   "spec.propose": z.strictObject({ spec: text(40_000) }),
@@ -99,8 +107,8 @@ export type ProjectRouterOperation = keyof typeof PROJECT_ROUTER_PAYLOADS;
 export const PROJECT_ROUTER_OPERATIONS = Object.keys(PROJECT_ROUTER_PAYLOADS) as [ProjectRouterOperation, ...ProjectRouterOperation[]];
 
 export const PROJECT_ROUTER_PERMISSIONS: Record<ProjectRouterRole, readonly ProjectRouterOperation[]> = {
-  sa: ["status", "report.read", "memory.read", "requirement.submit", "requirement.park", "requirement.resume", "answer.submit", "stop.request", "merge.request"],
-  planning: ["status", "report.read", "memory.read", "clarify.request", "question.review", "spec.save", "task.dispatch", "task.stop", "decision.record"],
+  sa: ["status", "report.read", "memory.read", "requirement.submit", "requirement.amend", "requirement.park", "requirement.resume", "answer.submit", "stop.request", "merge.request"],
+  planning: ["status", "report.read", "memory.read", "clarify.request", "question.review", "spec.save", "task.dispatch", "task.rework", "task.stop", "decision.record"],
   requirement: ["memory.read", "question.prepare", "spec.propose"],
 };
 
