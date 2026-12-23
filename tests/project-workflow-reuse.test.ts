@@ -343,6 +343,12 @@ it("serves GET /api/projects/:id/catalog and `tarobot projects catalog` for a re
   await runHostCli(["init", "--name", "Catalog test", "--state-dir", stateDir, "--json"]);
   vi.spyOn(BotManager.prototype, "engineAvailable").mockReturnValue(true);
   vi.spyOn(BotManager.prototype as unknown as { launch(id: string): void }, "launch").mockImplementation(() => undefined);
+  vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+    defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+      { id: "gpt-5", label: "gpt-5", provider: "openai", modelId: "gpt-5", efforts: [""] },
+    ] }));
   vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
   const hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   try {

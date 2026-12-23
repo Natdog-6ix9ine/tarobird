@@ -4,6 +4,7 @@ import { idSchema } from "./id.js";
 import { conversationEngineSchema } from "./conversation-engine.js";
 import { agentWorkflowConfigSchema } from "./agent-handoff.js";
 import { createBotSchema } from "./bots.js";
+import { projectFrameworkSchema, projectRolesSchema } from "./project-ledger.js";
 
 export const PROJECTS_CAPABILITY = "projects.v1";
 export const PROJECT_APPROVAL_POLICY_MAX_CHARS = 4000;
@@ -103,6 +104,8 @@ export const projectSchema = createProjectSchema.omit({ requestId: true }).exten
   approvalPolicy: z.string().trim().max(PROJECT_APPROVAL_POLICY_MAX_CHARS).optional(),
   policyGeneration: z.number().int().nonnegative().optional(),
   observe: projectObserveSchema.optional(),
+  framework: projectFrameworkSchema.optional(),
+  roles: projectRolesSchema.optional(),
 });
 export const projectListSchema = z.object({ items: z.array(projectSchema) });
 export const projectEditSchema = z.union([

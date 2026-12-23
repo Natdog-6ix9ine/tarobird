@@ -193,7 +193,7 @@ async function fixture() {
   await writeDeviceCapabilitiesInTransaction(hub.db, { id: "owner_app", publicKey: "pk_owner_app", pairing: true, controller: false, interactiveDecision: true, source: "interactive-pairing" });
   const guard = async () => {};
   const project = await new Projects(hub, stateDir).create("owner", { requestId: "example", name: "Example", folders: [workspace], engine: "codex" },
-    { create: async () => ({ id: "source" }) as never }, guard);
+    { engineAvailable: () => true, create: async () => ({ id: "source" }) as never }, guard);
   project.executorId = "worker";
   await hub.db.run("UPDATE meta SET value=? WHERE key GLOB 'projects:v1:*' AND json_extract(value,'$.id')=?", [JSON.stringify(project), project.id]);
   const waitHandoff = vi.fn<BotMessages["waitHandoff"]>().mockResolvedValue({ status: "completed", text: "## Verified" });
