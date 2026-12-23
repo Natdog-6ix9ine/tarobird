@@ -513,7 +513,16 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
     await inEngine(execution?.engine, () => messageExecution.run(execution, () => handleCoreCardAction({ channel, bridge, runtime, stateDir: options.stateDir, instanceName: options.botId, event, createRunCard: createCoreRunCardController })));
   });
   channel.on("error", () => options.onWarning?.("gateway_dispatch_failed"));
-  const steering = gatewaySteering(bridge, runtime, channel, options.stateDir, options.engine);
+  const steerTurn = gatewaySteering(bridge, runtime, channel, options.stateDir, options.engine);
+  /** The ledger records the message that started a router turn. Text merged into
+   * that turn would be lost to it, so routers always take the next message in order. */
+  const steering: typeof steerTurn = async (method, raw) => {
+    if (!await projectRouterRole()) return steerTurn(method, raw);
+    if (method === "steer.status") return { supported: false, reason: "unsupported" };
+    if (method === "botMessage.steer.status") return { supported: false, reason: "unsupported_engine" };
+    if (method === "steer" || method === "botMessage.steer") return { outcome: "rejected", reason: "unsupported" };
+    return steerTurn(method, raw);
+  };
   const engineTasks = gatewayEngineTasks(bridge, channel, options.stateDir);
   const contextUsage = gatewayContextUsage(bridge, channel);
   const piSession = gatewayPiSession(bridge, channel, options.stateDir, options.botId);
