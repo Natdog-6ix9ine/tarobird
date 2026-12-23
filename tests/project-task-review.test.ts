@@ -145,6 +145,20 @@ it("sends a DeepSeek Harness escalation on Windows to the approval Bot, but not 
   expect(handoff).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the decision when the reviewer explains that no credentials are involved", async () => {
+  response.text = JSON.stringify({ risk_level: "low", user_authorization: "medium", outcome: "allow", rationale: "常规测试，无凭据读取。" });
+  await review();
+  await review();
+  expect((await action()).params.value).toMatchObject({ decision: "allow_once", projectAuto: true });
+});
+
+it.each([["Add a password field and a login token, see sa2_task_" + "7b7627aa".repeat(4), "pending"], ["Use password=hunter2secret", "owner"], ["Use sk-abcdef123456", "owner"]])(
+  "reads the task goal %s as %s", async (goal, state) => {
+    task.goal = goal;
+    await store.db.run("UPDATE sa2_tasks SET goal=?", [goal]);
+    expect(await review()).toMatchObject({ state });
+  });
+
 it.each(["deny", "escalate", "allow"])("returns the owner's decision for high risk with low authorization and a model %s", async outcome => {
   response.text = JSON.stringify({ risk_level: "high", user_authorization: "low", outcome, rationale: "Needs direct review." });
   expect(await review()).toEqual({ state: "pending" });

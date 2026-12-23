@@ -6,7 +6,11 @@ import type { AppPlatformTools } from "../codex/adapter.js";
 import { appToolRegistration } from "./app-tool-registration.js";
 import type { GatewayChannel } from "./channel.js";
 
-const failure = (error: string) => ({ text: JSON.stringify({ error }), isError: true });
+const HINTS: Record<string, string> = {
+  project_task_base_missing: "The goal names another task whose work is not merged. Put that task's id in basedOn, or leave the task out of the goal if it is not needed.",
+  project_task_base_invalid: "basedOn must be the id of a write task that has not failed or been cancelled, and only a write task can use it.",
+};
+const failure = (error: string, hint = HINTS[error]) => ({ text: JSON.stringify({ error, ...(hint ? { hint } : {}) }), isError: true });
 
 export function createProjectRouterTools(input: {
   role: ProjectRouterRole;
@@ -50,7 +54,8 @@ export function createProjectRouterTools(input: {
       const { operation } = parsed.data;
       if (!operations.includes(operation)) return failure("project_router_operation_denied");
       const data = PROJECT_ROUTER_PAYLOADS[operation].safeParse(parsed.data.data);
-      if (!data.success) return failure("project_router_invalid_data");
+      if (!data.success) return failure("project_router_invalid_data",
+        data.error.issues.slice(0, 5).map(issue => `${issue.path.join(".") || "data"}: ${issue.message}`).join("; ").slice(0, 500));
       try { return { text: JSON.stringify(await input.channel.projectRouter({ ...parsed.data, data: data.data }, signal)) }; }
       catch (error) { return failure(error instanceof Error ? error.message : "project_router_failed"); }
     }),

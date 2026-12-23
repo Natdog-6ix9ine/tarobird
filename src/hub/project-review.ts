@@ -132,6 +132,15 @@ export function hasSecretLikeContent(text: string): boolean {
   return redactSecrets(text) !== text || SECRET_PATTERN.test(text);
 }
 
+const SECRET_VALUE_PATTERN =
+  /(?:passw(?:or)?d|passphrase|密码|密钥|令牌|凭据)\\?["']?\s*[=:：]\s*\\?["']?(?=[^\s"',;，。]*\d)[\x21-\x7e]{6,}|:\/\/[^\s/]+@|[a-z\d+_-]{36,}|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|eyJ)[\w.+/-]{6,}|-----BEGIN [\w ]*KEY-----/i;
+
+/** For the owner's own task text, where "add a password field" is ordinary work: only an actual value counts, not the word or a Host id. */
+export function hasSecretValue(text: string): boolean {
+  const checked = text.replace(/\b(?:prj|req|sa2_task|client|gw)_[\da-f]{24,32}\b/g, "<id>");
+  return redactSecrets(checked) !== checked || SECRET_VALUE_PATTERN.test(checked);
+}
+
 export const sha256 = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 
 export const gateMessageId = (runId: string, nodeId: string, round: number) =>

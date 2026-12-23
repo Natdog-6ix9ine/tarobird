@@ -4,7 +4,7 @@ import type { BotMessages } from "./bot-messages.js";
 import { HubError } from "./errors.js";
 import { composeGuardianReviewPrompt, parseProjectVerdict, PROJECT_REVIEW_TIMEOUT_MS, type RiskLevel } from "./guardian-policy.js";
 import {
-  durableCardDecisionKey, ensureUpgradedReviewerPersona, hasSecretLikeContent, inspectHandoffActivity,
+  durableCardDecisionKey, ensureUpgradedReviewerPersona, hasSecretLikeContent, hasSecretValue, inspectHandoffActivity,
   liveTaskDecisionCardInTransaction, readDurableCardDecisionInTransaction, readTaskToolCardInTransaction,
   PROJECT_CARD_DELIVERY_TIMEOUT_MS, resolveWorkerSnapshot, sha256, withoutOwnPath, writeDurableCardDecisionInTransaction, type DurableCardDecision,
 } from "./project-review.js";
@@ -202,8 +202,11 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     if (response.status === "pending") return pending;
     const checked = await inspectHandoffActivity(store, owner, project.conversationId, project.botId, saved.reviewRequestId, messages, guardHandoff, saved.reviewerId);
     if (!checked.ok) return defer(checked.reason);
-    const verdict = response.status === "completed" && !response.truncated ? parseProjectVerdict(response.text) : undefined;
-    if (!verdict || hasSecretLikeContent(withoutOwnPath(JSON.stringify(verdict.reason), saved.task.worktree))) return defer("No usable approval verdict was received.");
+    const parsed = response.status === "completed" && !response.truncated ? parseProjectVerdict(response.text) : undefined;
+    if (!parsed) return defer("No usable approval verdict was received.");
+    // "Reads no credentials" is a normal reason. Such a text is not repeated to the owner, but the decision stands.
+    const verdict = hasSecretLikeContent(withoutOwnPath(JSON.stringify(parsed.reason), saved.task.worktree))
+      ? { ...parsed, reason: "The approval Bot's explanation is hidden because it mentions sensitive terms." } : parsed;
     if (verdict.decision !== "allow") return defer(verdict.reason, verdict.riskLevel);
 
     const queued = await db.transaction(async () => {
@@ -231,7 +234,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
 
 function taskPrompt(input: TaskReviewInput, worktree: string, permission: string, evidence: { untrustedEvidence: unknown; preTruncated: boolean }) {
   const { project, task, requirementText } = input;
-  if (hasSecretLikeContent(JSON.stringify([project.name, project.approvalPolicy, requirementText, task.title, task.goal, task.acceptance]))) {
+  if (hasSecretValue(JSON.stringify([project.name, project.approvalPolicy, requirementText, task.title, task.goal, task.acceptance]))) {
     return ownerResult("The task context may contain sensitive information.");
   }
   const prompt = composeGuardianReviewPrompt({

@@ -349,8 +349,11 @@ export class ProjectLedger {
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const { count } = (await this.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM sa2_tasks WHERE requirement_id=? AND kind!='merge'", [bound.id]))!;
         if (count + tasks.length > PROJECT_REQUIREMENT_MAX_TASKS) return conflict("project_requirement_task_limit");
-        for (const { kind, basedOn } of tasks) {
-          if (!basedOn) continue;
+        for (const { kind, basedOn, goal, acceptance } of tasks) {
+          if (!basedOn) {
+            if (kind === "write" && await this.namesUnmergedTask(projectId, `${goal}\n${acceptance}`)) return conflict("project_task_base_missing");
+            continue;
+          }
           const base = await this.task(projectId, basedOn);
           if (kind !== "write" || base.kind !== "write" || ["failed", "cancelled"].includes(base.status)) return conflict("project_task_base_invalid");
         }
@@ -465,14 +468,28 @@ export class ProjectLedger {
     return tasks;
   }
 
+  private async isMerged(taskId: string) {
+    return !!await this.db.get(`SELECT 1 FROM sa2_tasks m JOIN sa2_merge_approvals a ON a.id=m.approval_id
+      WHERE m.status='done' AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [taskId]);
+  }
+
+  /** A task that is told to use another task's branch cannot see it unless it also starts from there. */
+  private async namesUnmergedTask(projectId: string, text: string) {
+    const others = await this.db.all<{ id: string; branch: string | null }>(
+      "SELECT id,branch FROM sa2_tasks WHERE project_id=? AND kind='write' AND status NOT IN ('failed','cancelled')", [projectId]);
+    for (const { id, branch } of others) {
+      if ((text.includes(id) || (branch && text.includes(branch))) && !await this.isMerged(id)) return true;
+    }
+    return false;
+  }
+
   /** Unmerged work that comes along because a source task was built on top of it. */
   private async carriedTasks(projectId: string, sources: ProjectTask[]) {
     const seen = new Set(sources.map(task => task.id)), carried: ProjectTask[] = [];
     for (const source of sources) {
       for (let id = source.basedOn; id && !seen.has(id);) {
         seen.add(id);
-        if (await this.db.get(`SELECT 1 FROM sa2_tasks m JOIN sa2_merge_approvals a ON a.id=m.approval_id
-          WHERE m.status='done' AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [id])) break;
+        if (await this.isMerged(id)) break;
         const task = await this.task(projectId, id);
         carried.push(task);
         id = task.basedOn;

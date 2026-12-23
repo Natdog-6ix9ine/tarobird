@@ -244,6 +244,7 @@ it("holds a task until the task it builds on is done, starts from that branch, a
   const [base] = (await dispatch(first, [workItem("write", 1)])).tasks!;
   const second = await submit("Built on top");
   await expect(dispatch(second, [{ ...workItem("read", 2), basedOn: base!.id }])).rejects.toMatchObject({ code: "project_task_base_invalid" });
+  await expect(dispatch(second, [{ ...workItem("write", 2), goal: `Extend the work of ${base!.id}` }])).rejects.toMatchObject({ code: "project_task_base_missing" });
   const [top] = (await dispatch(second, [{ ...workItem("write", 2), basedOn: base!.id }])).tasks!;
   await ledger.sweep();
   const byId = async (id: string) => (await state(first.context)).tasks.find(task => task.id === id)!;

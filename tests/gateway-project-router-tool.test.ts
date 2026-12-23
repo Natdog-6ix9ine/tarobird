@@ -51,7 +51,7 @@ it("uses the frozen gateway turn, validates payloads and refuses calls after can
     const invoke = (args: unknown, name = "app_project") => tools.call({ name, arguments: args, callId: "call", sessionId: "session", abortSignal: new AbortController().signal });
     expect(await invoke({ ...request, conversationId: "forged" })).toEqual({ isError: true, text: '{"error":"project_router_invalid_request"}' });
     expect(await invoke({ ...request, operation: "merge.request", data: { taskIds: ["task"] } })).toMatchObject({ isError: true, text: '{"error":"project_router_operation_denied"}' });
-    expect(await invoke({ ...request, data: { contextMessageId: "forged" } })).toMatchObject({ isError: true, text: '{"error":"project_router_invalid_data"}' });
+    expect(await invoke({ ...request, data: { contextMessageId: "forged" } })).toMatchObject({ isError: true, text: expect.stringMatching(/project_router_invalid_data.*contextMessageId/) });
     expect(await invoke(request, "app_send_file")).toMatchObject({ isError: true });
     expect(requestLive).not.toHaveBeenCalled();
     expect(await invoke(request)).toEqual({ text: '{"revision":4}' });
