@@ -442,6 +442,7 @@ export type ComposeGuardianPromptInput = {
   ownerMessages?: readonly string[];
   ownerMessagesOmitted?: number;
   planContext?: GuardianPlanContext;
+  taskEscalation?: { ownerText: string; worktree: string };
   untrustedEvidence: unknown;
   preTruncated?: boolean;
   maxBytes?: number;
@@ -468,6 +469,11 @@ export function composeGuardianReviewPrompt(input: ComposeGuardianPromptInput): 
     ...(input.projectName ? [`Project name: ${JSON.stringify(input.projectName)}`] : []),
     ...(input.projectFolders?.length ? [`Project workspace folders: ${JSON.stringify(input.projectFolders)}`] : []),
     ...(input.workerPermission ? [`Execution Bot permission mode: ${JSON.stringify(input.workerPermission)}`] : []),
+    ...(input.taskEscalation ? [
+      `Only permitted working directory (including its subdirectories): ${JSON.stringify(input.taskEscalation.worktree)}`,
+      "Approval runs exactly this one command OUTSIDE the sandbox with full access. Ordinary project test, build and dependency install commands may be allowed only within this task's own worktree.",
+      "Do not allow any action that reaches outside this worktree, reads credentials, changes the system, merges, pushes, deletes branches/worktrees/remote refs, rewrites history or publishes. Escalate if unsure.",
+    ] : []),
     "<<< PROJECT WORKSPACE CONTEXT END",
   ];
 
@@ -478,7 +484,9 @@ export function composeGuardianReviewPrompt(input: ComposeGuardianPromptInput): 
     truncated = true;
   }
   const ownerList = input.ownerMessages ?? [];
-  if (!ownerList.length) {
+  if (input.taskEscalation) {
+    ownerLines.push(`Exact owner's requirement (JSON string): ${JSON.stringify(input.taskEscalation.ownerText)}`);
+  } else if (!ownerList.length) {
     ownerLines.push("(No direct owner messages recorded in the project SuperAgent conversation.)");
   } else {
     let remainingOwnerChars = 6000;
