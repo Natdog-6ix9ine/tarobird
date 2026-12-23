@@ -5,8 +5,12 @@ import { pathToFileURL } from "node:url";
 
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { PassThrough } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withProjectRouterIsolation } from "../src/core/project-router-isolation.js";
+import { NativeAppPipe } from "../src/codex/native-app-pipe.js";
 
 import {
   createDeepSeekHarnessProtocolOptions,
@@ -731,6 +735,54 @@ class BlockingProtocol extends FakeProtocol {
 }
 
 describe("DeepSeekHarnessHost", () => {
+  it("requires both a live router tool binding and guard acknowledgement before prompting", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "dsh-router-host-"));
+    roots.push(root);
+    const sharedHome = path.join(root, "shared");
+    await mkdir(path.join(sharedHome, "profiles", "web"), { recursive: true });
+    await writeFile(path.join(sharedHome, "settings.yaml"), "{}\n");
+    await writeFile(path.join(sharedHome, ".credentials.yaml"), "{}\n");
+    const input = new PassThrough(), output = new PassThrough();
+    const child = Object.assign(new FakeChild(), { stdio: [null, null, null, input, output] });
+    const protocol = new FakeProtocol();
+    const host = new DeepSeekHarnessHost({ executable: "fake-dsh", sharedHome, stateDir: path.join(root, "instance"), workspacePath: root,
+      spawnDsh: () => { setImmediate(() => child.stdout.emitData("dsh web: http://127.0.0.1:43123\n")); return child; }, protocolFactory: () => protocol, startupTimeoutMs: 1000 });
+    const sessionId = "router_session", requestId = randomUUID();
+    const restrict = vi.fn(async (_payload: unknown) => ({ isolated: false }));
+    const plugin = new NativeAppPipe(input, output, async (method, payload) => {
+      if (method === "install") return { installed: true };
+      if (method === "restrict-router") return restrict(payload);
+      throw new Error("unexpected method");
+    });
+    const prompt = () => withProjectRouterIsolation("requirement", "deepseek", () => host.request("session.prompt", { sessionId, requestId }));
+    const controller = new AbortController();
+    try {
+      await host.connect({ onMuxFrame: () => {}, onHostFrame: () => {} });
+      await expect(prompt()).rejects.toThrow("router_isolation_unavailable");
+      expect(restrict).not.toHaveBeenCalled();
+      expect(await host.installAppTools({ sessionId, sourceRpcId: requestId, signal: controller.signal, tools: {
+        definitions: [{ name: "app_project", description: "Project ledger", inputSchema: { type: "object" } }],
+        instructions: "", isRegistered: async () => false, register: async () => {}, call: async () => ({ text: "{}" }),
+      } })).toBe(true);
+      await expect(prompt()).rejects.toThrow("router_isolation_unavailable");
+      expect(protocol.requests).toEqual([]);
+      expect(restrict).toHaveBeenCalledExactlyOnceWith({ sessionId, allow: ["app_project", "read", "read_image", "glob", "grep"] });
+      restrict.mockRejectedValueOnce(new Error("guard unavailable"));
+      await expect(prompt()).rejects.toThrow("router_isolation_unavailable");
+      expect(protocol.requests).toEqual([]);
+      restrict.mockImplementationOnce(async () => {
+        expect(protocol.requests).toEqual([]);
+        return { isolated: true };
+      });
+      await expect(prompt()).resolves.toEqual({ accepted: true });
+      expect(protocol.requests).toEqual([{ method: "session.prompt", payload: { sessionId, requestId } }]);
+      controller.abort();
+      await expect(prompt()).rejects.toThrow("router_isolation_unavailable");
+      await expect(host.request("session.prompt", { sessionId: "ordinary" })).resolves.toEqual({ accepted: true });
+      expect(restrict).toHaveBeenCalledTimes(3);
+    } finally { plugin.close(); await host.close(); }
+  });
+
   it("surfaces contained protocol failures without logging the raw downlink frame", () => {
     const diagnostics: string[] = [];
     const options = createDeepSeekHarnessProtocolOptions((message) => diagnostics.push(message));

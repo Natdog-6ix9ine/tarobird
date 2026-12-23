@@ -1,4 +1,5 @@
 import { withProjectReviewIsolation, requiresProjectReviewIsolation } from "../src/core/project-review-isolation.js";
+import { currentProjectRouterIsolation, withProjectRouterIsolation } from "../src/core/project-router-isolation.js";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
@@ -76,12 +77,14 @@ describe("DeepSeek scoped native plugin", () => {
       tools: { register: (raw: unknown) => { const tool = raw as { name: string }; definitions.set(tool.name, tool); return () => { remove(); definitions.delete(tool.name); }; } },
       effect: (effect: () => (() => void)) => { disposers.push(effect()); },
     } };
-    const close = await connectDeepSeekAppPlugin({ agents: { get: (id) => id === agent.id ? agent : undefined, withInitiator }, get: (name) => services[name], on: (name, handler) => { hooks.set(name, handler); return () => { hooks.delete(name); }; }, effect: () => {} }, input, output);
+    let attachedAgent = agent;
+    const close = await connectDeepSeekAppPlugin({ agents: { get: (id) => id === attachedAgent.id ? attachedAgent : undefined, withInitiator }, get: (name) => services[name], on: (name, handler) => { hooks.set(name, handler); return () => { hooks.delete(name); }; }, effect: () => {} }, input, output);
     const call = vi.fn(async () => ({ text: "receipt" })), host = new NativeAppPipe(output, input, call);
     const install = (description = "send") => host.request("install", { sessionId: agent.id, definitions: [{ name: "app_send_file", description, inputSchema: { type: "object" } }] });
     const controller = new AbortController(), exec = { agent, callId: "call1", rootCallId: "call1", signal: controller.signal };
     const run = (execution = exec, argumentsOverride: unknown = args) => definitions.get("app_send_file").execute(argumentsOverride, execution);
     return { events, agent, args, exec, controller, sourceRpcId, call, host, install, run, definitions, remove, retirePrompt, goalGet, goalPause, services,
+      reattach: () => { attachedAgent = { ...agent }; return attachedAgent; },
       hooks,
       preStep: (turn = 1) => hooks.get("agent/pre-step")?.({ agent, turn, signal: controller.signal }, async () => ({ kind: "enter" })),
       steer: (extra: Record<string, unknown> = {}) => host.request("steer-prompt", { sessionId: agent.id, sourceRpcId, expectedTurn: 1, requestId: randomUUID(), text: "use new direction", clientTimeZone: "Asia/Shanghai", ...extra }),
@@ -105,6 +108,49 @@ describe("DeepSeek scoped native plugin", () => {
       expect(withProjectReviewIsolation("handoff_review_123", "deepseek", invoke)).toBe(true);
       expect(withProjectReviewIsolation("ordinary", "deepseek", invoke)).toBe(false);
     } finally { await fixtureState.close(); }
+  });
+  it("restricts direct and nested router executions, with native presentation and an immutable allow list", async () => {
+    const fixtureState = await fixture();
+    const restrict = (allow: string[]) => fixtureState.host.request("restrict-router", { sessionId: fixtureState.agent.id, allow });
+    const guard = vi.fn((_deny: (execution: { name: string; arguments: unknown; parent?: object }) => string | undefined) => vi.fn());
+    const presentAs = vi.fn(() => vi.fn());
+    try {
+      expect(await restrict(["app_project", "read"])).toEqual({ isolated: false });
+      Object.assign(fixtureState.agent.ctx.tools, { guard, presentAs });
+      expect(await restrict(["app_project", "read"])).toEqual({ isolated: true });
+      expect(await restrict(["read", "app_project"])).toEqual({ isolated: true });
+      expect(await restrict(["app_project", "write"])).toEqual({ isolated: false });
+      expect(await restrict(["app_project", "run_code"])).toEqual({ isolated: false });
+      expect(presentAs).toHaveBeenCalledExactlyOnceWith("native");
+      expect(guard).toHaveBeenCalledTimes(1);
+      const decide = guard.mock.calls[0]![0];
+      for (const parent of [undefined, {}]) {
+        for (const name of ["app_project", "read"]) expect(decide({ name, arguments: {}, parent })).toBeUndefined();
+        for (const name of ["run_code", "write", "bash", "web_fetch", "subagent", "app_send_file"]) {
+          expect(decide({ name, arguments: {}, parent })).toBe("project_router_tool_denied");
+        }
+      }
+      expect(await fixtureState.host.request("install", { sessionId: fixtureState.agent.id, definitions: [{ name: "app_project", description: "Project records", inputSchema: { type: "object" } }] })).toEqual({ installed: true });
+      const args = { requestId: "fixture", operation: "status", data: {} };
+      Object.assign(fixtureState.events[3]!.data, { name: "app_project", arguments: JSON.stringify(args) });
+      expect(await fixtureState.definitions.get("app_project").execute(args, fixtureState.exec)).toEqual({ text: "receipt" });
+      fixtureState.reattach();
+      expect(await restrict(["app_project"])).toEqual({ isolated: false });
+      expect(await restrict(["app_project", "read"])).toEqual({ isolated: true });
+      expect(guard).toHaveBeenCalledTimes(2);
+    } finally { await fixtureState.close(); }
+  });
+  it("does not enter a router turn on another engine or leak its allow list to other turns", async () => {
+    const run = vi.fn(currentProjectRouterIsolation);
+    expect(() => withProjectRouterIsolation("sa", "codex", run)).toThrow("router_isolation_unavailable");
+    expect(run).not.toHaveBeenCalled();
+    const [requirement, sa] = await Promise.all([
+      withProjectRouterIsolation("requirement", "deepseek", async () => { await Promise.resolve(); return run(); }),
+      withProjectRouterIsolation("sa", "deepseek", async () => { await Promise.resolve(); return run(); }),
+    ]);
+    expect(requirement).toEqual({ role: "requirement", allow: ["app_project", "read", "read_image", "glob", "grep"] });
+    expect(sa).toEqual({ role: "sa", allow: ["app_project"] });
+    expect(withProjectRouterIsolation(undefined, "codex", run)).toBeUndefined();
   });
   it.each([true, false])("installs the workbench alongside the current native App tools (widgets=%s)", async widgets => {
     const f = await fixture();

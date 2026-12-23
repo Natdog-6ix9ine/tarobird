@@ -1,5 +1,6 @@
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
+import { PROJECT_ROUTER_TOOL } from "../client-protocol/project-ledger.js";
 import type { AppPlatformTools } from "./adapter.js";
 import { NativeAppPipe } from "./native-app-pipe.js";
 
@@ -39,6 +40,17 @@ export class DeepSeekAppTools {
   async isolateReview(sessionId: string, signal?: AbortSignal): Promise<boolean> {
     const result = await this.pipe.request("isolate-review", { sessionId }, signal, 30_000);
     return z.object({ isolated: z.literal(true) }).strict().safeParse(result).success;
+  }
+
+  async restrictRouter(sessionId: string, allow: readonly string[], signal?: AbortSignal): Promise<boolean> {
+    const result = await this.pipe.request("restrict-router", { sessionId, allow }, signal, 30_000);
+    return z.object({ isolated: z.literal(true) }).strict().safeParse(result).success;
+  }
+
+  hasRouterBinding(sessionId: string, sourceRpcId: string): boolean {
+    const binding = this.bindings.get(sourceRpcId);
+    return this.pipe.available && !!binding && !binding.signal.aborted && binding.sessionId === sessionId
+      && binding.tools.definitions.length === 1 && binding.tools.definitions[0]?.name === PROJECT_ROUTER_TOOL;
   }
 
   async install(input: DeepSeekAppToolBinding): Promise<boolean> {

@@ -15,6 +15,8 @@ import { localAsrAgentInstruction, cloudAsrAgentInstruction } from "../core/agen
 import { withChannelProfile } from "./platform-profile.js";
 import { preflightCoreDeliveryPath, resolveCoreDeliveryRoots } from "../core/delivery-preflight.js";
 import { appToolRegistration } from "./app-tool-registration.js";
+import { currentProjectRouterIsolation } from "../core/project-router-isolation.js";
+import { createProjectRouterTools } from "./project-router-tool.js";
 import { APP_CAPABILITIES, appAgentInstructions, appCapabilityInstructions, appTurnInstructions, type AppInstructionOptions } from "./agent-instructions.js";
 import { GatewayArtifactUploadError, type GatewayChannel } from "./channel.js";
 import { GatewayReceipts } from "./receipts.js";
@@ -129,7 +131,7 @@ const toolVersion = hash(JSON.stringify(workbenchDefinitions)), batchToolVersion
 const result = (value: unknown, isError = false) => ({ text: JSON.stringify(value), ...(isError ? { isError: true } : {}) });
 
 export function createAppPlatformTools(input: {
-  channel: Pick<GatewayChannel, "sendArtifact" | "sendArtifactBatch"> & Partial<Pick<GatewayChannel, "sendWidget" | "workbench" | "workbenchScreenshot" | "workbenchImage" | "workbenchContext" | "workbenchContextOmitted" | "canvasAgentTools" | "canvasAgentCall" | "supportsCanvasAgent">>;
+  channel: Pick<GatewayChannel, "sendArtifact" | "sendArtifactBatch"> & Partial<Pick<GatewayChannel, "sendWidget" | "workbench" | "workbenchScreenshot" | "workbenchImage" | "workbenchContext" | "workbenchContextOmitted" | "canvasAgentTools" | "canvasAgentCall" | "supportsCanvasAgent" | "projectRouter">>;
   stateDir: string;
   conversationId: string;
   replyTo?: string;
@@ -147,6 +149,11 @@ export function createAppPlatformTools(input: {
   receipts: Pick<GatewayReceipts, "run">;
   signal: AbortSignal;
 }): AppPlatformTools {
+  const router = currentProjectRouterIsolation();
+  if (router) {
+    if (!input.channel.projectRouter) throw new Error("router_isolation_unavailable");
+    return createProjectRouterTools({ ...input, role: router.role, channel: { projectRouter: input.channel.projectRouter.bind(input.channel) } });
+  }
   // A persistent CLI's stdio reader may still run in the first turn's async
   // context. Capture this request once, including all restored schema versions.
   const inTurn = AsyncLocalStorage.snapshot();

@@ -1,0 +1,59 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { PROJECT_ROUTER_PAYLOADS, PROJECT_ROUTER_PERMISSIONS, PROJECT_ROUTER_TOOL, projectRouterRequestSchema, type ProjectRouterRole } from "../client-protocol/project-ledger.js";
+import type { AppPlatformTools } from "../codex/adapter.js";
+import { appToolRegistration } from "./app-tool-registration.js";
+import type { GatewayChannel } from "./channel.js";
+
+const failure = (error: string) => ({ text: JSON.stringify({ error }), isError: true });
+
+export function createProjectRouterTools(input: {
+  role: ProjectRouterRole;
+  channel: Pick<GatewayChannel, "projectRouter">;
+  stateDir: string;
+  signal: AbortSignal;
+  turnInstructions?: string;
+}): AppPlatformTools {
+  const inTurn = AsyncLocalStorage.snapshot();
+  const operations = PROJECT_ROUTER_PERMISSIONS[input.role];
+  const payloadSchemas = Object.fromEntries(operations.map(operation => {
+    const { $schema: _dialect, ...schema } = z.toJSONSchema(PROJECT_ROUTER_PAYLOADS[operation], { io: "input" });
+    return [operation, schema];
+  }));
+  const definitions = [{
+    name: PROJECT_ROUTER_TOOL,
+    description: `Operate the Host project ledger. Allowed operations: ${operations.join(", ")}. Reuse the same requestId and arguments when reconciling a retry. The Host supplies the current conversation and input message.`,
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["requestId", "operation", "data"],
+      properties: {
+        requestId: { type: "string", description: "1-128 ASCII letters, digits, underscores or hyphens." },
+        operation: { type: "string", enum: operations },
+        data: { type: "object", additionalProperties: true, description: `Payload schemas by operation: ${JSON.stringify(payloadSchemas)}` },
+      },
+    },
+  }];
+  const toolVersion = createHash("sha256").update(JSON.stringify(definitions)).digest("hex");
+  const tools: AppPlatformTools = {
+    definitions,
+    instructions: "This is a project router turn. Use app_project for project operations. Do not emit other App tool directives.",
+    turnInstructions: input.turnInstructions,
+    isRegistered: async sessionId => (await appToolRegistration(input.stateDir, sessionId).read(null))?.toolVersion === toolVersion,
+    forSession: async sessionId => await tools.isRegistered(sessionId) ? tools : undefined,
+    register: async sessionId => appToolRegistration(input.stateDir, sessionId).write({ toolVersion }),
+    call: async call => inTurn(async () => {
+      const signal = AbortSignal.any([input.signal, call.abortSignal]);
+      if (signal.aborted) return failure("turn_ended");
+      if (call.name !== PROJECT_ROUTER_TOOL) return failure("project_router_tool_denied");
+      const parsed = projectRouterRequestSchema.safeParse(call.arguments);
+      if (!parsed.success) return failure("project_router_invalid_request");
+      const { operation } = parsed.data;
+      if (!operations.includes(operation)) return failure("project_router_operation_denied");
+      const data = PROJECT_ROUTER_PAYLOADS[operation].safeParse(parsed.data.data);
+      if (!data.success) return failure("project_router_invalid_data");
+      try { return { text: JSON.stringify(await input.channel.projectRouter({ ...parsed.data, data: data.data }, signal)) }; }
+      catch (error) { return failure(error instanceof Error ? error.message : "project_router_failed"); }
+    }),
+  };
+  return tools;
+}

@@ -1,4 +1,5 @@
 import { CHAT_DRAFT_CAPABILITY } from "../client-protocol/bot-draft.js";
+import type { ProjectRouterRequest } from "../client-protocol/project-ledger.js";
 import { agentHandoffDirectorySchema } from "../client-protocol/agent-handoff.js";
 import { WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY, isSlidesRequest, designOperationCapability, workbenchDesignError } from "../client-protocol/workbench-design.js";
 import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchReceiptSchema, workbenchPublishedSource, workbenchContextSchema, workbenchContextOmittedSchema, type WorkbenchSource, type WorkbenchRequest, type WorkbenchContext, type WorkbenchContextOmitted } from "../client-protocol/workbench.js";
@@ -237,6 +238,11 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     const turn = context.getStore();
     if (!turn?.messageId || !this.transport.capabilities.includes(WORKBENCH_CAPABILITY) || turn.botSource || turn.groupDiscussion) return undefined;
     return turn.workbench;
+  }
+  async projectRouter(request: ProjectRouterRequest, signal?: AbortSignal) {
+    const turn = context.getStore();
+    if (!turn?.messageId) throw new Error("project_router_context_unavailable");
+    return await this.transport.requestLive("project.router", { conversationId: turn.conversationId, contextMessageId: turn.messageId, request }, signal);
   }
   async workbench(request: WorkbenchRequest, signal?: AbortSignal) {
     const turn = context.getStore();
