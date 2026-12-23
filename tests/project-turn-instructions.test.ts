@@ -192,7 +192,9 @@ it("scopes every SuperAgent turn to its project, not another chat with the same 
     const stateDir = path.join(host, "bots", botId);
     const file = botInstructionsPath(stateDir);
     const generated = await readFile(file, "utf8");
-    expectAppApproval(generated);
+    // Source framework approvals are cards in this chat, not in the workflow panel.
+    expect(generated).toContain("点本对话中的审批卡片");
+    expect(generated).not.toContain("工作流待审批面板");
     expect(generated).toContain(PROJECT_FRAMEWORK_PERSONAS.sa);
     expect(generated).toContain("app_project");
     vi.stubEnv("TAROBOT_HOST_DIR", host);

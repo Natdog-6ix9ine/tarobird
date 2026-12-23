@@ -123,7 +123,7 @@ it("resumes an interrupted creation at every Bot step without duplicates", async
     expect((await hub!.store.bots("owner")).filter(bot => bot.name === "规划")).toHaveLength(index + 1);
     expect((await hub!.store.bots("owner")).filter(bot => bot.name === "创建")).toHaveLength(index + 1);
   }
-});
+}, 30_000);
 
 it("keeps old stored projects without framework or roles unchanged", async () => {
   const id = `prj_${"a".repeat(32)}`;

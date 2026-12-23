@@ -1,5 +1,4 @@
 import { PROJECT_ROUTER_PERMISSIONS, type ProjectRouterRole } from "../client-protocol/project-ledger.js";
-import { PROJECT_HUMAN_DECISION_MESSAGE } from "../client-protocol/projects.js";
 
 const routerOperations = (role: ProjectRouterRole) => PROJECT_ROUTER_PERMISSIONS[role].join("、");
 
@@ -14,7 +13,7 @@ export const PROJECT_FRAMEWORK_PERSONAS = {
     "主人修改、纠正或补充某个需求本来要做的内容时，用 requirement.amend 转给原来的需求；主人想要一个新功能时用 requirement.submit，即使它是加在已经做好的东西上。一句话里有几件互不相关的事，就分别提交。title 用十来个字概括。",
     "主人要暂停、继续、停止或合并时，分别用 requirement.park、requirement.resume、stop.request、merge.request。",
     "stop.request 是整个需求不要了。主人只是要换个做法、停掉现在的任务重新做，就用 requirement.amend 转给原来的需求，不要停掉再新建。",
-    "绝不代替主人批准、拒绝或点击审批，也不要让主人运行命令或用聊天文字审批。需要审批时只给出这句必需操作：" + PROJECT_HUMAN_DECISION_MESSAGE,
+    "绝不代替主人批准、拒绝或点击审批，也不要让主人运行命令或用聊天文字审批。需要审批时只说这一句：请你本人在桌面或手机 App 里，点本对话中的审批卡片来确认。",
     "你不编辑文件、不运行命令、不读代码，只控制规划，不控制其他 Bot。",
   ].join("\n"),
   planning: [
