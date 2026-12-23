@@ -12,6 +12,7 @@ import {
   type ProjectRouterRequest, type ProjectRouterRole, type ProjectTask, type Requirement, type RequirementQuestion,
 } from "../client-protocol/project-ledger.js";
 import { isRunActive, nativeRun, runSummarySchema } from "../client-protocol/run.js";
+import { PROJECT_TASK_RULES } from "./project-framework-personas.js";
 import { ProjectGitError } from "./project-git.js";
 import { approvalButtons, closedLedgerCard, failureText, gitReason, ledgerCard, reviewReason, SENSITIVE_REVIEW, type LedgerCardInput } from "./project-ledger-cards.js";
 import type { ProjectLedgerGit } from "./project-ledger-git.js";
@@ -19,11 +20,13 @@ import type { TaskReviewResult } from "./project-task-review.js";
 import { HubError, HubStore, newId } from "./store.js";
 
 const definition = z.object({ id: idSchema, botId: idSchema, conversationId: idSchema, framework: z.literal(PROJECT_FRAMEWORK),
-  roles: projectRolesSchema, folders: z.array(z.string()).min(1), memory: z.string(), archived: z.boolean().default(false) });
+  roles: projectRolesSchema, folders: z.array(z.string()).min(1), memory: z.string(), archived: z.boolean().default(false),
+  workers: z.array(z.object({ id: idSchema, name: z.string() })).default([]), approvalBotId: idSchema.optional() });
 export type SourceProject = z.infer<typeof definition> & { ownerId: string };
 type Source = { hostId: string; hostName: string };
 export type ProjectMergeApproval = { id: string; taskIds: string[]; originalText: string; ownerMessageId: string; createdAt: number; acceptedAt?: number; cancelledAt?: number };
 type Decision = { id: string; requirementId: string; text: string; revision: number; createdAt: number };
+type MemoryView = { specs: { requirementId: string; seq: number; title: string; spec?: string }[]; decisions: Decision[]; note?: string };
 type Memory = { specs: { requirementId: string; seq: number; title: string; spec: string }[]; decisions: Decision[] };
 export type LedgerTaskCard = { ownerId: string; projectId: string; requirementText: string; messageId: string;
   task: Required<Pick<ProjectTask, "id" | "attempts" | "botId" | "conversationId" | "inputMessageId" | "title" | "goal" | "acceptance">> };
@@ -39,11 +42,30 @@ export interface ProjectLedgerOptions {
 }
 
 /** `yourRequirementId` is the one requirement the calling planning or requirement conversation belongs to. */
-export type ProjectLedgerState = { projectId: string; yourRequirementId?: string; revision: number; requirements: Requirement[]; tasks: ProjectTask[];
+/** `workers` are the Bots the owner added to this project; planning may give them tasks. */
+export type ProjectLedgerState = { projectId: string; yourRequirementId?: string; revision: number; workers: { id: string; name: string }[]; requirements: Requirement[]; tasks: ProjectTask[];
   questions: RequirementQuestion[]; pendingApprovals: ProjectMergeApproval[] };
-export type ProjectRouterResult = { ok: boolean; revision: number; code?: "stale_revision"; state?: ProjectLedgerState;
+/** What routers see. A tool result has to fit the engine's inline limit (50,000 bytes for dsh), so this is an index: details come from report.read and memory.read. */
+export type ProjectOverview = Omit<ProjectLedgerState, "requirements" | "tasks" | "pendingApprovals"> & {
+  requirements: (Pick<Requirement, "id" | "title" | "originalText" | "spec" | "status"> & { label: string })[];
+  tasks: (Pick<ProjectTask, "id" | "requirementId" | "kind" | "title" | "status" | "botId" | "branch" | "basedOn" | "attempts" | "round" | "verified"> & { merged?: boolean })[];
+  pendingApprovals: Pick<ProjectMergeApproval, "id" | "taskIds">[]; note: string };
+export type ProjectRouterResult = { ok: boolean; revision: number; code?: "stale_revision"; state?: ProjectOverview;
   requirement?: Requirement; question?: RequirementQuestion; task?: ProjectTask; approval?: ProjectMergeApproval;
-  tasks?: ProjectTask[]; memory?: Memory; label?: string };
+  tasks?: ProjectTask[]; memory?: MemoryView; label?: string };
+
+/** Read again each time, so a retry needs no stored answer. */
+const READS: readonly string[] = ["status", "report.read", "memory.read"];
+const OVERVIEW_REQUIREMENTS = 20;
+const MEMORY_SPEC_CHARS = 10_000;
+const MEMORY_DECISION_CHARS = 3000;
+const clip = (value: string, max: number) => value.length > max ? `${value.slice(0, max)}…（已截短）` : value;
+/** Index of the first row that still fits when the newest rows are kept. */
+const newestFrom = (lengths: number[], budget: number) => {
+  let start = lengths.length;
+  for (let left = budget; start > 0 && (left -= lengths[start - 1]!) >= 0;) start--;
+  return start;
+};
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const noticeKey = (noticeId: string) => `sa2_notice_${hash(noticeId).slice(0, 40)}`;
@@ -145,17 +167,59 @@ export class ProjectLedger {
 
   private async state(projectId: string, yours?: string): Promise<ProjectLedgerState> {
     return { projectId, ...(yours ? { yourRequirementId: yours } : {}), revision: (await this.revision(projectId)).revision,
-      requirements: (await this.db.all<Requirement>(`SELECT ${requirementColumns} FROM sa2_requirements WHERE project_id=? ORDER BY seq`, [projectId])).map(withoutNulls),
+      workers: await this.taskWorkers(projectId), requirements: (await this.db.all<Requirement>(`SELECT ${requirementColumns} FROM sa2_requirements WHERE project_id=? ORDER BY seq`, [projectId])).map(withoutNulls),
       tasks: (await this.db.all<ProjectTask>(`SELECT ${taskColumns} FROM sa2_tasks WHERE project_id=? ORDER BY rowid`, [projectId])).map(taskRecord),
       questions: (await this.db.all<RequirementQuestion>(`SELECT ${questionColumns} FROM sa2_questions WHERE project_id=? ORDER BY rowid`, [projectId])).map(questionRecord),
       pendingApprovals: (await this.db.all<ProjectMergeApproval>(`SELECT ${approvalColumns} FROM sa2_merge_approvals
         WHERE project_id=? AND accepted_at IS NULL AND cancelled_at IS NULL ORDER BY rowid`, [projectId])).map(approvalRecord) };
   }
 
-  /** The SA would pass on every question it can see, so it gets only those the owner was already asked. */
-  private async ownerState(projectId: string): Promise<ProjectLedgerState> {
-    const state = await this.state(projectId);
-    return { ...state, questions: state.questions.filter(question => question.status === "asked" || question.status === "answered") };
+  /** Bots the owner added besides the built-in roles. The approval Bot stays independent of the work it reviews. */
+  private async taskWorkers(projectId: string) {
+    const row = await this.db.get<{ value: string }>(`SELECT m.value FROM meta m JOIN sa2_projects p ON p.project_id=?
+      WHERE m.key GLOB 'projects:v1:*' AND json_extract(m.value,'$.id')=p.project_id`, [projectId]);
+    const project = row ? definition.safeParse(JSON.parse(row.value)).data : undefined;
+    const taken = new Set([project?.botId, project?.approvalBotId, ...Object.values(project?.roles ?? {})]);
+    const workers = [];
+    for (const { id, name } of project?.workers ?? []) {
+      if (!taken.has(id) && await this.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL AND COALESCE(role,'') NOT IN ('worker','dispatcher')", [id])) workers.push({ id, name });
+    }
+    return workers;
+  }
+
+  private async overview(projectId: string, yours?: string): Promise<ProjectOverview> {
+    const state = await this.state(projectId, yours);
+    const merged = new Set<string>();
+    for (const task of state.tasks) if (task.kind === "write" && task.status === "done" && await this.isMerged(task.id)) merged.add(task.id);
+    // Finished requirements leave the list only when nothing of theirs is still waiting to be merged.
+    const recent = new Set(state.requirements.slice(-OVERVIEW_REQUIREMENTS).map(({ id }) => id));
+    const open = new Set(state.tasks.filter(task => task.kind === "write" && task.status === "done" && !merged.has(task.id)).map(task => task.requirementId));
+    const shown = state.requirements.filter(({ id, status }) => id === yours || recent.has(id) || open.has(id) || !["done", "cancelled"].includes(status));
+    const visible = new Set(shown.map(({ id }) => id));
+    const hidden = state.requirements.length - shown.length;
+    return { projectId, ...(yours ? { yourRequirementId: yours } : {}), revision: state.revision, workers: state.workers,
+      requirements: shown.map(({ id, seq, title, originalText, spec, status }) => ({ id, label: requirementLabel(seq), title, status,
+        originalText: clip(originalText, id === yours ? 4000 : 160), ...(id === yours && spec ? { spec: clip(spec, 5000) } : {}) })),
+      tasks: state.tasks.filter(task => visible.has(task.requirementId)).map(({ id, requirementId, kind, title, status, botId, branch, basedOn, attempts, round, verified }) =>
+        ({ id, requirementId, kind, title, status, ...(botId ? { botId } : {}), ...(branch ? { branch } : {}), ...(basedOn ? { basedOn } : {}), attempts, round, verified,
+          ...(kind === "write" && status === "done" ? { merged: merged.has(id) } : {}) })),
+      // The SA would pass on every question it can see, so it gets only those the owner was already asked. Old answers of other requirements are in their specifications.
+      questions: state.questions.filter(({ requirementId, status }) => requirementId === yours || status === "asked" || (yours && status === "prepared"))
+        .map(question => question.answer ? { ...question, answer: clip(question.answer, 1000) } : question),
+      pendingApprovals: state.pendingApprovals.map(({ id, taskIds }) => ({ id, taskIds })),
+      note: `这里只是清单。任务的目标、验收标准和结果用 report.read 看，需求规格和决定用 memory.read 看。${hidden ? `另有 ${hidden} 个更早已结束的需求没有列出。` : ""}` };
+  }
+
+  private async memoryView(projectId: string, requirementId?: string): Promise<MemoryView> {
+    const { specs, decisions } = await this.memory(projectId);
+    if (requirementId) {
+      await this.requirement(projectId, requirementId);
+      return { specs: specs.filter(spec => spec.requirementId === requirementId), decisions: decisions.filter(decision => decision.requirementId === requirementId) };
+    }
+    const full = newestFrom(specs.map(({ spec }) => spec.length), MEMORY_SPEC_CHARS);
+    const kept = newestFrom(decisions.map(({ text }) => text.length), MEMORY_DECISION_CHARS);
+    return { specs: specs.map(({ spec, ...rest }, index) => index < full ? rest : { ...rest, spec }), decisions: decisions.slice(kept),
+      ...(full || kept ? { note: "只列出最近的规格全文和决定。要看其他需求的，用 memory.read 并带上它的 requirementId。" } : {}) };
   }
 
   private async memory(projectId: string): Promise<Memory> {
@@ -211,7 +275,7 @@ export class ProjectLedger {
       }
       await this.db.run("INSERT OR IGNORE INTO sa2_projects(project_id,owner_id) VALUES(?,?)", [projectId, project.ownerId]);
       const result = await this.operate({ project, role, bound, context, contextMessageId, operation, data, events, stops, source });
-      await this.db.run("INSERT INTO sa2_requests VALUES(?,?,?,?)", [projectId, requestId, fingerprint, JSON.stringify(result)]);
+      if (!READS.includes(operation)) await this.db.run("INSERT INTO sa2_requests VALUES(?,?,?,?)", [projectId, requestId, fingerprint, JSON.stringify(result)]);
       return result;
     });
     this.store.emitCommitted(events);
@@ -230,14 +294,18 @@ export class ProjectLedger {
     switch (operation) {
       case "status":
         PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        return { ok: true, revision: rev.revision, state: role === "sa" ? await this.ownerState(projectId) : await this.state(projectId, bound?.id) };
+        return { ok: true, revision: rev.revision, state: await this.overview(projectId, bound?.id) };
       case "report.read": {
         const { taskId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        return { ok: true, revision: rev.revision, task: await this.task(projectId, taskId) };
+        const task = await this.task(projectId, taskId);
+        // The verdict and test results are at the end of a report.
+        if (task.result && task.result.length > 10_000) task.result = `（前面已截短）…${task.result.slice(-10_000)}`;
+        return { ok: true, revision: rev.revision, task };
       }
-      case "memory.read":
-        PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        return { ok: true, revision: rev.revision, memory: await this.memory(projectId) };
+      case "memory.read": {
+        const { requirementId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
+        return { ok: true, revision: rev.revision, memory: await this.memoryView(projectId, requirementId) };
+      }
       case "requirement.submit": {
         const { title } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const originalText = this.ownerText(context, project);
@@ -346,11 +414,18 @@ export class ProjectLedger {
       }
       case "task.dispatch": {
         const { expectedRevision, tasks } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId, bound?.id) };
+        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.overview(projectId, bound?.id) };
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const { count } = (await this.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM sa2_tasks WHERE requirement_id=? AND kind!='merge'", [bound.id]))!;
         if (count + tasks.length > PROJECT_REQUIREMENT_MAX_TASKS) return conflict("project_requirement_task_limit");
-        for (const { kind, basedOn, goal, acceptance } of tasks) {
+        // Planning likes to add work for a Bot that does not exist yet. Only new words from the owner (status "ready") open the requirement for more.
+        const kinds = new Set(tasks.map(task => task.kind as string));
+        if (bound.status !== "ready") for (const { kind } of await this.db.all<{ kind: string }>(
+          "SELECT DISTINCT kind FROM sa2_tasks WHERE requirement_id=? AND kind!='merge' AND status NOT IN ('failed','cancelled')", [bound.id])) kinds.add(kind);
+        if (kinds.has("create_bot") && kinds.size > 1) return conflict("project_task_bot_unconfirmed");
+        const workers = await this.taskWorkers(projectId);
+        for (const { kind, basedOn, botId, goal, acceptance } of tasks) {
+          if (botId && (kind === "create_bot" || !workers.some(worker => worker.id === botId))) return conflict("project_task_bot_invalid");
           if (!basedOn) {
             if (kind === "write" && await this.namesUnmergedTask(projectId, `${goal}\n${acceptance}`)) return conflict("project_task_base_missing");
             continue;
@@ -365,7 +440,7 @@ export class ProjectLedger {
       }
       case "task.rework": {
         const { expectedRevision, taskId, goal, acceptance } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId, bound?.id) };
+        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.overview(projectId, bound?.id) };
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const task = await this.task(projectId, taskId);
         if (task.requirementId !== bound.id) return missing("project_task_not_found");
@@ -398,6 +473,13 @@ export class ProjectLedger {
         const { taskIds } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const originalText = this.ownerText(context, project);
         const sources = await this.mergeSources(projectId, taskIds);
+        // One card per set of work: a repeated request keeps the card, a wider one replaces it.
+        const waiting = (await this.db.all<ProjectMergeApproval>(`SELECT ${approvalColumns} FROM sa2_merge_approvals
+          WHERE project_id=? AND accepted_at IS NULL AND cancelled_at IS NULL`, [projectId])).map(approvalRecord)
+          .filter(approval => approval.taskIds.every(taskId => taskIds.includes(taskId)));
+        const same = waiting.find(approval => approval.taskIds.length === taskIds.length);
+        if (same) return { ok: true, revision: rev.revision, approval: same };
+        for (const approval of waiting) await this.cancelApproval(approval.id);
         const id = newId("sa2_approval");
         await this.db.run("INSERT INTO sa2_merge_approvals(id,project_id,task_ids_json,owner_message_id,original_text,created_at) VALUES(?,?,?,?,?,?)",
           [id, projectId, JSON.stringify(taskIds), contextMessageId, originalText, time]);
@@ -449,9 +531,9 @@ export class ProjectLedger {
     return sent.message.id;
   }
 
-  private async queueTask(project: SourceProject, requirement: Requirement, task: Pick<ProjectTask, "kind" | "title" | "goal" | "acceptance" | "basedOn">, approvalId?: string) {
+  private async queueTask(project: SourceProject, requirement: Requirement, task: Pick<ProjectTask, "kind" | "title" | "goal" | "acceptance" | "basedOn" | "botId">, approvalId?: string) {
     const id = newId("sa2_task"), now = this.now();
-    const botId = task.kind === "create_bot" ? project.roles.creator : project.roles.executor;
+    const botId = task.kind === "create_bot" ? project.roles.creator : task.botId ?? project.roles.executor;
     await this.db.run(`INSERT INTO sa2_tasks(id,project_id,requirement_id,kind,title,goal,acceptance,status,bot_id,based_on,approval_id,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?)`, [id, project.id, requirement.id, task.kind, task.title, task.goal, task.acceptance, botId, task.basedOn ?? null, approvalId ?? null, now, now]);
     return this.task(project.id, id);
@@ -469,9 +551,16 @@ export class ProjectLedger {
     return tasks;
   }
 
-  private async isMerged(taskId: string) {
-    return !!await this.db.get(`SELECT 1 FROM sa2_tasks m JOIN sa2_merge_approvals a ON a.id=m.approval_id
-      WHERE m.status='done' AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [taskId]);
+  /** Work that was returned and changed after its merge counts as unmerged again. */
+  private async isMerged(taskId: string): Promise<boolean> {
+    const own = await this.db.get(`SELECT 1 FROM sa2_tasks m JOIN sa2_merge_approvals a ON a.id=m.approval_id
+      WHERE m.status='done' AND m.created_at>=(SELECT updated_at FROM sa2_tasks WHERE id=?)
+      AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [taskId, taskId]);
+    if (own) return true;
+    // It also reached the main branch inside merged work that started from its finished state.
+    for (const { id } of await this.db.all<{ id: string }>(`SELECT t.id FROM sa2_tasks t JOIN conversations c ON c.id=t.conversation_id
+      WHERE t.based_on=? AND c.created_at>=(SELECT updated_at FROM sa2_tasks WHERE id=?)`, [taskId, taskId])) if (await this.isMerged(id)) return true;
+    return false;
   }
 
   /** A task that is told to use another task's branch cannot see it unless it also starts from there. */
@@ -848,6 +937,7 @@ export class ProjectLedger {
       }
       if (task.kind === "write" || task.kind === "read")
         text += "\n\n报告最后单独一行写「任务结果：完成」或「任务结果：未完成」。有验收标准没满足，或者被卡住没法继续，就写未完成，并说明需要主人决定什么。";
+      if (task.kind !== "create_bot" && task.botId !== project.roles.executor) text += `\n\n执行规则：\n${PROJECT_TASK_RULES}`;
       if (task.result) text += `\n\n上一次的结果：\n${task.result}`;
       await this.turnTransaction(async events => {
         const fresh = await this.workingTask(task.id);
@@ -1022,11 +1112,11 @@ export class ProjectLedger {
       const { seq } = await this.requirement(task.projectId, task.requirementId);
       const key = `${task.id}_${task.round}_${task.attempts}`;
       const caption = status === "needs_decision" ? `任务需要你决定（已尝试 ${task.attempts} 次）` : status === "done" ? task.kind === "create_bot" ? "Bot 草案待你确认" : "任务完成" : "任务已停止";
-      const next = status === "needs_decision" ? "\n\n告诉我怎么处理就行，比如修改要求、重试或停止。" : status === "done" && task.kind === "write" ? "\n\n要合并到主分支，直接告诉我。" : "";
+      const next = status === "needs_decision" ? "\n\n告诉我怎么处理就行，比如修改要求、重试或停止。" : status !== "done" ? "" : task.kind === "write" ? "\n\n要合并到主分支，直接告诉我。" : task.kind === "create_bot" ? "\n\n你确认创建以后，直接告诉我要它做什么。" : "";
       await this.notice(task.projectId, `result_${key}`, "owner", `${requirementLabel(seq)} · ${caption}：${task.title}${result ? `\n\n${result}` : ""}${next}`);
       if (status !== "cancelled") await this.notice(task.projectId, `outcome_${key}`, "planning",
-        `任务 ${task.id}「${task.title}」${status === "done" ? "已完成" : "没有完成，正在等主人决定"}。\n\n${result ?? ""}\n\n`
-        + (status === "done" ? "结果满足规格就不用再做什么，直接结束。确实缺了规格里的内容，才用 task.rework 退回；后续依赖它的任务可以现在派发。" : "主人已收到通知，等主人的话转过来再处理。"), task.requirementId);
+        `任务 ${task.id}「${task.title}」${status !== "done" ? "没有完成，正在等主人决定" : task.kind === "create_bot" ? "的草案已经交给主人确认，Bot 还没有创建" : "已完成"}。\n\n${result ?? ""}\n\n`
+        + (status === "done" && task.kind === "create_bot" ? "草案符合主人的要求就直接结束，不要派发别的任务。主人确认创建以后，会自己说要它做什么。" : status === "done" ? "结果满足规格就不用再做什么，直接结束。确实缺了规格里的内容，才用 task.rework 退回；后续依赖它的任务可以现在派发。" : "主人已收到通知，等主人的话转过来再处理。"), task.requirementId);
     }
     await this.finishRequirement(task.requirementId);
     await this.bump(task.projectId);

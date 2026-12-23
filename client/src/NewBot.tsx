@@ -35,7 +35,7 @@ const manualModelOption = " custom model ";
 
 export function NewBot({ hostName, localHost = false, connection, close, chat, setup, selecting = false, proposal, destination, general }: { hostName?: string; localHost?: boolean; connection: HubConnection; close: () => void; chat: (bot: Bot) => void; selecting?: boolean; setup?: (bot: Bot, features: IntegrationFeature[]) => void; proposal?: BotDraft | ProjectBotDraft; destination?: ProjectDestination; general?: boolean }) {
   const [approval, setApproval] = useState(!!destination?.approval);
-  const [persona, setPersona] = useState("");
+  const [persona, setPersona] = useState(proposal && "persona" in proposal ? proposal.persona ?? "" : "");
   const heading = destination ? t("新建工程 Bot") : general ? t("新建通用 Bot") : t("新建 Bot");
   useLocale(); const state = useSyncExternalStore((f) => connection.subscribe(f), () => connection.state);
   const [firstBot] = useState(() => !state.bots.length && !state.deletedBots?.length);

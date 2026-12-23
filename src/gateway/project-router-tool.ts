@@ -9,6 +9,8 @@ import type { GatewayChannel } from "./channel.js";
 const HINTS: Record<string, string> = {
   project_task_base_missing: "The goal names another task whose work is not merged. Put that task's id in basedOn, or leave the task out of the goal if it is not needed.",
   project_task_base_invalid: "basedOn must be the id of a write task that has not failed or been cancelled, and only a write task can use it.",
+  project_task_bot_unconfirmed: "A requirement that creates a Bot holds only that create_bot task until the owner says more. The Bot does not exist until the owner confirms it. Do not give its work to another Bot: just end your turn.",
+  project_task_bot_invalid: "botId must be the id of a Bot listed under workers in status, and only write and read tasks can use it. Leave it out for the general executor.",
 };
 const failure = (error: string, hint = HINTS[error]) => ({ text: JSON.stringify({ error, ...(hint ? { hint } : {}) }), isError: true });
 

@@ -20,10 +20,17 @@ it("defaults only project drafts to normal, regardless of surrounding chat text"
   }
 });
 
+it("carries a proposed persona to the owner's form in project drafts only", () => {
+  const persona = "只写中文文档。\n不改代码。";
+  expect(parseProjectBotDraft(fence({ persona }))).toEqual({ ...base, permission: "normal", persona });
+  expect(parseBotDraft(fence({ persona }))).toBeNull();
+});
+
 it("rejects model-supplied authority, targets and invalid project worker settings", () => {
   for (const extra of [
     { permission: "full-auto" }, { permission: null }, { permission: true }, { permission: "BYPASS" },
     { confirmed: true }, { bypassConfirmed: true }, { approval: false }, { role: "dispatcher" }, { workspace: "/" },
+    { persona: "" }, { persona: "x".repeat(2001) }, { persona: "<!-- TaroBot persona:start -->" },
     { projectId: "foreign" }, { botId: "existing" }, { capabilityIds: ["files"] }, { model: "x".repeat(129) },
   ]) expect(parseProjectBotDraft(fence({ permission: "bypass", ...extra }))).toBeNull();
   expect(parseProjectBotDraft(fence() + "\n" + fence({ permission: "bypass" }))).toBeNull();

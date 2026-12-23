@@ -89,7 +89,8 @@ async function submit(title: string) {
   return { saved, context, planning, clarify };
 }
 
-const state = async (context: string) => (await call("sa", home, context, "status")).state!;
+/** Full records from the ledger, with the questions the SA is shown. */
+const state = async (context: string) => ({ ...await ledger["state"]("fixture"), questions: (await call("sa", home, context, "status")).state!.questions });
 const ownerNotices = async () => (await store.db.all<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' ORDER BY rowid", [home]))
   .map(row => JSON.parse(row.blocks_json) as Block[]).flatMap(([block]) => block?.type === "text" ? [block.text] : []);
 const pendingCard = async () => {
@@ -106,7 +107,7 @@ async function decide(allow: boolean, userId = "owner") {
 }
 const workItem = (kind: "write" | "read", num = 1) => ({ kind, title: `Task ${num}`, goal: "Produce a result", acceptance: "Include evidence" });
 type Submitted = Awaited<ReturnType<typeof submit>>;
-async function dispatch(submitted: Submitted, tasks: (ReturnType<typeof workItem> & { basedOn?: string })[]) {
+async function dispatch(submitted: Submitted, tasks: (ReturnType<typeof workItem> & { basedOn?: string; botId?: string })[]) {
   await submitted.planning("spec.save", { spec: "Agreed scope" });
   return submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision, tasks });
 }
@@ -274,6 +275,53 @@ it("holds a task until the task it builds on is done, starts from that branch, a
   const cards = await store.db.all<{ blocks_json: string }>("SELECT m.blocks_json FROM messages m JOIN sa2_cards c ON c.id=m.id WHERE c.kind='merge'");
   expect(cards).toHaveLength(1);
   expect(cards[0]!.blocks_json).toContain(`Task 1（sa2/${base!.id}）`);
+  const merged = async () => (await first.planning("status")).state!.tasks.filter(task => task.kind === "write").map(task => task.merged);
+  expect(await merged()).toEqual([false, false]);
+  await decide(true);
+  await store.db.run("UPDATE sa2_tasks SET status='done' WHERE kind='merge'");
+  expect(await merged()).toEqual([true, true]);
+});
+
+it("gives a task to a Bot the owner added, never to a role, the approval Bot or a stranger", async () => {
+  for (const bot of ["writer", "reviewer", "deleted", "stranger"])
+    await store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model,effort,deleted_at) VALUES(?,?,?,'deepseek','','',?)", [bot, bot, "fixture", bot === "deleted" ? 1 : null]);
+  await store.db.run(`UPDATE meta SET value=json_set(value,'$.approvalBotId','reviewer','$.workers',json(?)) WHERE key GLOB 'projects:v1:*'`,
+    [JSON.stringify(["writer", "reviewer", "deleted"].map(id => ({ id, name: id, approval: false })))]);
+  const submitted = await submit("Write the manual");
+  expect((await state(submitted.context)).workers).toEqual([{ id: "writer", name: "writer" }]);
+  for (const botId of ["executor", "planner", "reviewer", "deleted", "stranger"])
+    await expect(dispatch(submitted, [{ ...workItem("write"), botId }])).rejects.toMatchObject({ code: "project_task_bot_invalid" });
+  await expect(submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision,
+    tasks: [{ ...workItem("read"), kind: "create_bot", botId: "writer" }] })).rejects.toMatchObject({ code: "project_task_bot_invalid" });
+  await dispatch(submitted, [{ ...workItem("write", 1), botId: "writer" }, workItem("write", 2)]);
+  await ledger.sweep();
+  const [own, general] = (await state(submitted.context)).tasks;
+  expect(own).toMatchObject({ status: "working", botId: "writer" });
+  expect(general).toMatchObject({ status: "working", botId: "executor" });
+  const input = async (task: ProjectTask) => (await store.db.get<{ text: string }>("SELECT blocks_json AS text FROM messages WHERE id=?", [task.inputMessageId!]))!.text;
+  expect(await input(own!)).toContain("不要自己运行 git commit");
+  expect(await input(general!)).not.toContain("不要自己运行 git commit");
+  await reply(own!, "complete", "Manual written\n任务结果：完成");
+  await ledger.sweep();
+  expect((await state(submitted.context)).tasks[0]).toMatchObject({ status: "done", branch: `sa2/${own!.id}` });
+});
+
+it("keeps other work out of a Bot-creation requirement until the owner says more", async () => {
+  const submitted = await submit("I want a manual writer");
+  const create = { ...workItem("write"), kind: "create_bot" as "write" };
+  await expect(dispatch(submitted, [create, workItem("write", 2)])).rejects.toMatchObject({ code: "project_task_bot_unconfirmed" });
+  await dispatch(submitted, [create]);
+  const add = async () => submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision, tasks: [workItem("write", 2)] });
+  await expect(add()).rejects.toMatchObject({ code: "project_task_bot_unconfirmed" });
+  await ledger.sweep();
+  await reply((await state(submitted.context)).tasks[0]!, "complete", '```tarobird-bot\n{"name":"Writer","engine":"deepseek","model":"","effort":"","persona":"Writes manuals"}\n```');
+  await ledger.sweep();
+  expect((await ownerNotices()).at(-1)).toContain("你确认创建以后");
+  expect((await ownerNotices()).at(-1)).toContain('"persona":"Writes manuals"');
+  await expect(add()).rejects.toMatchObject({ code: "project_task_bot_unconfirmed" });
+  await call("sa", home, await ownerText("Also write the manual now"), "requirement.amend", { requirementId: submitted.saved.id });
+  await ledger.sweep();
+  await expect(add()).resolves.toMatchObject({ ok: true });
 });
 
 it("treats an executor that reports itself unfinished as needing the owner, not as done", async () => {
@@ -590,4 +638,61 @@ it("does not opt an old project into the ledger or bump its schema version", asy
   expect(await latestInput("sa", home)).toBe(input);
   expect(await store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
   expect(await store.db.get("SELECT 1 FROM sa2_projects")).toBeUndefined();
+});
+
+it("gives routers a short index that marks unmerged work, and full details on request", async () => {
+  const first = await submit("First");
+  await dispatch(first, [workItem("write")]);
+  await ledger.sweep();
+  const task = (await state(first.context)).tasks[0]!;
+  await reply(task, "complete", `${"长".repeat(15_000)}\n任务结果：完成`);
+  await ledger.sweep();
+  const status = async (context = first.context) => (await call("sa", home, context, "status", {}, "same_request")).state!;
+  const overview = await status();
+  expect(JSON.stringify(overview).length).toBeLessThan(2500);
+  expect(overview.requirements).toEqual([expect.objectContaining({ id: first.saved.id, label: "需求 A", originalText: "First" })]);
+  expect(overview.requirements[0]).not.toHaveProperty("spec");
+  expect((await first.planning("status")).state!.requirements[0]).toMatchObject({ spec: "Agreed scope" });
+  expect(overview.tasks[0]).toMatchObject({ id: task.id, status: "done", merged: false });
+  expect(overview.tasks[0]).not.toHaveProperty("result");
+  const { result } = (await call("sa", home, first.context, "report.read", { taskId: task.id })).task!;
+  expect(result!.length).toBeLessThan(10_100);
+  expect(result).toContain("任务结果：完成");
+
+  await call("sa", home, await ownerText("Merge it"), "merge.request", { taskIds: [task.id] });
+  await decide(true);
+  await store.db.run("UPDATE sa2_tasks SET status='done' WHERE kind='merge'");
+  // The same requestId in a later call must not replay an old picture.
+  expect((await status()).tasks[0]).toMatchObject({ id: task.id, merged: true });
+  await store.db.run("UPDATE sa2_tasks SET updated_at=updated_at+100000 WHERE id=?", [task.id]);
+  expect((await status()).tasks[0]).toMatchObject({ id: task.id, merged: false });
+
+  // Old finished requirements leave the index unless their work is still waiting to be merged.
+  for (let seq = 2; seq <= 30; seq++) await store.db.run(`INSERT INTO sa2_requirements(id,project_id,seq,title,original_text,spec,status,created_at,updated_at)
+    VALUES(?,'fixture',?,?,?,?,'done',1,1)`, [`old_${seq}`, seq, `Old ${seq}`, "x".repeat(5000), "s".repeat(3000)]);
+  const later = await status();
+  expect(later.requirements.map(({ id }) => id)).toEqual([first.saved.id, ...Array.from({ length: 20 }, (_, index) => `old_${index + 11}`)]);
+  expect(later.note).toContain("9 个更早");
+  const { memory } = await first.planning("memory.read");
+  expect(memory!.specs).toHaveLength(30);
+  expect(memory!.specs.filter(({ spec }) => spec)).toHaveLength(3);
+  expect(memory!.note).toContain("requirementId");
+  expect((await first.planning("memory.read", { requirementId: "old_2" })).memory!.specs).toEqual([expect.objectContaining({ spec: "s".repeat(3000) })]);
+});
+
+it("keeps one merge card per set of work and lets a wider request replace a narrower one", async () => {
+  const submitted = await submit("Two parts");
+  await dispatch(submitted, [workItem("write", 1), workItem("write", 2)]);
+  await ledger.sweep();
+  for (const task of (await state(submitted.context)).tasks) await reply(task, "complete", "Finished\n任务结果：完成");
+  await ledger.sweep();
+  const [one, two] = (await state(submitted.context)).tasks.map(({ id }) => id) as [string, string];
+  const ask = async (taskIds: string[]) => (await call("sa", home, await ownerText("Merge"), "merge.request", { taskIds })).approval!.id;
+  const narrow = await ask([one]);
+  expect(await ask([one])).toBe(narrow);
+  const wide = await ask([one, two]);
+  expect(await ask([two, one])).toBe(wide);
+  await ledger.sweep();
+  expect((await state(submitted.context)).pendingApprovals.map(({ id }) => id)).toEqual([wide]);
+  expect(await store.db.all("SELECT approval_id FROM sa2_cards WHERE state='pending'")).toEqual([{ approval_id: wide }]);
 });

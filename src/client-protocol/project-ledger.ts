@@ -81,7 +81,9 @@ const revision = z.number().int().nonnegative();
 export const PROJECT_ROUTER_PAYLOADS = {
   "status": empty,
   "report.read": z.strictObject({ taskId: idSchema }),
-  "memory.read": empty,
+  "memory.read": z.strictObject({
+    requirementId: idSchema.optional().describe("Read the full specification and decisions of this one requirement. Without it only the newest specifications come in full."),
+  }),
   // The owner's words are copied by the Host, so these carry no text.
   "requirement.submit": z.strictObject({ title: text(120) }),
   "requirement.amend": z.strictObject({ requirementId: idSchema }),
@@ -99,6 +101,7 @@ export const PROJECT_ROUTER_PAYLOADS = {
     tasks: z.array(z.strictObject({
       kind: z.enum(["write", "read", "create_bot"]), title: text(120), goal: text(20_000), acceptance: text(8000),
       basedOn: idSchema.optional().describe("Only for write: id of the write task whose unmerged work this task needs. It starts from that branch once that task is done."),
+      botId: idSchema.optional().describe("Only for write and read: id of a Bot listed under workers in status. Leave it out for the general executor."),
     })).min(1).max(8),
   }),
   "task.stop": z.strictObject({ taskId: idSchema }),

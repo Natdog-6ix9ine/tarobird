@@ -5,10 +5,14 @@ export const CHAT_DRAFT_CAPABILITY = "chat.draft.v1";
 
 const { name, engine, model, effort } = createBotSchema.shape;
 export const botDraftSchema = z.strictObject({ name, engine, model, effort })
-  .refine(draft => createBotSchema.safeParse({ ...draft, requestId: "draft" }).success);
+  .refine(draft => createBotSchema.strip().safeParse({ ...draft, requestId: "draft" }).success);
 export type BotDraft = z.infer<typeof botDraftSchema>;
 
-export const projectBotDraftSchema = botDraftSchema.safeExtend({ permission: z.enum(["normal", "bypass"]).default("normal") });
+export const projectBotDraftSchema = botDraftSchema.safeExtend({
+  permission: z.enum(["normal", "bypass"]).default("normal"),
+  /** Only a proposal: it fills the form the owner edits and confirms. */
+  persona: z.string().trim().min(1).max(2000).refine(value => !value.includes("<!-- TaroBot persona:")).optional(),
+});
 export type ProjectBotDraft = z.infer<typeof projectBotDraftSchema>;
 
 export function parseBotDraft(text: string) {
