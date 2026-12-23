@@ -679,3 +679,21 @@ describe("G7 end-to-end Hub Guardian auto-approval, custom policy, read-only too
     }
   }, 45_000);
 });
+
+describe("lenient Guardian verdict recovery (live V3.1: unescaped quote in rationale)", () => {
+  it("recovers scores from a rationale with an unescaped quote and keeps table semantics", async () => {
+    const { parseProjectVerdict } = await import("../src/hub/guardian-policy.js");
+    const raw = '{"risk_level":"low","user_authorization":"high","outcome":"allow","rationale":"只读对比两个版本的"Run from source"章节，无写入"}';
+    expect(JSON.parse.bind(JSON, raw)).toThrow();
+    const verdict = parseProjectVerdict(raw);
+    expect(verdict).toMatchObject({ decision: "allow", riskLevel: "low", userAuthorization: "high" });
+    expect(verdict?.reason).toContain('"Run from source"');
+  });
+  it("never lets recovery loosen the table and rejects ambiguous payloads", async () => {
+    const { parseProjectVerdict } = await import("../src/hub/guardian-policy.js");
+    expect(parseProjectVerdict('{"risk_level":"high","user_authorization":"low","outcome":"allow","rationale":"推送到"origin"分支"}')?.decision).toBe("escalate");
+    expect(parseProjectVerdict('{"risk_level":"critical","user_authorization":"high","outcome":"allow","rationale":"x"y"}')?.decision).toBe("deny");
+    expect(parseProjectVerdict('{"risk_level":"low","risk_level":"high","user_authorization":"high","outcome":"allow","rationale":"a"b"}')).toBeUndefined();
+    expect(parseProjectVerdict('{"rationale":"a"b","risk_level":"low","user_authorization":"high","outcome":"allow"}')).toBeUndefined();
+  });
+});

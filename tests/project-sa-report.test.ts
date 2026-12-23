@@ -420,3 +420,9 @@ it("does not treat commands mentioned by a read-only check as side effects (live
   expect(extractNodeSideEffects("已暂存 18 个文件，并已设置仓库级 user.name")).not.toEqual([]);
   expect(extractNodeSideEffects("副作用：运行了 npm ci，安装了依赖")).not.toEqual([]);
 });
+
+it("ignores advice and state descriptions that only look like caveats (live V3.1 false 已完成 · 有问题)", () => {
+  expect(extractNodeCaveats("3. **清理注意**：先确认没有运行中或排队的工作流，再删除 workflow-outputs 下的旧目录。")).toEqual([]);
+  expect(extractNodeCaveats("如果测试失败，请先检查依赖；失败时可重试一次。")).toEqual([]);
+  expect(extractNodeCaveats("posttest 有 9 项失败，npm test 未执行")).not.toEqual([]);
+});

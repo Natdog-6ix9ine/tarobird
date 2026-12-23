@@ -5,6 +5,9 @@ const WORKFLOW_RUN_ID_IN_TEXT = /flow_[0-9a-f]{40}/g;
 export const stripWorkflowRunIds = (text: string) => text.replace(WORKFLOW_RUN_ID_IN_TEXT, "（运行）");
 
 const CAVEAT_MAX_CHARS = 160;
+// Phrases that look like caveat signals but describe state or give advice, not a result:
+// "没有运行中的工作流" (nothing running), "运行中", "排队中", "如果失败…", "失败时…".
+const CAVEAT_NOT_A_RESULT = /没有(?:正在)?运行中|运行中|排队中|(?:如果|若|万一|如)[^，。；;]{0,12}(?:失败|报错|出错|超时)|(?:失败|出错|超时)(?:时|的话|后再)/g;
 const CAVEAT_NEGATED_PHRASE = /(?:无|没有|未发现|未见|零)\s*(?:任何)?\s*(?:失败|错误|警告)(?:项|个|条|情况)?|0\s*(?:项|个|条|次)?\s*(?:失败|错误|警告)|no\s+(?:failures?|errors?|warnings?)|zero\s+(?:failures?|errors?|warnings?)|0\s+failed/gi;
 const CAVEAT_SIGNAL = /失败|\bfail(?:ed|s|ing|ure|ures)?\b|\berrors?\b|错误|未执行|未运行|未跑|未测试|未验证|没有执行|没有运行|没有测试|\bskip(?:ped|ping)?\b|跳过|not\s+(?:run|executed|tested|verified)|\bcannot\b|can't|\bcould\s+not\b|\bunable\s+to\b|无法|警告|\bwarn(?:ing|ings|ed)?\b|non-?zero\s+exit|exit\s+(?:code|status)\s*[:=]?\s*[1-9]\d*|退出码\s*[:：=]?\s*[1-9]|非零退出|返回非零|超时|\btimed?\s*out\b|✗|缺\s*[A-Za-z0-9]|缺少|待安装|未安装|not\s+installed|missing\s+(?:tool|binary|dependency)|被拦截|拦截|拦住|阻断|\bblocked\b|pre-commit/i;
 
@@ -51,7 +54,7 @@ export function extractNodeCaveats(text: string): string[] {
   const hits: string[] = [];
   const seen = new Set<string>();
   for (const clause of splitClauses(text)) {
-    const cleaned = cleanClause(clause, CAVEAT_NEGATED_PHRASE);
+    const cleaned = cleanClause(clause, CAVEAT_NEGATED_PHRASE).replace(CAVEAT_NOT_A_RESULT, " ").trim();
     CAVEAT_SIGNAL.lastIndex = 0;
     if (!cleaned || !CAVEAT_SIGNAL.test(cleaned)) continue;
     const display = displayClause(cleaned, CAVEAT_MAX_CHARS);

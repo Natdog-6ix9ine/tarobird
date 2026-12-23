@@ -197,8 +197,36 @@ export function parseStrictSingleJsonObject(raw: string): Record<string, unknown
   }
 }
 
+/**
+ * Lenient recovery for one common model slip: an unescaped double quote inside
+ * the free-text rationale (e.g. `两个版本的"Run from source"章节`). Only the three
+ * enum fields are trusted, each matched exactly once; the outcome is still
+ * re-derived from the threshold table, so this can never make a verdict laxer
+ * than a strictly parsed one with the same scores.
+ */
+function recoverGuardianVerdict(text: string): Record<string, unknown> | undefined {
+  const src = text.trim();
+  if (!src.startsWith("{") || !src.endsWith("}") || src.length > 4000) return undefined;
+  const pick = (key: string, values: readonly string[]) => {
+    const matches = [...src.matchAll(new RegExp(`"${key}"\\s*:\\s*"(${values.join("|")})"`, "g"))];
+    return matches.length === 1 ? matches[0]![1] : undefined;
+  };
+  const risk = pick("risk_level", ["low", "medium", "high", "critical"]);
+  const auth = pick("user_authorization", ["high", "medium", "low", "unknown"]);
+  const outcome = pick("outcome", ["allow", "deny", "escalate"]);
+  const keys = src.match(/"(risk_level|user_authorization|outcome|rationale)"\s*:/g) ?? [];
+  const rationaleAt = src.search(/"rationale"\s*:\s*"/);
+  if (!risk || !auth || !outcome || keys.length !== 4 || rationaleAt < 0) return undefined;
+  // The rationale must be the last field: take everything up to the final `"}`.
+  const start = src.indexOf('"', src.indexOf(":", rationaleAt) + 1) + 1;
+  const end = src.lastIndexOf('"');
+  if (end <= start || /"\s*,\s*"(risk_level|user_authorization|outcome)"\s*:/.test(src.slice(start, end))) return undefined;
+  const rationale = src.slice(start, end).replace(/\\"/g, '"').trim();
+  return { risk_level: risk, user_authorization: auth, outcome, rationale };
+}
+
 export function parseProjectVerdict(text: string): ParsedProjectVerdict | undefined {
-  const parsed = parseStrictSingleJsonObject(text);
+  const parsed = parseStrictSingleJsonObject(text) ?? recoverGuardianVerdict(text);
   if (!parsed) return undefined;
   const guardian = guardianVerdictSchema.safeParse(parsed);
   if (guardian.success) {
