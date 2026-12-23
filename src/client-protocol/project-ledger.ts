@@ -43,6 +43,8 @@ export const projectTaskSchema = z.strictObject({
   botId: idSchema.optional(), conversationId: idSchema.optional(), inputMessageId: idSchema.optional(),
   branch: z.string().max(200).optional(), worktree: z.string().max(4096).optional(),
   baseCommit: z.string().regex(/^[0-9a-f]{40,64}$/).optional(),
+  /** Another write task whose finished, possibly unmerged, branch this one starts from. */
+  basedOn: idSchema.optional(),
   attempts: z.number().int().min(0).max(PROJECT_TASK_MAX_ATTEMPTS),
   /** Starts at 1; each return to the same task (rework) begins a new round with fresh attempts. */
   round: z.number().int().positive(),
@@ -95,6 +97,7 @@ export const PROJECT_ROUTER_PAYLOADS = {
     expectedRevision: revision,
     tasks: z.array(z.strictObject({
       kind: z.enum(["write", "read", "create_bot"]), title: text(120), goal: text(20_000), acceptance: text(8000),
+      basedOn: idSchema.optional().describe("Only for write: id of the write task whose unmerged work this task needs. It starts from that branch once that task is done."),
     })).min(1).max(8),
   }),
   "task.stop": z.strictObject({ taskId: idSchema }),

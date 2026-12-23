@@ -106,7 +106,7 @@ async function decide(allow: boolean, userId = "owner") {
 }
 const workItem = (kind: "write" | "read", num = 1) => ({ kind, title: `Task ${num}`, goal: "Produce a result", acceptance: "Include evidence" });
 type Submitted = Awaited<ReturnType<typeof submit>>;
-async function dispatch(submitted: Submitted, tasks: ReturnType<typeof workItem>[]) {
+async function dispatch(submitted: Submitted, tasks: (ReturnType<typeof workItem> & { basedOn?: string })[]) {
   await submitted.planning("spec.save", { spec: "Agreed scope" });
   return submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision, tasks });
 }
@@ -216,6 +216,54 @@ it("caps task starts at four, backfills a freed slot, and posts results during c
   expect(updated.tasks[0]).toMatchObject({ result: "未经独立验收\n\nRead-only findings", verified: false });
   expect(updated.questions.find(item => item.id === question.id)?.status).toBe("asked");
   expect(await ownerNotices()).toEqual(["**需求 B · 第 1 问**\n\nWhat matters most?", expect.stringContaining("Read-only findings")]);
+});
+
+it("holds a task until the task it builds on is done, starts from that branch, and names carried work in the merge card", async () => {
+  const first = await submit("Foundation");
+  const [base] = (await dispatch(first, [workItem("write", 1)])).tasks!;
+  const second = await submit("Built on top");
+  await expect(dispatch(second, [{ ...workItem("read", 2), basedOn: base!.id }])).rejects.toMatchObject({ code: "project_task_base_invalid" });
+  const [top] = (await dispatch(second, [{ ...workItem("write", 2), basedOn: base!.id }])).tasks!;
+  await ledger.sweep();
+  const byId = async (id: string) => (await state(first.context)).tasks.find(task => task.id === id)!;
+  expect((await byId(base!.id)).status).toBe("working");
+  expect(await byId(top!.id)).toMatchObject({ status: "queued", attempts: 0, basedOn: base!.id });
+  await reply(await byId(base!.id), "complete", "Foundation built");
+  await ledger.sweep(); await ledger.sweep();
+  const running = await byId(top!.id);
+  expect(running.status).toBe("working");
+  expect(git.prepare).toHaveBeenLastCalledWith(expect.objectContaining({ basedOn: `sa2/${base!.id}` }));
+  await reply(running, "complete", "Top built");
+  await ledger.sweep();
+  await call("sa", home, await ownerText("Merge the top one"), "merge.request", { taskIds: [top!.id] });
+  const cards = await store.db.all<{ blocks_json: string }>("SELECT m.blocks_json FROM messages m JOIN sa2_cards c ON c.id=m.id WHERE c.kind='merge'");
+  expect(cards).toHaveLength(1);
+  expect(cards[0]!.blocks_json).toContain(`Task 1（sa2/${base!.id}）`);
+});
+
+it("treats an executor that reports itself unfinished as needing the owner, not as done", async () => {
+  const submitted = await submit("Blocked work");
+  await dispatch(submitted, [workItem("write", 1), workItem("read", 2), workItem("read", 3)]);
+  await ledger.sweep();
+  const [write, blocked, fine] = (await state(submitted.context)).tasks;
+  await reply(write!, "complete", "The base is missing.\n**任务结果：未完成**");
+  await reply(blocked!, "complete", "先写了「任务结果：完成」，但其实没有。\n任务结果：未完成");
+  await reply(fine!, "complete", "任务结果：完成");
+  await ledger.sweep();
+  expect((await state(submitted.context)).tasks.map(task => task.status)).toEqual(["needs_decision", "needs_decision", "done"]);
+  expect(git.commit).toHaveBeenCalledTimes(1);
+});
+
+it("asks the owner instead of waiting forever when the task to build on was stopped", async () => {
+  const first = await submit("Foundation");
+  const second = await submit("Built on top");
+  const [base] = (await dispatch(first, [workItem("write", 1)])).tasks!;
+  const [top] = (await dispatch(second, [{ ...workItem("write", 2), basedOn: base!.id }])).tasks!;
+  await first.planning("task.stop", { taskId: base!.id });
+  await ledger.sweep(); await ledger.sweep();
+  expect((await state(first.context)).tasks.find(task => task.id === top!.id)).toMatchObject({ status: "needs_decision", attempts: 0 });
+  expect(git.prepare).not.toHaveBeenCalled();
+  expect((await ownerNotices()).filter(text => text.includes("那个任务已经停止"))).toHaveLength(1);
 });
 
 it("recovers from a reopened database, reuses the task conversation, and notifies once after three failures", async () => {

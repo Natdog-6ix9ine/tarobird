@@ -175,6 +175,33 @@ describe("project-git", () => {
     expect(await readFile(path.join(repo, "base.txt"), "utf8")).toBe("modified locally\n");
   }, T);
 
+  it("starts a task from another task's unmerged branch, and from HEAD once that work is merged", async () => {
+    const root = await tempRoot();
+    const repo = path.join(root, "project");
+    const worktrees = path.join(root, "worktrees");
+    const { base } = await initRepo(repo, { "shared.txt": "base\n" });
+    const where = { folder: repo, worktreeRoot: worktrees };
+    const first = await prepareTask({ ...where, seq: 1, shortId: "first1" });
+    const work = await commitFile(first.worktree, "alpha.txt", "alpha\n", "add alpha");
+
+    const input = { ...where, seq: 2, shortId: "second", basedOn: first.branch };
+    const second = await prepareTask(input);
+    expect(second.baseCommit).toBe(work);
+    expect(await readFile(path.join(second.worktree, "alpha.txt"), "utf8")).toBe("alpha\n");
+    await commitFile(second.worktree, "beta.txt", "beta\n", "add beta");
+    expect(await prepareTask(input)).toEqual(second);
+    expect((await inspectTask({ folder: repo, worktree: second.worktree, baseCommit: second.baseCommit })).changedFiles).toEqual(["beta.txt"]);
+    expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(base);
+    await expect(prepareTask({ ...where, seq: 3, shortId: "third3", basedOn: "sa2/9-absent" })).rejects.toMatchObject({ code: "branch_not_found" });
+
+    const merged = await integrate({ ...where, branches: [first.branch, second.branch], mergeId: "both" });
+    if (merged.status !== "ready") throw new Error("expected ready merge");
+    expect(await finishMerge({ ...where, mergeId: "both", mergeCommit: merged.mergeCommit })).toMatchObject({ status: "fast_forwarded" });
+    const third = await prepareTask({ ...where, seq: 3, shortId: "third3", basedOn: first.branch });
+    expect(third.baseCommit).toBe(git(repo, ["rev-parse", "HEAD"]).trim());
+    expect(await readFile(path.join(third.worktree, "beta.txt"), "utf8")).toBe("beta\n");
+  }, T);
+
   it("prepares two parallel task worktrees and inspects commits, changed files and uncommitted files", async () => {
     const root = await tempRoot();
     const repo = path.join(root, "project");

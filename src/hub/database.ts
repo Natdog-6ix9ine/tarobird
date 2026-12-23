@@ -518,6 +518,7 @@ CREATE TABLE IF NOT EXISTS sa2_tasks (
  requirement_id TEXT NOT NULL REFERENCES sa2_requirements(id), kind TEXT NOT NULL,
  title TEXT NOT NULL, goal TEXT NOT NULL, acceptance TEXT NOT NULL, status TEXT NOT NULL,
  bot_id TEXT, conversation_id TEXT UNIQUE, input_message_id TEXT, branch TEXT, worktree TEXT, base_commit TEXT,
+ based_on TEXT REFERENCES sa2_tasks(id),
  attempts INTEGER NOT NULL DEFAULT 0, round INTEGER NOT NULL DEFAULT 1, reworks INTEGER NOT NULL DEFAULT 0,
  result TEXT, verified INTEGER NOT NULL DEFAULT 0,
  stop_requested INTEGER NOT NULL DEFAULT 0, approval_id TEXT UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL

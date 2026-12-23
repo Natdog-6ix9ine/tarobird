@@ -28,7 +28,7 @@ export type ProjectRepository = {
   hasUncommittedChanges: boolean;
 };
 
-export type PrepareTaskInput = { folder: string; worktreeRoot: string; seq: number; shortId: string };
+export type PrepareTaskInput = { folder: string; worktreeRoot: string; seq: number; shortId: string; basedOn?: string };
 export type PreparedTask = { branch: string; worktree: string; baseCommit: string };
 
 export type InspectTaskInput = { folder: string; worktree: string; baseCommit: string };
@@ -526,10 +526,12 @@ export async function ensureRepository(folder: string): Promise<ProjectRepositor
   });
 }
 
-/** Create (or recover) the task branch and its worktree from the current HEAD. */
+/** Create (or recover) the task branch and its worktree from the current HEAD, or from the
+ * branch in `basedOn` while HEAD does not contain that work yet. */
 export async function prepareTask(input: PrepareTaskInput): Promise<PreparedTask> {
-  const { folder, worktreeRoot, seq, shortId } = input;
+  const { folder, worktreeRoot, seq, shortId, basedOn } = input;
   validateSeq(seq);
+  if (basedOn !== undefined) validateBranchName(basedOn);
   validateSegment(shortId, "shortId");
   const branch = `sa2/${seq}-${shortId}`;
   validateBranchName(branch);
@@ -552,13 +554,19 @@ export async function prepareTask(input: PrepareTaskInput): Promise<PreparedTask
     }
     await ensureUnoccupied(worktree);
     const existingBranch = await branchCommit(root, branch);
-    await assertNoGitlinks(root, existingBranch ?? head);
+    let start = head;
+    if (basedOn !== undefined) {
+      const tip = await branchCommit(root, basedOn);
+      if (!tip) throw new ProjectGitError("branch_not_found", `Branch not found: ${basedOn}`);
+      if (!(await isAncestor(root, tip, head))) start = tip;
+    }
+    await assertNoGitlinks(root, existingBranch ?? start);
     try { await mkdir(worktreeBase, { recursive: true }); }
     catch (error) { throw new ProjectGitError("worktree_root_failed", `Cannot create worktree root: ${error instanceof Error ? error.message : String(error)}`); }
-    const args = existingBranch ? [worktree, branch] : ["-b", branch, worktree, head];
+    const args = existingBranch ? [worktree, branch] : ["-b", branch, worktree, start];
     const add = await gitIn(root, ["worktree", "add", ...args]);
     if (add.code !== 0) throw gitFailure("worktree_add_failed", add, "Cannot create task worktree");
-    const baseCommit = existingBranch ? (await mergeBase(root, existingBranch, head)) ?? existingBranch : head;
+    const baseCommit = existingBranch ? (await mergeBase(root, existingBranch, start)) ?? existingBranch : start;
     const linked = await verifyLinkedWorktree(root, worktree);
     await writeMetadata(path.join(linked.gitDir, TASK_METADATA_FILE), { branch, baseCommit, seq, shortId } satisfies TaskMetadata);
     return { branch, worktree, baseCommit };

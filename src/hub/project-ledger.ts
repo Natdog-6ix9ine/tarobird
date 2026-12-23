@@ -53,7 +53,7 @@ const missing = (code: string): never => { throw new HubError(code, 404); };
 const requirementColumns = `id,project_id AS projectId,seq,title,original_text AS originalText,spec,status,
   planning_conversation_id AS planningConversationId,requirement_conversation_id AS requirementConversationId,created_at AS createdAt,updated_at AS updatedAt`;
 const taskColumns = `id,project_id AS projectId,requirement_id AS requirementId,kind,title,goal,acceptance,status,bot_id AS botId,
-  conversation_id AS conversationId,input_message_id AS inputMessageId,branch,worktree,base_commit AS baseCommit,
+  conversation_id AS conversationId,input_message_id AS inputMessageId,branch,worktree,base_commit AS baseCommit,based_on AS basedOn,
   attempts,round,result,verified,created_at AS createdAt,updated_at AS updatedAt`;
 const questionColumns = `id,project_id AS projectId,requirement_id AS requirementId,round,text,options_json AS options,
   recommendation,status,answer,created_at AS createdAt,updated_at AS updatedAt`;
@@ -79,6 +79,8 @@ const phaseParams = runPhases.map(() => "?").join(",");
 const retryableNotice = new Set(["conversation_archived", "bot_deleted", "bot_forbidden", "conversation_forbidden", "history_operation_pending"]);
 const live = "('working','waiting_owner')";
 const MERGE_VERDICT = /集成结果[：:][ *]*(不通过|通过)/g;
+/** An executor that got stuck still ends its turn normally, so it has to say so itself. */
+const TASK_VERDICT = /任务结果[：:][ *]*(未完成|完成)/g;
 const NUDGE = "上一轮没有推进这个需求就结束了（可能是中断）。请用 status 和 memory.read 查看当前状态，然后用工具完成你这一步；有等你核对的问题就用 question.review。";
 const MAX_NUDGES = 2;
 /** Message ids of everything the ledger posts in the owner's dialog. */
@@ -334,6 +336,11 @@ export class ProjectLedger {
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const { count } = (await this.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM sa2_tasks WHERE requirement_id=? AND kind!='merge'", [bound.id]))!;
         if (count + tasks.length > PROJECT_REQUIREMENT_MAX_TASKS) return conflict("project_requirement_task_limit");
+        for (const { kind, basedOn } of tasks) {
+          if (!basedOn) continue;
+          const base = await this.task(projectId, basedOn);
+          if (kind !== "write" || base.kind !== "write" || ["failed", "cancelled"].includes(base.status)) return conflict("project_task_base_invalid");
+        }
         const queued = [];
         for (const task of tasks) queued.push(await this.queueTask(project, bound, task));
         await this.updateRequirement(bound.id, "dispatched");
@@ -379,6 +386,9 @@ export class ProjectLedger {
           [id, projectId, JSON.stringify(taskIds), contextMessageId, originalText, time]);
         const lines = [];
         for (const task of sources) lines.push(`- ${requirementLabel((await this.requirement(projectId, task.requirementId)).seq)}：${task.title}（${task.branch}）`);
+        const carried = await this.carriedTasks(projectId, sources);
+        if (carried.length) lines.push("", "它们是在下面这些还没合并的改动上做的，会一起合并进去：", "",
+          ...carried.map(task => `- ${task.title}（${task.branch}）`));
         await this.postCard(project, { id: `merge_${id}`, kind: "merge", approvalId: id }, { requestId: id, title: "确认合并",
           text: `把下面的改动合并到工程文件夹当前的分支：\n\n${lines.join("\n")}\n\nHost 会先在单独的目录里集成并重新测试，通过后才更新你的分支。`,
           allow: "合并", deny: "暂不合并", createdAt: time }, events);
@@ -422,11 +432,11 @@ export class ProjectLedger {
     return sent.message.id;
   }
 
-  private async queueTask(project: SourceProject, requirement: Requirement, task: Pick<ProjectTask, "kind" | "title" | "goal" | "acceptance">, approvalId?: string) {
+  private async queueTask(project: SourceProject, requirement: Requirement, task: Pick<ProjectTask, "kind" | "title" | "goal" | "acceptance" | "basedOn">, approvalId?: string) {
     const id = newId("sa2_task"), now = this.now();
     const botId = task.kind === "create_bot" ? project.roles.creator : project.roles.executor;
-    await this.db.run(`INSERT INTO sa2_tasks(id,project_id,requirement_id,kind,title,goal,acceptance,status,bot_id,approval_id,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?)`, [id, project.id, requirement.id, task.kind, task.title, task.goal, task.acceptance, botId, approvalId ?? null, now, now]);
+    await this.db.run(`INSERT INTO sa2_tasks(id,project_id,requirement_id,kind,title,goal,acceptance,status,bot_id,based_on,approval_id,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?)`, [id, project.id, requirement.id, task.kind, task.title, task.goal, task.acceptance, botId, task.basedOn ?? null, approvalId ?? null, now, now]);
     return this.task(project.id, id);
   }
 
@@ -440,6 +450,22 @@ export class ProjectLedger {
       tasks.push(task);
     }
     return tasks;
+  }
+
+  /** Unmerged work that comes along because a source task was built on top of it. */
+  private async carriedTasks(projectId: string, sources: ProjectTask[]) {
+    const seen = new Set(sources.map(task => task.id)), carried: ProjectTask[] = [];
+    for (const source of sources) {
+      for (let id = source.basedOn; id && !seen.has(id);) {
+        seen.add(id);
+        if (await this.db.get(`SELECT 1 FROM sa2_tasks m JOIN sa2_merge_approvals a ON a.id=m.approval_id
+          WHERE m.status='done' AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [id])) break;
+        const task = await this.task(projectId, id);
+        carried.push(task);
+        id = task.basedOn;
+      }
+    }
+    return carried;
   }
 
   /** The owner's click on a ledger card. The caller holds db.transaction and has verified the deciding device. */
@@ -732,8 +758,14 @@ export class ProjectLedger {
       let slots = PROJECT_TASK_CONCURRENCY - running.filter(task => task.status === "working").length;
       const nextMerge = running.some(task => task.kind === "merge") ? undefined : await this.db.get<{ id: string }>(
         "SELECT id FROM sa2_tasks WHERE project_id=? AND status='queued' AND kind='merge' ORDER BY rowid LIMIT 1", [project.id]);
-      const queued = slots > 0 ? await this.db.all<{ id: string }>(`SELECT id FROM sa2_tasks WHERE project_id=? AND status='queued'
-        AND (kind!='merge' OR id=?) ORDER BY rowid LIMIT ?`, [project.id, nextMerge?.id ?? null, slots]) : [];
+      // A task that builds on another one waits for it, and cannot start any more once that one was stopped.
+      const orphans = await this.db.all<WorkingTask & { baseTitle: string }>(`SELECT ${taskColumns},stop_requested AS stopRequested,approval_id AS approvalId,
+        (SELECT title FROM sa2_tasks b WHERE b.id=t.based_on) AS baseTitle FROM sa2_tasks t WHERE project_id=? AND status='queued' AND worktree IS NULL
+        AND EXISTS(SELECT 1 FROM sa2_tasks b WHERE b.id=t.based_on AND b.status IN ('failed','cancelled'))`, [project.id]);
+      for (const { baseTitle, ...task } of orphans) await this.finishTask(task, "decision", `它要在「${baseTitle}」的基础上做，但那个任务已经停止，所以没有开始。`);
+      const queued = slots > 0 ? await this.db.all<{ id: string }>(`SELECT id FROM sa2_tasks t WHERE project_id=? AND status='queued'
+        AND (kind!='merge' OR id=?) AND (based_on IS NULL OR worktree IS NOT NULL OR EXISTS(SELECT 1 FROM sa2_tasks b WHERE b.id=t.based_on AND b.status='done'))
+        ORDER BY rowid LIMIT ?`, [project.id, nextMerge?.id ?? null, slots]) : [];
       let changed = false;
       for (const task of queued) {
         if (!slots) break;
@@ -761,10 +793,11 @@ export class ProjectLedger {
       const prepared = await this.db.serial(async () => {
         const task = await this.workingTask(snapshot.id);
         if (!sameAttempt(task)) return;
-        return { task, requirement: await this.requirement(project.id, task.requirementId), branches: task.kind === "merge" ? await this.mergeBranches(task) : [] };
+        return { task, requirement: await this.requirement(project.id, task.requirementId), branches: task.kind === "merge" ? await this.mergeBranches(task) : [],
+          base: task.basedOn ? await this.task(project.id, task.basedOn) : undefined };
       });
       if (!prepared) return;
-      const { task, requirement, branches } = prepared;
+      const { task, requirement, branches, base } = prepared;
       if (task.stopRequested) return await finish("cancelled");
       let place: Partial<Pick<ProjectTask, "branch" | "worktree" | "baseCommit">> = task;
       let text = `${task.title}\n\n目标：\n${task.goal}\n\n验收标准：\n${task.acceptance}`;
@@ -777,9 +810,12 @@ export class ProjectLedger {
           + "运行工程已有的测试和构建；没有测试就实际运行或检查受影响的功能。集成引起的失败就在这里修好。不要运行 git commit、merge 或 push，Host 会提交。\n\n"
           + "报告做了哪些检查和结果。最后单独一行写「集成结果：通过」或「集成结果：不通过」。";
       } else if (task.kind === "write") {
-        if (!task.worktree) place = await this.options.git.prepare({ project, requirement, task });
+        if (!task.worktree) place = await this.options.git.prepare({ project, requirement, task, ...(base ? { basedOn: base.branch! } : {}) });
         text += `\n\n工作目录：${place.worktree}（分支 ${place.branch}）`;
+        if (base) text += `\n这个目录里已经有「${base.title}」的改动，在它的基础上做。`;
       }
+      if (task.kind === "write" || task.kind === "read")
+        text += "\n\n报告最后单独一行写「任务结果：完成」或「任务结果：未完成」。有验收标准没满足，或者被卡住没法继续，就写未完成，并说明需要主人决定什么。";
       if (task.result) text += `\n\n上一次的结果：\n${task.result}`;
       await this.turnTransaction(async events => {
         const fresh = await this.workingTask(task.id);
@@ -900,12 +936,14 @@ export class ProjectLedger {
         return draft ? { task, outcome: "done", detail: `${detail.slice(0, detail.indexOf("```tarobird-bot")).trim()}\n\n\`\`\`tarobird-bot\n${JSON.stringify(draft)}\n\`\`\``.trim() }
           : as("retry", "没有给出可用的 Bot 草案：需要且只能有一个 tarobird-bot 代码块。");
       }
-      if (task.kind !== "write") return ended;
+      const unfinished = [...detail.matchAll(TASK_VERDICT)].at(-1)?.[1] === "未完成";
+      if (task.kind !== "write") return unfinished ? { task, outcome: "decision", detail } : ended;
       const requirement = await this.db.serial(() => this.requirement(project.id, task.requirementId));
       const { commits, changedFiles } = await this.options.git.commit({ project, requirement, task });
-      if (!commits.length) return as("done", "没有产生代码改动。");
+      const outcome = unfinished ? "decision" : "done";
+      if (!commits.length) return as(outcome, "没有产生代码改动。");
       const shown = changedFiles.slice(0, 20).map(name => `- ${name}`).join("\n");
-      return { task, outcome: "done", detail: `${detail}\n\n已提交到分支 ${task.branch}，改动 ${changedFiles.length} 个文件：\n${shown}${changedFiles.length > 20 ? "\n- …" : ""}`.trim() };
+      return { task, outcome, detail: `${detail}\n\n已提交到分支 ${task.branch}，改动 ${changedFiles.length} 个文件：\n${shown}${changedFiles.length > 20 ? "\n- …" : ""}`.trim() };
     } catch (error) {
       return as(error instanceof ProjectGitError && error.code !== "git_timeout" && task.kind === "merge" ? "decision" : "retry", failureText(error));
     }
