@@ -12,6 +12,11 @@ const SIDE_EFFECT_MAX_CHARS = 160;
 const SIDE_EFFECT_NEGATED_PHRASE = /(?:无|没有|未发现|无任何)\s*副作用|no\s+side\s+effects?|只读|未改动|没有修改|未修改/gi;
 const SIDE_EFFECT_SIGNAL = /已暂存|暂存了|暂存区|git add|git\s+reset|staged\b|staging area|git config|user\.name|user\.email|仓库级.*(?:身份|配置)|提交身份|core\.hooksPath|hooks?\/|钩子|privacy:setup|已安装|安装了|npm (?:install|ci)|side\s*effects?|副作用/i;
 const SIDE_EFFECT_NOT_DONE = /未运行|未执行|未安装|没有安装|not\s+installed|skipped/;
+// A side effect is something the node DID (past tense or an explicit 副作用 line).
+// Commands merely mentioned in tables, docs or read-only checks (e.g. "| npm ci |") are not.
+const SIDE_EFFECT_DONE = /已暂存|暂存了|显式暂存|已用|已(?:写入|修改|改写|设置|配置|安装|执行|运行|添加|通过|启用)|(?:写入|修改|改写|设置|配置|安装|执行|运行|添加)了|\b(?:ran|staged|installed|modified|wrote|configured|changed)\b|副作用\s*[:：]|side\s*effects?\s*:/i;
+const SIDE_EFFECT_EXPLICIT = /副作用\s*[:：]|side\s*effects?\s*:|已暂存|暂存了|显式暂存|已写入/i;
+const SIDE_EFFECT_READ_ONLY = /只读|read-only|核对|对比|比较|统计|\|/i;
 
 function splitClauses(text: string): string[] {
   const clauses: string[] = [];
@@ -69,6 +74,8 @@ export function extractNodeSideEffects(text: string): string[] {
     SIDE_EFFECT_SIGNAL.lastIndex = 0;
     if (!cleaned || !SIDE_EFFECT_SIGNAL.test(cleaned)) continue;
     if (SIDE_EFFECT_NOT_DONE.test(cleaned)) continue;
+    if (!SIDE_EFFECT_DONE.test(cleaned)) continue;
+    if (SIDE_EFFECT_READ_ONLY.test(cleaned) && !SIDE_EFFECT_EXPLICIT.test(cleaned)) continue;
     const display = displayClause(cleaned, SIDE_EFFECT_MAX_CHARS);
     const key = display.toLowerCase();
     if (seen.has(key)) continue;

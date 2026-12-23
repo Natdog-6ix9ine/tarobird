@@ -413,3 +413,10 @@ it("migrates every old SuperAgent persona variant to the new persona text", asyn
   await writeFile(file, replaceBotPersona("", legacy));
   expect(await botTurnGuidance(file)).toContain(superAgentPersona);
 });
+
+it("does not treat commands mentioned by a read-only check as side effects (live V3.1 false positive)", () => {
+  const readOnly = "| 4 条 `npm ci` / `npm run build` 命令 | 有 | **缺失** |\n英文版 README 写有 npm ci、npm ci --prefix client 等命令，中文版缺失。只读核对，未修改任何文件。";
+  expect(extractNodeSideEffects(readOnly)).toEqual([]);
+  expect(extractNodeSideEffects("已暂存 18 个文件，并已设置仓库级 user.name")).not.toEqual([]);
+  expect(extractNodeSideEffects("副作用：运行了 npm ci，安装了依赖")).not.toEqual([]);
+});
