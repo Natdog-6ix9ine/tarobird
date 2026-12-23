@@ -7,6 +7,7 @@ import { projectWorkflowBindingSchema } from "../client-protocol/decision-actor.
 import type { CardElement, Json, Message } from "../client-protocol/index.js";
 import {
   effectiveProjectGateMode,
+  projectSchema,
   type Project,
   type ProjectCardDecisionRecord,
   type ProjectExecutionEnvelope,
@@ -93,12 +94,12 @@ export type ReviewTask = {
   gateMode?: "manual" | "suggest" | "auto";
 };
 
-export type DurableCardDecision = {
+type TaskCardBinding = { id: string; attempt: number; inputMessageId: string; worktree: string };
+
+export type DurableCardDecision = ({ runId: string; nodeIndex: number; round: number; task?: never }
+  | { task: TaskCardBinding; runId?: never; nodeIndex?: never; round?: never }) & {
   projectId: string;
   ownerId: string;
-  runId: string;
-  nodeIndex: number;
-  round: number;
   conversationId: string;
   botId: string;
   logicalRequestId: string;
@@ -131,13 +132,15 @@ export function hasSecretLikeContent(text: string): boolean {
   return redactSecrets(text) !== text || SECRET_PATTERN.test(text);
 }
 
-const sha256 = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
+export const sha256 = (value: unknown) => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 
 export const gateMessageId = (runId: string, nodeId: string, round: number) =>
   "gate_" + sha256([runId, nodeId, round]);
 
 export const durableCardDecisionKey = (conversationId: string, logicalRequestId: string) =>
   `project-card-decision:v1:${conversationId}:${logicalRequestId}`;
+
+export const PROJECT_CARD_DELIVERY_TIMEOUT_MS = 15_000;
 
 export async function readDurableCardDecisionInTransaction(
   db: HubDatabase,
@@ -175,7 +178,7 @@ const anyApprovalButton = z.union([z.object({
   decision: z.string().min(1),
 }), z.object({ cctb_lark: z.literal("ask_user_question"), action: z.literal("form_submit"), requestId: z.string().min(1) })]);
 
-const oneTimeAction = (message: Message) => {
+const oneTimeAction = (message: Pick<Message, "blocks">) => {
   const visit = (elements: CardElement[]): CardElement[] =>
     elements.flatMap(element =>
       element.disabled
@@ -224,7 +227,7 @@ const IGNORED_CARD_INPUT_KEYS = new Set([
   "timeoutMs",
 ]);
 
-function reviewDetail(elements: CardElement[]) {
+function reviewDetail(elements: CardElement[], bindFullInput = false) {
   const markdown = elements.find(element => element.type === "markdown")?.text;
   const request = markdown && parseApprovalInput(markdown);
   if (!request) return;
@@ -234,7 +237,7 @@ function reviewDetail(elements: CardElement[]) {
   if (typeof operation === "string" && !operation.trim()) return;
   const fields = Object.entries(input).filter(([key, value]) => !IGNORED_CARD_INPUT_KEYS.has(key) && value !== undefined);
   if (!fields.length) return;
-  const rawPayload = { toolRequest: { tool: tool.trim(), ...Object.fromEntries(fields) } };
+  const rawPayload = { toolRequest: bindFullInput ? { tool: tool.trim(), input } : { tool: tool.trim(), ...Object.fromEntries(fields) } };
   const fullJson = JSON.stringify(rawPayload);
   if (hasSecretLikeContent(fullJson)) {
     return {
@@ -247,6 +250,7 @@ function reviewDetail(elements: CardElement[]) {
   return {
     secretDetected: false as const,
     toolName: tool.trim(),
+    input,
     untrustedEvidence: truncatedPayload.value,
     preTruncated: truncatedPayload.truncated,
     evidenceDigest: sha256(fullJson),
@@ -355,7 +359,7 @@ async function resolveCardPlanContext(
   };
 }
 
-async function ensureUpgradedReviewerPersona(stateDir: string | undefined, reviewerBotId: string): Promise<void> {
+export async function ensureUpgradedReviewerPersona(stateDir: string | undefined, reviewerBotId: string): Promise<void> {
   if (!stateDir) return;
   await withBotInstructions(path.join(stateDir, "bots", reviewerBotId), async (file, document) => {
     if (readBotPersona(document).trim() === LEGACY_REVIEWER_BOT_PERSONA) {
@@ -372,15 +376,19 @@ export async function inspectHandoffActivity(
   reviewRequestId: string,
   messages: BotMessages,
   guard: () => Promise<void>,
+  expectedReviewerId?: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  if (typeof messages.findHandoffReceipt !== "function") return { ok: true };
+  const missing = expectedReviewerId ? { ok: false as const, reason: "The approval Bot's activity could not be verified." } : { ok: true as const };
+  if (typeof messages.findHandoffReceipt !== "function") return missing;
   const receipt = await messages.findHandoffReceipt(owner, projectConversationId, sourceBotId, reviewRequestId, guard).catch(() => undefined);
-  if (!receipt?.targetMessageId || !receipt.targetConversationId || !receipt.targetBotId) return { ok: true };
-  if (typeof store.db?.all !== "function") return { ok: true };
+  if (!receipt?.targetMessageId || !receipt.targetConversationId || !receipt.targetBotId) return missing;
+  if (expectedReviewerId && receipt.targetBotId !== expectedReviewerId) return missing;
+  if (typeof store.db?.all !== "function") return missing;
   const replies = await store.db.all<{ id: string; blocks_json: string }>(
     "SELECT m.id, m.blocks_json FROM messages m WHERE m.conversation_id=? AND m.reply_to=? AND m.author_id=?",
     [receipt.targetConversationId, receipt.targetMessageId, receipt.targetBotId],
   );
+  if (!replies.length) return missing;
   for (const reply of replies) {
     const journalRows = await store.db.all<{ payload: string }>(
       "SELECT payload FROM run_journal WHERE message_id=? UNION ALL SELECT payload FROM run_journal_scoped WHERE message_id=?",
@@ -418,7 +426,53 @@ const deliveryValue = (params: Record<string, unknown>) => z.object({
   cctb_lark: z.enum(["approval", "ask_user_question"]), requestId: z.string().min(1), projectAuto: z.boolean().optional(),
 }).safeParse(params.value).data;
 
-async function liveDecisionNode(store: HubStore, decision: DurableCardDecision, project: Project | undefined) {
+type TaskDecision = Extract<DurableCardDecision, { task: TaskCardBinding }>;
+type TaskCardOrigin = Pick<TaskDecision, "ownerId" | "botId" | "conversationId" | "messageId"> & { inputMessageId: string };
+
+export async function readTaskToolCardInTransaction(store: HubStore, origin: TaskCardOrigin) {
+  const row = await store.db.get<{ blocks_json: string; version: number }>(
+    `SELECT blocks_json,version FROM messages m WHERE id=? AND conversation_id=? AND author_id=? AND reply_to=?
+      AND author_type='bot' AND status NOT IN ('deleted','error') AND history_json IS NULL AND forwarded_json IS NULL
+      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id=m.id AND d.user_id=?)`,
+    [origin.messageId, origin.conversationId, origin.botId, origin.inputMessageId, origin.ownerId]);
+  if (!row) return;
+  const original = oneTimeAction({ blocks: JSON.parse(row.blocks_json) });
+  if (!original) return;
+  const { action, block } = original;
+  const value = approval.parse(action.value);
+  const evidence = reviewDetail(block.elements, true);
+  return { action, value, evidence, version: row.version };
+}
+
+export async function liveTaskDecisionCardInTransaction(store: HubStore, decision: TaskDecision, stateDir?: string) {
+  const task = await store.db.get(`SELECT 1 FROM sa2_tasks t JOIN sa2_projects p ON p.project_id=t.project_id
+    JOIN conversations c ON c.id=t.conversation_id
+    WHERE t.id=? AND t.project_id=? AND p.owner_id=? AND t.attempts=? AND t.bot_id=? AND t.conversation_id=?
+    AND t.input_message_id=? AND t.worktree=? AND t.stop_requested=0 AND t.status IN ('working','waiting_owner')
+    AND c.owner_id=p.owner_id AND c.archived=0 AND c.workspace_path=t.worktree`,
+  [decision.task.id, decision.projectId, decision.ownerId, decision.task.attempt, decision.botId, decision.conversationId,
+    decision.task.inputMessageId, decision.task.worktree]);
+  if (!task) return;
+  const projectRow = await store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?",
+    [`projects:v1:${sha256(JSON.stringify(decision.ownerId))}:${decision.projectId}`]);
+  const project = projectRow && projectSchema.passthrough().safeParse(JSON.parse(projectRow.value)).data;
+  if (!project || project.archived || project.approvalMode !== "auto" || project.approvalBotId !== decision.reviewerId
+    || (project.policyGeneration ?? 0) !== decision.policyGeneration) return;
+  const worker = await resolveWorkerSnapshot(store, decision.ownerId, decision.botId, stateDir);
+  if (!worker || worker.digest !== decision.workerDigest) return;
+  const card = await readTaskToolCardInTransaction(store, { ...decision, inputMessageId: decision.task.inputMessageId });
+  if (!card || card.version !== decision.messageVersion || card.value.requestId !== decision.logicalRequestId
+    || !card.evidence || card.evidence.secretDetected || card.evidence.preTruncated
+    || card.evidence.evidenceDigest !== decision.evidenceDigest || !card.value.projectCommand
+    || card.value.projectCommand !== card.evidence.command) return;
+  const ownerAction = await store.db.get(`SELECT 1 FROM action_deliveries WHERE conversation_id=? AND bot_id=? AND status!='cancelled'
+    AND COALESCE(json_extract(params_json,'$.value.projectAuto'),0)!=1
+    AND (json_extract(params_json,'$.messageId')=? OR json_extract(params_json,'$.value.requestId')=?) LIMIT 1`,
+  [decision.conversationId, decision.botId, decision.messageId, decision.logicalRequestId]);
+  if (!ownerAction) return card;
+}
+
+async function liveDecisionNode(store: HubStore, decision: Extract<DurableCardDecision, { runId: string }>, project: Project | undefined) {
   if (!project) return false;
   const key = `agent-workflow:conversation:${project.conversationId}:${decision.runId}`;
   const row = await store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
@@ -436,7 +490,12 @@ async function liveDecisionNode(store: HubStore, decision: DurableCardDecision, 
   return run;
 }
 
-async function automaticActionIsCurrent(store: HubStore, decision: DurableCardDecision, stateDir?: string) {
+async function automaticActionIsCurrent(store: HubStore, decision: DurableCardDecision, params: Record<string, unknown>, stateDir?: string) {
+  if (decision.task) {
+    const card = await liveTaskDecisionCardInTransaction(store, decision, stateDir);
+    const offered = approval.safeParse(params.value).data;
+    return !!card && !!offered && offered.projectCommand === card.value.projectCommand && params.actionId === card.action.actionId;
+  }
   const project = (await workflowProjects(store, decision.ownerId)).find(item => item.id === decision.projectId && !item.archived);
   const run = await liveDecisionNode(store, decision, project);
   if (!project || !run || project.approvalMode !== "auto" || project.approvalBotId !== decision.reviewerId
@@ -471,8 +530,9 @@ async function deliveryIsCurrent(store: HubStore, deliveryId: string, conversati
   }
   if (decision && (decision.actionDeliveryId !== deliveryId || decision.botId !== botId
     || decision.messageId !== params.messageId || decision.messageVersion !== params.messageVersion)) return false;
-  if (value.projectAuto) return !!decision && await automaticActionIsCurrent(store, decision, stateDir);
+  if (value.projectAuto) return !!decision && await automaticActionIsCurrent(store, decision, params, stateDir);
   if (decision) {
+    if (decision.task) return humanActionIsCurrent(store, conversationId, params, botId);
     const project = (await workflowProjects(store, decision.ownerId)).find(item => item.id === decision.projectId && !item.archived);
     if (!await liveDecisionNode(store, decision, project)) return false;
   } else if (params.projectWorkflow) return false;
@@ -595,14 +655,15 @@ async function settleActionInTransaction(store: HubStore, actionId: string, conv
   if (!row) return;
   const value = deliveryValue(params);
   const receipt = z.object({ ok: z.literal(true), result: z.object({ requestId: z.string(), deliveryId: z.string(), outcome: z.enum(["applied", "noop"]) }) }).safeParse(result).data?.result;
-  const bound = receipt && receipt.requestId === value?.requestId && receipt.deliveryId === actionId;
+  const decision = value && await readDurableCardDecisionInTransaction(store.db, conversationId, value.requestId);
+  const bound = receipt && receipt.requestId === value?.requestId && receipt.deliveryId === actionId
+    && (!decision?.task || receipt.outcome !== "applied" || (row.result_json && JSON.parse(row.result_json).phase === "resolving"));
   const negative = z.object({ ok: z.literal(false), error: z.literal("not_applied").optional() }).safeParse(result).success;
   const outcome = bound ? (receipt.outcome === "applied" ? "confirmed" : "failed") : negative ? "failed" : "reconciling";
   if (!value || outcome !== "reconciling") {
     await store.db.run("UPDATE action_deliveries SET status='complete',result_json=? WHERE id=? AND status='pending'", [JSON.stringify(result), actionId]);
   }
   if (!value) return;
-  const decision = await readDurableCardDecisionInTransaction(store.db, conversationId, value.requestId);
   if (!decision || decision.actionDeliveryId !== actionId) return;
   if (outcome === "failed") {
     await reopenUndelivered(store, decision, "审批未生效，请重新核对当前请求。");
@@ -619,6 +680,7 @@ export async function updateWorkflowCardDecisionOutcomeInTransaction(
   receiptOutcome: ProjectCardDecisionRecord["receiptOutcome"],
   automatic = false,
 ): Promise<void> {
+  if (decision.task) return;
   const { projectId, ownerId, runId, nodeIndex, logicalRequestId } = decision;
   const ownerHash = sha256(JSON.stringify(ownerId));
   const projectRow = await db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [`projects:v1:${ownerHash}:${projectId}`]);
@@ -1017,7 +1079,7 @@ export async function reviewProjectCard(input: {
         if (delivery?.status === "cancelled") {
           return persistEscalation("自动审批动作已被撤销，请直接决定。");
         }
-        if (now - (existing.submittedAt ?? existing.startedAt) > 15_000) {
+        if (now - (existing.submittedAt ?? existing.startedAt) > PROJECT_CARD_DELIVERY_TIMEOUT_MS) {
           if (existing.actionDeliveryId && input.isActionInFlight?.(existing.actionDeliveryId)) {
             return persistEscalation("自动单次批准正在等待执行端回执对账，暂缓重复提交。", undefined, true);
           }
@@ -1033,7 +1095,7 @@ export async function reviewProjectCard(input: {
     }
 
     if (baseTask.submittedAt !== undefined) {
-      return now - baseTask.submittedAt > 15_000
+      return now - baseTask.submittedAt > PROJECT_CARD_DELIVERY_TIMEOUT_MS
         ? persistEscalation("未收到自动审批回执，已撤销自动动作并转交人工确认。", baseTask.actionDeliveryId)
         : baseTask;
     }
