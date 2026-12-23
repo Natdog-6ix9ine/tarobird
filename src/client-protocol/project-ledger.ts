@@ -87,7 +87,8 @@ export const PROJECT_ROUTER_PAYLOADS = {
   "requirement.amend": z.strictObject({ requirementId: idSchema }),
   "requirement.park": z.strictObject({ requirementId: idSchema }),
   "requirement.resume": z.strictObject({ requirementId: idSchema }),
-  "answer.submit": z.strictObject({ questionId: idSchema }),
+  /** Goes to the one question this requirement has open; question ids change between rounds. */
+  "answer.submit": z.strictObject({ requirementId: idSchema }),
   "stop.request": z.strictObject({ requirementId: idSchema }),
   "merge.request": z.strictObject({ taskIds: z.array(idSchema).min(1).max(12) }),
   "clarify.request": z.strictObject({ focus: text(4000) }),

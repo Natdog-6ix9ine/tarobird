@@ -128,20 +128,22 @@ it("presents all rounds in requirement sequence and requires planning review aft
   const a1 = await askFirst("A1");
   await ledger.sweep();
   expect(await ownerNotices()).toEqual(["**需求 A · 第 1 问**\n\nA1"]);
-  await expect(call("sa", home, first.context, "answer.submit", { questionId: a1.id })).rejects.toThrow("project_question_not_awaiting_answer");
-  await expect(call("sa", home, await ownerText("Not from the owner", true), "answer.submit", { questionId: a1.id })).rejects.toThrow("project_owner_message_required");
-  await expect(call("sa", home, await ownerText("  A's answer  "), "answer.submit", { questionId: a1.id }))
+  await expect(call("sa", home, first.context, "answer.submit", { requirementId: a1.requirementId })).rejects.toThrow("project_question_not_awaiting_answer");
+  await expect(call("sa", home, await ownerText("Not from the owner", true), "answer.submit", { requirementId: a1.requirementId })).rejects.toThrow("project_owner_message_required");
+  await expect(call("sa", home, await ownerText("  A's answer  "), "answer.submit", { requirementId: a1.requirementId }))
     .resolves.toMatchObject({ question: { status: "answered", answer: "  A's answer  " } });
   await ledger.sweep();
   expect(await ownerNotices()).toHaveLength(1);
   const a2 = await askFirst("A2");
   await ledger.sweep();
   expect(await ownerNotices()).toEqual(["**需求 A · 第 1 问**\n\nA1", "**需求 A · 第 2 问**\n\nA2"]);
-  await call("sa", home, await ownerText("Finish A"), "answer.submit", { questionId: a2.id });
+  await call("sa", home, await ownerText("Finish A"), "answer.submit", { requirementId: a2.requirementId });
   await first.planning("decision.record", { text: "Use the first option" });
   await first.planning("spec.save", { spec: "Approved scope for A" });
   await ledger.sweep();
-  expect((await state(first.context)).questions.find(question => question.id === b1.id)?.status).toBe("prepared");
+  // Planning sees what is prepared; the SA must not, or it would ask the owner ahead of time.
+  expect((await first.planning("status")).state!.questions.find(question => question.id === b1.id)?.status).toBe("prepared");
+  expect((await state(first.context)).questions.map(question => question.id)).not.toContain(b1.id);
   expect(await ownerNotices()).toHaveLength(2);
   await expect(first.planning("question.review", { keep: [b1.id], withdraw: [] })).rejects.toThrow();
   await second.planning("question.review", { keep: [b1.id], withdraw: [] });
@@ -161,18 +163,18 @@ it("releases the slot on park without letting a resumed requirement interrupt th
   const a1 = await askFirst("A1");
   await ledger.sweep();
   const firstConversation = (await state(first.context)).requirements[0]?.requirementConversationId;
-  await call("sa", home, await ownerText("Answer to A"), "answer.submit", { questionId: a1.id });
+  await call("sa", home, await ownerText("Answer to A"), "answer.submit", { requirementId: a1.requirementId });
   const a2 = await askFirst("A2");
   const b1 = await askSecond("B1");
   await ledger.sweep();
   const park = await ownerText("Park first");
   await call("sa", home, park, "requirement.park", { requirementId: first.saved.id });
   await ledger.sweep();
-  expect((await state(park)).questions).toEqual(expect.arrayContaining([
+  expect((await first.planning("status")).state!.questions).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: a2.id, status: "withdrawn" }), expect.objectContaining({ id: b1.id, status: "asked" }),
   ]));
   await call("sa", home, await ownerText("Resume first"), "requirement.resume", { requirementId: first.saved.id });
-  await call("sa", home, await ownerText("Answer to B"), "answer.submit", { questionId: b1.id });
+  await call("sa", home, await ownerText("Answer to B"), "answer.submit", { requirementId: b1.requirementId });
   const askResumed = await first.clarify();
   await askResumed("A3");
   await askSecond("B2");

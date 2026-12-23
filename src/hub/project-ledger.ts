@@ -150,6 +150,12 @@ export class ProjectLedger {
         WHERE project_id=? AND accepted_at IS NULL AND cancelled_at IS NULL ORDER BY rowid`, [projectId])).map(approvalRecord) };
   }
 
+  /** The SA would pass on every question it can see, so it gets only those the owner was already asked. */
+  private async ownerState(projectId: string): Promise<ProjectLedgerState> {
+    const state = await this.state(projectId);
+    return { ...state, questions: state.questions.filter(question => question.status === "asked" || question.status === "answered") };
+  }
+
   private async memory(projectId: string): Promise<Memory> {
     return { specs: await this.db.all<Memory["specs"][number]>(`SELECT id AS requirementId,seq,title,spec FROM sa2_requirements
       WHERE project_id=? AND spec IS NOT NULL ORDER BY seq`, [projectId]),
@@ -202,7 +208,7 @@ export class ProjectLedger {
         return JSON.parse(previous.response_json);
       }
       await this.db.run("INSERT OR IGNORE INTO sa2_projects(project_id,owner_id) VALUES(?,?)", [projectId, project.ownerId]);
-      const result = await this.operate({ project, bound, context, contextMessageId, operation, data, events, stops, source });
+      const result = await this.operate({ project, role, bound, context, contextMessageId, operation, data, events, stops, source });
       await this.db.run("INSERT INTO sa2_requests VALUES(?,?,?,?)", [projectId, requestId, fingerprint, JSON.stringify(result)]);
       return result;
     });
@@ -211,9 +217,9 @@ export class ProjectLedger {
     return result;
   }
 
-  private async operate(input: { project: SourceProject; bound?: Requirement; context: Context; contextMessageId: string;
+  private async operate(input: { project: SourceProject; role: ProjectRouterRole; bound?: Requirement; context: Context; contextMessageId: string;
     operation: ProjectRouterRequest["operation"]; data: ProjectRouterRequest["data"]; events: HubEvent[]; stops: StopIntent[]; source?: Source }): Promise<ProjectRouterResult> {
-    const { project, bound, context, contextMessageId, operation, data, events, stops, source } = input;
+    const { project, role, bound, context, contextMessageId, operation, data, events, stops, source } = input;
     const projectId = project.id;
     const time = this.now();
     const rev = await this.revision(projectId);
@@ -222,7 +228,7 @@ export class ProjectLedger {
     switch (operation) {
       case "status":
         PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        return { ok: true, revision: rev.revision, state: await this.state(projectId) };
+        return { ok: true, revision: rev.revision, state: role === "sa" ? await this.ownerState(projectId) : await this.state(projectId) };
       case "report.read": {
         const { taskId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         return { ok: true, revision: rev.revision, task: await this.task(projectId, taskId) };
@@ -299,12 +305,13 @@ export class ProjectLedger {
         return changed();
       }
       case "answer.submit": {
-        const { questionId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
+        const { requirementId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const answer = this.ownerText(context, project);
-        const question = await this.question(projectId, questionId);
-        if (question.status !== "asked" || !await this.db.get(`SELECT 1 FROM sa2_questions q JOIN messages m ON m.id=q.asked_message_id
-          WHERE q.id=? AND m.rowid<?`, [question.id, context.rowid])) return conflict("project_question_not_awaiting_answer");
-        const requirement = await this.requirement(projectId, question.requirementId);
+        const requirement = await this.requirement(projectId, requirementId);
+        const asked = await this.db.get<{ id: string }>(`SELECT q.id FROM sa2_questions q JOIN messages m ON m.id=q.asked_message_id
+          WHERE q.requirement_id=? AND q.status='asked' AND m.rowid<?`, [requirement.id, context.rowid]);
+        if (!asked) return conflict("project_question_not_awaiting_answer");
+        const questionId = asked.id;
         await this.db.run("UPDATE sa2_questions SET status='answered',answer=?,updated_at=? WHERE id=?", [answer, time, questionId]);
         await this.sendToBot(project, source!, requirement.requirementConversationId!, project.roles.requirement, `sa2_answer_${questionId}`, answer, events);
         return changed({ question: await this.question(projectId, questionId) });
