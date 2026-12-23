@@ -227,7 +227,14 @@ const IGNORED_CARD_INPUT_KEYS = new Set([
   "timeoutMs",
 ]);
 
-function reviewDetail(elements: CardElement[], bindFullInput = false) {
+/** A task's worktree path contains long generated ids that look like a key. The Host made that path itself. */
+export function withoutOwnPath(json: string, ownPath: string | undefined) {
+  if (!ownPath) return json;
+  const escaped = (value: string) => JSON.stringify(value).slice(1, -1);
+  return json.replaceAll(escaped(ownPath), "<worktree>").replaceAll(escaped(ownPath.replaceAll("\\", "/")), "<worktree>");
+}
+
+function reviewDetail(elements: CardElement[], bindFullInput = false, ownPath?: string) {
   const markdown = elements.find(element => element.type === "markdown")?.text;
   const request = markdown && parseApprovalInput(markdown);
   if (!request) return;
@@ -239,7 +246,7 @@ function reviewDetail(elements: CardElement[], bindFullInput = false) {
   if (!fields.length) return;
   const rawPayload = { toolRequest: bindFullInput ? { tool: tool.trim(), input } : { tool: tool.trim(), ...Object.fromEntries(fields) } };
   const fullJson = JSON.stringify(rawPayload);
-  if (hasSecretLikeContent(fullJson)) {
+  if (hasSecretLikeContent(withoutOwnPath(fullJson, ownPath))) {
     return {
       secretDetected: true as const,
       evidenceDigest: sha256(fullJson),
@@ -440,7 +447,10 @@ export async function readTaskToolCardInTransaction(store: HubStore, origin: Tas
   if (!original) return;
   const { action, block } = original;
   const value = approval.parse(action.value);
-  const evidence = reviewDetail(block.elements, true);
+  const task = await store.db.get<{ worktree: string | null }>(
+    "SELECT worktree FROM sa2_tasks WHERE conversation_id=? AND input_message_id=? AND bot_id=?",
+    [origin.conversationId, origin.inputMessageId, origin.botId]);
+  const evidence = reviewDetail(block.elements, true, task?.worktree ?? undefined);
   return { action, value, evidence, version: row.version };
 }
 

@@ -45,6 +45,7 @@ export type ProjectRouterResult = { ok: boolean; revision: number; code?: "stale
   tasks?: ProjectTask[]; memory?: Memory; label?: string };
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const noticeKey = (noticeId: string) => `sa2_notice_${hash(noticeId).slice(0, 40)}`;
 const projectPrefix = (owner: string) => `projects:v1:${hash(owner)}:`;
 const stableInput = (value: unknown): unknown => Array.isArray(value) ? value.map(stableInput) : value && typeof value === "object"
   ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, child]) => [key, stableInput(child)])) : value;
@@ -298,10 +299,15 @@ export class ProjectLedger {
         for (const id of [...keep, ...withdraw]) {
           const question = await this.question(projectId, id);
           if (question.requirementId !== requirement.id || question.status !== "prepared") return conflict("project_question_review_conflict");
-          await this.db.run("UPDATE sa2_questions SET status=?,review_revision=?,updated_at=? WHERE id=?",
-            [keep.includes(id) ? "prepared" : "withdrawn", rev.decisionRevision, time, id]);
+          if (withdraw.includes(id)) {
+            await this.db.run("UPDATE sa2_questions SET status='withdrawn',updated_at=? WHERE id=?", [time, id]);
+            continue;
+          }
+          // A turn that began before the newest decision cannot vouch for the question; the review sent for that decision will.
+          const told = await this.db.get("SELECT 1 FROM messages WHERE conversation_id=? AND client_msg_id=? AND rowid<=?",
+            [requirement.planningConversationId!, noticeKey(`review_${id}_${rev.decisionRevision}`), context.rowid]);
+          if (told) await this.db.run("UPDATE sa2_questions SET review_revision=?,updated_at=? WHERE id=?", [rev.decisionRevision, time, id]);
         }
-        if (keep.length || withdraw.length) await this.dropReviewNotices(requirement.id);
         return changed();
       }
       case "answer.submit": {
@@ -685,7 +691,7 @@ export class ProjectLedger {
             const requirement = await this.requirement(project.id, notice.requirement_id!);
             if (requirement.status === "parked") return;
             if (requirement.status !== "cancelled") await this.sendToBot(project, source, requirement.planningConversationId!, project.roles.planning,
-              `sa2_notice_${hash(notice.id).slice(0, 40)}`, notice.body, events);
+              noticeKey(notice.id), notice.body, events);
           }
           await this.db.run("UPDATE sa2_notices SET delivered_at=? WHERE id=?", [this.now(), notice.id]);
           await this.bump(project.id);
@@ -713,7 +719,8 @@ export class ProjectLedger {
         const { decisionRevision } = await this.revision(project.id);
         if (!slot && reviewRevision < decisionRevision) {
           const notice = await this.notice(project.id, `review_${question.id}_${decisionRevision}`, "planning",
-            `${label} 准备好之后，工程里又有了新决定。请用 memory.read 核对，再用 question.review 保留或撤回 ${question.id}。`, head.id);
+            `${label} 准备好之后，工程里又有了新决定。请用 memory.read 核对，再用 question.review 保留或撤回 ${question.id}。`
+              + "新决定已经回答了它，或者选项和新决定矛盾，就撤回；撤回后信息够了就用 spec.save 定稿并派发，不够就用 clarify.request 说明新情况，让需求 Bot 重新问。", head.id);
           if (notice.changes) await this.bump(project.id);
           return;
         }

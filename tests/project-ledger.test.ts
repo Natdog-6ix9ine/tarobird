@@ -155,6 +155,25 @@ it("presents all rounds in requirement sequence and requires planning review aft
   expect(await readFile(path.join(root, "memory", "SOURCE-LEDGER.md"), "utf8")).toContain("Use the first option");
 });
 
+it("does not let a review that started before the newest decision release an outdated question", async () => {
+  const first = await submit("First");
+  const second = await submit("Second");
+  const b1 = await (await second.clarify())("Which platform?");
+  await first.planning("decision.record", { text: "Early decision" });
+  await first.planning("spec.save", { spec: "Scope" });
+  await ledger.sweep(); await ledger.sweep();
+  const conversation = second.saved.planningConversationId!;
+  const earlier = await latestInput("planner", conversation);
+  await first.planning("decision.record", { text: "Command line only" });
+  await call("planner", conversation, earlier, "question.review", { keep: [b1.id], withdraw: [] });
+  await ledger.sweep(); await ledger.sweep();
+  expect(await ownerNotices()).toEqual([]);
+  expect(await latestInput("planner", conversation)).not.toBe(earlier);
+  await second.planning("question.review", { keep: [], withdraw: [b1.id] });
+  await ledger.sweep();
+  expect(await ownerNotices()).toEqual([]);
+});
+
 it("releases the slot on park without letting a resumed requirement interrupt the next one", async () => {
   const first = await submit("First");
   const second = await submit("Second");

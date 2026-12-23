@@ -6,7 +6,7 @@ import { composeGuardianReviewPrompt, parseProjectVerdict, PROJECT_REVIEW_TIMEOU
 import {
   durableCardDecisionKey, ensureUpgradedReviewerPersona, hasSecretLikeContent, inspectHandoffActivity,
   liveTaskDecisionCardInTransaction, readDurableCardDecisionInTransaction, readTaskToolCardInTransaction,
-  PROJECT_CARD_DELIVERY_TIMEOUT_MS, resolveWorkerSnapshot, sha256, writeDurableCardDecisionInTransaction, type DurableCardDecision,
+  PROJECT_CARD_DELIVERY_TIMEOUT_MS, resolveWorkerSnapshot, sha256, withoutOwnPath, writeDurableCardDecisionInTransaction, type DurableCardDecision,
 } from "./project-review.js";
 import type { HubStore } from "./store.js";
 
@@ -43,8 +43,8 @@ const localTools = /^(?:git|node|npm|npx|pnpm|pnpx|yarn|bun|bunx|vitest|jest|tsc
 const escalations = new Set<unknown>(["require_escalated", "danger-full-access"]);
 
 function requiresOwner(input: string): boolean {
-  // Merging stderr into stdout changes nothing about what the command does.
-  const command = input.replace(/\s+2>&1\s*$/, "");
+  // Merging stderr into stdout and showing only some lines of the output change nothing about what the command does.
+  const command = input.replace(/\s*\|\s*Select-Object\s+-(?:First|Last)\s+\d{1,5}\s*$/i, "").replace(/\s+2>&1\s*$/, "");
   if (/[;&|<>()$`%{}\r\n\0]/.test(command)) return true;
   const words = command.trim().replace(/["']/g, "").toLowerCase().split(/\s+/);
   if (words.some(word => /(?:^|[=:/\\])\.\.(?:$|[/\\])|(?:^|=)(?:[~/\\]|[a-z]:)/.test(word))) return true;
@@ -203,7 +203,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     const checked = await inspectHandoffActivity(store, owner, project.conversationId, project.botId, saved.reviewRequestId, messages, guardHandoff, saved.reviewerId);
     if (!checked.ok) return defer(checked.reason);
     const verdict = response.status === "completed" && !response.truncated ? parseProjectVerdict(response.text) : undefined;
-    if (!verdict || hasSecretLikeContent(verdict.reason)) return defer("No usable approval verdict was received.");
+    if (!verdict || hasSecretLikeContent(withoutOwnPath(JSON.stringify(verdict.reason), saved.task.worktree))) return defer("No usable approval verdict was received.");
     if (verdict.decision !== "allow") return defer(verdict.reason, verdict.riskLevel);
 
     const queued = await db.transaction(async () => {

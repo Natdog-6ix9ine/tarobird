@@ -24,7 +24,8 @@ let findHandoffReceipt: ReturnType<typeof vi.fn>;
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "sa2-task-review-"));
-  worktree = path.join(root, "worktree");
+  // Real task folders contain a generated project id, which on its own looks like a key.
+  worktree = path.join(root, `prj_${"67c363fd".repeat(4)}`);
   await mkdir(worktree);
   store = await HubStore.open(root);
   for (const botId of ["sa", "executor", "reviewer"]) {
@@ -132,7 +133,14 @@ it("sends a DeepSeek Harness escalation on Windows to the approval Bot, but not 
   await card({ ...dsh, sandbox: "workspace-write", command: "node --test 2>&1" });
   expect(await review()).toMatchObject({ state: "owner" });
   expect(handoff).not.toHaveBeenCalled();
-  await card({ ...dsh, command: "node --test 2>&1" });
+  await card({ ...dsh, command: "node --test 2>&1 | Select-Object -Last 60; git push" });
+  expect(await review()).toMatchObject({ state: "owner" });
+  await card({ ...dsh, command: "node --test | Out-File x.txt | Select-Object -Last 60" });
+  expect(await review()).toMatchObject({ state: "owner" });
+  await card({ ...dsh, command: `node --test ${"a1b2c3d4".repeat(5)}` });
+  expect(await review()).toEqual({ state: "owner", reason: "The tool approval may contain sensitive information." });
+  expect(handoff).not.toHaveBeenCalled();
+  await card({ ...dsh, command: "node --test 2>&1 | Select-Object -Last 60" });
   expect(await review()).toEqual({ state: "pending" });
   expect(handoff).toHaveBeenCalledTimes(1);
 });
