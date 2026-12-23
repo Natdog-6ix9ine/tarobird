@@ -36,10 +36,15 @@ const unavailable = "The approval Bot or delivery is unavailable. Check the orig
 const ownerResult = (reason: string, riskLevel?: RiskLevel): Extract<TaskReviewResult, { state: "owner" }> =>
   ({ state: "owner", reason, ...(riskLevel ? { riskLevel } : {}) });
 
-const shellTools = /^(?:bash|powershell|shell|shell_command|exec_command)$/i;
+const shellTools = /^(?:bash|pwsh|powershell|shell|shell_command|exec_command)$/i;
 const localTools = /^(?:git|node|npm|npx|pnpm|pnpx|yarn|bun|bunx|vitest|jest|tsc|python3?|pytest|pip3?|cargo|go|make|cmake|gradlew?|dotnet|mvn|uv)$/i;
 
-function requiresOwner(command: string): boolean {
+/** Codex-style engines ask to leave the sandbox; DeepSeek Harness names the wider mode. */
+const escalations = new Set<unknown>(["require_escalated", "danger-full-access"]);
+
+function requiresOwner(input: string): boolean {
+  // Merging stderr into stdout changes nothing about what the command does.
+  const command = input.replace(/\s+2>&1\s*$/, "");
   if (/[;&|<>()$`%{}\r\n\0]/.test(command)) return true;
   const words = command.trim().replace(/["']/g, "").toLowerCase().split(/\s+/);
   if (words.some(word => /(?:^|[=:/\\])\.\.(?:$|[/\\])|(?:^|=)(?:[~/\\]|[a-z]:)/.test(word))) return true;
@@ -102,7 +107,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     if (!card.value.projectCommand || card.value.projectCommand !== evidence.command) return ownerResult("The card does not match the requested operation.");
     const { command, justification, sandbox_permissions } = evidence.input;
     if (!shellTools.test(evidence.toolName) || typeof command !== "string" || typeof justification !== "string" || !justification.trim()
-      || sandbox_permissions !== "require_escalated") return ownerResult("This is not a supported shell sandbox escalation.");
+      || !escalations.has(sandbox_permissions)) return ownerResult("This is not a supported shell sandbox escalation.");
     if (requiresOwner(command)) return ownerResult("This command requires an owner decision.");
 
     const scope = await db.get<{ worktree: string; original_text: string; title: string; goal: string; acceptance: string }>(

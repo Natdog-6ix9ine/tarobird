@@ -24,6 +24,8 @@ const MAX_REPLY_BYTES = 8 * 1024 * 1024;
 // may occupy its own page. Keep this exception limited to authenticated GET.
 const MAX_MESSAGE_PAGE_REPLY_BYTES = 33 * 1024 * 1024;
 const TIMEOUT_MS = 30_000;
+/** Creation first reads the live engine catalog, which can start a cold engine. */
+const PROJECT_CREATE_TIMEOUT_MS = 180_000;
 const identitySchema = z.object({ deviceId: idSchema, publicKey: z.string(), privateKey: z.string(), hubPublicKey: z.string() });
 type Identity = z.infer<typeof identitySchema>;
 const readySchema = z.object({ type: z.literal("ready"), sessionToken: z.string().min(1), expiresAt: z.number(), serverCapabilities: z.array(z.string()), bots: z.array(z.object({ id: idSchema, name: z.string(), engine: z.string(), model: z.string(), effort: z.string(), online: z.number(), managed: z.number().optional(), deletedAt: z.number().optional(), defaultAvatar: z.string().max(64).optional(), role: botRoleSchema.optional().catch(undefined) })) });
@@ -213,7 +215,7 @@ export class LocalHostClient {
           } catch (error) { reject(error); }
         });
       });
-      const timer = setTimeout(() => request.destroy(new HostCliError("cli_request_timeout")), route === "/api/bot-messages/local" ? BOT_LOCAL_REQUEST_TIMEOUT_MS : TIMEOUT_MS);
+      const timer = setTimeout(() => request.destroy(new HostCliError("cli_request_timeout")), route === "/api/bot-messages/local" ? BOT_LOCAL_REQUEST_TIMEOUT_MS : route === "/api/projects" && method === "POST" ? PROJECT_CREATE_TIMEOUT_MS : TIMEOUT_MS);
       request.on("close", () => clearTimeout(timer)); request.on("error", reject); request.end(payload);
     });
   }

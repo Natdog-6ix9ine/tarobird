@@ -684,7 +684,10 @@ export class ProjectLedger {
           if (notice.changes) await this.bump(project.id);
           return;
         }
-        const body = [label, question.text, ...question.options.map((option, index) => `${index + 1}. ${option}`), question.recommendation].filter(Boolean).join("\n");
+        const plain = (value: string) => value.replace(/\s*[(（](?:recommended|推荐)[)）]\s*$/i, "");
+        const options = question.options.map(plain).map((option, index) => `${index + 1}. ${option}`).join("\n");
+        const body = [`**${label}**`, question.text, options, question.recommendation && `推荐：${plain(question.recommendation)}`,
+          options && "回复编号，或者直接说你的想法。"].filter(Boolean).join("\n\n");
         const messageId = await this.ownerNotice(project, question.id, body, events);
         await this.db.run("UPDATE sa2_questions SET status='asked',asked_message_id=?,updated_at=? WHERE id=?", [messageId, this.now(), question.id]);
         if (!slot) await this.db.run("UPDATE sa2_projects SET question_slot=? WHERE project_id=?", [head.id, project.id]);

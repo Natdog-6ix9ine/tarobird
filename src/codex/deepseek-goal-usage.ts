@@ -9,7 +9,13 @@ const stateSchema = z.object({
 }).strict();
 type State = z.infer<typeof stateSchema>;
 type Event = { type: string; data: Record<string, unknown> };
-const contextSources = new Set(["user-approval", "runtime-context", "agent-instructions", "skill-catalog", "working-directory", "tarocub-steer"]);
+const contextSources = new Set(["user-approval", "runtime-context", "agent-instructions", "skill-catalog", "working-directory"]);
+/** Newer Harness builds label the same records `{ kind: "plugin", plugin }`. Only
+ * these add context; a schedule, goal or unknown plugin still owns its turn. */
+const contextPlugins = new Set(["user-approval", "agent-instructions", "model-selection", "compact", "repeat-tool-reminder", "@deepseek-ai/dsh-system-prompt"]);
+export function isDeepSeekContextSource(source: { kind?: unknown; plugin?: unknown } | undefined): boolean {
+  return source?.kind === "plugin" ? contextPlugins.has(String(source.plugin)) : contextSources.has(String(source?.kind));
+}
 const record = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
@@ -50,7 +56,7 @@ export const deepseekGoalUsageDefinition = {
     if (event.type === "turn/start" && isCount(event.data.turn)) return { ...state, turn: { id: event.data.turn, chosen: false, goalId: null } };
     if (event.type === "user/message" && state.turn && !state.turn.chosen) {
       const source = record(event.data.source);
-      if (contextSources.has(String(source?.kind))) return state;
+      if (isDeepSeekContextSource(source) || source?.kind === "tarocub-steer") return state;
       const goalId = source?.kind === "goal" && typeof source.goalId === "string" && isCount(source.round) && source.round > 0 ? source.goalId : null;
       return { ...state, turn: { ...state.turn, chosen: true, goalId } };
     }

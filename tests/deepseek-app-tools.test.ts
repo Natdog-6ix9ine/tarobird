@@ -355,17 +355,19 @@ describe("DeepSeek scoped native plugin", () => {
     const f = await fixture();
     try {
       for (const kind of ["user-approval", "runtime-context", "agent-instructions", "skill-catalog", "working-directory"]) f.events.splice(1, 0, { type: "user/message", seq: 0, data: { source: { kind } } });
+      for (const plugin of ["user-approval", "model-selection", "agent-instructions", "@deepseek-ai/dsh-system-prompt"]) f.events.splice(1, 0, { type: "user/message", seq: 0, data: { source: { kind: "plugin", plugin } } });
       f.events.forEach((event, index) => { event.seq = index; });
       await f.install(); expect(await f.run()).toEqual({ text: "receipt" });
       expect(f.call).toHaveBeenCalledWith("call", expect.objectContaining({ sourceRpcId: f.sourceRpcId }), expect.any(AbortSignal));
     } finally { await f.close(); }
   });
-  it.each(["subagent", "goal", "ended", "closed-step", "stale-root", "changed-args", "duplicate-root", "finished-root", "cancelled"])("rejects %s before crossing the private pipe", async (scenario) => {
+  it.each(["subagent", "goal", "schedule", "ended", "closed-step", "stale-root", "changed-args", "duplicate-root", "finished-root", "cancelled"])("rejects %s before crossing the private pipe", async (scenario) => {
     const f = await fixture();
     try {
       await f.install(); let exec = f.exec, args: unknown = f.args;
       if (scenario === "subagent") exec = { ...exec, agent: { ...f.agent } };
       if (scenario === "goal") f.events[1]!.data.source = { kind: "goal", rpcId: f.sourceRpcId };
+      if (scenario === "schedule") f.events.splice(1, 0, { type: "user/message", seq: 0, data: { source: { kind: "plugin", plugin: "schedule" } } });
       if (scenario === "ended") f.events.push({ seq: 4, type: "turn/end", data: { turn: 1 } });
       if (scenario === "closed-step") f.events.push({ seq: 4, type: "step/end", data: { turn: 1, step: 1 } });
       if (scenario === "stale-root") f.events.push({ seq: 4, type: "turn/start", data: { turn: 2 } }, { seq: 5, type: "user/message", data: { source: { kind: "user", rpcId: randomUUID() } } }, { seq: 6, type: "step/start", data: { turn: 2, step: 1 } });

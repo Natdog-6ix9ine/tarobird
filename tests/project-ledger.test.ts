@@ -127,7 +127,7 @@ it("presents all rounds in requirement sequence and requires planning review aft
   const askFirst = await first.clarify();
   const a1 = await askFirst("A1");
   await ledger.sweep();
-  expect(await ownerNotices()).toEqual(["需求 A · 第 1 问\nA1"]);
+  expect(await ownerNotices()).toEqual(["**需求 A · 第 1 问**\n\nA1"]);
   await expect(call("sa", home, first.context, "answer.submit", { questionId: a1.id })).rejects.toThrow("project_question_not_awaiting_answer");
   await expect(call("sa", home, await ownerText("Not from the owner", true), "answer.submit", { questionId: a1.id })).rejects.toThrow("project_owner_message_required");
   await expect(call("sa", home, await ownerText("  A's answer  "), "answer.submit", { questionId: a1.id }))
@@ -136,7 +136,7 @@ it("presents all rounds in requirement sequence and requires planning review aft
   expect(await ownerNotices()).toHaveLength(1);
   const a2 = await askFirst("A2");
   await ledger.sweep();
-  expect(await ownerNotices()).toEqual(["需求 A · 第 1 问\nA1", "需求 A · 第 2 问\nA2"]);
+  expect(await ownerNotices()).toEqual(["**需求 A · 第 1 问**\n\nA1", "**需求 A · 第 2 问**\n\nA2"]);
   await call("sa", home, await ownerText("Finish A"), "answer.submit", { questionId: a2.id });
   await first.planning("decision.record", { text: "Use the first option" });
   await first.planning("spec.save", { spec: "Approved scope for A" });
@@ -146,7 +146,7 @@ it("presents all rounds in requirement sequence and requires planning review aft
   await expect(first.planning("question.review", { keep: [b1.id], withdraw: [] })).rejects.toThrow();
   await second.planning("question.review", { keep: [b1.id], withdraw: [] });
   await ledger.sweep();
-  expect((await ownerNotices()).at(-1)).toBe("需求 B · 第 1 问\nB1");
+  expect((await ownerNotices()).at(-1)).toBe("**需求 B · 第 1 问**\n\nB1");
   await expect(second.planning("memory.read")).resolves.toMatchObject({ memory: {
     specs: [{ requirementId: first.saved.id, spec: "Approved scope for A" }], decisions: [{ text: "Use the first option" }],
   } });
@@ -177,7 +177,7 @@ it("releases the slot on park without letting a resumed requirement interrupt th
   await askResumed("A3");
   await askSecond("B2");
   await ledger.sweep();
-  expect((await ownerNotices()).at(-1)).toBe("需求 B · 第 2 问\nB2");
+  expect((await ownerNotices()).at(-1)).toBe("**需求 B · 第 2 问**\n\nB2");
   expect(firstConversation).toBeDefined();
   expect((await state(park)).requirements[0]?.requirementConversationId).toBe(firstConversation);
 });
@@ -215,7 +215,7 @@ it("caps task starts at four, backfills a freed slot, and posts results during c
   expect(updated.tasks.map(task => task.status)).toEqual(["done", "working", "working", "working", "working", "queued"]);
   expect(updated.tasks[0]).toMatchObject({ result: "未经独立验收\n\nRead-only findings", verified: false });
   expect(updated.questions.find(item => item.id === question.id)?.status).toBe("asked");
-  expect(await ownerNotices()).toEqual(["需求 B · 第 1 问\nWhat matters most?", expect.stringContaining("Read-only findings")]);
+  expect(await ownerNotices()).toEqual(["**需求 B · 第 1 问**\n\nWhat matters most?", expect.stringContaining("Read-only findings")]);
 });
 
 it("recovers from a reopened database, reuses the task conversation, and notifies once after three failures", async () => {

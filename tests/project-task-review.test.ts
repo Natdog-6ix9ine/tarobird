@@ -68,9 +68,9 @@ function saveProject(value: Project) {
     [`projects:v1:${sha256(JSON.stringify(owner))}:${value.id}`, JSON.stringify({ ...value, framework: "source-v1" })]);
 }
 
-async function card(options: { command?: string; justification?: string; version?: number; question?: boolean; cwd?: string } = {}) {
-  const tool = options.question ? "AskUserQuestion" : "shell_command";
-  const args = { command: options.command ?? "npm test", cwd: options.cwd ?? worktree, sandbox_permissions: "require_escalated",
+async function card(options: { command?: string; justification?: string; version?: number; question?: boolean; cwd?: string; tool?: string; sandbox?: string } = {}) {
+  const tool = options.question ? "AskUserQuestion" : options.tool ?? "shell_command";
+  const args = { command: options.command ?? "npm test", cwd: options.cwd ?? worktree, sandbox_permissions: options.sandbox ?? "require_escalated",
     justification: options.justification ?? "The runner needs child process pipes." };
   const value = options.question ? { cctb_lark: "ask_user_question", action: "form_submit", requestId }
     : { cctb_lark: "approval", decision: "allow_once", requestId, projectCommand: projectApprovalCommand(tool, args) };
@@ -123,6 +123,18 @@ it("submits only allow_once and reports allowed only after the applied receipt",
   await card({ question: true, version: 2 });
   expect(await review()).toEqual({ state: "allowed", reason: "Local project check." });
   expect(await store.pendingActions(task.botId)).toEqual([]);
+});
+
+it("sends a DeepSeek Harness escalation on Windows to the approval Bot, but not a wider redirect", async () => {
+  const dsh = { tool: "pwsh", sandbox: "danger-full-access" };
+  await card({ ...dsh, command: "node --test 2>&1 > out.txt" });
+  expect(await review()).toMatchObject({ state: "owner" });
+  await card({ ...dsh, sandbox: "workspace-write", command: "node --test 2>&1" });
+  expect(await review()).toMatchObject({ state: "owner" });
+  expect(handoff).not.toHaveBeenCalled();
+  await card({ ...dsh, command: "node --test 2>&1" });
+  expect(await review()).toEqual({ state: "pending" });
+  expect(handoff).toHaveBeenCalledTimes(1);
 });
 
 it.each(["deny", "escalate", "allow"])("returns the owner's decision for high risk with low authorization and a model %s", async outcome => {

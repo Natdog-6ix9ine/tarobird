@@ -6,14 +6,14 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { PROJECT_ROUTER_TOOL } from "../client-protocol/project-ledger.js";
 import { NativeAppPipe } from "./native-app-pipe.js";
-import { deepseekGoalUsageDefinition } from "./deepseek-goal-usage.js";
+import { deepseekGoalUsageDefinition, isDeepSeekContextSource } from "./deepseek-goal-usage.js";
 
 export const name = "tarocub-native-app-tools";
 export const inject = ["tools", "agents", "sessionProjections"];
 const installSchema = z.object({ sessionId: z.string().min(1), definitions: z.array(z.object({ name: z.enum(["app_send_file", "app_send_batch", "app_capability", "app_show_widget", "app_workbench", "app_canvas_agent", PROJECT_ROUTER_TOOL]), description: z.string(), inputSchema: z.record(z.string(), z.unknown()) }).strict()).min(1).max(6) }).strict();
 const restrictRouterSchema = z.object({ sessionId: z.string().min(1), allow: z.array(z.string().min(1)).min(1) }).strict();
 type Event = { type: string; seq: number; data: Record<string, unknown> };
-type InboxMessage = { id: string; source: { kind?: unknown; rpcId?: unknown; targetTurn?: unknown; targetRpcId?: unknown; goalId?: unknown; round?: unknown } };
+type InboxMessage = { id: string; source: { kind?: unknown; plugin?: unknown; rpcId?: unknown; targetTurn?: unknown; targetRpcId?: unknown; goalId?: unknown; round?: unknown } };
 type SteerMessage = InboxMessage & { role: "user"; content: readonly { type: "text"; text: string }[] };
 type Execution = { agent?: Agent; callId: string; rootCallId: string; signal: AbortSignal; parent?: unknown };
 type ToolGuard = (execution: Readonly<Execution & { name: string; arguments: unknown }>) => string | undefined;
@@ -36,7 +36,6 @@ type Claim = { turn: number; sources: InboxMessage["source"][] };
 const promptStopSchema = z.object({ sessionId: z.string().min(1), sourceRpcId: z.string().uuid() }).strict();
 const promptSteerSchema = promptStopSchema.extend({ expectedTurn: z.number().int().nonnegative(), requestId: z.string().uuid(), text: z.string().min(1).max(200_000), clientTimeZone: z.string().min(1).max(100) }).strict();
 const goalBudgetPauseSchema = z.object({ sessionId: z.string().min(1), ref: z.object({ id: z.string().min(1), revision: z.number().int().positive() }).strict() }).strict();
-const contextSources = new Set(["user-approval", "runtime-context", "agent-instructions", "skill-catalog", "working-directory"]);
 const steerSource = "tarocub-steer";
 
 /** Runs inside the native host without yielding between identity check and
@@ -88,14 +87,14 @@ function sourceForCall(events: readonly Event[], exec: Execution, name: string, 
     if (events[start]!.type === "turn/start") break;
   }
   if (start < 0) return deny("turn-missing");
-  let source: { kind?: unknown; rpcId?: unknown } | undefined, step: Event | undefined, sourceChosen = false;
+  let source: { kind?: unknown; plugin?: unknown; rpcId?: unknown } | undefined, step: Event | undefined, sourceChosen = false;
   for (let i = start + 1; i < events.length; i++) {
     const event = events[i]!;
     if (event.type === "user/message" && !sourceChosen) {
       const candidate = event.data.source as typeof source;
       // configureSession can queue a user-approval policy notice BEFORE the
       // admitted prompt. These native context records do not originate work.
-      if (!contextSources.has(String(candidate?.kind))) { source = candidate; sourceChosen = true; }
+      if (!isDeepSeekContextSource(candidate)) { source = candidate; sourceChosen = true; }
     }
     if (event.type === "step/start") step = event;
     if (event.type === "step/end") step = undefined;
@@ -229,7 +228,7 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
   });
   const releaseClaimed = ctx.on?.("agent/inbox/claimed", ({ agent, message, turn }) => {
     steering.get(agent)?.ids.delete(message.id);
-    if (contextSources.has(String(message.source?.kind))) return;
+    if (isDeepSeekContextSource(message.source)) return;
     const prior = claimed.get(agent);
     if (prior?.turn === turn) prior.sources.push(message.source);
     else claimed.set(agent, { turn, sources: [message.source] });
@@ -250,7 +249,7 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
       const claim = claimed.get(agent);
       const sources = open && claim && claim.turn === events[start]!.data.turn ? claim.sources : open
         ? events.slice(start + 1).filter((event) => event.type === "user/message").map((event) => event.data.source as InboxMessage["source"]) : [];
-      const owner = sources.find((source) => !contextSources.has(String(source?.kind)) && source?.kind !== steerSource);
+      const owner = sources.find((source) => !isDeepSeekContextSource(source) && source?.kind !== steerSource);
       const ownsTurn = open && agent.status === "running" && owner?.kind === "goal" && owner.goalId === p.ref.id && typeof owner.round === "number" && owner.round > 0;
       if (ownsTurn && !agent.cancel) return { outcome: "unsupported" };
       // Native external goal.pause cancels whichever turn happens to be active.
