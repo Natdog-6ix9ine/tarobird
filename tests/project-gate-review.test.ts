@@ -15,6 +15,7 @@ import { AgentWorkflows } from "../src/hub/agent-workflow.js";
 import { deviceProof } from "../src/hub/auth.js";
 import { BotManager } from "../src/hub/bot-manager.js";
 import { BotMessages, messageHostId } from "../src/hub/bot-messages.js";
+import { PROJECT_FRAMEWORK_PERSONAS } from "../src/hub/project-framework-personas.js";
 import { reviewProjectCard } from "../src/hub/project-review.js";
 import { HubServer } from "../src/hub/server.js";
 import { startHubControl } from "../src/hub/service.js";
@@ -35,7 +36,10 @@ beforeEach(async () => {
   vi.spyOn(BotManager.prototype as unknown as { launch(id: string): void }, "launch").mockImplementation(() => undefined);
   vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async id => ({
     id, available: true, answered: true, readAt: Date.now(), defaultModel: "", defaultEffort: "",
-    models: [{ id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] }],
+    models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+    ],
     catalogStatus: "ready",
   }));
   const quiet = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -57,25 +61,31 @@ async function savedPermission(botId: string, engine: InstanceEngine) {
   return currentPermission(engine, config);
 }
 
-it("defaults new project SuperAgents to engine-aware bypass while keeping executor, reviewer and default workers normal", async () => {
+it("creates new project built-in Bots on deepseek while keeping executor, reviewer and default workers normal", async () => {
   const engines: InstanceEngine[] = ["codex", "claude", "kimi", "deepseek", "antigravity", "pi", "omp"];
   const manager = hub!["botManager"]!;
   for (const engine of engines) {
     const project = await hub!.projects.create("owner", { requestId: `sa_${engine}`, name: `Proj ${engine}`, engine, folders: [workspace] }, manager, guard);
-    expect(await savedPermission(project.botId, engine)).toBe(defaultPermission(engine));
+    expect(project.framework).toBe("source-v1");
+    const saConfig = await readValidatedConfigFile(path.join(stateDir, "bots", project.botId, "config.json"), { forExecution: true });
+    expect(saConfig).toMatchObject({ engine: "deepseek", model: "deepseek-v4.1-flash" });
+    expect(await savedPermission(project.botId, "deepseek")).toBe("bypass");
     expect(defaultPermission(engine)).toBe(engine === "kimi" ? "full-auto" : "bypass");
 
     expect(project.approvalMode).toBe("auto");
     expect(project.approvalBotId).toBeTruthy();
     expect(project.approvalBotId).not.toBe(project.botId);
     expect(project.workers).toEqual([{ id: project.approvalBotId, name: "审批员", approval: false }]);
-    expect(await savedPermission(project.approvalBotId!, engine)).toBe("normal");
+    const reviewerConfig = await readValidatedConfigFile(path.join(stateDir, "bots", project.approvalBotId!, "config.json"), { forExecution: true });
+    expect(reviewerConfig).toMatchObject({ engine: "deepseek", model: "deepseek-v4.1-flash" });
+    expect(await savedPermission(project.approvalBotId!, "deepseek")).toBe("normal");
     const reviewerInstructions = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.approvalBotId!)), "utf8");
     expect(reviewerInstructions).toMatch(/You may run read-only checks only; never modify anything/i);
 
     const saInstructions = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.botId)), "utf8");
-    expect(saInstructions).toMatch(/settings\.permission.*"bypass".*"normal".*approval reviewer/i);
-    expect(saInstructions).toContain("Never approve, reject, or click approvals on behalf of the owner.");
+    expect(saInstructions).toContain(PROJECT_FRAMEWORK_PERSONAS.sa);
+    expect(saInstructions).toContain("app_project");
+    expect(saInstructions).toContain("不改写、不总结");
     const turnGuide = projectTurnInstructions(project, project.conversationId);
     expect(turnGuide).toMatch(/tarobot projects bots.*--from FILE.*settings\.permission.*"bypass".*"normal".*approval reviewer/i);
     expect(turnGuide).toContain("Never approve, reject, or click approvals on behalf of the owner.");

@@ -84,7 +84,10 @@ beforeEach(async () => {
     readAt: Date.now(),
     defaultModel: "",
     defaultEffort: "",
-    models: [{ id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] }],
+    models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+    ],
     catalogStatus: "ready",
   }));
   await mkdir(stateDir, { recursive: true });

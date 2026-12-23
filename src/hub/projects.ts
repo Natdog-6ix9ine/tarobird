@@ -4,11 +4,14 @@ import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createBotSchema, type CreateBotInput } from "../client-protocol/bots.js";
 import { projectBotCommandSchema, projectFlowCommandSchema, type ProjectFlowCommand, type ProjectRunPlan } from "../client-protocol/projects.js";
+import { PROJECT_FRAMEWORK } from "../client-protocol/project-ledger.js";
 import { readValidatedConfigFile } from "../state/instance-config.js";
 import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controller.js";
 import { effectiveProjectGateMode, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, PROJECT_OBSERVE_DEFAULT_INTERVAL_MINUTES, projectSchema, projectWorkerLabel, type CreateProject, type Project, type ProjectEdit, type ProjectBotCommand, type ProjectWorker } from "../client-protocol/projects.js";
-import { replaceBotPersona, superAgentPersona, withBotInstructions, writeBotInstructions } from "../runtime/bot-instructions.js";
+import { replaceBotPersona, withBotInstructions, writeBotInstructions } from "../runtime/bot-instructions.js";
+import { findDeepSeekModel } from "../codex/deepseek-models.js";
 import { REVIEWER_BOT_PERSONA } from "./guardian-policy.js";
+import { PROJECT_FRAMEWORK_PERSONAS } from "./project-framework-personas.js";
 import { enforcePlanGates } from "./plan-risk.js";
 import { defaultPermission } from "../state/permission-options.js";
 import type { BotManager } from "./bot-manager.js";
@@ -21,6 +24,14 @@ const keyOf = (owner: string, id: string) => prefix(owner) + id;
 type WorkerCreation = Extract<ProjectBotCommand, { action: "create" }>;
 const workerRequest = (project: Project, input: WorkerCreation) => `worker_${hash([project.id, input.requestId])}`;
 const parse = (value: string) => ({ autoExecute: false, ...projectSchema.parse(JSON.parse(value)) });
+const FRAMEWORK_ENGINE = "deepseek" as const;
+const FRAMEWORK_MODEL = "deepseek-v4.1-flash";
+const FRAMEWORK_ROLE_BOTS = [
+  { role: "planning", requestId: "planning", name: "规划" },
+  { role: "requirement", requestId: "requirement", name: "需求" },
+  { role: "executor", requestId: "executor", name: "通用执行" },
+  { role: "creator", requestId: "creator", name: "创建" },
+] as const;
 
 export async function workflowProjects(store: HubStore, owner: string) {
   const rows = await store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ?", [prefix(owner) + "*"]);
@@ -155,7 +166,7 @@ export class Projects {
     });
   }
 
-  async create(owner: string, input: CreateProject, manager: Pick<BotManager, "create">, guard: TransactionGuard) {
+  async create(owner: string, input: CreateProject, manager: Pick<BotManager, "create" | "engineAvailable"> & Partial<Pick<BotManager, "engineCatalog">>, guard: TransactionGuard) {
     const id = `prj_${hash([owner, input.requestId]).slice(0, 32)}`;
     const key = keyOf(owner, id), receipt = `project-request:${id}`, fingerprint = hash(input);
     const previous = await this.store.db.transaction(async () => {
@@ -174,6 +185,19 @@ export class Projects {
       if (!relative || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) throw new HubError("project_host_directory", 400);
     }
     if (new Set(folders.map(folder => process.platform === "win32" ? folder.toLowerCase() : folder)).size !== folders.length) throw new HubError("project_duplicate_folder", 400);
+    if (!manager.engineAvailable(FRAMEWORK_ENGINE)) throw new HubError("bot_engine_unavailable", 409);
+    let frameworkModel = FRAMEWORK_MODEL;
+    if (manager.engineCatalog) {
+      let catalog = await manager.engineCatalog(FRAMEWORK_ENGINE, undefined, { refresh: true }, true);
+      if (catalog.stale) catalog = await manager.engineCatalog(FRAMEWORK_ENGINE, undefined, { after: catalog.readAt }, true);
+      if (!catalog.available) throw new HubError("bot_engine_unavailable", 409);
+      if (catalog.catalogStatus === "unavailable") throw new HubError("model_catalog_unavailable", 409);
+      const selected = findDeepSeekModel(catalog.models, FRAMEWORK_MODEL)
+        ?? catalog.models.find(model => model.modelId === FRAMEWORK_MODEL && model.provider === "natdog");
+      if (!selected?.provider || !selected.modelId || !selected.id) throw new HubError("model_unavailable", 409);
+      // Store the catalog's canonical id: on dsh the natdog route is "natdog/deepseek-v4.1-flash".
+      frameworkModel = selected.id;
+    }
     const root = await ensureDirectory(await ensureDirectory(hostRoot, "projects"), id);
     const memory = await ensureDirectory(root, "memory");
     await ensureDirectory(root, "bots");
@@ -181,40 +205,45 @@ export class Projects {
       await writeFile(path.join(memory, `${name}.md`), name === "PROJECT" ? `# ${input.name}\n` : "# Decisions\n", { flag: "wx", mode: 0o600 })
         .catch(error => { if (error.code !== "EEXIST") throw error; });
     }
-    const expectedSuperId = `client_${createHash("sha256").update(`${owner}:super_${id}`).digest("hex").slice(0, 24)}`;
-    const preExistingSuper = await this.store.db.serial(() =>
-      this.store.db.get<{ specification_json: string }>(
-        "SELECT m.specification_json FROM managed_bots m JOIN bots b ON b.id=m.bot_id WHERE m.bot_id=? AND m.owner_id=? AND m.request_id=? AND b.deleted_at IS NULL",
-        [expectedSuperId, owner, `super_${id}`],
-      ),
-    );
-    let superPermission = defaultPermission(input.engine);
-    if (preExistingSuper) {
-      const parsedSuper = createBotSchema.safeParse(JSON.parse(preExistingSuper.specification_json));
-      if (
-        parsedSuper.success
-        && parsedSuper.data.name === `${input.name} · SuperAgent`
-        && parsedSuper.data.engine === input.engine
-        && parsedSuper.data.model === ""
-        && parsedSuper.data.effort === ""
-        && (parsedSuper.data.workspace ?? "") === ""
-      ) {
-        // V1-15: reconcile interrupted pre-upgrade SA creation without elevating an existing normal Bot.
-        superPermission = parsedSuper.data.permission ?? "normal";
-      }
-    }
-    const bot = await manager.create(owner, { requestId: `super_${id}`, name: `${input.name} · SuperAgent`, engine: input.engine,
-      model: "", effort: "", permission: superPermission, workspace: "" }, guard);
-    const reviewer = await manager.create(owner, { requestId: `reviewer_${id}`, name: "审批员", engine: input.engine,
-      model: "", effort: "", permission: "normal", workspace: "" }, guard);
+    const preExistingLegacy = async (requestId: string, expectedName: string, permission?: string) => {
+      const botId = `client_${createHash("sha256").update(`${owner}:${requestId}`).digest("hex").slice(0, 24)}`;
+      const row = await this.store.db.serial(() =>
+        this.store.db.get<{ specification_json: string }>(
+          "SELECT m.specification_json FROM managed_bots m JOIN bots b ON b.id=m.bot_id WHERE m.bot_id=? AND m.owner_id=? AND m.request_id=? AND b.deleted_at IS NULL",
+          [botId, owner, requestId],
+        ),
+      );
+      if (!row) return;
+      let parsed: ReturnType<typeof createBotSchema.safeParse>;
+      try { parsed = createBotSchema.safeParse(JSON.parse(row.specification_json)); } catch { return; }
+      if (!parsed.success || parsed.data.name !== expectedName) return;
+      const spec = parsed.data;
+      if (spec.engine !== input.engine || spec.model !== "" || spec.effort !== "" || (spec.workspace ?? "") !== "") return;
+      if (permission !== undefined && spec.permission !== undefined && spec.permission !== permission) return;
+      return spec;
+    };
+    // V1-15: reconcile an interrupted pre-upgrade SA/reviewer creation without
+    // elevating or recreating the existing Bot; new Bots always start on dsh deepseek.
+    const saName = `${input.name} · SuperAgent`;
+    const legacySa = await preExistingLegacy(`super_${id}`, saName);
+    const bot = await manager.create(owner, legacySa ?? { requestId: `super_${id}`, name: saName, engine: FRAMEWORK_ENGINE,
+      model: frameworkModel, effort: "", permission: defaultPermission(FRAMEWORK_ENGINE), workspace: "" }, guard);
+    const legacyReviewer = await preExistingLegacy(`reviewer_${id}`, "审批员", "normal");
+    const reviewer = await manager.create(owner, legacyReviewer ?? { requestId: `reviewer_${id}`, name: "审批员",
+      engine: FRAMEWORK_ENGINE, model: frameworkModel, effort: "", permission: "normal", workspace: "" }, guard);
     const hasReviewer = reviewer.id !== bot.id;
-    const persona = superAgentPersona;
-    await withBotInstructions(path.join(hostRoot, "bots", bot.id), async (file, document) => {
-      if (!document.trim()) await writeBotInstructions(file, replaceBotPersona(document, persona));
-    });
-    if (hasReviewer) {
-      await withBotInstructions(path.join(hostRoot, "bots", reviewer.id), async (file, document) => {
-        if (!document.trim()) await writeBotInstructions(file, replaceBotPersona(document, REVIEWER_BOT_PERSONA));
+    const roleBots = {} as Record<(typeof FRAMEWORK_ROLE_BOTS)[number]["role"], { id: string }>;
+    for (const { role, requestId, name } of FRAMEWORK_ROLE_BOTS) {
+      roleBots[role] = await manager.create(owner, { requestId: `${requestId}_${id}`, name, engine: FRAMEWORK_ENGINE,
+        model: frameworkModel, effort: "", permission: "normal", workspace: "" }, guard);
+    }
+    const personas = new Map<string, string>();
+    personas.set(bot.id, PROJECT_FRAMEWORK_PERSONAS.sa);
+    if (hasReviewer) personas.set(reviewer.id, REVIEWER_BOT_PERSONA);
+    for (const { role } of FRAMEWORK_ROLE_BOTS) personas.set(roleBots[role].id, PROJECT_FRAMEWORK_PERSONAS[role]);
+    for (const [botId, persona] of personas) {
+      await withBotInstructions(path.join(hostRoot, "bots", botId), async (file, document) => {
+        if (!document.trim()) await writeBotInstructions(file, replaceBotPersona(document, persona));
       });
     }
     return this.store.db.transaction(async () => {
@@ -226,6 +255,8 @@ export class Projects {
       if (conversation.botIds.length !== 1 || conversation.botIds[0] !== bot.id || conversation.workspacePath !== folders[0]) throw new HubError("idempotency_conflict", 409);
       const project = projectSchema.parse({ id, name: input.name, engine: input.engine, folders, memory, botId: bot.id,
         conversationId: conversation.id, createdAt: Date.now(), pinned: false, archived: false, autoExecute: true, policyGeneration: 1,
+        framework: PROJECT_FRAMEWORK,
+        roles: { planning: roleBots.planning.id, requirement: roleBots.requirement.id, executor: roleBots.executor.id, creator: roleBots.creator.id },
         ...(hasReviewer ? { workers: [{ id: reviewer.id, name: "审批员", approval: false }], approvalBotId: reviewer.id, approvalMode: "auto", gateApprovalMode: "auto" } : {}) });
       await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [key, JSON.stringify(project)]);
       return project;
@@ -266,6 +297,7 @@ export class Projects {
     for (const item of await workflowProjects(this.store, owner)) {
       reserved.add(item.botId);
       if (item.executorId) reserved.add(item.executorId);
+      for (const roleBotId of Object.values(item.roles ?? {})) reserved.add(roleBotId);
       for (const worker of item.workers ?? []) {
         if (worker.shared && item.id !== project.id) continue;
         reserved.add(worker.id);

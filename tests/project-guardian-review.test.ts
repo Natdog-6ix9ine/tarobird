@@ -354,6 +354,11 @@ describe("G7 end-to-end Hub Guardian auto-approval, custom policy, read-only too
 
     vi.spyOn(BotManager.prototype, "engineAvailable").mockReturnValue(true);
     vi.spyOn(BotManager.prototype as unknown as { launch(id: string): void }, "launch").mockImplementation(() => undefined);
+    vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+      defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+        { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+        { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+      ] }));
     const quiet = vi.spyOn(console, "log").mockImplementation(() => {});
     await runHostCli(["init", "--name", "G7 Host", "--state-dir", stateDir, "--json"]);
     quiet.mockRestore();

@@ -69,6 +69,11 @@ it("loans only the source owner's opted-in worker, preserves gates and drains di
   await runHostCli(["init", "--name", "Loan test", "--state-dir", stateDir, "--json"]);
   vi.spyOn(BotManager.prototype, "engineAvailable").mockReturnValue(true);
   vi.spyOn(BotManager.prototype as unknown as { launch(id: string): void }, "launch").mockImplementation(() => undefined);
+  vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+    defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+    ] }));
   vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
   const hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   try {
@@ -182,6 +187,11 @@ it("owns one project chat, respects external folders and runs independent workfl
   await runHostCli(["init", "--name", "Project test", "--state-dir", stateDir, "--json"]);
   vi.spyOn(BotManager.prototype, "engineAvailable").mockReturnValue(true);
   vi.spyOn(BotManager.prototype as unknown as { launch(id: string): void }, "launch").mockImplementation(() => undefined);
+  vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+    defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+    ] }));
   vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
   const hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   try {

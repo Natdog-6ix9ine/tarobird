@@ -29,6 +29,11 @@ beforeEach(async () => {
   await runHostCli(["init", "--name", "Run test", "--state-dir", stateDir, "--json"]);
   vi.spyOn(BotManager.prototype, "engineAvailable").mockReturnValue(true);
   vi.spyOn(BotManager.prototype as unknown as { launch(id: string): void }, "launch").mockImplementation(() => {});
+  vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+    defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+    ] }));
   vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
   hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   closeControl = await startHubControl(stateDir, { running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }, () => {},
@@ -89,7 +94,7 @@ it.each([1, 3])("reports a real start once and batches parallel completions for 
 });
 
 it("runs one CLI plan, resolves names, preserves gates and permissions, and replays only the identical request", async () => {
-  await updateInstanceConfig(config(project.botId), data => { data.model = "gpt-5"; data.effort = "medium"; });
+  await updateInstanceConfig(config(project.botId), data => { data.engine = "codex"; data.model = "gpt-5"; data.effort = "medium"; });
   const existing = projectSchema.parse(await post("bots", { action: "create", requestId: "existing", name: "Editor", approval: true })).workers!.at(-1)!;
   const input = { ...plan, nodes: [{ ...node, gate: true, humanGate: true }, { ...node, id: "edit", worker: "Editor" }],
     edges: [{ id: "handoff", fromNodeId: "brief", toNodeId: "edit" }] };
@@ -159,6 +164,7 @@ it("inherits the current DeepSeek selection, rejects unavailable defaults and ne
       { id: "", provider: "local", modelId: "fallback", efforts: [""] },
       { id: "local/deepseek-flash", provider: "local", modelId: "deepseek-flash", efforts: ["", "high"] },
     ] }));
+  await updateInstanceConfig(config(project.botId), value => { delete value.model; delete value.effort; });
   const other = projectSchema.parse(await post("bots", { ...data, name: "Other", requestId: "other" })).workers!.at(-1)!;
   expect(JSON.parse(await readFile(path.join(config(other.id), "config.json"), "utf8")).model).toBe("local/fallback");
   await updateInstanceConfig(config(project.botId), value => { value.engine = "deepseek"; value.model = "deepseek-flash"; value.effort = "high"; });
@@ -175,10 +181,11 @@ it("uses the same engine's saved model and effort for all adapters and respects 
     await post("bots", { action: "create", name: engine, requestId: engine, approval: false, settings: { engine } });
     expect(create.mock.lastCall?.[1]).toMatchObject({ engine, model, effort: "high", permission: "normal" });
   }
-  await updateInstanceConfig(config(project.botId), data => { data.engine = "codex"; data.model = "bot-default"; data.effort = "high"; });
-  await hub.store.setConversationModel("owner", project.conversationId, "codex", "chat-model", async () => {});
-  await post("bots", { action: "create", name: "Bound", requestId: "bound", approval: false });
-  expect(create.mock.lastCall?.[1]).toMatchObject({ model: "chat-model", effort: "" });
+  await updateInstanceConfig(config(project.botId), data => { data.engine = "deepseek"; data.model = "bot-default"; data.effort = "high"; });
+  await hub.store.setConversationModel("owner", project.conversationId, "deepseek", "chat-model", async () => {});
+  create.mockResolvedValueOnce({ id: "bot_bound", name: "Bound", engine: "deepseek", model: "chat-model", effort: "", online: 0 });
+  await post("bots", { action: "create", name: "Bound", requestId: "bound", approval: false, settings: { engine: "deepseek" } });
+  expect(create.mock.lastCall?.[1]).toMatchObject({ engine: "deepseek", model: "chat-model", effort: "" });
   await post("bots", { action: "create", name: "Selected", requestId: "explicit", approval: false,
     settings: { engine: "codex", model: "selected", effort: "low", permission: "bypass" } });
   expect(create.mock.lastCall?.[1]).toMatchObject({ model: "selected", effort: "low", permission: "bypass" });

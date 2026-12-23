@@ -146,6 +146,11 @@ describe("workflow archive, pin, save commands and SA cleanup guidance", () => {
     vi.spyOn(setup, "requireInitialized").mockResolvedValue(undefined as never);
     vi.spyOn(BotManager.prototype, "engineAvailable").mockReturnValue(true);
     vi.spyOn(BotManager.prototype as unknown as { launch(id: string): void }, "launch").mockImplementation(() => undefined);
+    vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+      defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+        { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+        { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+      ] }));
     vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
     const hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
     try {

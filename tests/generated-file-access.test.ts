@@ -48,7 +48,7 @@ afterEach(async () => {
 
 async function workflow() {
   const project = await host.projects.create("owner", { requestId: "fixture", name: "Fixture", folders: [workspace], engine: "codex" },
-    { create: async () => ({ id: "source" }) as never }, validate);
+    { engineAvailable: () => true, create: async () => ({ id: "source" }) as never }, validate);
   project.executorId = "worker";
   const key = messageHostId(host.auth.publicKey);
   await host.agentWorkflows.projectRuns("owner", project, validate, key, projectFlowCommandSchema.parse({

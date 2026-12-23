@@ -10,6 +10,7 @@ import type { CodexAdapter } from "../src/codex/adapter.js";
 import { projectTurnInstructions } from "../src/gateway/agent-instructions.js";
 import { attachGateway } from "../src/gateway/service.js";
 import { BotManager } from "../src/hub/bot-manager.js";
+import { PROJECT_FRAMEWORK_PERSONAS } from "../src/hub/project-framework-personas.js";
 import { HubServer } from "../src/hub/server.js";
 import { HOST_CLI_HELP } from "../src/host-cli/cli.js";
 import { formatProjectSuperAgentGuidance, PROJECT_HUMAN_DECISION_MESSAGE } from "../src/client-protocol/projects.js";
@@ -174,6 +175,11 @@ it("scopes every SuperAgent turn to its project, not another chat with the same 
   const manager = new BotManager(hub.store, host, { entrypoint: "unused", env: { PATH: "" } }, () => hub.instanceUrl, async () => {});
   vi.spyOn(manager, "engineAvailable").mockReturnValue(true);
   vi.spyOn(manager as unknown as { launch(id: string): void }, "launch").mockImplementation(() => {});
+  vi.spyOn(manager, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+    defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+    ] }));
   let gateway: Awaited<ReturnType<typeof attachGateway>> | undefined;
   try {
     const project = await hub.projects.create("owner", { requestId: "scope", name: 'Design "A"', engine: "codex", folders: [workspace] }, manager, async () => {});
@@ -183,14 +189,15 @@ it("scopes every SuperAgent turn to its project, not another chat with the same 
     const file = botInstructionsPath(stateDir);
     const generated = await readFile(file, "utf8");
     expectAppApproval(generated);
-    expect(generated).toContain(formatProjectSuperAgentGuidance(undefined).join("\n"));
+    expect(generated).toContain(PROJECT_FRAMEWORK_PERSONAS.sa);
+    expect(generated).toContain("app_project");
     vi.stubEnv("TAROBOT_HOST_DIR", host);
     const handle = vi.fn<CodexAdapter["sendUserMessage"]>(async sessionId => ({ text: "done", sessionId }));
     const adapter: CodexAdapter = { createSession: vi.fn(), sendUserMessage: handle };
     const sessions = new SessionStore(path.join(stateDir, "session.json"));
     const access: AccessStoreLike = { load: async () => ({ multiChat: true, policy: "allowlist", allowlist: [], pairedUsers: [], pendingPairs: [] }), issuePairingCode: async () => { throw new Error("unused"); } };
     const bridge = new Bridge(access, new SessionManager(sessions, adapter), adapter, { botInstructionsPath: file });
-    gateway = await attachGateway({ stateDir, botId, engine: "codex", runtime: createCoreServiceRuntime(), bridge,
+    gateway = await attachGateway({ stateDir, botId, engine: "deepseek", runtime: createCoreServiceRuntime(), bridge,
       url: hub.instanceUrl.replace("http", "ws") + "/instance", secret: (await readFile(path.join(stateDir, "gateway.key"), "utf8")).trim(),
       conversationEngines: { choices: async () => ({ engines: [] }), get: async () => { throw new Error("unexpected engine switch"); }, close: async () => {} },
     });
@@ -209,7 +216,7 @@ it("scopes every SuperAgent turn to its project, not another chat with the same 
         expect(guide).toContain(`projects run ${id} --from`);
         expect(guide).not.toContain("proposal and wait for the owner to start");
         expect(guide).not.toContain(project.approvalBotId!);
-        expect(guide).toContain('"审批员" · codex · normal · reviewer');
+        expect(guide).toContain('"审批员" · deepseek · normal · reviewer');
         expect(guide).toContain(JSON.stringify(project.memory));
         expect(guide).toContain(JSON.stringify(project.folders));
       }
