@@ -4,17 +4,20 @@ import { Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { PROJECT_ROUTER_TOOL } from "../client-protocol/project-ledger.js";
 import { NativeAppPipe } from "./native-app-pipe.js";
 import { deepseekGoalUsageDefinition } from "./deepseek-goal-usage.js";
 
 export const name = "tarocub-native-app-tools";
 export const inject = ["tools", "agents", "sessionProjections"];
-const installSchema = z.object({ sessionId: z.string().min(1), definitions: z.array(z.object({ name: z.enum(["app_send_file", "app_send_batch", "app_capability", "app_show_widget", "app_workbench", "app_canvas_agent"]), description: z.string(), inputSchema: z.record(z.string(), z.unknown()) }).strict()).min(1).max(6) }).strict();
+const installSchema = z.object({ sessionId: z.string().min(1), definitions: z.array(z.object({ name: z.enum(["app_send_file", "app_send_batch", "app_capability", "app_show_widget", "app_workbench", "app_canvas_agent", PROJECT_ROUTER_TOOL]), description: z.string(), inputSchema: z.record(z.string(), z.unknown()) }).strict()).min(1).max(6) }).strict();
+const restrictRouterSchema = z.object({ sessionId: z.string().min(1), allow: z.array(z.string().min(1)).min(1) }).strict();
 type Event = { type: string; seq: number; data: Record<string, unknown> };
 type InboxMessage = { id: string; source: { kind?: unknown; rpcId?: unknown; targetTurn?: unknown; targetRpcId?: unknown; goalId?: unknown; round?: unknown } };
 type SteerMessage = InboxMessage & { role: "user"; content: readonly { type: "text"; text: string }[] };
-type Agent = { id: string; status: string; session: { snapshotEvents(): readonly Event[] }; inbox?: { nextTurn: readonly InboxMessage[]; nextStep: readonly InboxMessage[]; remove(id: string): boolean }; inject?(message: SteerMessage): void; cancel?(reason: { kind: "user" }, options: { keepInbox: true }): void; ctx: { effect(effect: () => (() => void)): unknown; tools: { register(definition: unknown): () => void; guard?(deny: () => string): () => void } } };
 type Execution = { agent?: Agent; callId: string; rootCallId: string; signal: AbortSignal; parent?: unknown };
+type ToolGuard = (execution: Readonly<Execution & { name: string; arguments: unknown }>) => string | undefined;
+type Agent = { id: string; status: string; session: { snapshotEvents(): readonly Event[] }; inbox?: { nextTurn: readonly InboxMessage[]; nextStep: readonly InboxMessage[]; remove(id: string): boolean }; inject?(message: SteerMessage): void; cancel?(reason: { kind: "user" }, options: { keepInbox: true }): void; ctx: { effect(effect: () => (() => void)): unknown; tools: { register(definition: unknown): () => void; guard?(deny: ToolGuard): () => void; presentAs?(mode: "native"): () => void } } };
 type ClaimedInput = { agent: Agent; message: InboxMessage; turn: number };
 type Services = {
   fileUploads: { retirePrompt(agent: Agent, rpcId: string): void };
@@ -186,6 +189,7 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
   const installed = new WeakMap<Agent, { key: string; cleanup: () => void }>();
   const registrations = new Set<() => void>();
   const isolatedReviews = new WeakSet<Agent>();
+  const isolatedRouters = new Map<string, { allowed: Set<string>; agent: WeakRef<Agent> }>();
   // Keep durable usage alive if just the private pipe closes; budget frames
   // still reach the adapter so it can stop native continuation safely.
   // Inbox claims precede async prompt assembly and the durable user/message.
@@ -318,8 +322,31 @@ function connectReadyDeepSeekAppPlugin(ctx: Context, input: Readable, output: Wr
       }
       return { isolated: true };
     }
+    if (method === "restrict-router") {
+      const { sessionId, allow } = restrictRouterSchema.parse(payload);
+      const agent = ctx.agents.get(sessionId);
+      const tools = agent?.ctx.tools;
+      if (!agent || !tools?.guard || !tools.presentAs || allow.includes("run_code")) return { isolated: false };
+      signal.throwIfAborted();
+      const allowed = new Set(allow);
+      const existing = isolatedRouters.get(sessionId);
+      if (existing) {
+        if (existing.allowed.size !== allowed.size || !allow.every(name => existing.allowed.has(name))) return { isolated: false };
+        if (existing.agent.deref() === agent) return { isolated: true };
+      }
+      if (agent.status !== "idle") return { isolated: false };
+      const removeGuard = tools.guard(execution => allowed.has(execution.name) ? undefined : "project_router_tool_denied");
+      if (typeof removeGuard !== "function") return { isolated: false };
+      try {
+        const removePresentation = tools.presentAs("native");
+        if (typeof removePresentation !== "function") { removeGuard(); return { isolated: false }; }
+        isolatedRouters.set(sessionId, { allowed, agent: new WeakRef(agent) });
+        return { isolated: true };
+      } catch (error) { removeGuard(); throw error; }
+    }
     if (method !== "install") throw new Error("Unsupported App operation");
     const { sessionId, definitions } = installSchema.parse(payload);
+    if (definitions.length !== 1 && definitions.some(tool => tool.name === PROJECT_ROUTER_TOOL)) return { installed: false };
     const agent = ctx.agents.get(sessionId); if (!agent) return { installed: false };
     const key = JSON.stringify(definitions), previous = installed.get(agent);
     if (previous?.key === key) return { installed: true };

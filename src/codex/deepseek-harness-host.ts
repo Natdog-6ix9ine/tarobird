@@ -1,4 +1,5 @@
 import { requiresProjectReviewIsolation } from "../core/project-review-isolation.js";
+import { currentProjectRouterIsolation } from "../core/project-router-isolation.js";
 import { randomUUID } from "node:crypto";
 import { spawnEngine as spawnChild } from "../runtime/engine-process.js";
 import {
@@ -165,6 +166,16 @@ export class DeepSeekHarnessHost {
   async request(method: string, payload: unknown, signal?: AbortSignal): Promise<unknown> {
     await this.ensureReady(false);
     const protocol = this.requireProtocol();
+    const router = method === "session.prompt" ? currentProjectRouterIsolation() : undefined;
+    if (router) {
+      const { sessionId, requestId } = (payload ?? {}) as { sessionId?: string; requestId?: string };
+      const appTools = this.appTools;
+      if (!sessionId || !requestId || !appTools?.hasRouterBinding(sessionId, requestId)
+        || !await appTools.restrictRouter(sessionId, router.allow, signal).catch(() => false)
+        || protocol !== this.protocol || !appTools.hasRouterBinding(sessionId, requestId)) {
+        throw new Error("router_isolation_unavailable");
+      }
+    }
     if (method === "session.prompt" && requiresProjectReviewIsolation()) {
       const sessionId = (payload as { sessionId?: string }).sessionId;
       if (!sessionId || !await this.appTools?.isolateReview(sessionId, signal) || protocol !== this.protocol) {
