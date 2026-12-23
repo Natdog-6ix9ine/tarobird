@@ -9,6 +9,7 @@ import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controlle
 import { effectiveProjectGateMode, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, projectSchema, projectWorkerLabel, type CreateProject, type Project, type ProjectEdit, type ProjectBotCommand, type ProjectWorker } from "../client-protocol/projects.js";
 import { replaceBotPersona, superAgentPersona, withBotInstructions, writeBotInstructions } from "../runtime/bot-instructions.js";
 import { REVIEWER_BOT_PERSONA } from "./guardian-policy.js";
+import { enforcePlanGates } from "./plan-risk.js";
 import { defaultPermission } from "../state/permission-options.js";
 import type { BotManager } from "./bot-manager.js";
 import { resolveExistingWorkspaceDirectory } from "./saved-workspaces.js";
@@ -325,9 +326,12 @@ export class Projects {
     }
     const names = plan.nodes.map(({ worker }) => typeof worker === "string" ? worker : worker.new.name);
     if (names.some(name => !members.has(name) && !missing.has(name))) throw new HubError("project_bot_not_found", 409);
+    // Host safety net: risky instructions are gated even if the plan forgot gate:true.
+    const gatedNodes = plan.nodes.map(node => ({ ...node }));
+    enforcePlanGates(gatedNodes);
     const command = projectFlowCommandSchema.parse({ action: "start", requestId: plan.requestId, name: plan.name, text: plan.goal,
       steps: plan.nodes.map(({ instruction }) => ({ instruction })), graph: { edges: plan.edges,
-        nodes: plan.nodes.map(({ id, title, gate, humanGate }) => ({ id, title, gate, humanGate, x: 0, y: 0 })) } });
+        nodes: gatedNodes.map(({ id, title, gate, humanGate }) => ({ id, title, gate, humanGate, x: 0, y: 0 })) } });
     if (command.action !== "start" || !command.graph) throw new HubError("project_plan_invalid", 400);
     const graph = command.graph = horizontalGraph(command.graph);
     const creates = [...missing.values()];

@@ -1,3 +1,4 @@
+import { enforcePlanGates } from "./plan-risk.js";
 import { horizontalGraph, repairGraphLayout } from "../client-protocol/project-layout.js";
 import type { HubEvent } from "../client-protocol/index.js";
 import { createHash } from "node:crypto";
@@ -1023,6 +1024,12 @@ export class AgentWorkflows {
         // V1-12: Normalize new sequential starts into linear graph execution.
         const sequentialOrigin = !command.graph;
         const effectiveGraph = command.graph ? repairGraphLayout(command.graph, !!command.from) : sequentialProjectGraph(steps);
+        // Host safety net (L1): risky node instructions are always gated, even
+        // if the SuperAgent's plan or a revision forgot gate:true.
+        if (!isDraftSave) {
+          const views = effectiveGraph.nodes.map((node, index) => ({ title: node.title, instruction: steps[index]?.instruction ?? "", gate: node.gate }));
+          for (const index of enforcePlanGates(views).keys()) effectiveGraph.nodes[index]!.gate = true;
+        }
         const expectedState = isDraftSave ? "draft" : "ready";
         if (state.run) {
           const expectedGraph = state.run.sequentialOrigin || command.graph ? effectiveGraph : undefined;
