@@ -48,6 +48,10 @@ import { networkCanonical, networkHostRoutes } from "../client-protocol/private-
 import { collectWorkspaceRoutes } from "../client-protocol/routes.js";
 import { BotMessages, messageHostId } from "./bot-messages.js";
 import { Projects, projectDraftCatalog, workflowProjects } from "./projects.js";
+import { LEDGER_MESSAGE_PREFIX, ProjectLedger, type LedgerTaskCard } from "./project-ledger.js";
+import { projectLedgerGit } from "./project-ledger-git.js";
+import { reviewTaskCard, type TaskReviewResult } from "./project-task-review.js";
+import { projectRouterRequestSchema } from "../client-protocol/project-ledger.js";
 import { PROJECTS_CAPABILITY, PROJECT_HUMAN_DECISION_ERROR, createProjectSchema, projectEditSchema, projectFlowCommandSchema, projectBotCommandSchema, projectRunPlanSchema } from "../client-protocol/projects.js";
 import { STEER_CALL_TIMEOUT_MS, STEER_RECONCILE_TIMEOUT_MS, STEER_STATUS_TIMEOUT_MS, botMessageSteeringProofTarget } from "./bot-message-steering.js";
 import { BOT_MESSAGE_STEER_CAPABILITY, botMessageSteeringCommandSchema } from "../client-protocol/bot-message-delivery.js";
@@ -269,6 +273,7 @@ export class HubServer {
   readonly botMessages: BotMessages;
   readonly agentWorkflows: AgentWorkflows;
   readonly projects: Projects;
+  private readonly projectLedger: ProjectLedger;
   readonly agentBuses: HubAgentBuses;
   readonly dispatch: HubDispatch;
   private readonly remoteDispatchCtx: RemoteDispatchContext;
@@ -548,6 +553,9 @@ export class HubServer {
         reconcile: (botId, call) => this.callBot(botId, "botMessage.steer.reconcile", call, STEER_RECONCILE_TIMEOUT_MS),
         dispatch: botId => { this.trackTask(this.dispatchPending(botId).catch(() => options.onWarning?.("queue_dispatch_failed"))); } }, options.trustedBotCollaboration ?? !!options.managedBots);
     this.projects = new Projects(store, options.stateDir);
+    this.projectLedger = new ProjectLedger({ store, source: () => this.botMessages.ownSource(), git: projectLedgerGit,
+      stop: async (userId, botId, conversationId, messageId) => { await this.callBot(botId, "stop", { conversationId, userId, messageId }); },
+      review: card => this.reviewLedgerCard(card) });
     this.inbox = new HubInbox(store, options.stateDir);
     this.agentWorkflows = new AgentWorkflows(store, this.botMessages, async () => {
       if (this.stopping) throw new HubError("hub_stopping", 503);
@@ -1057,7 +1065,27 @@ export class HubServer {
     } else errors.errors.push(new Error("hub_writers_still_running"));
     errors.finish("hub_close_failed");
   }
+  private async reviewLedgerCard(card: LedgerTaskCard): Promise<TaskReviewResult> {
+    const project = (await this.store.db.serial(() => workflowProjects(this.store, card.ownerId))).find(item => item.id === card.projectId);
+    if (!project) return { state: "owner", reason: "The approval Bot or delivery is unavailable. Check the original card." };
+    return reviewTaskCard({ project, owner: card.ownerId, task: card.task, requirementText: card.requirementText, messageId: card.messageId,
+      host: messageHostId(this.auth.publicKey), store: this.store, messages: this.botMessages, stateDir: this.options.stateDir,
+      deliver: botId => this.dispatchActions(botId), now: Date.now() });
+  }
+  private ledgerSweepAt = 0;
+  private ledgerSweeping = 0;
+  /** A long Git operation in one task must not hold up other work, so a slow
+   * sweep may be overtaken. The ledger itself keeps each task single-flight. */
+  private sweepLedger(): void {
+    const now = Date.now();
+    if (this.stopping || now - this.ledgerSweepAt < (this.ledgerSweeping ? 5_000 : 1_000)) return;
+    this.ledgerSweepAt = now;
+    this.ledgerSweeping++;
+    this.trackTask(this.projectLedger.sweep().catch(() => this.options.onWarning?.("project_ledger_sweep_failed"))
+      .finally(() => { this.ledgerSweeping--; }));
+  }
   private async sweep(): Promise<void> {
+    this.sweepLedger();
     await this.remoteScreen.sweep();
     await this.canvasAgent.sweepRevokedDevices();
     await this.hostTerminal.sweep();
@@ -1797,6 +1825,7 @@ export class HubServer {
     let reviewToInterrupt: { sourceBotId: string; requestId: string } | undefined;
     let projectChatForInterrupt: string | undefined;
     const retryEvents: HubEvent[] = [];
+    let ledgerDelivery: string | undefined;
     await this.store.db.transaction(async () => {
       await validate();
       const current = await this.store.db.get<{ version: number }>("SELECT version FROM messages WHERE id=? AND status!='deleted'", [message.id]);
@@ -1858,6 +1887,14 @@ export class HubServer {
           if (sent.event) retryEvents.push(sent.event);
         }
         retryEvents.push(await this.store.settleAbandonedApprovalInTransaction(message, meta.requestId, meta.kind, actorRecord.deviceId, retry));
+        return;
+      }
+      if (message.id.startsWith(LEDGER_MESSAGE_PREFIX)) {
+        // The Host itself asked. Nothing is delivered to the Bot named on the card.
+        if (actionValue?.cctb_lark !== "approval" || typeof actionValue.requestId !== "string" || projectWorkflow
+          || actorRecord.role !== "owner" || !actorRecord.deviceId) throw new HubError("action_unavailable", 409);
+        ledgerDelivery = (await this.projectLedger.decideCardInTransaction({ cardId: message.id, requestId: actionValue.requestId,
+          allow: actionValue.decision === "allow_once", actor: actorRecord, events: retryEvents })).deliverTo;
         return;
       }
       const deliveryId = await this.store.enqueueActionInTransaction(userId, frame.clientActionId, canonicalFrame, message.authorId, frame.conversationId, {
@@ -1927,6 +1964,11 @@ export class HubServer {
     });
     if (retryEvents.length) {
       this.store.emitCommitted(retryEvents);
+      if (message.id.startsWith(LEDGER_MESSAGE_PREFIX)) {
+        await this.store.audit("project.ledger_card_decided", deviceId ?? userId, { messageId: message.id });
+        this.notifyInboxChanged(userId);
+        if (ledgerDelivery) void this.dispatchActions(ledgerDelivery).catch(() => this.options.onWarning?.("action_dispatch_failed"));
+      }
       return { alreadyExisted: false };
     }
     if (reviewToInterrupt && projectChatForInterrupt) {
@@ -2039,7 +2081,7 @@ export class HubServer {
               const targets = choice.kind === "id" ? [choice.requestId] : [...live.values()].filter((id): id is string => !!id);
               const cards = await this.store.db.all<{ id: string }>(
                 `SELECT id FROM messages WHERE conversation_id=? AND author_type='bot' AND status NOT IN ('deleted','error')
-                 AND instr(blocks_json,'cctb_lark')>0 AND (?=0 OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(blocks_json,json_each.value)>0))
+                 AND id NOT GLOB 'msg_sa2_*' AND instr(blocks_json,'cctb_lark')>0 AND (?=0 OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(blocks_json,json_each.value)>0))
                  ORDER BY rowid ${targets.length ? "ASC" : "DESC LIMIT 32"}`,
                 [frame.conversationId, targets.length, JSON.stringify(targets)],
               );
@@ -2486,6 +2528,13 @@ export class HubServer {
         this.trackTask(this.conversationHistory.finish(operationId)); return null;
       }
     }
+    if (method === "project.router") {
+      const { conversationId, contextMessageId, request } = z.strictObject({ conversationId: idSchema, contextMessageId: idSchema, request: projectRouterRequestSchema }).parse(params);
+      const connection = this.bots.get(botId);
+      if (!connection || connection.ws !== socket || !connection.ready || this.stopping
+        || !await this.liveRunSource(botId, conversationId, contextMessageId, connection)) throw new HubError("bot_forbidden", 403);
+      return this.projectLedger.route(botId, conversationId, contextMessageId, request);
+    }
     if (method === "chat.draft.catalog") {
       const { conversationId, messageId, network } = z.object({ conversationId: idSchema, messageId: idSchema, network: z.boolean().optional() }).strict().parse(params);
       const connection = this.bots.get(botId);
@@ -2608,7 +2657,7 @@ export class HubServer {
         if (!row) return false;
         const actor = JSON.parse(row.value) as VerifiedDecisionActor;
         const target = actor.textDecision;
-        if (!target || actor.userId !== reply.authorId || !actor.interactiveDecision || actor.botProvenance || target.requestId !== claim.requestId || target.choice !== claim.choice) return false;
+        if (!target || target.messageId.startsWith(LEDGER_MESSAGE_PREFIX) || actor.userId !== reply.authorId || !actor.interactiveDecision || actor.botProvenance || target.requestId !== claim.requestId || target.choice !== claim.choice) return false;
         const device = await resolveInteractiveDecisionDeviceInTransaction(this.store.db, actor.deviceId, reply.authorId);
         if (!device) return false;
         const card = await this.store.queuedMessageInTransaction(target.messageId);

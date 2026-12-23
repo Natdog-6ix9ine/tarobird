@@ -86,7 +86,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
       const saved = JSON.parse(stored.value) as DurableCardDecision;
       if (!saved.task || saved.task.id !== task.id || saved.task.attempt !== task.attempts || saved.task.inputMessageId !== task.inputMessageId
         || saved.botId !== task.botId || saved.projectId !== project.id || saved.ownerId !== owner) return ownerResult(stale);
-      return { saved, created: false };
+      return { saved, created: false as const };
     }
 
     const reviewer = project.workers?.find(item => item.id === project.approvalBotId);
@@ -128,7 +128,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     const prompt = taskPrompt(input, scope.worktree, worker.permission, evidence);
     if ("state" in prompt) return prompt;
     await writeDurableCardDecisionInTransaction(db, saved);
-    return { saved, created: true, prompt: prompt.text };
+    return { saved, created: true as const, prompt: prompt.text };
   });
   if ("state" in prepared) return prepared;
 

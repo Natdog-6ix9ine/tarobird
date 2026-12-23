@@ -1632,6 +1632,7 @@ export class HubStore {
         ON cm.conversation_id=m.conversation_id AND cm.member_type='bot' AND cm.member_id=m.author_id
         WHERE m.author_id=? AND m.author_type='bot' AND m.status IN ('pending','streaming','complete')
         AND m.created_at < ?
+        AND m.id NOT GLOB 'msg_sa2_*' -- Ledger cards belong to the Host and survive a Bot restart.
         AND (instr(m.blocks_json,'cctb_lark')>0 OR instr(m.blocks_json,'tarocub_questions')>0)
         AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.reply_to AND d.bot_id=m.author_id AND d.status='pending')`, [botId, before]);
       for (const row of orphanApprovalRows) {

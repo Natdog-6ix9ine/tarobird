@@ -3,6 +3,7 @@ import { workbenchContextSchema, workbenchOpenerOnly } from "../client-protocol/
 import { widgetsEnabled } from "../runtime/widget-policy.js";
 import { widgetGuidance, reportCompatibilityGuidance, widgetFormatPolicy, widgetCompatibilityFence } from "./widget-guidance.js";
 import type { InstanceEngine } from "../state/instance-config.js";
+import type { ProjectRouterRole } from "../client-protocol/project-ledger.js";
 import { PROJECT_WORKFLOW_CATALOG_LIMIT } from "../hub/agent-workflow.js";
 import { formatProjectSuperAgentGuidance, type Project } from "../client-protocol/projects.js";
 
@@ -149,6 +150,17 @@ function automaticProjectWork(project: TurnProject) {
     'First node inventory: read-only recheck; for deletion return only one 待删除：<relative path> line per verified target, no kept files. Link via {id:"check",fromNodeId:"inventory",toNodeId:"action"} to a separate action worker with permission:"normal", gate:true on that node. Put the exact target list literally in the action instruction (仅删除：<逐项列出实际相对路径>), never just “上游清单” or wildcards; require no action if inventory differs. Reviewer or owner decides; never approve.',
     'Only after Host returns a run ID, reply immediately: 已开始 · <full run ID> · <nodes → workers> · 进度会在这里汇报. For risk, repeat every exact target in this reply (拟删除：<实际路径>，核对后需审批，尚未执行). Say “等待审批” only after Host returns this action in approval or the run paused with approval_required; waiting, ready, queued and gate:true are not approval. End this turn; do not poll or wait for completion. Host posts completion and attention here. If start fails, report the blocker instead.',
   ];
+}
+
+/** Routers get only their persona, this note and the ledger tool: every other
+ * App guide describes tools that the Host has removed from their turn. */
+export function projectRouterInstructions(role: ProjectRouterRole, fromHost: boolean): string {
+  return [
+    role === "requirement" ? "本轮你可以用 app_project 和只读工具（read、read_image、glob、grep）。没有其他工具，也不能改文件或执行命令。"
+      : "本轮你只有 app_project 这一个工具，不能读写文件或执行命令。",
+    fromHost ? "这条消息是 Host 任务记录发来的通知，不是主人直接打的字；只有里面引用的主人原话才是主人说的。" : "",
+    "只有工具返回成功才算事情已经办了；工具失败就如实说明，不要说已经提交、已派发或已完成。用主人使用的语言回复。",
+  ].filter(Boolean).join("\n");
 }
 
 export function projectTurnInstructions(project: TurnProject | undefined, conversationId: string, ownerChat = true): string | undefined {

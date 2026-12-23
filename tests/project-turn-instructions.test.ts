@@ -7,11 +7,13 @@ import { Bridge, type AccessStoreLike } from "../src/runtime/bridge.js";
 import { SessionManager } from "../src/runtime/session-manager.js";
 import { SessionStore } from "../src/state/session-store.js";
 import type { CodexAdapter } from "../src/codex/adapter.js";
-import { projectTurnInstructions } from "../src/gateway/agent-instructions.js";
+import { projectRouterInstructions, projectTurnInstructions } from "../src/gateway/agent-instructions.js";
 import { attachGateway } from "../src/gateway/service.js";
 import { BotManager } from "../src/hub/bot-manager.js";
 import { PROJECT_FRAMEWORK_PERSONAS } from "../src/hub/project-framework-personas.js";
 import { HubServer } from "../src/hub/server.js";
+import { HubDatabase } from "../src/hub/database.js";
+import { currentProjectRouterIsolation } from "../src/core/project-router-isolation.js";
 import { HOST_CLI_HELP } from "../src/host-cli/cli.js";
 import { formatProjectSuperAgentGuidance, PROJECT_HUMAN_DECISION_MESSAGE } from "../src/client-protocol/projects.js";
 import { botInstructionsPath, botTurnGuidance, replaceBotPersona, superAgentPersona } from "../src/runtime/bot-instructions.js";
@@ -184,6 +186,8 @@ it("scopes every SuperAgent turn to its project, not another chat with the same 
   try {
     const project = await hub.projects.create("owner", { requestId: "scope", name: 'Design "A"', engine: "codex", folders: [workspace] }, manager, async () => {});
     const { botId, conversationId, id } = project;
+    // This guide belongs to projects created before the source framework.
+    await hub.store.db.run("UPDATE meta SET value=json_remove(value,'$.framework','$.roles') WHERE key GLOB 'projects:v1:*'");
     const other = await hub.store.createConversation("owner", [botId], project.name, "other", { workspacePath: project.folders[0] });
     const stateDir = path.join(host, "bots", botId);
     const file = botInstructionsPath(stateDir);
@@ -262,3 +266,84 @@ it("scopes every SuperAgent turn to its project, not another chat with the same 
     await rm(root, { recursive: true, force: true });
   }
 }, 20_000);
+
+it("gives source-framework routers only their role note and the ledger tool, and never runs them without a known role", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "project-router-"));
+  const host = path.join(root, "host"), workspace = path.join(root, "work");
+  await mkdir(workspace);
+  const hub = await HubServer.start({ stateDir: host });
+  const manager = new BotManager(hub.store, host, { entrypoint: "unused", env: { PATH: "" } }, () => hub.instanceUrl, async () => {});
+  vi.spyOn(manager, "engineAvailable").mockReturnValue(true);
+  vi.spyOn(manager as unknown as { launch(id: string): void }, "launch").mockImplementation(() => {});
+  vi.spyOn(manager, "engineCatalog").mockImplementation(async id => ({ id, available: true, answered: true, readAt: Date.now(),
+    defaultModel: "", defaultEffort: "", catalogStatus: "ready", models: [
+      { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
+      { id: "deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
+    ] }));
+  const gateways: Awaited<ReturnType<typeof attachGateway>>[] = [];
+  try {
+    const project = await hub.projects.create("owner", { requestId: "router", name: "Router", engine: "deepseek", folders: [workspace] }, manager, async () => {});
+    vi.stubEnv("TAROBOT_HOST_DIR", host);
+    const attach = async (botId: string) => {
+      const stateDir = path.join(host, "bots", botId), file = botInstructionsPath(stateDir);
+      const handle = vi.fn<CodexAdapter["sendUserMessage"]>(async (sessionId, turn) => {
+        const role = currentProjectRouterIsolation()?.role;
+        if (role === "sa" && turn.text.includes("Build it")) {
+          const saved = await turn.appPlatformTools!.call({ name: "app_project", arguments: { requestId: "submit_1", operation: "requirement.submit", data: { title: "Build" } },
+            callId: "call_1", sessionId: sessionId, abortSignal: new AbortController().signal });
+          return { text: JSON.stringify(saved), sessionId };
+        }
+        return { text: "done", sessionId };
+      });
+      const adapter: CodexAdapter = { createSession: vi.fn(), sendUserMessage: handle };
+      const access: AccessStoreLike = { load: async () => ({ multiChat: true, policy: "allowlist", allowlist: [], pairedUsers: [], pendingPairs: [] }), issuePairingCode: async () => { throw new Error("unused"); } };
+      const roles: unknown[] = [];
+      const send = adapter.sendUserMessage;
+      adapter.sendUserMessage = (async (...args: Parameters<typeof send>) => { roles.push(currentProjectRouterIsolation()); return send(...args); }) as typeof send;
+      const bridge = new Bridge(access, new SessionManager(new SessionStore(path.join(stateDir, "session.json")), adapter), adapter, { botInstructionsPath: file });
+      gateways.push(await attachGateway({ stateDir, botId, engine: "deepseek", runtime: createCoreServiceRuntime(), bridge,
+        url: hub.instanceUrl.replace("http", "ws") + "/instance", secret: (await readFile(path.join(stateDir, "gateway.key"), "utf8")).trim(),
+        conversationEngines: { choices: async () => ({ engines: [] }), get: async () => { throw new Error("unexpected engine switch"); }, close: async () => {} } }));
+      return { handle, roles };
+    };
+    const sa = await attach(project.botId), planning = await attach(project.roles!.planning), executor = await attach(project.roles!.executor);
+    await hub.store.sendMessage("owner", { conversationId: project.conversationId, clientMsgId: "first", text: "Build it, 创建一个工作流 Bot", attachments: [] });
+    await expect.poll(() => sa.handle.mock.calls.length, { timeout: 5000 }).toBe(1);
+    const [, turn] = sa.handle.mock.calls[0]!;
+    for (const guide of [turn.turnInstructions, turn.appPlatformTools?.turnInstructions]) {
+      expect(guide).toContain(projectRouterInstructions("sa", false));
+      expect(guide).not.toMatch(/tarobot projects|Project snapshot|tarobird-workflow|--context-message|app_send_file/);
+    }
+    expect(turn.appPlatformTools?.definitions.map(tool => tool.name)).toEqual(["app_project"]);
+    expect(sa.roles).toEqual([{ role: "sa", allow: ["app_project"] }]);
+    // The Host ledger, not the SA, reaches planning in a new conversation.
+    await expect.poll(() => planning.handle.mock.calls.length, { timeout: 10_000 }).toBe(1);
+    const [, plan] = planning.handle.mock.calls[0]!;
+    expect(plan.text).toContain("Build it, 创建一个工作流 Bot");
+    expect(plan.turnInstructions).toContain(projectRouterInstructions("planning", true));
+    expect(planning.roles).toEqual([{ role: "planning", allow: ["app_project"] }]);
+
+    // Workers keep their normal tools.
+    const direct = await hub.store.createConversation("owner", [project.roles!.executor], "Direct", "direct", {});
+    await hub.store.sendMessage("owner", { conversationId: direct.id, clientMsgId: "worker", text: "hello", attachments: [] });
+    await expect.poll(() => executor.handle.mock.calls.length, { timeout: 5000 }).toBe(1);
+    expect(executor.roles).toEqual([undefined]);
+    expect(executor.handle.mock.calls[0]![1].appPlatformTools?.definitions.map(tool => tool.name)).not.toContain("app_project");
+
+    // A role that cannot be read stops the turn before any engine work.
+    const snapshot = vi.spyOn(HubDatabase, "snapshot").mockRejectedValue(new Error("busy"));
+    const requirement = await attach(project.roles!.requirement);
+    const chat = await hub.store.createConversation("owner", [project.roles!.requirement], "Requirement", "requirement", {});
+    const sent = await hub.store.sendMessage("owner", { conversationId: chat.id, clientMsgId: "unknown", text: "hello", attachments: [] });
+    await expect.poll(async () => (await hub.store.db.get<{ status: string }>("SELECT status FROM deliveries WHERE message_id=?", [sent.message.id]))?.status, { timeout: 5000 }).not.toBe("pending");
+    expect(snapshot).toHaveBeenCalled();
+    expect(requirement.handle).not.toHaveBeenCalled();
+    snapshot.mockRestore();
+  } finally {
+    for (const gateway of gateways) await gateway.disconnect();
+    vi.unstubAllEnvs();
+    await manager.close();
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 40_000);

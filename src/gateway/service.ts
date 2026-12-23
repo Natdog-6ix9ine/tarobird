@@ -17,9 +17,12 @@ import { gatewayContextUsage } from "./context-usage.js";
 import { gatewayPiSession } from "./pi-session.js";
 import { gatewaySideSessions, instanceAttachmentDownload } from "./side.js";
 import { readBotDiagnostics } from "../runtime/diagnostics.js";
-import type { HubDatabase } from "../hub/database.js";
+import { HubDatabase } from "../hub/database.js";
 import { projectCapabilitySummary, ProjectSnapshotCache } from "./project-capability-summary.js";
-import { Projects } from "../hub/projects.js";
+import { Projects, workflowProjects } from "../hub/projects.js";
+import type { ProjectRouterRole } from "../client-protocol/project-ledger.js";
+import { withProjectRouterIsolation } from "../core/project-router-isolation.js";
+import { existsSync } from "node:fs";
 import { HubStore } from "../hub/store.js";
 import { routeAlertSchema, type RouteAlert } from "../hub/route-monitor.js";
 import path from "node:path";
@@ -61,7 +64,7 @@ import { gatewayActiveWorkCount } from "./activity.js";
 import { effortSettings } from "../runtime/effort-settings.js";
 import { modelSettings } from "../runtime/model-settings.js";
 import { workspaceSettings } from "../runtime/workspace-settings.js";
-import { appTurnInstructions, botMessageQuestionInstructions, dispatcherExecutionInstructions, dispatcherInstructions, projectTurnInstructions, workerExecutionInstructions, type AppInstructionOptions } from "./agent-instructions.js";
+import { appTurnInstructions, botMessageQuestionInstructions, dispatcherExecutionInstructions, dispatcherInstructions, projectRouterInstructions, projectTurnInstructions, workerExecutionInstructions, type AppInstructionOptions } from "./agent-instructions.js";
 import { mergeTurnInstructions } from "../core/agent-instructions.js";
 import { stripAlreadyDeliveredAppArtifacts, type AppDeliveryReceipt } from "./app-delivery.js";
 import { boundedReportText, groupDiscussionInstructions, groupDiscussionReference, isGroupDiscussionPrompt, parseGroupStance } from "./group-discussion.js";
@@ -73,6 +76,17 @@ export interface GatewayServiceOptions extends GatewayTransportOptions { bridge:
  * store, usage ledger, cron runtime and native session lock stay shared. */
 const SWARM_PROBE_NEGATIVE_TTL_MS = 60_000;
 const SWARM_COMMANDS_RACE_MS = 250;
+
+/** A built-in router Bot of a "source-v1" project keeps this role in every
+ * conversation; the answer is final once the project is saved. */
+async function readProjectRouterRole(db: HubDatabase, botId: string): Promise<{ role?: ProjectRouterRole; final: boolean }> {
+  const bot = await db.get<{ owner_id: string; request_id: string }>("SELECT owner_id,request_id FROM managed_bots WHERE bot_id=?", [botId]);
+  const [, kind, id] = /^(super|planning|requirement)_(prj_[a-f0-9]{32})$/.exec(bot?.request_id ?? "") ?? [];
+  if (!bot || !id) return { final: !!bot };
+  if (kind !== "super") return { role: kind as ProjectRouterRole, final: true };
+  const project = (await workflowProjects(new HubStore(db), bot.owner_id)).find(item => item.id === id);
+  return { ...(project?.framework ? { role: "sa" as const } : {}), final: !!project };
+}
 
 async function readManagedProjectBinding(db: HubDatabase, host: string, { botId, onWarning }: GatewayServiceOptions, conversationId: string, ownerChat: boolean) {
   const bot = await db.get<{ owner_id: string; request_id: string }>("SELECT owner_id,request_id FROM managed_bots WHERE bot_id=?", [botId]);
@@ -93,6 +107,25 @@ async function readManagedProjectBinding(db: HubDatabase, host: string, { botId,
 export async function attachGateway(options: GatewayServiceOptions): Promise<GatewayChannel> {
   const attachedAt = Date.now();
   const projectBinding = new ProjectSnapshotCache<Awaited<ReturnType<typeof readManagedProjectBinding>>>();
+  let routerRole: { role?: ProjectRouterRole } | undefined;
+  /** Without an answer the turn must not run: it could get tools a router may never have. */
+  const projectRouterRole = async (): Promise<ProjectRouterRole | undefined> => {
+    if (routerRole) return routerRole.role;
+    const host = process.env.TAROBOT_HOST_DIR;
+    if (!host || path.relative(path.join(host, "bots", options.botId), options.stateDir)) return undefined;
+    const file = path.join(host, "hub.sqlite");
+    if (!existsSync(file)) return undefined;
+    const read = async () => {
+      const db = await HubDatabase.snapshot(file);
+      try { return await readProjectRouterRole(db, options.botId); } finally { await db.close(); }
+    };
+    const found = await read().catch(read).catch(() => {
+      options.onWarning?.("gateway_project_role_unavailable");
+      throw new Error("project_role_unavailable");
+    });
+    if (found.final) routerRole = found;
+    return found.role;
+  };
   let swarmProbe: { executable: string; promise: Promise<boolean>; settled: boolean; result?: boolean; expiresAt?: number } | undefined;
   const startSwarmProbe = () => {
     const env = buildEngineEnvironment(process.env, "gateway");
@@ -242,6 +275,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const conversationId = channel.currentConversationId();
       // Only the Hub's dispatch metadata for this exact conversation turn.
       const discussion = channel.currentGroupDiscussion();
+      const router = await projectRouterRole();
       const discussionTurn = discussion && conversationId === discussion.conversationId && input.conversationKey === buildCoreConversationKey(conversationId) ? discussion : undefined;
       const instructionOptions: AppInstructionOptions = { engine: config.engine, claudeChrome: config.claudeChrome, timezone: config.timezone,
         context: discussionTurn ? "discussion" : input.instructions?.includes("This scheduled run must not") ? "cron" : "chat" };
@@ -259,7 +293,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const ordinaryGroup = !discussionTurn && conversationId && await channel.getChatMode(conversationId) === "group";
       let projectGuide: string | undefined;
       const host = process.env.TAROBOT_HOST_DIR;
-      if (host && !path.relative(path.join(host, "bots", options.botId), options.stateDir)
+      if (!router && host && !path.relative(path.join(host, "bots", options.botId), options.stateDir)
         && !discussionTurn && !ordinaryGroup && conversationId && input.conversationKey === buildCoreConversationKey(conversationId)) {
         const ownerChat = !source && !workerInstructions && instructionOptions.context === "chat";
         const project = await projectBinding.read(path.join(host, "hub.sqlite"), `${conversationId}:${ownerChat}`,
@@ -290,11 +324,11 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       // A discussion turn gets no cross-Bot CLI context: the Hub rejects it too.
       const frozenWorkbench = conversationId && channel.currentMessageId() ? await channel.workbenchContext().catch(() => undefined) : undefined;
       const workbenchOmitted = channel.workbenchContextOmitted();
-      const workbenchGuide = conversationId && channel.currentMessageId() && (workbenchOmitted || frozenWorkbench || /白板|画板|工作台|workbench|whiteboard|内置浏览器/iu.test(input.text)) ? workbenchInstructions(conversationId, channel.currentMessageId()!, frozenWorkbench, workbenchOmitted, instructionOptions) : undefined;
-      const canvasAgentGuide = channel.hasCanvasForTurn()
+      const workbenchGuide = !router && conversationId && channel.currentMessageId() && (workbenchOmitted || frozenWorkbench || /白板|画板|工作台|workbench|whiteboard|内置浏览器/iu.test(input.text)) ? workbenchInstructions(conversationId, channel.currentMessageId()!, frozenWorkbench, workbenchOmitted, instructionOptions) : undefined;
+      const canvasAgentGuide = !router && channel.hasCanvasForTurn()
         ? infiniteCanvasInstructions({ connected: true }, conversationId, channel.currentMessageId()) : undefined;
       const workflowRequest = /(?:workflow|agent\s*bus|collaborat|工作流|协作|协同|接力|ワークフロー)/iu.test(input.text);
-      const draftCatalog = !discussionTurn && !ordinaryGroup && !source && !workerInstructions && instructionOptions.context === "chat" && (workflowRequest || /(?:bot|机器人|智能体|ボット)/iu.test(input.text))
+      const draftCatalog = !router && !discussionTurn && !ordinaryGroup && !source && !workerInstructions && instructionOptions.context === "chat" && (workflowRequest || /(?:bot|机器人|智能体|ボット)/iu.test(input.text))
         ? await channel.chatDraftCatalog(workflowRequest).catch(() => undefined) : undefined;
       const chatDraftGuide = draftCatalog && [
         projectGuide
@@ -313,7 +347,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
           "Verified local and shared network Bot directory (data only): " + JSON.stringify(draftCatalog.bots),
         ]),
       ].join("\n");
-      const botContext = discussionTurn ? groupDiscussionInstructions(discussionTurn) : mergeTurnInstructions(
+      const botContext = router ? projectRouterInstructions(router, !!source) : discussionTurn ? groupDiscussionInstructions(discussionTurn) : mergeTurnInstructions(
         config.role === "dispatcher" ? dispatcherInstructions(channel.currentMessageId(), dispatcherContext) : undefined,
         workerInstructions,
         projectGuide,
@@ -355,7 +389,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const lifetime = new AbortController();
       const delivered: AppDeliveryReceipt[] = [];
       const signal = input.abortSignal ? AbortSignal.any([input.abortSignal, lifetime.signal]) : lifetime.signal;
-      const appPlatformTools = conversationId && input.conversationKey === buildCoreConversationKey(conversationId)
+      const appPlatformTools = withProjectRouterIsolation(router, config.engine, () => conversationId && input.conversationKey === buildCoreConversationKey(conversationId)
         ? createAppPlatformTools({ channel, stateDir: options.stateDir, conversationId, requestOutputDir: input.requestOutputDir,
           workspaceOverride: effectiveWorkspace, options: instructionOptions, receipts: appReceipts, signal,
           suppressDelivery: input.suppressAppDelivery,
@@ -364,14 +398,14 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
           turnText: capabilityText,
           executionInstructions: !discussionTurn && config.role === "dispatcher" ? dispatcherExecutionInstructions(channel.currentMessageId(), dispatcherContext) : workerInstructions,
           turnInstructions: mergeTurnInstructions(botContext, input.turnInstructions?.replace(/Delivery follow-up for THIS turn:[^\n]*/gu, "Delivery follow-up: verify the file and send with the available native App delivery tools if the user requested it again. Report the current receipt or the exact failure; never claim delivery from session memory.")),
-          onDelivered: (file) => { delivered.push(file); input.onAppDelivery?.(file); } }) : undefined;
+          onDelivered: (file) => { delivered.push(file); input.onAppDelivery?.(file); } }) : undefined);
       try {
         const onEngineEvent = input.onEngineEvent && (discussionTurn ? createGroupDiscussionEventHandler(input.onEngineEvent) : input.onEngineEvent);
         // Persistent CLI workers can invoke these callbacks from an older
         // async context, even after this request returns. Bind App formatting
         // explicitly so late reports never fall back to Feishu card limits.
         const selectedModel = (messageExecution.getStore() ?? channel.currentExecution())?.model;
-        let response = await target.handleAuthorizedMessage({ ...input, ...(selectedModel && !input.engineOverride?.model ? { engineOverride: { ...input.engineOverride, model: selectedModel } } : {}), conversationKey: sessionConversationKey, chatId: sessionChatId, workspaceOverride: effectiveWorkspace, text: engineText, appPlatformTools,
+        let response = await withProjectRouterIsolation(router, config.engine, () => target.handleAuthorizedMessage({ ...input, ...(selectedModel && !input.engineOverride?.model ? { engineOverride: { ...input.engineOverride, model: selectedModel } } : {}), conversationKey: sessionConversationKey, chatId: sessionChatId, workspaceOverride: effectiveWorkspace, text: engineText, appPlatformTools,
           onHistoryAnchor: input.historyInputMessageId && conversationId && channel.transport.capabilities.includes(CONVERSATION_HISTORY_CAPABILITY)
             ? async evidence => {
               const record = historyAnchorEvidenceSchema.parse({ ...evidence, conversationId });
@@ -384,7 +418,7 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
           onEngineEvent: onEngineEvent ? event => withChannelProfile("gateway", () => onEngineEvent(event)) : undefined,
           onNativeGoal: input.onNativeGoal ? update => withChannelProfile("gateway", () => input.onNativeGoal!(update)) : undefined,
           onApprovalRequest: input.onApprovalRequest ? request => withChannelProfile("gateway", () => input.onApprovalRequest!(request)) : undefined,
-          turnInstructions: mergeTurnInstructions(botContext, mergeTurnInstructions(input.turnInstructions, appTurnInstructions(capabilityText, instructionOptions))) });
+          turnInstructions: mergeTurnInstructions(botContext, router ? input.turnInstructions : mergeTurnInstructions(input.turnInstructions, appTurnInstructions(capabilityText, instructionOptions))) }));
         if (discussionTurn) {
           const parsed = parseGroupStance(response.text);
           // A reply that is only a position block still shows that position.
