@@ -3,13 +3,29 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Block, HubEvent } from "../src/client-protocol/index.js";
+import { parseProjectBotDraft } from "../src/client-protocol/bot-draft.js";
 import { type ProjectRouterOperation, type ProjectTask } from "../src/client-protocol/project-ledger.js";
+import { ProjectGitError } from "../src/hub/project-git.js";
+import { ledgerCard } from "../src/hub/project-ledger-cards.js";
+import type { ProjectLedgerGit } from "../src/hub/project-ledger-git.js";
 import { ProjectLedger, type ProjectLedgerOptions } from "../src/hub/project-ledger.js";
 import { HubStore } from "../src/hub/store.js";
 
 let root: string, store: HubStore, ledger: ProjectLedger, options: ProjectLedgerOptions, home: string;
 let serial = 0;
 const next = () => `fixture_${++serial}`;
+const base = "a".repeat(40), mergeCommit = "b".repeat(40);
+const integrated = (task: ProjectTask) => ({ status: "ready" as const, worktree: path.join(root, `merge-${task.id}`), baseBranch: "main", baseCommit: base, mergeCommit, mergedBranches: [] });
+const mockGit = () => ({
+  prepare: vi.fn<ProjectLedgerGit["prepare"]>(async ({ task }) => ({ branch: `sa2/${task.id}`, worktree: root, baseCommit: base })),
+  commit: vi.fn<ProjectLedgerGit["commit"]>(async () => ({ commits: [{ hash: mergeCommit, subject: "Task" }], changedFiles: ["src/a.ts"], uncommittedFiles: [], committed: true })),
+  integrate: vi.fn<ProjectLedgerGit["integrate"]>(async ({ task }) => integrated(task)),
+  finish: vi.fn<ProjectLedgerGit["finish"]>(async () => ({ status: "fast_forwarded", baseBranch: "main", previousHead: base, head: mergeCommit, alreadyApplied: false })),
+  discard: vi.fn<ProjectLedgerGit["discard"]>(async () => undefined),
+});
+let git: ReturnType<typeof mockGit>;
+const review = vi.fn<ProjectLedgerOptions["review"]>();
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "sa2-ledger-"));
@@ -25,8 +41,7 @@ beforeEach(async () => {
     roles: { planning: "planner", requirement: "requirements", executor: "executor", creator: "creator" },
   })]);
   options = { store, source: async () => ({ hostId: "test_host", hostName: "Test Host" }), stop: vi.fn(async () => undefined),
-    prepareWorktree: vi.fn(async ({ task }) => ({ branch: `sa2/${task.id}`, worktree: root, baseCommit: "a".repeat(40) })),
-    merge: vi.fn(async () => ({ ok: true, result: "Integration tests passed", verified: true })) };
+    git: git = mockGit(), review: review.mockReset().mockResolvedValue({ state: "pending" }) };
   ledger = new ProjectLedger(options);
 });
 
@@ -76,7 +91,19 @@ async function submit(title: string) {
 
 const state = async (context: string) => (await call("sa", home, context, "status")).state!;
 const ownerNotices = async () => (await store.db.all<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' ORDER BY rowid", [home]))
-  .map(row => (JSON.parse(row.blocks_json) as { text: string }[])[0]!.text);
+  .map(row => JSON.parse(row.blocks_json) as Block[]).flatMap(([block]) => block?.type === "text" ? [block.text] : []);
+const pendingCard = async () => {
+  const row = (await store.db.get<{ id: string; version: number; blocks_json: string }>(`SELECT m.id,m.version,m.blocks_json FROM messages m JOIN sa2_cards c ON c.id=m.id
+    WHERE m.conversation_id=? AND c.state='pending' ORDER BY m.rowid DESC LIMIT 1`, [home]))!;
+  const [card] = JSON.parse(row.blocks_json) as Extract<Block, { type: "card" }>[];
+  return { id: row.id, card: card!, requestId: (card!.extra!.appApproval as { requestId: string }).requestId };
+};
+async function decide(allow: boolean, userId = "owner") {
+  const { id, requestId } = await pendingCard();
+  const events: HubEvent[] = [];
+  return store.db.transaction(() => ledger.decideCardInTransaction({ cardId: id, requestId, allow, events,
+    actor: { userId, role: "owner", deviceId: "device", interactiveDecision: true } }));
+}
 const workItem = (kind: "write" | "read", num = 1) => ({ kind, title: `Task ${num}`, goal: "Produce a result", acceptance: "Include evidence" });
 type Submitted = Awaited<ReturnType<typeof submit>>;
 async function dispatch(submitted: Submitted, tasks: ReturnType<typeof workItem>[]) {
@@ -180,7 +207,7 @@ it("caps task starts at four, backfills a freed slot, and posts results during c
   const running = (await state(work.context)).tasks;
   expect(running.map(task => task.status)).toEqual(["working", "working", "working", "working", "queued", "queued"]);
   expect(new Set(running.slice(0, 4).map(task => task.conversationId)).size).toBe(4);
-  expect(options.prepareWorktree).not.toHaveBeenCalled();
+  expect(git.prepare).not.toHaveBeenCalled();
   expect((await store.conversations("owner", { hidden: false })).map(conversation => conversation.id)).toEqual([home]);
   await reply(running[0]!, "complete", "Read-only findings");
   await ledger.sweep();
@@ -212,10 +239,10 @@ it("recovers from a reopened database, reuses the task conversation, and notifie
     task = (await state(submitted.context)).tasks[0]!;
   }
   expect(new Set(inputIds).size).toBe(3);
-  expect(options.prepareWorktree).toHaveBeenCalledTimes(1);
+  expect(git.prepare).toHaveBeenCalledTimes(1);
   expect(task).toMatchObject({ status: "needs_decision", attempts: 3, verified: false });
   await ledger.sweep();
-  expect(await ownerNotices()).toEqual([expect.stringContaining("Needs an owner decision after 3 attempts")]);
+  expect(await ownerNotices()).toEqual([expect.stringContaining("任务需要你决定（已尝试 3 次）")]);
 });
 
 it("keeps merge requests pending until separately accepted by the owner", async () => {
@@ -231,14 +258,171 @@ it("keeps merge requests pending until separately accepted by the owner", async 
   expect(result.approval).toMatchObject({ originalText: "  Merge the task, please.  ", taskIds: [task.id] });
   await ledger.sweep();
   expect((await state(submitted.context)).tasks).toHaveLength(1);
-  expect(options.merge).not.toHaveBeenCalled();
-  await expect(ledger.acceptMerge("sa", "fixture", result.approval!.id)).rejects.toThrow("owner_required");
-  const accepted = await ledger.acceptMerge("owner", "fixture", result.approval!.id);
-  expect(accepted).toMatchObject({ kind: "merge", status: "queued" });
-  expect(await ledger.acceptMerge("owner", "fixture", result.approval!.id)).toEqual(accepted);
+  expect(git.integrate).not.toHaveBeenCalled();
+  await expect(decide(true, "sa")).rejects.toThrow("owner_required");
+  const { id, requestId } = await pendingCard();
+  await decide(true);
+  await expect(store.db.transaction(() => ledger.decideCardInTransaction({ cardId: id, requestId, allow: true, events: [],
+    actor: { userId: "owner", role: "owner", deviceId: "device", interactiveDecision: true } }))).rejects.toThrow("project_approval_stale");
+  const mergeTask = async () => (await state(submitted.context)).tasks[1]!;
+  expect(await mergeTask()).toMatchObject({ kind: "merge", status: "queued" });
+
+  vi.mocked(git.integrate).mockResolvedValueOnce({ status: "conflict", worktree: path.join(root, "merge"), baseBranch: "main", baseCommit: base,
+    conflictingFiles: ["src/a.ts"], conflictingBranch: "sa2/x" });
   await ledger.sweep();
-  expect((await state(submitted.context)).tasks.find(item => item.id === accepted.id)).toMatchObject({ status: "done", verified: true, result: "Integration tests passed" });
-  expect(options.merge).toHaveBeenCalledTimes(1);
+  let merge = await mergeTask();
+  const sent = await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [merge.inputMessageId!]);
+  expect(sent?.blocks_json).toContain("- src/a.ts");
+  // Without a stated pass the owner's branch is never touched.
+  await reply(merge, "complete", "Looks fine to me");
+  await ledger.sweep();
+  expect(git.finish).not.toHaveBeenCalled();
+  merge = await mergeTask();
+  expect(merge).toMatchObject({ status: "working", attempts: 2 });
+  await reply(merge, "complete", "Tests passed\n集成结果：通过");
+  await ledger.sweep();
+  expect(await mergeTask()).toMatchObject({ status: "done", verified: false, result: expect.stringContaining("已合并到 main 分支") });
+  expect(git.finish).toHaveBeenCalledTimes(1);
+  expect(git.finish).toHaveBeenCalledWith(expect.objectContaining({ mergeCommit }));
+});
+
+async function finishedWrite(title = "Write work") {
+  const submitted = await submit(title);
+  await dispatch(submitted, [workItem("write")]);
+  await ledger.sweep();
+  const task = (await state(submitted.context)).tasks.at(-1)!;
+  await reply(task, "complete", "Changed the file");
+  await ledger.sweep();
+  return { submitted, task: (await state(submitted.context)).tasks.find(item => item.id === task.id)! };
+}
+
+it("closes a declined merge without creating work, and reports a merge that git refuses", async () => {
+  const { submitted, task } = await finishedWrite();
+  expect(task.result).toContain("- src/a.ts");
+  const ask = async () => call("sa", home, await ownerText("Merge it"), "merge.request", { taskIds: [task.id] });
+  await ask();
+  await decide(false);
+  expect(await state(submitted.context)).toMatchObject({ pendingApprovals: [], tasks: [{ id: task.id }] });
+  await ask();
+  await decide(true);
+  await ledger.sweep();
+  vi.mocked(git.finish).mockResolvedValueOnce({ status: "rejected", reason: "uncommitted_changes_would_be_overwritten", overlappingFiles: ["src/a.ts"] });
+  await reply((await state(submitted.context)).tasks[1]!, "complete", "集成结果：通过");
+  await ledger.sweep();
+  expect((await state(submitted.context)).tasks[1]).toMatchObject({ status: "needs_decision", attempts: 1 });
+  expect((await ownerNotices()).at(-1)).toMatch(/未提交的改动会被覆盖[\s\S]*- src\/a\.ts/);
+});
+
+it("returns work to the same task and conversation, limits returns, and resets the limit on new owner words", async () => {
+  const { submitted, task } = await finishedWrite();
+  await call("sa", home, await ownerText("Merge it"), "merge.request", { taskIds: [task.id] });
+  const stale = await pendingCard();
+  const rework = async (goal: string) => submitted.planning("task.rework",
+    { expectedRevision: (await state(submitted.context)).revision, taskId: task.id, goal, acceptance: "Fixed" });
+  for (const [index, goal] of ["First return", "Second return"].entries()) {
+    expect(await rework(goal)).toMatchObject({ ok: true, task: { id: task.id, status: "queued", attempts: 0, round: index + 2, goal } });
+    await ledger.sweep();
+    const current = (await state(submitted.context)).tasks[0]!;
+    expect(current).toMatchObject({ status: "working", conversationId: task.conversationId, branch: task.branch });
+    expect(current.inputMessageId).not.toBe(task.inputMessageId);
+    await reply(current, "complete", goal);
+    await ledger.sweep();
+  }
+  expect(git.prepare).toHaveBeenCalledTimes(1);
+  // The approval was given for the earlier result, so it no longer counts.
+  expect(await store.db.get("SELECT state FROM sa2_cards WHERE id=?", [stale.id])).toEqual({ state: "cancelled" });
+  await expect(rework("Third return")).rejects.toThrow("project_task_rework_limit");
+  await call("sa", home, await ownerText("  Also make it blue  "), "requirement.amend", { requirementId: submitted.saved.id });
+  await ledger.sweep();
+  const words = await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [await latestInput("planner", submitted.saved.planningConversationId!)]);
+  expect(words?.blocks_json).toContain("  Also make it blue  ");
+  expect((await state(submitted.context)).requirements[0]).toMatchObject({ status: "ready", originalText: "Write work" });
+  await expect(rework("Make it blue")).resolves.toMatchObject({ ok: true });
+});
+
+it("shows only approvals the approval Bot cannot decide and relays the owner's click to the original card", async () => {
+  const submitted = await submit("Work with approvals");
+  await dispatch(submitted, [workItem("write")]);
+  await ledger.sweep();
+  const current = async () => (await state(submitted.context)).tasks[0]!;
+  const task = await current();
+  await store.acknowledgeDelivery("executor", task.inputMessageId!);
+  const original = ledgerCard({ requestId: "tool_1", title: "Run command", text: "npm test", allow: "Allow", deny: "Deny", createdAt: 1 });
+  const card = (await store.publishBotMessage("executor", { conversationId: task.conversationId!, replyTo: task.inputMessageId!, status: "complete", blocks: original }));
+  await reply(task, "streaming", "Waiting");
+  await ledger.sweep();
+  expect(review).toHaveBeenCalledWith(expect.objectContaining({ messageId: card.id, requirementText: "Work with approvals", task: expect.objectContaining({ id: task.id }) }));
+  expect(await pendingCard().catch(() => undefined)).toBeUndefined();
+  review.mockResolvedValue({ state: "owner", reason: "This command requires an owner decision." });
+  await ledger.sweep();
+  await ledger.sweep();
+  expect(await current()).toMatchObject({ status: "waiting_owner" });
+  expect(await store.db.get("SELECT COUNT(*) AS count FROM sa2_cards")).toEqual({ count: 1 });
+  expect(JSON.stringify((await pendingCard()).card)).toContain("npm test");
+  expect(await decide(true)).toEqual({ deliverTo: "executor" });
+  expect(await current()).toMatchObject({ status: "working" });
+  const action = await store.db.get<{ params_json: string }>("SELECT params_json FROM action_deliveries WHERE bot_id='executor'");
+  expect(JSON.stringify(action)).toContain(card.id);
+  expect(JSON.stringify(action)).toContain("tool_1");
+});
+
+it("withdraws the owner's card when the original approval disappears, and never offers approval for sensitive content", async () => {
+  const submitted = await submit("Work with approvals");
+  await dispatch(submitted, [workItem("write")]);
+  await ledger.sweep();
+  const task = (await state(submitted.context)).tasks[0]!;
+  await store.acknowledgeDelivery("executor", task.inputMessageId!);
+  const blocks = ledgerCard({ requestId: "tool_1", title: "Run command", text: "SECRET-VALUE", allow: "Allow", deny: "Deny", createdAt: 1 });
+  const target = { conversationId: task.conversationId!, replyTo: task.inputMessageId!, status: "complete" as const };
+  const card = await store.publishBotMessage("executor", { ...target, blocks });
+  await reply(task, "streaming", "Waiting");
+  review.mockResolvedValue({ state: "owner", reason: "The tool approval may contain sensitive information." });
+  await ledger.sweep();
+  const shown = JSON.stringify((await pendingCard()).card);
+  expect(shown).not.toContain("SECRET-VALUE");
+  expect(shown).not.toContain("allow_once");
+  await store.publishBotMessage("executor", { ...target, id: card.id, version: card.version + 1, blocks: [{ type: "text", text: "Handled" }] });
+  await ledger.sweep();
+  expect(await store.db.get("SELECT state FROM sa2_cards")).toEqual({ state: "cancelled" });
+  expect((await state(submitted.context)).tasks[0]).toMatchObject({ status: "working" });
+});
+
+it("reminds a router whose turn ended without progress, then tells the owner once", async () => {
+  const submitted = await submit("Forgotten");
+  const conversation = submitted.saved.planningConversationId!;
+  const inputs = new Set<string>();
+  for (let turn = 0; turn < 5; turn++) {
+    const input = await latestInput("planner", conversation);
+    inputs.add(input);
+    await store.acknowledgeDelivery("planner", input);
+    await store.publishBotMessage("planner", { conversationId: conversation, replyTo: input, status: "complete", blocks: [{ type: "text", text: "I will do it" }] });
+    await ledger.sweep();
+  }
+  expect(inputs.size).toBe(3);
+  expect((await ownerNotices()).filter(text => text.includes("停住了"))).toHaveLength(1);
+});
+
+it("hands a finished Bot draft to the owner exactly once and retries a missing draft", async () => {
+  const submitted = await submit("New Bot");
+  await submitted.planning("spec.save", { spec: "A reviewer Bot" });
+  await submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision, tasks: [{ ...workItem("read"), kind: "create_bot" }] });
+  await ledger.sweep();
+  const current = async () => (await state(submitted.context)).tasks[0]!;
+  await reply(await current(), "complete", "Here is my plan");
+  await ledger.sweep();
+  expect(await current()).toMatchObject({ status: "working", attempts: 2, botId: "creator" });
+  await reply(await current(), "complete", `Reviews code.\n\n\`\`\`tarobird-bot\n{"name":"Reviewer","engine":"deepseek","model":"deepseek-v4.1-flash","effort":"high"}\n\`\`\``);
+  await ledger.sweep();
+  expect(await current()).toMatchObject({ status: "done" });
+  expect(parseProjectBotDraft((await ownerNotices()).at(-1)!)).toMatchObject({ name: "Reviewer", engine: "deepseek" });
+});
+
+it("explains a git failure that needs the owner instead of retrying it", async () => {
+  vi.mocked(git.prepare).mockRejectedValueOnce(new ProjectGitError("folder_not_found", "missing"));
+  const submitted = await submit("No folder");
+  await dispatch(submitted, [workItem("write")]);
+  await ledger.sweep();
+  expect((await state(submitted.context)).tasks[0]).toMatchObject({ status: "needs_decision", attempts: 1, result: "工程文件夹不存在。" });
 });
 
 it("cancels queued work but waits for terminal evidence on a running stop", async () => {
@@ -250,7 +434,7 @@ it("cancels queued work but waits for terminal evidence on a running stop", asyn
   const stop = await ownerText("Stop this requirement");
   await call("sa", home, stop, "stop.request", { requirementId: submitted.saved.id });
   await ledger.sweep();
-  expect(options.stop).toHaveBeenCalledWith(running!.botId, running!.conversationId, running!.inputMessageId);
+  expect(options.stop).toHaveBeenCalledWith("owner", running!.botId, running!.conversationId, running!.inputMessageId);
   expect((await state(stop)).tasks.map(task => task.status)).toEqual(["working", "cancelled", "cancelled", "cancelled", "cancelled"]);
   await reply(running!, "complete", "Stopped", response);
   await ledger.sweep();
@@ -287,8 +471,8 @@ it("runs one approved merge at a time and keeps other task slots available", asy
   await reply(second!, "complete", "Second branch");
   await ledger.sweep();
   for (const item of [first!, second!]) {
-    const pending = await call("sa", home, await ownerText(`Please merge ${item.title}`), "merge.request", { taskIds: [item.id] });
-    await ledger.acceptMerge("owner", "fixture", pending.approval!.id);
+    await call("sa", home, await ownerText(`Please merge ${item.title}`), "merge.request", { taskIds: [item.id] });
+    await decide(true);
   }
   const plan = await state(submitted.context);
   await submitted.planning("task.dispatch", { expectedRevision: plan.revision, tasks: [workItem("read", 3)] });
@@ -296,11 +480,11 @@ it("runs one approved merge at a time and keeps other task slots available", asy
   const blocker = new Promise<void>(resolve => { release = resolve; });
   let started!: () => void;
   const merging = new Promise<void>(resolve => { started = resolve; });
-  vi.mocked(options.merge).mockImplementationOnce(async () => {
+  vi.mocked(git.integrate).mockImplementationOnce(async ({ task }) => {
     await store.db.serial(async () => undefined);
     started();
     await blocker;
-    return { ok: true, result: "First merge done" };
+    return integrated(task);
   });
   const sweeping = ledger.sweep();
   try {
@@ -308,10 +492,11 @@ it("runs one approved merge at a time and keeps other task slots available", asy
     await ledger.sweep();
     const tasks = (await state(submitted.context)).tasks.slice(2);
     expect(tasks.map(task => [task.kind, task.status])).toEqual([["merge", "working"], ["merge", "queued"], ["read", "working"]]);
-    expect(options.merge).toHaveBeenCalledTimes(1);
+    expect(git.integrate).toHaveBeenCalledTimes(1);
   } finally { release(); await sweeping; }
+  await reply((await state(submitted.context)).tasks[2]!, "complete", "集成结果：通过");
   await ledger.sweep();
-  expect(options.merge).toHaveBeenCalledTimes(2);
+  expect((await state(submitted.context)).tasks.slice(2, 4).map(task => task.status)).toEqual(["done", "working"]);
 });
 
 it("does not opt an old project into the ledger or bump its schema version", async () => {

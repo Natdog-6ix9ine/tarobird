@@ -79,7 +79,7 @@ const phaseParams = runPhases.map(() => "?").join(",");
 const retryableNotice = new Set(["conversation_archived", "bot_deleted", "bot_forbidden", "conversation_forbidden", "history_operation_pending"]);
 const live = "('working','waiting_owner')";
 const MERGE_VERDICT = /集成结果[：:][ *]*(不通过|通过)/g;
-const NUDGE = "上一轮没有推进这个需求就结束了（可能是中断）。请用 status 和 memory.read 查看当前状态，然后用工具完成你这一步。";
+const NUDGE = "上一轮没有推进这个需求就结束了（可能是中断）。请用 status 和 memory.read 查看当前状态，然后用工具完成你这一步；有等你核对的问题就用 question.review。";
 const MAX_NUDGES = 2;
 /** Message ids of everything the ledger posts in the owner's dialog. */
 export const LEDGER_MESSAGE_PREFIX = "msg_sa2_";
@@ -243,8 +243,8 @@ export class ProjectLedger {
         const { requirementId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const words = this.ownerText(context, project);
         const requirement = await this.requirement(projectId, requirementId);
-        if (["parked", "cancelled"].includes(requirement.status)) return conflict("project_requirement_state_conflict");
-        // Dispatched work keeps running; "ready" lets planning clarify, revise the spec, rework or dispatch.
+        if (requirement.status === "cancelled") return conflict("project_requirement_state_conflict");
+        // A parked requirement keeps the words until it is resumed. Dispatched work keeps running; "ready" lets planning clarify, revise the spec, rework or dispatch.
         if (["dispatched", "done"].includes(requirement.status)) await this.updateRequirement(requirementId, "ready");
         await this.db.run("UPDATE sa2_tasks SET reworks=0 WHERE requirement_id=?", [requirementId]);
         await this.notice(projectId, `amend_${requirementId}_${contextMessageId}`, "planning",
@@ -804,7 +804,9 @@ export class ProjectLedger {
   /** A router turn can end without its tool call: an interrupted run, or a model that forgot. Without this the requirement would wait forever. */
   private async recoverRouters(project: SourceProject, source: Source) {
     const waiting = await this.db.serial(() => this.db.all<{ id: string }>(`SELECT id FROM sa2_requirements r WHERE project_id=? AND status IN ('planning','clarifying','ready')
-      AND NOT EXISTS(SELECT 1 FROM sa2_questions WHERE requirement_id=r.id AND status IN ('prepared','asked'))
+      AND NOT EXISTS(SELECT 1 FROM sa2_questions q JOIN sa2_projects p ON p.project_id=q.project_id WHERE q.requirement_id=r.id AND (q.status='asked' OR q.status='prepared'
+        AND NOT (p.question_slot IS NULL AND q.review_revision<p.decision_revision
+          AND EXISTS(SELECT 1 FROM sa2_notices WHERE id='review_'||q.id||'_'||p.decision_revision AND delivered_at IS NOT NULL))))
       AND NOT EXISTS(SELECT 1 FROM sa2_notices WHERE requirement_id=r.id AND delivered_at IS NULL)
       AND NOT EXISTS(SELECT 1 FROM sa2_tasks WHERE requirement_id=r.id AND status IN ('queued','working','waiting_owner'))`, [project.id]));
     for (const { id } of waiting) await this.turnTransaction(async events => {
