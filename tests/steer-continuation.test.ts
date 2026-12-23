@@ -782,6 +782,9 @@ describe("H1 — accepted mid-turn steer seals current segment and starts a new 
         }),
       })).json());
       await emitEvent({ type: "assistant_text", text: "同一句话。", delta: false });
+      // The steers themselves never settle the pending approval.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(approvalSettled).toBe(false);
       finishTurn("同一句话。");
 
       await expect.poll(async () => {
@@ -789,7 +792,9 @@ describe("H1 — accepted mid-turn steer seals current segment and starts a new 
         const b3 = snap.messages.find((m) => m.authorType === "bot" && m.replyTo === u3.id);
         return b3?.status === "complete" && runAnswer(cardBlock(b3)) === "同一句话。";
       }).toBe(true);
-      expect(approvalSettled).toBe(false);
+      // Approvals never expire (X1): once the engine turn itself has ended, a still-open
+      // approval is marked engine-abandoned (retryable) instead of dangling forever.
+      await expect.poll(() => approvalSettled).toBe(true);
       void pendingApproval.catch(() => undefined);
 
       const journal = new RunJournal(hub.store);

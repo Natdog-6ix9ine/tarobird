@@ -87,16 +87,17 @@ it("gives the SA a targeted revision recipe without authorizing automatic starts
   expect(HOST_CLI_HELP).toContain('"reuse"');
 });
 
-it("uses matching saved graphs first and gives custom reviews a return path and a final result", () => {
+it("uses the catalogue as the reusable set and gives custom reviews a return path and a final result", () => {
   const project = { id: "prj_example", name: "Feature", conversationId: "chat" };
-  expect(superAgentPersona).toMatch(/matching saved template.*graph/i);
+  expect(superAgentPersona).toMatch(/workflow catalogue.*single reusable set/i);
   for (const autoExecute of [true, false]) {
     const guide = projectTurnInstructions({ ...project, autoExecute }, "chat")!;
-    expect(guide).toMatch(/snapshot template.*purpose/i);
-    expect(guide).toMatch(/projects workflows prj_example --json.*templates/);
-    expect(guide).toMatch(/projects run.*nodes and edges.*only.*instructions/i);
-    expect(guide).toMatch(/name the template in your reply/i);
-    expect(guide).toMatch(/only if no template fits.*custom graph.*independent work in parallel/i);
+    expect(guide).toMatch(/projects catalog prj_example --json.*saved favourites/i);
+    expect(guide).toMatch(/projects workflows prj_example --json.*short id/i);
+    expect(guide).not.toContain("Templates first for NEW work");
+    expect(guide).toContain("similarFamily");
+    expect(guide).toContain("--reuse-if-similar");
+    expect(guide).toMatch(/only if no catalogue family fits.*custom graph.*independent work in parallel/i);
     expect(guide).toMatch(/every review.*review_loop.*back to the producer.*dead end/i);
     expect(guide).toMatch(/one final node.*review.*test.*never.*parallel sinks/i);
   }

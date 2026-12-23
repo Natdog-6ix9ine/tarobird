@@ -58,7 +58,7 @@ const legacyTurnPolicyPersona = [
 const legacySnapshotPersona = `${legacyTurnPolicyPersona}\n${legacySnapshotLast}`;
 const legacySuperAgentPersona = `${legacyTurnPolicyPersona}\n${legacyRunLast}`;
 
-const workflowReuseRule = 'Before new work, read the workflow catalogue (tarobot projects catalog PROJECT --json): one compact line per workflow family. If an existing family matches the request\'s goal and shape, reuse it by starting a new run in the same family from its latest run with from:{runId,revision,mode:"restart",reuse:[]} instead of creating a duplicate workflow; create a new workflow only when nothing fits. Always say which: 复用工作流「X」（第 N 次运行） or 新建工作流「X」. Keep memory lean: refer to workflows by family name/id and fetch details only on demand.';
+const workflowReuseRule = 'Before new work, read the workflow catalogue (tarobot projects catalog PROJECT --json), the single reusable set; saved templates are owner favourites within it, not a competing template-first source. If an existing family matches the request\'s goal and shape, reuse it by starting a new run in the same family from its latest run with from:{runId,revision,mode:"restart",reuse:[]} instead of creating a duplicate workflow; create a new workflow only when nothing fits. For a new plan that may resemble a family, pass --reuse-if-similar to `tarobot projects run PROJECT --from FILE --reuse-if-similar` and mention any similarFamily response briefly. Always say which: 复用「X」（第 N 次） or 新建工作流「X」. Refer to workflows by name plus the first 8 hex characters after flow_, avoid internal role names unless asked, and summarize lists longer than 8 items with counts. Keep memory lean and fetch details only on demand.';
 const priorTurnPolicyPersona = [
   superAgentRole,
   legacyTurnPolicyLine,
@@ -78,7 +78,7 @@ const turnPolicyPersona = [
   ...formatProjectSuperAgentGuidance(undefined),
 ].join("\n");
 const snapshotPersona = `${turnPolicyPersona}\n${legacySnapshotLast}`;
-export const superAgentPersona = `${turnPolicyPersona}\n${legacyRunLast}`;
+export const superAgentPersona = turnPolicyPersona;
 /** Older generated persona texts that must be transparently upgraded at turn time. */
 export const legacySuperAgentPersonas: readonly string[] = [
   previousSuperAgentPersona,

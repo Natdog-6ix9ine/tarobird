@@ -3350,9 +3350,11 @@ export class HubServer {
           if (req.method !== "POST") throw new HubError("method_not_allowed", 405);
           if (!this.botManager || !this.botMessages.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
           const plan = projectRunPlanSchema.parse(await this.jsonBody(req, 128 * 1024));
-          await reply(200, await this.projects.run(userId, project, plan, this.botManager, validateResourceInQueue,
+          const similar = await this.agentWorkflows.findSimilarProjectRun(userId, projectId, plan, validateResourceInQueue);
+          const result = await this.projects.run(userId, project, plan, this.botManager, validateResourceInQueue,
             (start, register) => this.agentWorkflows.projectRuns(userId, project, projectGuard, messageHostId(this.auth.publicKey), start,
-              { deviceId: session.deviceId, botProvenance: true }, register)));
+              { deviceId: session.deviceId, botProvenance: true }, register), similar);
+          await reply(200, result && typeof result === "object" ? { ...result as Record<string, unknown>, ...(similar ? { similarFamily: similar.similarFamily } : {}) } : result);
           return;
         }
         const rawCommand = req.method === "POST" ? await this.jsonBody(req, 128 * 1024) : undefined;

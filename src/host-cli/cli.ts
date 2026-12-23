@@ -232,6 +232,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   projects run PROJECT --from FILE   一次创建缺少的工程 Bot 并启动工作流；--from - 从标准输入读取 UTF-8 JSON
     {"requestId":"brief_1","name":"简报","goal":"撰写简报","nodes":[{"id":"write","title":"写作","instruction":"返回 Markdown","worker":{"new":{"name":"撰稿人","permission":"normal"}}}],"edges":[]}
     已有 Bot 用 worker:"名称"；新建权限默认 normal。同一请求重试须保留原 requestId 和计划。节点可设 gate / humanGate，连线用 id/fromNodeId/toNodeId。
+    可加 --reuse-if-similar：若 Host 找到相似工作流，则直接在该家族中重跑。
   projects bots PROJECT [--from FILE]   列出可复用 Bot，或传入 create / reuse / approval 命令
     approval 可启用派发门禁；关闭门禁、更换审批 Bot 或修改审批策略，须由本人在 App 的工程设置中操作。
   projects workflows PROJECT [--from FILE]   列出执行记录和模板，或传入 start（可带 from 修订）/ save / pause / stop / resume / archive / unarchive / pin / saveDraft / saveTemplate 命令
@@ -396,7 +397,7 @@ async function packageDirectory(entry: string): Promise<string> {
 }
 export async function runHostCli(argv: string[]): Promise<void> {
   const { values: v, positionals: p, tokens } = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options: {
-    "state-dir": { type: "string" }, name: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    "state-dir": { type: "string" }, name: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" }, "reuse-if-similar": { type: "boolean" },
     config: { type: "string" }, apply: { type: "boolean" }, "verify-replacement": { type: "boolean" },
     watch: { type: "boolean" }, "stop-watch": { type: "boolean" },
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
@@ -431,7 +432,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   const commands = ["projects", "managed-relay", "history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
   if (!commands.includes(command)) throw new Error(`未知命令：${command}。请执行 tarobot --help。`);
   const allowed: Record<string, string[]> = {
-    projects: ["from"],
+    projects: ["from", "reuse-if-similar"],
     "managed-relay": ["config", "apply", "verify-replacement", "watch", "stop-watch"],
     history: ["bot", "anchor", "message", "cursor", "revision", "request-id", "title", "action"],
     screens: ["from", "yes", "permission", "request-id"],
@@ -459,6 +460,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   if (command === "projects" && (v["context-message"] !== undefined || v["source-bot"] !== undefined)) {
     throw Object.assign(new Error(PROJECT_HUMAN_DECISION_MESSAGE), { code: PROJECT_HUMAN_DECISION_ERROR });
   }
+  if (v["reuse-if-similar"] !== undefined && (command !== "projects" || sub !== "run")) throw new Error("--reuse-if-similar 仅支持 projects run。");
   for (const key of Object.keys(v)) if (!["state-dir", "json", "help", ...(allowed[command] ?? [])].includes(key)) throw new Error(`此命令不支持 --${key}。请执行 tarobot --help。`);
   const workspaceFrom = v["workspace-from"];
   if (workspaceFrom !== undefined && (!workspaceFrom || !(command === "pair" && v["workspace-invite"] && !v.lan && !v.tailscale && !v.routes && !v.address && !v["detect-routes"] && v.wait === undefined
@@ -1038,7 +1040,8 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
       if (!needsId && sub !== "list" && sub !== "create" || needsId && !/^prj_[a-f0-9]{32}$/.test(argument ?? "")) throw new Error("请使用 tarobird projects --help。");
       const input = sub === "run" ? projectRunPlanSchema : sub === "bots" && v.from ? projectBotCommandSchema : sub === "create" ? createProjectSchema : sub === "edit" ? projectEditSchema : sub === "workflows" && v.from ? projectFlowCommandSchema : undefined;
       if (Boolean(input) !== Boolean(v.from)) throw new Error("请检查 projects 子命令及 --from 参数。");
-      const payload = input && v.from ? input.parse((sub === "run" || sub === "workflows") && v.from === "-" ? await readProjectPlan() : await readJson(v.from)) : undefined;
+      const rawPayload = input && v.from ? ((sub === "run" || sub === "workflows") && v.from === "-" ? await readProjectPlan() : await readJson(v.from)) : undefined;
+      const payload = input && rawPayload !== undefined ? input.parse(sub === "run" && v["reuse-if-similar"] ? { ...rawPayload, reuseIfSimilar: true } : rawPayload) : undefined;
       const route = `/api/projects${needsId ? `/${argument}` : ""}${sub === "workflows" || sub === "bots" || sub === "run" || sub === "catalog" ? `/${sub}` : ""}`;
       try {
         const result = await management.client.request(route, payload ? "POST" : "GET", payload);

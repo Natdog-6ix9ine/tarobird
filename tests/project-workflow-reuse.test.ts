@@ -7,7 +7,7 @@ import { projectFlowCommandSchema, projectFlowSchema, projectFlowsSchema, projec
 import { projectTurnInstructions } from "../src/gateway/agent-instructions.js";
 import { projectCapabilitySummary } from "../src/gateway/project-capability-summary.js";
 import { deviceProof } from "../src/hub/auth.js";
-import { AgentWorkflows, projectWorkflowCatalog, PROJECT_WORKFLOW_CATALOG_LIMIT } from "../src/hub/agent-workflow.js";
+import { AgentWorkflows, findSimilarProjectWorkflow, projectWorkflowCatalog, PROJECT_WORKFLOW_CATALOG_LIMIT } from "../src/hub/agent-workflow.js";
 import { BotManager } from "../src/hub/bot-manager.js";
 import { BotMessages, messageHostId } from "../src/hub/bot-messages.js";
 import { HubDatabase } from "../src/hub/database.js";
@@ -65,6 +65,47 @@ it("groups runs into workflow families, newest first, capped and compact", () =>
   expect(limited).toHaveLength(30);
   expect(limited[0]!.familyId).toBe("flow_35");
   expect(limited.at(-1)!.familyId).toBe("flow_06");
+});
+
+it("keeps every completed run family in the catalogue", () => {
+  const project = { name: "Sample", executorId: "exec", workers: [{ id: "exec", name: "执行者" }] };
+  const runs = Array.from({ length: 8 }, (_, index) => {
+    const family = `flow_family_${index % 5}`;
+    return {
+      id: `flow_run_${index}`,
+      rootId: family,
+      state: "completed" as const,
+      createdAt: index + 1,
+      finishedAt: index + 2,
+      text: `目标 ${index}`,
+      config: { name: ["统计", "概览", "审阅", "草稿", "测试"][index % 5]!, sourceBotId: "sa", steps: [{ instruction: "返回 Markdown", targetHostId: "local", targetBotId: "exec" }] },
+      graph: { nodes: [{ id: "n1", title: "执行", botId: "exec", x: 0, y: 0 }], edges: [], layoutPreset: "free" as const },
+    };
+  });
+  const items = projectWorkflowCatalog(runs, project);
+  expect(new Set(items.map(item => item.name))).toEqual(new Set(["统计", "概览", "审阅", "草稿", "测试"]));
+  expect(items).toHaveLength(5);
+  expect(items.reduce((total, item) => total + item.runCount, 0)).toBe(8);
+});
+
+it("finds a similar family by normalized goal tokens or identical node titles", () => {
+  const run = {
+    id: "flow_existing",
+    rootId: undefined,
+    state: "completed" as const,
+    createdAt: 10,
+    finishedAt: 20,
+    revision: 3,
+    ownerId: "owner",
+    config: { name: "统计文件", sourceBotId: "sa", steps: [{ instruction: "返回 Markdown", targetHostId: "local", targetBotId: "worker" }] },
+    text: "统计项目里的 md 文件",
+    graph: { nodes: [{ id: "count", title: "统计文件", botId: "worker", x: 0, y: 0 }], edges: [], layoutPreset: "free" as const },
+    progress: [{ state: "completed", round: 0, result: "done" }],
+  };
+  const match = findSimilarProjectWorkflow({ requestId: "new", name: "再次统计文件", goal: "统计项目里的 md 文件", nodes: [{ id: "new", title: "别的标题", instruction: "返回 Markdown", worker: "worker" }], edges: [] }, [run] as never);
+  expect(match?.similarFamily).toEqual({ familyId: "flow_existing", name: "统计文件", lastRunId: "flow_existing" });
+  const titleMatch = findSimilarProjectWorkflow({ requestId: "new2", name: "完全不同", goal: "完全不同", nodes: [{ id: "new", title: "统计文件", instruction: "返回 Markdown", worker: "worker" }], edges: [] }, [run] as never);
+  expect(titleMatch?.similarFamily.familyId).toBe("flow_existing");
 });
 
 async function fixture() {
@@ -149,24 +190,32 @@ it("tells the SuperAgent to reuse a matching workflow family via the compact cat
   for (const autoExecute of [true, false]) {
     const guide = projectTurnInstructions({ ...project, autoExecute }, "chat")!;
     expect(guide).toContain(`projects catalog ${project.id} --json`);
-    expect(guide).toContain("复用工作流「X」（第 N 次运行）");
+    expect(guide).toContain("复用「X」（第 N 次）");
     expect(guide).toContain("新建工作流「X」");
     expect(guide).toMatch(/reuse it instead of creating a duplicate workflow/i);
     expect(guide).toContain('mode:"restart"');
     expect(guide).toContain("reuse:[]");
     expect(guide).toMatch(/create a new workflow only when nothing fits/i);
     expect(guide).toMatch(/family name\/id.*only on demand/i);
+    expect(guide).toContain("--reuse-if-similar");
+    expect(guide).toContain("first 8 hex characters after");
+    expect(guide).not.toContain("Templates first for NEW work");
   }
   expect(projectTurnInstructions({ ...project, autoExecute: true }, "chat")!).toMatch(/start a new run in the same family now/);
   const manual = projectTurnInstructions({ ...project, autoExecute: false }, "chat")!;
   expect(manual).toMatch(/propose rerunning it and wait for explicit start/);
   expect(manual).not.toContain(`projects run ${project.id}`);
   expect(superAgentPersona).toContain("projects catalog");
-  expect(superAgentPersona).toContain("复用工作流");
+  expect(superAgentPersona).toContain("复用「X」");
   expect(superAgentPersona).toContain("新建工作流");
   expect(superAgentPersona).toContain('mode:"restart"');
   expect(HOST_CLI_HELP).toContain("projects catalog PROJECT");
   expect(HOST_CLI_HELP).toContain('"mode":"restart"');
+  expect(HOST_CLI_HELP).toContain("--reuse-if-similar");
+});
+
+it("rejects --reuse-if-similar outside projects run", async () => {
+  await expect(runHostCli(["projects", "catalog", "prj_0123456789abcdef0123456789abcdef", "--reuse-if-similar"])).rejects.toThrow("--reuse-if-similar 仅支持 projects run。");
 });
 
 it("upgrades an existing SuperAgent persona to the reuse rule", async () => {
@@ -320,8 +369,10 @@ it("serves GET /api/projects/:id/catalog and `tarobot projects catalog` for a re
       throw new Error("run did not complete");
     };
     const finished = await complete(first.id);
+    await call(flows, { action: "saveTemplate", runId: first.id });
     expect(await call(catalogueRoute)).toEqual({ items: [{ familyId: first.id, name: "统计 .md 与 .json", goalSummary: "统计 .md 与 .json",
-      nodes: ["plan→Sample · Bot", "deliver→Sample · Bot"], lastRunId: first.id, lastState: "completed", lastRunAt: expect.any(Number), runCount: 1 }] });
+      nodes: ["plan→Sample · Bot", "deliver→Sample · Bot"], lastRunId: first.id, lastState: "completed", lastRunAt: expect.any(Number), runCount: 1 }],
+    favourites: [{ id: first.id, name: "统计 .md 与 .json", steps: ["plan", "deliver"] }] });
     const rerun = projectFlowSchema.parse(await call(flows, { action: "start", requestId: "second", name: finished.name, text: finished.goal,
       graph: finished.graph, steps: finished.steps!.map(instruction => ({ instruction })),
       from: { runId: finished.id, revision: finished.revision, mode: "restart", reuse: [] } }));
@@ -332,6 +383,7 @@ it("serves GET /api/projects/:id/catalog and `tarobot projects catalog` for a re
     expect(items.filter(item => !item.supersededBy).map(item => item.id)).toEqual([rerun.id]);
     const catalogue = await call(catalogueRoute);
     expect(catalogue).toMatchObject({ items: [{ familyId: first.id, runCount: 2, lastRunId: rerun.id, lastState: "completed" }] });
+    expect(catalogue.favourites).toHaveLength(1);
     expect(catalogue.items).toHaveLength(1);
     await call(catalogueRoute, { action: "start" }, 405);
 

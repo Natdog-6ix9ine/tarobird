@@ -296,7 +296,8 @@ export class Projects {
   }
 
   async run<T>(owner: string, project: Project, plan: ProjectRunPlan, manager: BotManager, guard: TransactionGuard,
-    start: (command: ProjectFlowCommand, register: () => Promise<void>) => Promise<T>) {
+    start: (command: ProjectFlowCommand, register: () => Promise<void>) => Promise<T>,
+    similar?: { run: { id: string; revision: number } }) {
     if (project.archived) throw new HubError("project_archived", 409);
     const receiptKey = `project-run:${project.id}:${plan.requestId}`;
     const fingerprint = hash(plan);
@@ -306,6 +307,7 @@ export class Projects {
       return !!saved;
     };
     const retry = await this.store.db.serial(replay);
+    const reusable = plan.reuseIfSimilar ? similar : undefined;
     const members = new Map(project.workers?.map(worker => [worker.name, worker.id]));
     if (project.executorId && !project.workers?.some(worker => worker.id === project.executorId)) {
       members.set(`${project.name} · Bot`, project.executorId);
@@ -334,6 +336,7 @@ export class Projects {
         nodes: gatedNodes.map(({ id, title, gate, humanGate }) => ({ id, title, gate, humanGate, x: 0, y: 0 })) } });
     if (command.action !== "start" || !command.graph) throw new HubError("project_plan_invalid", 400);
     const graph = command.graph = horizontalGraph(command.graph);
+    if (reusable) command.from = { runId: reusable.run.id, revision: reusable.run.revision, mode: "restart", reuse: [] };
     const creates = [...missing.values()];
     const inputs = await Promise.all(creates.map(input => this.workerInput(owner, project, workerRequest(project, input), input.name, input.settings)));
     return manager.withProjectWorkers(owner, inputs, guard, async (ids, register) => {

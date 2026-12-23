@@ -337,6 +337,7 @@ const workflowGoal = z.string().trim().min(1).max(16000);
 const workflowInstruction = agentWorkflowConfigSchema.shape.steps.element.shape.instruction;
 export const projectRunPlanSchema = z.strictObject({
   requestId: idSchema, name: agentWorkflowConfigSchema.shape.name, goal: workflowGoal,
+  reuseIfSimilar: z.boolean().optional(),
   nodes: z.array(graphNode.pick({ id: true, title: true, gate: true, humanGate: true }).extend({
     instruction: workflowInstruction.min(1),
     worker: z.union([createBotSchema.shape.name, z.strictObject({ new: z.strictObject({
@@ -346,6 +347,7 @@ export const projectRunPlanSchema = z.strictObject({
   edges: z.array(graphEdge).max(PROJECT_EDGE_LIMIT).default([]),
 });
 export type ProjectRunPlan = z.infer<typeof projectRunPlanSchema>;
+export const projectSimilarFamilySchema = z.object({ familyId: idSchema, name: z.string(), lastRunId: idSchema });
 export const projectFlowCommandSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("saveDraft"), name: agentWorkflowConfigSchema.shape.name, graph: positionedGraphSchema,
     steps: z.array(z.string().trim().max(2000)).min(1).max(PROJECT_NODE_LIMIT) }),
@@ -395,6 +397,7 @@ export const projectFlowSchema = z.object({
   displayState: z.literal("running").optional(),
   pauseMode: z.enum(["drain", "interrupt"]).optional(),
   result: z.string().optional(), issue: z.string().optional(), createdAt: z.number().int(),
+  similarFamily: projectSimilarFamilySchema.optional(),
   graph: positionedGraphSchema.optional(), progress: z.array(nodeProgressSchema).optional(), steps: z.array(z.string()).optional(),
   goal: z.string().optional(),
 });

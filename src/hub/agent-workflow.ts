@@ -25,6 +25,7 @@ import {
   type ProjectFlow,
   type ProjectFlowCommand,
   type ProjectGraph,
+  type ProjectRunPlan,
   type WorkflowAttention,
   type WorkflowRef,
 } from "../client-protocol/projects.js";
@@ -185,10 +186,11 @@ function catalogWorkerName(project: Pick<Project, "name" | "executorId" | "worke
     ?? (botId === project.executorId ? `${project.name} · Bot` : botId);
 }
 
-/** Groups runs into workflow families (rootId), newest family first, capped and compact: no results, outputs or logs. */
+/** Groups reusable terminal workflow runs into families (rootId), newest first, capped and compact. */
 export function projectWorkflowCatalog(runs: CatalogRun[], project: Pick<Project, "name" | "executorId" | "workers">) {
   const families = new Map<string, { latest: CatalogRun; lastRunAt: number; runCount: number }>();
   for (const run of runs) {
+    if (run.state !== "completed" && run.state !== "failed" && run.state !== "paused") continue;
     const familyId = run.rootId ?? run.id;
     const lastRunAt = run.finishedAt ?? run.createdAt ?? 0;
     const entry = families.get(familyId);
@@ -227,6 +229,71 @@ export function projectWorkflowCatalog(runs: CatalogRun[], project: Pick<Project
   return items
     .sort((left, right) => right.lastRunAt - left.lastRunAt || left.familyId.localeCompare(right.familyId))
     .slice(0, PROJECT_WORKFLOW_CATALOG_LIMIT);
+}
+
+function normalizedTokens(value: string): Set<string> {
+  const tokens = value.toLocaleLowerCase().match(/[a-z0-9]+|[\u3400-\u9fff]/g) ?? [];
+  return new Set(tokens);
+}
+
+function tokenOverlap(left: string, right: string): number {
+  const a = normalizedTokens(left), b = normalizedTokens(right);
+  if (!a.size || !b.size) return 0;
+  let common = 0;
+  for (const token of a) if (b.has(token)) common++;
+  return common / new Set([...a, ...b]).size;
+}
+
+function nodeTitles(run: Pick<CatalogRun, "graph">): string[] {
+  return (run.graph?.nodes ?? []).map(node => node.title.trim().toLocaleLowerCase()).filter(Boolean).sort();
+}
+
+function sameNodeTitles(left: Pick<CatalogRun, "graph">, right: Pick<ProjectRunPlan, "nodes">): boolean {
+  const a = nodeTitles(left), b = right.nodes.map(node => node.title.trim().toLocaleLowerCase()).filter(Boolean).sort();
+  return a.length > 0 && a.length === b.length && a.every((title, index) => title === b[index]);
+}
+
+export type SimilarProjectWorkflow = {
+  similarFamily: { familyId: string; name: string; lastRunId: string };
+  run: Run;
+};
+
+/** Finds a reusable completed family without blocking a new plan when none matches. */
+export function findSimilarProjectWorkflow(plan: ProjectRunPlan, runs: Run[]): SimilarProjectWorkflow | undefined {
+  const families = new Map<string, { latest: Run; lastRunAt: number }>();
+  for (const run of runs) {
+    if (!run.config || run.state === "draft") continue;
+    const familyId = run.rootId ?? run.id;
+    const lastRunAt = run.finishedAt ?? run.createdAt ?? 0;
+    const entry = families.get(familyId);
+    if (!entry) {
+      families.set(familyId, { latest: run, lastRunAt });
+      continue;
+    }
+    if (lastRunAt >= entry.lastRunAt) {
+      entry.latest = run;
+      entry.lastRunAt = lastRunAt;
+    }
+  }
+  const candidates = [...families.entries()]
+    .filter(([, entry]) => entry.latest.state === "completed" && Boolean(entry.latest.graph) && Boolean(entry.latest.progress?.length))
+    .map(([familyId, entry]) => ({ familyId, ...entry }));
+  let best: (typeof candidates)[number] | undefined;
+  let bestScore = 0;
+  for (const candidate of candidates) {
+    const nameScore = tokenOverlap(plan.name, candidate.latest.config.name);
+    const goalScore = tokenOverlap(plan.goal, candidate.latest.text ?? "");
+    const titleMatch = sameNodeTitles(candidate.latest, plan);
+    const score = titleMatch ? 1 : Math.max(nameScore, goalScore);
+    if (score < 0.6 || score < bestScore || score === bestScore && candidate.lastRunAt <= (best?.lastRunAt ?? -1)) continue;
+    best = candidate;
+    bestScore = score;
+  }
+  if (!best) return undefined;
+  return {
+    similarFamily: { familyId: best.familyId, name: best.latest.config.name, lastRunId: best.latest.id },
+    run: best.latest,
+  };
 }
 
 type Report = {
@@ -1122,7 +1189,25 @@ export class AgentWorkflows {
         const { run } = JSON.parse(row.value) as RecordState;
         return run && run.ownerId === userId && run.config ? [run] : [];
       });
-      return { items: projectWorkflowCatalog(runs, project) };
+      const templates = await this.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ? ORDER BY rowid DESC", [`project-template:${project.id}:*`]);
+      return { items: projectWorkflowCatalog(runs, project), favourites: templates.map(row => JSON.parse(row.value)) };
+    });
+  }
+
+  async findSimilarProjectRun(userId: string, projectId: string, plan: ProjectRunPlan, guard: Guard) {
+    return this.store.db.serial(async () => {
+      await guard();
+      await this.store.requireOwner(userId);
+      const project = (await workflowProjects(this.store, userId)).find(item => item.id === projectId);
+      if (!project) throw new HubError("project_not_found", 404);
+      await this.store.requireMember(userId, project.conversationId);
+      const requestRunId = `flow_${digest(JSON.stringify([userId, project.id, plan.requestId])).slice(0, 40)}`;
+      const rows = await this.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ?", [`${prefix}${project.conversationId}:*`]);
+      const runs = rows.flatMap(row => {
+        const { run } = JSON.parse(row.value) as RecordState;
+        return run && run.id !== requestRunId && run.ownerId === userId && run.config ? [run] : [];
+      });
+      return findSimilarProjectWorkflow(plan, runs);
     });
   }
 
