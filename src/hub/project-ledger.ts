@@ -38,7 +38,8 @@ export interface ProjectLedgerOptions {
   clock?: () => number;
 }
 
-export type ProjectLedgerState = { projectId: string; revision: number; requirements: Requirement[]; tasks: ProjectTask[];
+/** `yourRequirementId` is the one requirement the calling planning or requirement conversation belongs to. */
+export type ProjectLedgerState = { projectId: string; yourRequirementId?: string; revision: number; requirements: Requirement[]; tasks: ProjectTask[];
   questions: RequirementQuestion[]; pendingApprovals: ProjectMergeApproval[] };
 export type ProjectRouterResult = { ok: boolean; revision: number; code?: "stale_revision"; state?: ProjectLedgerState;
   requirement?: Requirement; question?: RequirementQuestion; task?: ProjectTask; approval?: ProjectMergeApproval;
@@ -142,8 +143,8 @@ export class ProjectLedger {
     return row ? approvalRecord(row) : missing("project_merge_approval_not_found");
   }
 
-  private async state(projectId: string): Promise<ProjectLedgerState> {
-    return { projectId, revision: (await this.revision(projectId)).revision,
+  private async state(projectId: string, yours?: string): Promise<ProjectLedgerState> {
+    return { projectId, ...(yours ? { yourRequirementId: yours } : {}), revision: (await this.revision(projectId)).revision,
       requirements: (await this.db.all<Requirement>(`SELECT ${requirementColumns} FROM sa2_requirements WHERE project_id=? ORDER BY seq`, [projectId])).map(withoutNulls),
       tasks: (await this.db.all<ProjectTask>(`SELECT ${taskColumns} FROM sa2_tasks WHERE project_id=? ORDER BY rowid`, [projectId])).map(taskRecord),
       questions: (await this.db.all<RequirementQuestion>(`SELECT ${questionColumns} FROM sa2_questions WHERE project_id=? ORDER BY rowid`, [projectId])).map(questionRecord),
@@ -229,7 +230,7 @@ export class ProjectLedger {
     switch (operation) {
       case "status":
         PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        return { ok: true, revision: rev.revision, state: role === "sa" ? await this.ownerState(projectId) : await this.state(projectId) };
+        return { ok: true, revision: rev.revision, state: role === "sa" ? await this.ownerState(projectId) : await this.state(projectId, bound?.id) };
       case "report.read": {
         const { taskId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         return { ok: true, revision: rev.revision, task: await this.task(projectId, taskId) };
@@ -345,7 +346,7 @@ export class ProjectLedger {
       }
       case "task.dispatch": {
         const { expectedRevision, tasks } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId) };
+        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId, bound?.id) };
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const { count } = (await this.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM sa2_tasks WHERE requirement_id=? AND kind!='merge'", [bound.id]))!;
         if (count + tasks.length > PROJECT_REQUIREMENT_MAX_TASKS) return conflict("project_requirement_task_limit");
@@ -364,7 +365,7 @@ export class ProjectLedger {
       }
       case "task.rework": {
         const { expectedRevision, taskId, goal, acceptance } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId) };
+        if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.state(projectId, bound?.id) };
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const task = await this.task(projectId, taskId);
         if (task.requirementId !== bound.id) return missing("project_task_not_found");
@@ -708,7 +709,7 @@ export class ProjectLedger {
             const requirement = await this.requirement(project.id, notice.requirement_id!);
             if (requirement.status === "parked") return;
             if (requirement.status !== "cancelled") await this.sendToBot(project, source, requirement.planningConversationId!, project.roles.planning,
-              noticeKey(notice.id), notice.body, events);
+              noticeKey(notice.id), `[${requirementLabel(requirement.seq)}「${requirement.title}」 ${requirement.id}]\n\n${notice.body}`, events);
           }
           await this.db.run("UPDATE sa2_notices SET delivered_at=? WHERE id=?", [this.now(), notice.id]);
           await this.bump(project.id);

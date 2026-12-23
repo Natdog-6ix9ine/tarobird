@@ -239,6 +239,19 @@ it("caps task starts at four, backfills a freed slot, and posts results during c
   expect(await ownerNotices()).toEqual(["**需求 B · 第 1 问**\n\nWhat matters most?", expect.stringContaining("Read-only findings")]);
 });
 
+it("tells each planning conversation which requirement is its own", async () => {
+  const first = await submit("First");
+  const second = await submit("Second");
+  for (const { saved, planning } of [first, second]) {
+    expect((await planning("status")).state).toMatchObject({ yourRequirementId: saved.id });
+    const { blocks_json } = (await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?",
+      [await latestInput("planner", saved.planningConversationId!)]))!;
+    expect(blocks_json).toContain(saved.id);
+    expect(blocks_json).toContain(saved.originalText);
+  }
+  expect(await state(first.context)).not.toHaveProperty("yourRequirementId");
+});
+
 it("holds a task until the task it builds on is done, starts from that branch, and names carried work in the merge card", async () => {
   const first = await submit("Foundation");
   const [base] = (await dispatch(first, [workItem("write", 1)])).tasks!;
