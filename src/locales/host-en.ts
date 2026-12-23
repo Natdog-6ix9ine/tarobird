@@ -1260,4 +1260,10 @@ export const HOST_EN = {
   "已取消重启。": "Restart cancelled.",
   "暂时无法核对会话或后台任务，本次未开始关闭引擎。可重试 /restart。": "Could not check the session or its background tasks. No shutdown was started. You can retry /restart.",
   "未能确认旧引擎进程已退出。会话已保留，可重试 /restart。": "Could not confirm that the old engine process exited. The session is kept. You can retry /restart.",
+  "引擎已放弃等待，回复后会重新发起": "The engine stopped waiting; replying will re-issue the request",
+  "重新发起": "Retry",
+  "已重新发起": "Re-issued",
+  "不再执行": "Dismiss",
+  "引擎已放弃等待该审批（{0}），点击「重新发起」将把原请求重新发给 Bot。": "The engine stopped waiting for this approval ({0}). Click Retry to re-send the original request to the Bot.",
+  "已重新发起原请求。": "Re-issued the original request.",
 } as const satisfies Record<string, string>;

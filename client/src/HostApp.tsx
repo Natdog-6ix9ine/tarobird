@@ -5,6 +5,7 @@ import { workbenchScope } from "./workbench-model.js";
 import { GlobalPinSection } from "./GlobalPinSection.js";
 import { buildConversationRows, navigationItems } from "./conversation-inbox.js";
 import { conversationPendingQuestionTotal, conversationUnreadTotal, filterUnreadHostItems, isUnreadSelectionTarget, type InboxFilter } from './conversation-unread.js';
+import { useConnectionsInboxPendingCount } from "./needs-you-inbox.js";
 import { flushWidgetStateWithin } from "./widget-state-lifecycle.js";
 import { ConversationBulkProvider, ConversationBulkToolbar } from './ConversationBulkSelection.js';
 import { localControllerMessage, localHostStartFailureMessage } from "./local-controller-message.js";
@@ -683,18 +684,23 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       return undefined;
     });
   }, [inboxFilter, activeId, activeConversationId, pendingSelectId, directories, state.hosts]);
+  const inboxConnections = state.hosts
+    .filter(entry => entry.connection && !networkHostBlocked(entry, localHostKey) && !entry.connection.isReadOnly && (!entry.connection.state.user || entry.connection.state.user.role === "owner"))
+    .map(entry => entry.connection!);
+  const inboxDecisionCount = useConnectionsInboxPendingCount(inboxConnections);
+  const appBadgeCount = unreadCount + inboxDecisionCount;
   const badgeRequest = useRef<{ count: number; pending: boolean; applied: boolean } | undefined>(undefined);
   useEffect(() => {
-    document.title = unreadCount ? `(${unreadCount}) TaroBird` : "TaroBird";
-  }, [unreadCount]);
+    document.title = appBadgeCount ? `(${appBadgeCount}) TaroBird` : "TaroBird";
+  }, [appBadgeCount]);
   useEffect(() => {
     const previous = badgeRequest.current;
-    if (previous?.count === unreadCount && (previous.applied || previous.pending)) return;
-    const request = { count: unreadCount, pending: true, applied: false }; badgeRequest.current = request;
+    if (previous?.count === appBadgeCount && (previous.applied || previous.pending)) return;
+    const request = { count: appBadgeCount, pending: true, applied: false }; badgeRequest.current = request;
     // Deduplicate successful/in-flight calls; a failed native bridge still gets
     // another attempt on the next directory or host update, as before.
-    void updateBadge(unreadCount).then(() => { request.applied = true; }).catch(() => undefined).finally(() => { request.pending = false; });
-  }, [unreadCount, directories, state.hosts]);
+    void updateBadge(appBadgeCount).then(() => { request.applied = true; }).catch(() => undefined).finally(() => { request.pending = false; });
+  }, [appBadgeCount, directories, state.hosts]);
   useEffect(() => {
     if (loading) return;
     const navigate = (event: Event) => {

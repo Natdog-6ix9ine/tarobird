@@ -8,7 +8,8 @@ function fakeStore() {
   const db = {
     get: async (sql: string, params: unknown[]) => sql.startsWith("SELECT value FROM meta") ? (meta.has(String(params[0])) ? { value: meta.get(String(params[0]))! } : undefined) : undefined,
     run: async (_sql: string, params: unknown[]) => { meta.set(String(params[0]), String(params[1])); },
-    all: async () => [...meta.entries()].filter(([key, value]) => key.startsWith("agent-workflow:conversation:") && ["ready", "queued"].includes(JSON.parse(value).run?.state)).map(([key]) => ({ key })),
+    // Only the workflow scan is modelled; other periodic scans (SA reports, observe mode) see an empty table.
+    all: async (sql: string) => sql.includes("$.run.state") ? [...meta.entries()].filter(([key, value]) => key.startsWith("agent-workflow:conversation:") && ["ready", "queued"].includes(JSON.parse(value).run?.state)).map(([key]) => ({ key })) : [],
     serial: <T>(run: () => Promise<T>) => run(),
     transaction: <T>(run: () => Promise<T>) => run(),
   };

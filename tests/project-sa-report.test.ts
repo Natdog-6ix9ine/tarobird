@@ -6,7 +6,7 @@ import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { blocksText } from "../src/client-protocol/index.js";
 import { projectFlowCommandSchema, projectFlowSchema, projectFlowsSchema, formatProjectSuperAgentGuidance, type Project } from "../src/client-protocol/projects.js";
-import { AgentWorkflows, PROJECT_SA_REPORT_TIMEOUT_MS } from "../src/hub/agent-workflow.js";
+import { AgentWorkflows, extractNodeCaveats, formatSaCaveatNotice, PROJECT_SA_REPORT_TIMEOUT_MS, shouldAppendSaCaveatNotice } from "../src/hub/agent-workflow.js";
 import { messageHostId, type BotMessages } from "../src/hub/bot-messages.js";
 import { HubDatabase } from "../src/hub/database.js";
 import { writeDeviceCapabilitiesInTransaction } from "../src/hub/local-controller.js";
@@ -65,7 +65,7 @@ async function fixture() {
     "SELECT id,status,blocks_json,client_msg_id FROM messages WHERE conversation_id=? AND client_msg_id LIKE 'projectsa_%'", [conversationId]);
   const saReports = () => db.all<{ key: string; value: string }>("SELECT key,value FROM meta WHERE key GLOB 'project-sa-report:*'");
   const visible = async () => (await store.listMessages("owner", conversationId)).messages;
-  return { store, db, project, conversationId, command, start, status, tick, advance, complete, setOnline, prompts, saReports, visible, stopTurn };
+  return { store, db, project, conversationId, command, start, status, tick, advance, complete, setOnline, prompts, saReports, visible, stopTurn, waitHandoff };
 }
 
 it("a finished run enqueues one hidden SuperAgent prompt and its normal reply is the only report", async () => {
@@ -168,6 +168,70 @@ it("gate and approval relays stay immediate static reports even when the SuperAg
   expect(messages.some(message => message.authorType === "bot" && blocksText(message.blocks).includes("待你审批：Gated step"))).toBe(true);
   expect(await f.prompts()).toHaveLength(0);
   expect(await f.saReports()).toHaveLength(0);
+});
+
+it("extracts failure and not-run caveats from node results and ignores negated success claims", () => {
+  expect(extractNodeCaveats("posttest 有 9 项失败（判断为 Windows 平台既有问题），完整 npm test 未执行，npm ci 未运行")).toEqual([
+    "posttest 有 9 项失败（判断为 Windows 平台既有问题）",
+    "完整 npm test 未执行",
+    "npm ci 未运行",
+  ]);
+  expect(extractNodeCaveats("全部测试通过，无失败项，0 failed，没有错误")).toEqual([]);
+  const english = extractNodeCaveats("3 tests failed; lint skipped; exit code 2\nwarning: deprecated API; 无法生成报告");
+  expect(english).toEqual(["3 tests failed", "lint skipped", "exit code 2", "warning: deprecated API", "无法生成报告"]);
+  expect(shouldAppendSaCaveatNotice(["posttest 有 9 项失败"], "交付完成：全部完成，无失败项。")).toBe(true);
+  expect(shouldAppendSaCaveatNotice(["posttest 有 9 项失败", "npm ci 未运行"], "posttest 有 9 项失败，需要你处理：无")).toBe(false);
+  expect(shouldAppendSaCaveatNotice(["posttest 有 9 项失败"], "已暂存，等待你确认下一步。")).toBe(false);
+  expect(shouldAppendSaCaveatNotice([], "无失败项")).toBe(false);
+  expect(formatSaCaveatNotice(["posttest 有 9 项失败", "完整 npm test 未执行"])).toBe("⚠ 节点结果里还有未转述的问题：posttest 有 9 项失败；完整 npm test 未执行");
+});
+
+it("requires the SuperAgent to restate caveats from the full node result and appends a Host warning when it claims success instead", async () => {
+  const f = await fixture();
+  await f.setOnline(true);
+  const nodeResult = `${"前置说明。".repeat(120)}\nposttest 有 9 项失败（判断为 Windows 平台既有问题），完整 npm test 未执行，npm ci 未运行`;
+  f.waitHandoff.mockResolvedValue({ status: "completed", text: nodeResult });
+  const single = { nodes: [{ id: "build", title: "构建验证", x: 0, y: 0 }], edges: [] };
+  const run = await f.start("caveats", single);
+  await f.complete(run.id);
+  const [prompt] = await f.prompts();
+  const promptText = JSON.parse(prompt!.blocks_json)[0].text as string;
+  expect(promptText).toContain("必须如实转述的问题");
+  expect(promptText).toContain("posttest 有 9 项失败（判断为 Windows 平台既有问题）");
+  expect(promptText).toContain("完整 npm test 未执行");
+  expect(promptText).toContain("npm ci 未运行");
+  expect(promptText).toContain("禁止说「无失败项」「全部成功」");
+  // The run ID appears exactly once in the prompt so W3 renders a single card.
+  expect(promptText.match(/flow_[0-9a-f]{40}/g)).toEqual([run.id]);
+
+  const reply = await f.store.publishBotMessage("source", { conversationId: f.conversationId, replyTo: prompt!.id,
+    blocks: [{ type: "text", text: "交付总结：全部完成，无失败项。\n\n需要你处理：无" }] });
+  await f.store.acknowledgeDelivery("source", prompt!.id);
+  await f.tick();
+  const messages = await f.visible();
+  const warning = messages.find(message => blocksText(message.blocks).includes("⚠ 节点结果里还有未转述的问题："));
+  expect(warning).toBeDefined();
+  expect(blocksText(warning!.blocks)).toContain("posttest 有 9 项失败");
+  expect(warning!.replyTo).toBe(reply.id);
+  // Exactly one warning even if the tick runs again.
+  await f.tick();
+  expect((await f.visible()).filter(message => blocksText(message.blocks).includes("⚠ 节点结果里还有未转述的问题："))).toHaveLength(1);
+});
+
+it("does not append a warning when the SuperAgent restates at least one caveat", async () => {
+  const f = await fixture();
+  await f.setOnline(true);
+  f.waitHandoff.mockResolvedValue({ status: "completed", text: "posttest 有 9 项失败（判断为 Windows 平台既有问题），完整 npm test 未执行，npm ci 未运行" });
+  const single = { nodes: [{ id: "build", title: "构建验证", x: 0, y: 0 }], edges: [] };
+  const run = await f.start("honest", single);
+  await f.complete(run.id);
+  const [prompt] = await f.prompts();
+  await f.store.publishBotMessage("source", { conversationId: f.conversationId, replyTo: prompt!.id,
+    blocks: [{ type: "text", text: "交付完成：posttest 有 9 项失败，完整 npm test 未执行，npm ci 未运行。" }] });
+  await f.store.acknowledgeDelivery("source", prompt!.id);
+  await f.tick();
+  const messages = await f.visible();
+  expect(messages.some(message => blocksText(message.blocks).includes("⚠ 节点结果里还有未转述的问题："))).toBe(false);
 });
 
 it("migrates every old SuperAgent persona variant to the new persona text", async () => {

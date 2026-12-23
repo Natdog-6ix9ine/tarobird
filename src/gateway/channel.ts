@@ -5,6 +5,7 @@ import { WORKBENCH_CAPABILITY, WORKBENCH_MARKDOWN_CAPABILITY, workbenchReceiptSc
 import { widgetsEnabled } from "../runtime/widget-policy.js";
 import { CANVAS_AGENT_HOST_CAPABILITY } from "../client-protocol/infinite-canvas.js";
 import { backgroundTaskSchema } from "../client-protocol/background-task.js";
+import { appApprovalMetaSchema } from "../client-protocol/approval-card-meta.js";
 import { BACKGROUND_TASK_GROUP_CAPABILITY, backgroundTaskGroupSourceSchema } from "../client-protocol/background-task-group.js";
 import { scopedTaskLabelSchema } from "../client-protocol/engine-tasks.js";
 import { summarizeRecordedChanges } from "../core/recorded-diff.js";
@@ -454,8 +455,11 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     const raw = z.record(z.string(), z.unknown()).parse(card);
     // Always consume producer-only grouping: translation would otherwise keep it
     // as an unknown property and bypass the Hub capability gate.
-    const { appRun, appBackgroundTask, appScopedTask, appScopedGroup, appQueue, appTranscription, ...fallback } = raw;
+    const { appRun, appBackgroundTask, appScopedTask, appScopedGroup, appQueue, appTranscription, appApproval, ...fallback } = raw;
     let translated = translateCard(fallback, () => this.transport.options.onWarning?.("card_property_preserved"));
+    const approvalMeta = appApprovalMetaSchema.safeParse(appApproval);
+    if (approvalMeta.success) translated = { ...translated, extra: { ...translated.extra, appApproval: approvalMeta.data } };
+    else if (appApproval !== undefined) translated = { ...translated, extra: { ...translated.extra, appApproval: null } };
     const queue = queueNoticeSchema.safeParse(appQueue);
     if (queue.success) translated = { ...translated, extra: { ...translated.extra, appQueue: queue.data } };
     else if (appQueue !== undefined) translated = { ...translated, extra: { ...translated.extra, appQueue: null } }; // Do not reinterpret an unknown version as a historical queue notice.

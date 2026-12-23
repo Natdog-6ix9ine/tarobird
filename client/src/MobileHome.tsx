@@ -13,6 +13,7 @@ import { DisconnectedBotsSwitch } from "./SidebarControls.js";
 import { botAgentSignal, buildConversationRows as buildMobileRows, folderSectionHosts, navigationItems, retainsOfflineNavigation, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
 export { buildConversationRows as buildMobileRows, unreadFor, formatRowTime, type InboxHost as MobileHost, type InboxRow as MobileConversationRow } from './conversation-inbox.js';
 import { MobileListOptions } from "./MobileListOptions.js";
+import { NeedsYouInboxTrigger } from "./NeedsYouInbox.js";
 import { HostSourceBadge } from "./HostSourceBadge.js";
 import { ConversationEngineBadge } from "./ConversationEngine.js";
 import {
@@ -274,6 +275,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
             {noticeHidden && tab !== 'me' && noticeHost && <button type="button" className="mh-offline-dot" aria-label={t('「{0}」未连接，显示连接提示', noticeHost.name)} title={t('「{0}」未连接，显示连接提示', noticeHost.name)} onClick={() => setNoticeDismissal(noticeHost.connection)}><i aria-hidden="true"/></button>}
             {scoped && hosts.length > 1 && scopeHost && <span className="mh-scope-host">{scopeHost.name}</span>}
           </div>
+          {tab !== 'me' && <NeedsYouInboxTrigger compact />}
           {tab !== 'me' && <button ref={searchTrigger} type="button" className="mh-icon-button" aria-label={searching ? t('关闭搜索') : t('搜索会话或 Bot')} aria-expanded={searching} onClick={() => {
             if (searching) closeSearch();
             else { focusSearch.current = true; setSearchTab(tab); }

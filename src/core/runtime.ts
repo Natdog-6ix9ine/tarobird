@@ -133,11 +133,36 @@ export interface PendingCoreApproval {
   presentation?: Promise<void>;
   /** Terminal state retained for a native send/retry receipt arriving after cancellation or timeout. */
   closedCard?: Record<string, unknown>;
+  createdAt?: number;
   resolve: (decision: EngineApprovalDecision) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
   abortSignal?: AbortSignal;
   abortHandler?: () => void;
+  engineAbortSignal?: AbortSignal;
+  engineAbortHandler?: () => void;
+}
+
+export interface AbandonedCoreApproval {
+  projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
+  requireInteractiveActor?: boolean;
+  requestId: string;
+  kind: "approval" | "question";
+  chatId: string;
+  conversationKey?: string;
+  bridgeChatType?: "private" | "group";
+  requesterUserId?: number;
+  replyTo?: string;
+  replyInThread?: boolean;
+  askUserQuestionInput?: unknown;
+  approvalEngine?: EngineApprovalRequest["engine"];
+  approvalWorkerName?: string;
+  approvalToolName?: string;
+  approvalToolInput?: unknown;
+  approvalScopes?: EngineApprovalRequest["approvalScopes"];
+  managedCard?: ManagedCardHandle;
+  presentation?: Promise<void>;
+  createdAt: number;
 }
 
 /**
@@ -176,6 +201,7 @@ export interface CoreServiceRuntime {
   /** Concurrent commands retain independent cancellation ownership. */
   concurrentRuns: Map<string, Set<CoreActiveRun>>;
   pendingApprovals: Map<string, PendingCoreApproval>;
+  abandonedApprovals: Map<string, AbandonedCoreApproval>;
   chatQueue: ChatQueue;
   queuePolicy: CoreQueuePolicy;
   pendingBatches: Map<string, PendingCoreBatch>;
@@ -236,6 +262,7 @@ export function createCoreServiceRuntime(options: {
     activeRuns: new Map(),
     concurrentRuns: new Map(),
     pendingApprovals: new Map(),
+    abandonedApprovals: new Map(),
     chatQueue: new ChatQueue(),
     queuePolicy: {
       preempt: options.queuePolicy?.preempt === true,

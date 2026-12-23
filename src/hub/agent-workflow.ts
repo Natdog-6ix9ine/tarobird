@@ -1,21 +1,25 @@
 import { enforcePlanGates } from "./plan-risk.js";
 import { horizontalGraph, repairGraphLayout } from "../client-protocol/project-layout.js";
-import type { HubEvent } from "../client-protocol/index.js";
+import { blocksText, type HubEvent } from "../client-protocol/index.js";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import {
   agentHandoffSendSchema,
   type AgentWorkflowCommand,
   type AgentWorkflowDirectory,
   type AgentWorkflowState,
 } from "../client-protocol/agent-handoff.js";
-import type { BotMessages } from "./bot-messages.js";
+import { messageHostId, type BotMessages } from "./bot-messages.js";
 import {
   effectiveProjectGateMode,
   projectNodeRunning,
+  projectSchema,
   projectWorkerLabel,
   PROJECT_DUPLICATE_ERROR,
   PROJECT_DUPLICATE_MESSAGE,
   PROJECT_HUMAN_DECISION_ERROR,
+  PROJECT_OBSERVE_DEFAULT_INTERVAL_MINUTES,
+  PROJECT_OBSERVE_MIN_INTERVAL_MINUTES,
   type Project,
   type ProjectCardDecisionRecord,
   type ProjectFlow,
@@ -47,6 +51,7 @@ import {
   formatAutoApprovalAuditLine,
   gateMessageId,
   hasSecretLikeContent,
+  inspectHandoffActivity,
   resolveWorkerSnapshot,
   reviewProjectCard,
   reviewProjectGate,
@@ -129,9 +134,18 @@ const prefix = "agent-workflow:conversation:";
 const reportPrefix = "project-workflow-report:";
 const saReportPrefix = "project-sa-report:";
 const snapshotPrefix = "project-workflow-files:";
+const observePassPrefix = "project-observe-pass:v1:";
+const observeChatPrefix = "project-observe-chat:v1:";
+const observeHistoryPrefix = "project-observe-suggestions:v1:";
 const dispatchIntentKey = (intentId: string) => `project-dispatch-intent:v1:${intentId}`;
 /** A busy or unreachable SuperAgent gets this long to answer a final report prompt before the static fallback posts. */
 export const PROJECT_SA_REPORT_TIMEOUT_MS = 2 * 60_000;
+/** One read-only observe pass gets this long to answer before it is discarded. */
+export const PROJECT_OBSERVE_PASS_TIMEOUT_MS = 2 * 60_000;
+export const OBSERVE_SUGGESTION_LIMIT = 5;
+export const OBSERVE_SUGGESTION_HISTORY_LIMIT = 20;
+
+export type ObserveSuggestion = { title: string; why: string; proposedPlan: string };
 
 /** The compact workflow catalogue keeps the SuperAgent context small: one line per workflow family, never outputs or logs. */
 export const PROJECT_WORKFLOW_CATALOG_LIMIT = 30;
@@ -224,7 +238,23 @@ type SaReport = {
   text: string;
   runs?: { id: string; revision: number }[];
   workflowRef?: WorkflowRef;
+  caveats?: string[];
 };
+
+type ObservePass = {
+  owner: string;
+  projectId: string;
+  projectConversationId: string;
+  sourceBotId: string;
+  observerBotId: string;
+  requestId: string;
+  startedAt: number;
+  targetConversationId?: string;
+  targetMessageId?: string;
+};
+
+type ObserveChatAnchor = { requestId: string; botId: string };
+type ObserveSuggestionHistoryEntry = { hash: string; title: string; at: number };
 
 const isActive = (run: Run | undefined) => run?.state === "ready" || run?.state === "queued";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -372,6 +402,7 @@ const nodeIssueLabel: Record<string, string> = {
   interrupted: "已中断",
   stop_unconfirmed: "停止尚未确认",
   project_bot_not_borrowable: "来源工程已关闭借用",
+  step_timeout: "已超时",
   timeout: "已超时",
 };
 
@@ -391,8 +422,162 @@ function nodeFailureReason(node: NonNullable<ProjectFlow["progress"]>[number]): 
   return parts.length ? parts.join("；") : undefined;
 }
 
+const WORKFLOW_RUN_ID_IN_TEXT = /flow_[0-9a-f]{40}/g;
+const stripWorkflowRunIds = (text: string) => text.replace(WORKFLOW_RUN_ID_IN_TEXT, "（运行）");
+
+const CAVEAT_MAX_CHARS = 160;
+const CAVEAT_NEGATED_PHRASE = /(?:无|没有|未发现|未见|零)\s*(?:任何)?\s*(?:失败|错误|警告)(?:项|个|条|情况)?|0\s*(?:项|个|条|次)?\s*(?:失败|错误|警告)|no\s+(?:failures?|errors?|warnings?)|zero\s+(?:failures?|errors?|warnings?)|0\s+failed/gi;
+const CAVEAT_SIGNAL = /失败|\bfail(?:ed|s|ing|ure|ures)?\b|\berrors?\b|错误|未执行|未运行|未跑|未测试|未验证|没有执行|没有运行|没有测试|\bskip(?:ped|ping)?\b|跳过|not\s+(?:run|executed|tested|verified)|\bcannot\b|can't|\bcould\s+not\b|\bunable\s+to\b|无法|警告|\bwarn(?:ing|ings|ed)?\b|non-?zero\s+exit|exit\s+(?:code|status)\s*[:=]?\s*[1-9]\d*|退出码\s*[:：=]?\s*[1-9]|非零退出|返回非零|超时|\btimed?\s*out\b|✗/i;
+
+function splitCaveatClauses(text: string): string[] {
+  const clauses: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === "(" || ch === "（" || ch === "[" || ch === "【") depth++;
+    else if (ch === ")" || ch === "）" || ch === "]" || ch === "】") depth = Math.max(0, depth - 1);
+    if (depth === 0 && /[\n\r。；;，,!！?？]/.test(ch)) {
+      if (current.trim()) clauses.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) clauses.push(current.trim());
+  return clauses;
+}
+
+/** Deterministic caveat scan over a node's complete result text (never a truncated preview). */
+export function extractNodeCaveats(text: string): string[] {
+  if (!text?.trim()) return [];
+  const hits: string[] = [];
+  const seen = new Set<string>();
+  for (const clause of splitCaveatClauses(text)) {
+    const cleaned = clause.replace(CAVEAT_NEGATED_PHRASE, " ").replace(/\s+/g, " ").trim();
+    if (!cleaned || !CAVEAT_SIGNAL.test(cleaned)) continue;
+    const display = cleaned.length > CAVEAT_MAX_CHARS ? `${cleaned.slice(0, CAVEAT_MAX_CHARS - 1)}…` : cleaned;
+    const key = display.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    hits.push(display);
+    if (hits.length >= 8) break;
+  }
+  return hits;
+}
+
+function saReportCaveats(run: Run): string[] {
+  const flow = projectFlow(run);
+  const caveats: string[] = [];
+  for (const node of flow.progress ?? []) {
+    const full = node.result || node.history?.at(-1)?.text || "";
+    for (const hit of extractNodeCaveats(full)) {
+      const text = stripWorkflowRunIds(hit);
+      if (!caveats.includes(text)) caveats.push(text);
+      if (caveats.length >= 12) return caveats;
+    }
+  }
+  return caveats;
+}
+
+const CAVEAT_TOKEN_STOP = new Set([
+  "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "was", "were", "be", "been",
+  "with", "by", "at", "as", "it", "its", "this", "that", "these", "those", "from", "all", "any", "has",
+  "have", "had", "will", "would", "can", "could", "should", "may", "might", "do", "does", "did", "also",
+  "current", "currently", "only", "some", "more", "most", "into", "than", "then", "so", "but", "if", "when",
+  "while", "which", "who", "what", "where", "why", "how",
+]);
+
+function caveatMentioned(caveat: string, reply: string): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
+  const normalizedCaveat = normalize(caveat);
+  const normalizedReply = normalize(reply);
+  if (!normalizedCaveat || !normalizedReply) return false;
+  if (normalizedReply.includes(normalizedCaveat)) return true;
+  const main = caveat.replace(/[（(][^）)]*[）)]/g, " ");
+  const tokens = [...new Set((main.toLowerCase().match(/[a-z][a-z0-9_.-]*|\d+/g) ?? [])
+    .filter(token => (/^\d+$/.test(token) || token.length >= 2) && !CAVEAT_TOKEN_STOP.has(token)))];
+  if (!tokens.length) return false;
+  return tokens.every(token => normalizedReply.includes(token));
+}
+
+export function saReportClaimsSuccess(text: string): boolean {
+  const cleaned = text.replace(/未(?:全部)?完成|未成功|没有成功|尚未完成|未能完成|未通过|无法完成|不成功|部分完成|未全部通过|没完成|没有完成/g, " ");
+  return /无失败项?|无失败|没有失败|没有发现(?:任何)?(?:失败|错误|问题)|全部成功|均成功|全部通过|全部测试通过|全部完成|已全部完成|顺利完成|成功完成|已完成|已交付|一切正常|无异常|没有问题|任务完成|no\s+failures?|0\s+failed|all\s+(?:tests?\s+)?(?:passed|pass|green|successful|succeeded)|everything\s+(?:passed|succeeded|worked)/i.test(cleaned);
+}
+
+/** True when caveats existed, the SuperAgent mentioned none of them, and still claimed success. */
+export function shouldAppendSaCaveatNotice(caveats: readonly string[], reply: string): boolean {
+  if (!caveats.length) return false;
+  if (caveats.some(caveat => caveatMentioned(caveat, reply))) return false;
+  return saReportClaimsSuccess(reply);
+}
+
+export function formatSaCaveatNotice(caveats: readonly string[]): string {
+  const shown = caveats.slice(0, 3).map(caveat => reportPreviewLine(caveat, 90));
+  const more = caveats.length > 3 ? ` 等 ${caveats.length} 项` : "";
+  return `⚠ 节点结果里还有未转述的问题：${shown.join("；")}${more}`;
+}
+
+const observeSuggestionSchema = z.array(z.strictObject({
+  title: z.string().trim().min(1).max(120),
+  why: z.string().trim().min(1).max(500),
+  proposedPlan: z.string().trim().min(1).max(1000),
+})).max(OBSERVE_SUGGESTION_LIMIT);
+
+/** Strict JSON validation for observer suggestions; anything malformed drops the whole pass. */
+export function parseObserveSuggestions(text: string): ObserveSuggestion[] | undefined {
+  const trimmed = text.trim();
+  let candidate: string | undefined;
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) candidate = trimmed;
+  else {
+    const fenced = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
+    const inner = fenced?.[1]?.trim();
+    if (inner?.startsWith("[") && inner.endsWith("]")) candidate = inner;
+  }
+  if (candidate === undefined) return undefined;
+  try {
+    const parsed = observeSuggestionSchema.safeParse(JSON.parse(candidate));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function observeSuggestionTitleHash(title: string): string {
+  return digest(title.trim().replace(/\s+/g, " ").toLowerCase());
+}
+
+export function filterNewObserveSuggestions(
+  suggestions: readonly ObserveSuggestion[],
+  previousHashes: readonly string[],
+): ObserveSuggestion[] {
+  const seen = new Set(previousHashes.slice(-OBSERVE_SUGGESTION_HISTORY_LIMIT));
+  const fresh: ObserveSuggestion[] = [];
+  for (const suggestion of suggestions) {
+    const hash = observeSuggestionTitleHash(suggestion.title);
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    fresh.push(suggestion);
+  }
+  return fresh;
+}
+
+export function formatObserveSuggestionMessage(suggestions: readonly ObserveSuggestion[]): string {
+  return [
+    "我观察到可以做的事（未执行）",
+    "",
+    ...suggestions.flatMap((suggestion, index) => [
+      `${index + 1}. ${suggestion.title}`,
+      `   ${suggestion.why}`,
+      `   建议方案：${suggestion.proposedPlan}`,
+    ]),
+    "",
+    "回复编号即可让我安排。",
+  ].join("\n");
+}
+
 /** One internal turn for the SuperAgent: enough structured facts to write the owner's project-lead summary. */
-function saReportPrompt(run: Run, now: number) {
+function saReportPrompt(run: Run, now: number, caveats: readonly string[] = saReportCaveats(run)) {
   const flow = projectFlow(run);
   const seconds = Math.max(0, Math.round(((flow.finishedAt ?? now) - flow.createdAt) / 1000));
   const duration = `${seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ` : ""}${seconds % 60} 秒`;
@@ -411,7 +596,7 @@ function saReportPrompt(run: Run, now: number) {
   const lines: string[] = [
     "[内部任务 · 工作流结果汇报]",
     `${name}已结束：${status}，用时 ${duration}。`,
-    ...(run.text?.trim() ? [`目标：${reportPreviewLine(run.text, 600)}`] : []),
+    ...(run.text?.trim() ? [`目标：${reportPreviewLine(stripWorkflowRunIds(run.text), 600)}`] : []),
     "",
     "节点状态：",
   ];
@@ -423,7 +608,7 @@ function saReportPrompt(run: Run, now: number) {
     const title = nodes[index]?.title ?? `步骤 ${index + 1}`;
     const label = nodeStateLabel[node.state] ?? node.state;
     const reason = nodeFailureReason(node);
-    const preview = reportPreviewLine(node.result || node.history?.at(-1)?.text || "", 360);
+    const preview = reportPreviewLine(stripWorkflowRunIds(node.result || node.history?.at(-1)?.text || ""), 360);
     lines.push(`${index + 1}. ${title} — ${label}${reason ? `（${reason}）` : ""}${preview ? `：${preview}` : ""}`);
     if (node.state === "approval" && !node.approved) {
       const gateReason = node.gateReview?.reason?.trim();
@@ -445,6 +630,13 @@ function saReportPrompt(run: Run, now: number) {
   if (flow.issue === "inactive_review_target") ownerActions.push("修改返工目标或重新判断分支");
   if (flow.issue === "manual_pause") ownerActions.push("确认是否从断点继续");
   if (flow.issue === "stopped") ownerActions.push("确认是否从断点继续");
+  if (caveats.length) {
+    lines.push(
+      "",
+      "必须如实转述的问题（从节点完整结果中提取，必须逐条写进给你的汇报；只要本清单非空，禁止说「无失败项」或「全部成功」）：",
+      ...caveats.map((caveat, index) => `${index + 1}. ${caveat}`),
+    );
+  }
   lines.push("", "需要你处理：", ...(ownerActions.length ? ownerActions.map(item => `- ${item}`) : ["- 无"]));
   const sinks = flow.state === "completed" ? graphOutput(flow.graph, flow.progress).sinks : [];
   if (sinks.length) lines.push("", `最终交付节点：${sinks.map(({ title }) => title).join("、")}`);
@@ -457,6 +649,9 @@ function saReportPrompt(run: Run, now: number) {
     lines.push("", "产物：未写入产物文件，完整结果见工作流画布。");
   }
   lines.push(
+    "",
+    "逐条如实转述节点结果中的失败、未执行、跳过、错误、警告、无法解决、非零退出和超时等未解决问题；存在「必须如实转述的问题」时不得省略，也禁止说「无失败项」「全部成功」或「一切正常」。",
+    "Mention this run ID at most once in your reply (one standalone flow_… token renders as one workflow card); never repeat or invent flow_… IDs.",
     `运行 ID：${run.id}（revision ${run.revision}）`,
     "",
     "Report to the owner like a project lead: what was delivered, what failed, what needs the owner (approvals/questions), next step. Be brief; no raw logs. Use the owner's language. Only use the run data above; never invent results, start a new workflow or do the work yourself.",
@@ -618,6 +813,7 @@ export class AgentWorkflows {
   private readonly working = new Set<string>();
   /** In-memory poll schedule per run step; a restart simply polls again once. */
   private readonly waits = new Map<string, { step: string; attempts: number; nextAt: number }>();
+  onStateChanged?: (ownerId?: string) => void;
 
   constructor(
     private readonly store: HubStore,
@@ -628,6 +824,7 @@ export class AgentWorkflows {
     private readonly deliverReview?: (botId: string) => Promise<void>,
     private readonly stateDir?: string,
     private readonly isActionInFlight?: (actionId: string) => boolean,
+    private readonly hostId: string = messageHostId("local"),
   ) {}
 
   private readonly locks = new Map<string, Promise<void>>();
@@ -1444,7 +1641,12 @@ export class AgentWorkflows {
         ),
       );
     }
-    if (terminal) return this.finishProjectRun(base + terminal.id, project.conversationId, terminal, project.folders[0]);
+    if (terminal) {
+      const finished = await this.finishProjectRun(base + terminal.id, project.conversationId, terminal, project.folders[0]);
+      this.onStateChanged?.(userId);
+      return finished;
+    }
+    if (command) this.onStateChanged?.(userId);
     return result;
   }
 
@@ -1461,6 +1663,8 @@ export class AgentWorkflows {
     await Promise.all(rows.map(({ key }) => (this.locks.has(key) ? undefined : this.exclusive(key, () => this.advance(key)))));
     await this.flushReports();
     await this.settleSaReports();
+    // Observe mode is optional and best-effort: it must never break workflow progress.
+    await this.observeTick().catch(() => undefined);
   }
 
   private async finishProjectRun(key: string, conversationId: string, run: Run, folder?: string) {
@@ -1482,6 +1686,7 @@ export class AgentWorkflows {
       return projectFlow(latest.run);
     });
     if (events.length) this.store.emitCommitted(events);
+    this.onStateChanged?.(run.ownerId);
     return flow;
   }
 
@@ -1506,10 +1711,11 @@ export class AgentWorkflows {
     const now = this.now();
     const workflowRef = await this.projectWorkflowRef(conversationId, run);
     const payload = finalReportPayload(run, now, workflowRef);
+    const caveats = saReportCaveats(run);
     const clientMsgId = `projectsa_${digest(`${conversationId}:${run.id}:${run.revision}`).slice(0, 32)}`;
     let sent;
     try {
-      sent = await this.store.sendMessageInTransaction(run.ownerId, { conversationId, clientMsgId, text: saReportPrompt(run, now), attachments: [], previewUrl: null });
+      sent = await this.store.sendMessageInTransaction(run.ownerId, { conversationId, clientMsgId, text: saReportPrompt(run, now, caveats), attachments: [], previewUrl: null });
     } catch {
       // Fall back to the durable static report when the SuperAgent chat cannot accept a turn.
       await this.queueReport(conversationId, run);
@@ -1530,6 +1736,7 @@ export class AgentWorkflows {
       text: payload.text,
       ...(payload.runs ? { runs: payload.runs } : {}),
       ...(payload.workflowRef ? { workflowRef: payload.workflowRef } : {}),
+      ...(caveats.length ? { caveats } : {}),
     };
     await this.write(key, report);
     if (sent.event) events.push(sent.event);
@@ -1549,12 +1756,29 @@ export class AgentWorkflows {
           const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
           if (!row) return;
           const report: SaReport = JSON.parse(row.value);
-          const replies = await this.store.db.all<{ id: string; status: string }>(
-            "SELECT id,status FROM messages WHERE conversation_id=? AND reply_to=? AND author_id=? AND author_type='bot' AND status!='deleted' ORDER BY created_at DESC, id DESC",
+          const replies = await this.store.db.all<{ id: string; status: string; blocks_json: string }>(
+            "SELECT id,status,blocks_json FROM messages WHERE conversation_id=? AND reply_to=? AND author_id=? AND author_type='bot' AND status!='deleted' ORDER BY created_at DESC, id DESC",
             [report.conversationId, report.promptMessageId, report.source],
           );
-          if (replies.some(reply => reply.status === "complete")) {
+          const completeReply = replies.find(reply => reply.status === "complete");
+          if (completeReply) {
+            let replyText = "";
+            try {
+              const blocks = JSON.parse(completeReply.blocks_json);
+              if (Array.isArray(blocks)) replyText = blocksText(blocks);
+            } catch {
+              // A malformed reply body cannot mention any caveat; the honesty check still applies.
+            }
+            const caveats = report.caveats ?? [];
             await this.store.db.run("DELETE FROM meta WHERE key=?", [key]);
+            if (shouldAppendSaCaveatNotice(caveats, replyText)) {
+              const notice = await this.store.publishBotMessageInTransaction(report.source, {
+                conversationId: report.conversationId,
+                replyTo: completeReply.id,
+                blocks: [{ type: "text", text: formatSaCaveatNotice(caveats), silent: true }],
+              });
+              return notice.event;
+            }
             return;
           }
           const delivery = await this.store.db.get<{ status: string; dispatched: number }>(
@@ -1592,6 +1816,291 @@ export class AgentWorkflows {
       }
       if (stop && this.stopTurn) await this.stopTurn(stop.botId, stop.conversationId, stop.userId, stop.messageId).catch(() => undefined);
       if (event) this.store.emitCommitted([event]);
+    }
+  }
+
+  /** Host-side observe scheduler: at most one read-only pass per enabled project when its interval elapsed. */
+  private async observeTick() {
+    if (!this.messages.trustedWorkspace) return;
+    const rows = await this.store.db.serial(() => this.store.db.all<{ key: string; value: string }>(
+      "SELECT key,value FROM meta WHERE key GLOB ?", ["projects:v1:*"]));
+    if (!Array.isArray(rows)) return;
+    const projects: { key: string; owner: string; project: Project }[] = [];
+    for (const row of rows) {
+      let project: Project;
+      try {
+        if (typeof row?.value !== "string") continue;
+        const parsed = projectSchema.safeParse(JSON.parse(row.value));
+        if (!parsed.success) continue;
+        project = parsed.data;
+      } catch {
+        continue;
+      }
+      const conversation = await this.store.db.get<{ owner_id: string }>("SELECT owner_id FROM conversations WHERE id=?", [project.conversationId]);
+      if (!conversation) continue;
+      projects.push({ key: row.key, owner: conversation.owner_id, project });
+    }
+    const seen = new Set<string>();
+    for (const entry of projects) {
+      seen.add(entry.project.id);
+      try {
+        const passKey = observePassPrefix + entry.project.id;
+        const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [passKey]);
+        const enabled = !entry.project.archived && entry.project.observe?.enabled === true;
+        if (!enabled) {
+          if (row) await this.discardObservePass(JSON.parse(row.value) as ObservePass, "disabled");
+          continue;
+        }
+        if (row) {
+          await this.pollObservePass(JSON.parse(row.value) as ObservePass);
+          continue;
+        }
+        await this.maybeStartObservePass(entry.owner, entry.key, entry.project);
+      } catch (error) {
+        await this.store.audit("project.observe-tick-failed", null, {
+          projectId: entry.project.id,
+          reason: error instanceof Error ? reportPreviewLine(error.message, 160) : "unknown",
+        }).catch(() => undefined);
+      }
+    }
+    const passes = await this.store.db.serial(() => this.store.db.all<{ key: string; value: string }>(
+      "SELECT key,value FROM meta WHERE key GLOB ?", [`${observePassPrefix}*`]));
+    for (const row of passes) {
+      try {
+        const pass = JSON.parse(row.value) as ObservePass;
+        if (!seen.has(pass.projectId)) await this.discardObservePass(pass, "project_missing");
+      } catch {
+        await this.store.db.run("DELETE FROM meta WHERE key=?", [row.key]);
+      }
+    }
+  }
+
+  private async projectHasRunningWorkflows(conversationId: string) {
+    const row = await this.store.db.get(
+      `SELECT 1 FROM meta WHERE key GLOB ? AND json_extract(value,'$.run.supersededBy') IS NULL
+       AND json_extract(value,'$.run.state') IN ('ready','queued') LIMIT 1`,
+      [`${prefix}${conversationId}:*`],
+    );
+    return Boolean(row);
+  }
+
+  private async markObserveRun(key: string, now: number): Promise<boolean> {
+    return this.store.db.transaction(async () => {
+      const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
+      if (!row) return false;
+      const parsed = projectSchema.safeParse(JSON.parse(row.value));
+      if (!parsed.success || parsed.data.archived || parsed.data.observe?.enabled !== true) return false;
+      await this.store.db.run("UPDATE meta SET value=json_set(value,'$.observe.lastRunAt',?) WHERE key=?", [now, key]);
+      return true;
+    });
+  }
+
+  private async maybeStartObservePass(owner: string, key: string, project: Project) {
+    const observe = project.observe;
+    if (!observe?.enabled) return;
+    const interval = Math.max(PROJECT_OBSERVE_MIN_INTERVAL_MINUTES, observe.intervalMinutes ?? PROJECT_OBSERVE_DEFAULT_INTERVAL_MINUTES);
+    if (observe.lastRunAt !== undefined && this.now() - observe.lastRunAt < interval * 60_000) return;
+    if (await this.projectHasRunningWorkflows(project.conversationId)) return;
+    const observerBotId = observe.botId ?? project.approvalBotId ?? project.executorId;
+    if (!observerBotId || !projectHasWorker(project, observerBotId) || observerBotId === project.botId) return;
+    const bot = await this.store.db.get<{ online: number }>("SELECT online FROM bots WHERE id=? AND deleted_at IS NULL", [observerBotId]);
+    if (!bot?.online) return;
+    const now = this.now();
+    const requestId = `handoff_observe_${digest(JSON.stringify([project.id, now])).slice(0, 32)}`;
+    const pass: ObservePass = {
+      owner,
+      projectId: project.id,
+      projectConversationId: project.conversationId,
+      sourceBotId: project.botId,
+      observerBotId,
+      requestId,
+      startedAt: now,
+    };
+    if (!await this.markObserveRun(key, now)) return;
+    await this.write(observePassPrefix + project.id, pass);
+    const anchorRow = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [observeChatPrefix + project.id]);
+    let anchor: ObserveChatAnchor | undefined;
+    try {
+      const parsed = anchorRow ? JSON.parse(anchorRow.value) as ObserveChatAnchor : undefined;
+      if (parsed && typeof parsed.requestId === "string" && typeof parsed.botId === "string") anchor = parsed;
+    } catch {
+      anchor = undefined;
+    }
+    try {
+      const prompt = await this.observePrompt(owner, project);
+      const receipt = await this.messages.handoff(owner, project.conversationId, {
+        sourceBotId: project.botId,
+        targetBotId: observerBotId,
+        targetHostId: this.hostId,
+        requestId,
+        text: prompt,
+      }, this.admit, `观察模式 · ${reportPreviewLine(stripWorkflowRunIds(project.name), 80)}`, anchor?.botId === observerBotId ? anchor.requestId : undefined);
+      if (!receipt?.messageId || !receipt.conversationId) throw new Error("observe_handoff_receipt_missing");
+      pass.targetConversationId = receipt.conversationId;
+      pass.targetMessageId = receipt.messageId;
+      await this.write(observePassPrefix + project.id, pass);
+      if (anchor?.botId !== observerBotId) await this.write(observeChatPrefix + project.id, { requestId, botId: observerBotId } satisfies ObserveChatAnchor);
+      // The internal prompt is a real queued Bot turn, hidden from the owner by the personal-hidden marker.
+      await this.store.db.run("INSERT OR IGNORE INTO message_deletions(user_id,message_id,deleted_at) SELECT ?,id,? FROM messages WHERE id=?", [owner, now, receipt.messageId]);
+      await this.store.db.run("UPDATE push_outbox SET status='cancelled' WHERE status='pending' AND json_extract(payload_json,'$.messageId')=?", [receipt.messageId]);
+    } catch (error) {
+      await this.store.db.run("DELETE FROM meta WHERE key=?", [observePassPrefix + project.id]);
+      await this.store.audit("project.observe-discarded", observerBotId, {
+        projectId: project.id, reason: "handoff_failed",
+        detail: error instanceof Error ? reportPreviewLine(error.message, 160) : "unknown",
+      }).catch(() => undefined);
+    }
+  }
+
+  private async observePrompt(owner: string, project: Project): Promise<string> {
+    const rows = await this.store.db.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB ?", [`${prefix}${project.conversationId}:*`]);
+    const runs: Run[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.value) as RecordState;
+        const run = parsed.run;
+        if (run && run.ownerId === owner && run.config && run.state && run.state !== "draft") runs.push(run);
+      } catch {
+        // Optional context only: a malformed historical run never blocks observe.
+      }
+    }
+    runs.sort((left, right) => (right.finishedAt ?? right.createdAt ?? 0) - (left.finishedAt ?? left.createdAt ?? 0));
+    const runLines = runs.slice(0, 8).map(run => {
+      const name = hasSecretLikeContent(run.config.name) ? "工作流" : reportPreviewLine(stripWorkflowRunIds(run.config.name), 60);
+      const progress = run.progress ?? run.sequential ?? [];
+      const nodes = run.graph?.nodes ?? [];
+      const failed = progress.flatMap((node, index) => {
+        if (node.state !== "failed" && !node.issue) return [];
+        const title = reportPreviewLine(nodes[index]?.title ?? `步骤 ${index + 1}`, 40);
+        return [`${title}${node.issue ? `（${nodeIssueLabel[node.issue] ?? node.issue}）` : ""}`];
+      });
+      const state = run.issue ? `${run.state}/${run.issue}` : run.state;
+      return `- 「${name}」状态 ${state}${failed.length ? `，异常节点：${failed.slice(0, 4).join("、")}` : ""}${run.finishedAt ? `，结束时间 ${new Date(run.finishedAt).toISOString()}` : ""}`;
+    });
+    const folders = project.folders.map(folder => `- ${folder}`).join("\n");
+    return [
+      "[内部任务 · 观察模式 · 只读]",
+      "你是本工程的观察 Bot。这次是宿主触发的隐藏只读观察，用户不会看到本条指令。你只提出建议，绝不执行任何改动、派发工作流或任务。",
+      `工程：${hasSecretLikeContent(project.name) ? "工程" : project.name}`,
+      "工程目录（第一个是工作目录，其余仅供参考）：",
+      folders,
+      ...(runLines.length ? ["", "最近工作流（仅供参考）：", ...runLines] : ["", "最近工作流：暂无记录"]),
+      "",
+      "请只使用只读工具检查工程，例如读取文件、rg/grep/find、`git status`、`git log`、`git diff`；如果已有只读的测试报告文件，可以读取它。禁止编辑、创建或删除文件，禁止运行会修改状态或写文件的命令（包括安装依赖、构建、运行测试、提交或推送），禁止提问、审批或调用任何会改变状态的工具。",
+      "请检查：git 状态与最近提交、失败的测试（只在有便宜且只读证据时）、TODO/FIXME、未完成或失败的工作流、陈旧或失败的运行。",
+      "只输出一个严格 JSON 数组（不要 Markdown 代码块、不要任何解释文字），最多 5 项，每项恰好包含字符串字段 title、why、proposedPlan：",
+      '[{"title":"...","why":"...","proposedPlan":"..."}]',
+      "没有值得提出的建议时输出 []。不要执行任何建议，不要写任何文件，不要启动或修改工作流。",
+    ].join("\n");
+  }
+
+  private async pollObservePass(pass: ObservePass) {
+    if (this.now() - pass.startedAt >= PROJECT_OBSERVE_PASS_TIMEOUT_MS) {
+      await this.discardObservePass(pass, "timeout");
+      return;
+    }
+    let response;
+    try {
+      response = await this.messages.waitHandoff(pass.owner, pass.projectConversationId,
+        { sourceBotId: pass.sourceBotId, requestId: pass.requestId }, this.admit, true);
+    } catch (error) {
+      if (error instanceof HubError && error.code === "agent_handoff_not_found") await this.discardObservePass(pass, "missing");
+      return;
+    }
+    if (response.attention) {
+      await this.discardObservePass(pass, "question");
+      return;
+    }
+    if (response.status === "pending") return;
+    if (response.status !== "completed") {
+      await this.discardObservePass(pass, "failed");
+      return;
+    }
+    if (response.truncated) {
+      await this.discardObservePass(pass, "truncated");
+      return;
+    }
+    const check = await inspectHandoffActivity(this.store, pass.owner, pass.projectConversationId, pass.sourceBotId, pass.requestId, this.messages, this.admit);
+    if (!check.ok) {
+      await this.discardObservePass(pass, "read_only_violation", check.reason);
+      return;
+    }
+    const suggestions = parseObserveSuggestions(response.text);
+    if (!suggestions) {
+      await this.discardObservePass(pass, "invalid_json");
+      return;
+    }
+    await this.finishObservePass(pass, suggestions);
+  }
+
+  private async discardObservePass(pass: ObservePass, reason: string, detail?: string) {
+    const passKey = observePassPrefix + pass.projectId;
+    await this.store.db.run("DELETE FROM meta WHERE key=?", [passKey]);
+    if (pass.targetMessageId) {
+      const delivery = await this.store.db.get<{ status: string; dispatched: number }>(
+        "SELECT status,dispatched FROM deliveries WHERE message_id=? AND bot_id=?", [pass.targetMessageId, pass.observerBotId]);
+      await this.store.db.run("UPDATE deliveries SET status='cancelled' WHERE message_id=? AND bot_id=? AND status='pending'", [pass.targetMessageId, pass.observerBotId]);
+      if (delivery?.dispatched && this.stopTurn && pass.targetConversationId) {
+        await this.stopTurn(pass.observerBotId, pass.targetConversationId, pass.owner, pass.targetMessageId).catch(() => undefined);
+      }
+    }
+    await this.store.audit("project.observe-discarded", pass.observerBotId, {
+      projectId: pass.projectId,
+      reason,
+      ...(detail ? { detail: reportPreviewLine(detail, 200) } : {}),
+    }).catch(() => undefined);
+  }
+
+  private async finishObservePass(pass: ObservePass, suggestions: readonly ObserveSuggestion[]) {
+    const historyKey = observeHistoryPrefix + pass.projectId;
+    const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [historyKey]);
+    let history: ObserveSuggestionHistoryEntry[] = [];
+    try {
+      const parsed: unknown = row ? JSON.parse(row.value) : [];
+      if (Array.isArray(parsed)) {
+        history = parsed.filter((item): item is ObserveSuggestionHistoryEntry =>
+          Boolean(item) && typeof item === "object" && typeof (item as ObserveSuggestionHistoryEntry).hash === "string"
+          && typeof (item as ObserveSuggestionHistoryEntry).title === "string" && typeof (item as ObserveSuggestionHistoryEntry).at === "number")
+          .slice(-OBSERVE_SUGGESTION_HISTORY_LIMIT);
+      }
+    } catch {
+      history = [];
+    }
+    const fresh = filterNewObserveSuggestions(suggestions, history.map(item => item.hash));
+    const passKey = observePassPrefix + pass.projectId;
+    if (!fresh.length) {
+      await this.store.db.run("DELETE FROM meta WHERE key=?", [passKey]);
+      await this.store.audit("project.observe-no-new", pass.observerBotId, { projectId: pass.projectId }).catch(() => undefined);
+      return;
+    }
+    const messageId = `msg_observe_${digest(pass.requestId).slice(0, 40)}`;
+    let event: HubEvent | undefined;
+    try {
+      event = await this.store.db.transaction(async () => {
+        const existing = await this.store.db.get("SELECT 1 FROM messages WHERE id=?", [messageId]);
+        const published = existing
+          ? undefined
+          : await this.store.publishBotMessageInTransaction(pass.sourceBotId, {
+              id: messageId,
+              conversationId: pass.projectConversationId,
+              blocks: [{ type: "text", text: formatObserveSuggestionMessage(fresh) }],
+            });
+        const now = this.now();
+        const next = [
+          ...history,
+          ...fresh.map(suggestion => ({
+            hash: observeSuggestionTitleHash(suggestion.title),
+            title: suggestion.title,
+            at: now,
+          })),
+        ].slice(-OBSERVE_SUGGESTION_HISTORY_LIMIT);
+        await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [historyKey, JSON.stringify(next)]);
+        await this.store.db.run("DELETE FROM meta WHERE key=?", [passKey]);
+        return published?.event;
+      });
+      if (event) this.store.emitCommitted([event]);
+    } catch (error) {
+      await this.discardObservePass(pass, "delivery_failed", error instanceof Error ? error.message : undefined);
     }
   }
 
@@ -1870,6 +2379,7 @@ export class AgentWorkflows {
           }
           if (latest.run.finishedAt !== undefined) return latest.run;
         });
+        this.onStateChanged?.(run!.ownerId);
         if (terminal) await this.finishProjectRun(key, conversationId, terminal);
       };
       const guard = async () => {
@@ -2234,6 +2744,7 @@ export class AgentWorkflows {
                 if (committedRun) {
                   run = committedRun;
                   autoGateCommitted = true;
+                  this.onStateChanged?.(run.ownerId);
                   const dispatched = await advanceProjectGraph(
                     { ...run, graph: run.graph!, progress: run.progress! },
                     conversationId,
@@ -2347,16 +2858,41 @@ export class AgentWorkflows {
                 submittedAt: receipt.sentAt, conversationId: receipt.targetConversationId };
             }
           }
-          const adjustedQueuedAt =
+          const wasSeqAwaitingHuman = Boolean(
+            currentSeqNode?.attention
+            || currentSeqNode?.attentionAt !== undefined
+            || (currentSeqNode?.review && !currentSeqNode.review.result.retired && (currentSeqNode.review.result.state === "escalate" || currentSeqNode.review.reconciling)),
+          );
+          const preAdjustedQueuedAt =
             run.queuedAt + (currentSeqNode?.attentionAt === undefined ? 0 : Math.max(0, now - currentSeqNode.attentionAt));
-          if (!currentSeqNode?.attention && now - adjustedQueuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
+          if (!isProjectSequential && !wasSeqAwaitingHuman && now - preAdjustedQueuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
             this.waits.delete(key);
             await patch({ state: "paused", issue: "step_timeout" });
             return;
           }
           const result = await this.messages.waitHandoff(run.ownerId, conversationId, identity, guard, isProjectSequential);
+          const seqAttentionCreatedAt = (result.attention as { createdAt?: number } | undefined)?.createdAt;
+          const cleanSeqAttention = result.attention
+            ? (() => {
+              const { createdAt: _createdAt, ...visibleAttention } = result.attention as typeof result.attention & { createdAt?: number };
+              return visibleAttention;
+            })()
+            : undefined;
+          const isSeqAwaitingHuman = Boolean(
+            cleanSeqAttention
+            || currentSeqNode?.attention?.reconciling
+            || (currentSeqNode?.review && !currentSeqNode.review.result.retired && currentSeqNode.review.reconciling),
+          );
+          const seqWaitStart = currentSeqNode?.attentionAt !== undefined
+            ? currentSeqNode.attentionAt
+            : cleanSeqAttention
+              ? Math.min(now, Math.max(run.queuedAt, seqAttentionCreatedAt ?? now))
+              : undefined;
+          const adjustedQueuedAt = wasSeqAwaitingHuman && !isSeqAwaitingHuman
+            ? now
+            : run.queuedAt + (seqWaitStart === undefined ? 0 : Math.max(0, now - seqWaitStart));
           if (result.status === "pending") {
-            if (!result.attention && now - adjustedQueuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
+            if (!isSeqAwaitingHuman && now - adjustedQueuedAt > AGENT_WORKFLOW_STEP_DEADLINE_MS) {
               this.waits.delete(key);
               await patch({ state: "paused", issue: "step_timeout" });
               return;
@@ -2364,10 +2900,10 @@ export class AgentWorkflows {
             if (isProjectSequential && currentSeqNode) {
               let nextSeqNode: NodeRun = {
                 ...currentSeqNode,
-                attention: result.attention,
-                attentionAt: result.attention ? now : undefined,
+                attention: cleanSeqAttention,
+                attentionAt: isSeqAwaitingHuman ? now : undefined,
               };
-              if (result.attention && nextSeqNode.conversationId) {
+              if (cleanSeqAttention && nextSeqNode.conversationId) {
                 const project = await this.store.db.serial(async () =>
                   (await workflowProjects(this.store, run!.ownerId)).find(
                     item => !item.archived && item.conversationId === conversationId && item.botId === run!.config.sourceBotId,
@@ -2412,10 +2948,10 @@ export class AgentWorkflows {
               }
             }
             const attempts = wait?.step === stepKey ? wait.attempts + 1 : 1;
-            const delay = result.attention
+            const delay = isSeqAwaitingHuman
               ? 1500
               : Math.min(WAIT_BACKOFF_MAX_MS, WAIT_BACKOFF_BASE_MS * 2 ** Math.min(attempts, 10));
-            this.waits.set(key, { step: stepKey, attempts, nextAt: now + (result.attention ? delay : delay * (0.8 + Math.random() * 0.4)) });
+            this.waits.set(key, { step: stepKey, attempts, nextAt: now + (isSeqAwaitingHuman ? delay : delay * (0.8 + Math.random() * 0.4)) });
             return;
           }
           this.waits.delete(key);

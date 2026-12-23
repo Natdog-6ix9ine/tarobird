@@ -6,12 +6,13 @@ import { deliverBackgroundTaskResponse } from "./background-task-delivery.js";
 import { createScopedRunPresentation, finishScopedRunPresentation } from "./scoped-run-presentation.js";
 import { asyncAnswerFeedback, questionFeedback, type AsyncAnswerPhase } from "./question-feedback.js";
 import type { AnswerFollowup } from "../client-protocol/answer-followup.js";
+import type { AppApprovalMeta } from "../client-protocol/approval-card-meta.js";
 import { backgroundTaskBody, backgroundTaskContext, backgroundTaskReplyTo } from "./background-task-notice.js";
 import { approvalScope, approvalScopeLabel, unsupportedApprovalScope } from "./approval-scopes.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { channelProfile } from "./channel-profile.js";
+import { channelProfile, withChannelProfile } from "./channel-profile.js";
 import { workspaceArtifactRoot } from "./artifact-paths.js";
 import { EngineSteeringRejectedError } from "../codex/adapter.js";
 import { APP_USER_STOP_REASON } from "../runtime/turn-cancellation.js";
@@ -67,7 +68,7 @@ import { sendManagedCard, settleThenUpdateManagedCard, updateManagedCard } from 
 import { claimCoreRunSlot, isCoreRunActive, CoreGoalRunController } from "./bus.js";
 import { coreAccessChatIdFromConversationKey, coreAccessConversationKeyFromConversationKey, stableCoreNumericId } from "./message-normalizer.js";
 import { redactCoreErrorDetail } from "./redaction.js";
-import type { CoreChoiceCardRef, CoreServiceRuntime, PendingCoreApproval, PendingCoreBatch } from "./runtime.js";
+import type { AbandonedCoreApproval, CoreChoiceCardRef, CoreServiceRuntime, PendingCoreApproval, PendingCoreBatch } from "./runtime.js";
 import type { CoreBridgeLike, CoreChannelLike, CoreSendOptions } from "./types.js";
 import type { ProjectWorkflowBinding, VerifiedDecisionActor } from "../client-protocol/decision-actor.js";
 
@@ -181,6 +182,169 @@ export type CoreApprovalTextCommandResult =
     reason?: "no-pending" | "different-conversation" | "different-user" | "ask-user-question" | "unsupported-scope" | "human-decision-required";
   };
 
+const MAX_ABANDONED_CORE_APPROVALS = 256;
+
+function summarizeApprovalDetail(toolName: string, toolInput: unknown): string {
+  if (typeof toolInput === "string" && toolInput.trim()) return toolInput.trim().slice(0, 1000);
+  if (toolInput && typeof toolInput === "object" && !Array.isArray(toolInput)) {
+    const rec = toolInput as Record<string, unknown>;
+    for (const key of ["command", "file_path", "path", "url", "query", "reason"]) {
+      if (typeof rec[key] === "string" && rec[key].trim()) return `${toolName}: ${rec[key].trim()}`.slice(0, 1000);
+    }
+  }
+  try {
+    const serialized = toolInput === undefined ? "" : JSON.stringify(toolInput);
+    return serialized ? `${toolName}: ${serialized}`.slice(0, 1000) : toolName;
+  } catch {
+    return toolName;
+  }
+}
+
+function buildPendingAppApprovalMeta(
+  requestId: string,
+  request: EngineApprovalRequest,
+  state: AppApprovalMeta["state"],
+  createdAt: number,
+  replyTo?: string,
+  locale: Locale = "zh",
+  answeredAt?: number,
+): AppApprovalMeta {
+  const isQuestion = isAskUserQuestionRequest(request);
+  if (isQuestion) {
+    const questions = normalizeAskUserQuestions(request.toolInput);
+    const title = questions.length > 1
+      ? hostT(locale, "{0} 个问题", questions.length)
+      : (questions[0]?.header || hostT(locale, "问题"));
+    const detail = questions.map((q) => q.question).join(" · ").slice(0, 1000) || title;
+    return {
+      version: 1,
+      requestId,
+      kind: "question",
+      state,
+      title,
+      detail,
+      ...(replyTo ? { replyTo } : {}),
+      createdAt,
+      ...(answeredAt !== undefined ? { answeredAt } : {}),
+    };
+  }
+  return {
+    version: 1,
+    requestId,
+    kind: "approval",
+    state,
+    title: hostT(locale, "请求审批：{0}", request.toolName),
+    detail: summarizeApprovalDetail(request.toolName, request.toolInput),
+    toolName: request.toolName,
+    ...(replyTo ? { replyTo } : {}),
+    createdAt,
+    ...(answeredAt !== undefined ? { answeredAt } : {}),
+  };
+}
+
+function rememberAbandonedCoreApproval(runtime: CoreServiceRuntime, entry: AbandonedCoreApproval): void {
+  runtime.abandonedApprovals.delete(entry.requestId);
+  runtime.abandonedApprovals.set(entry.requestId, entry);
+  while (runtime.abandonedApprovals.size > MAX_ABANDONED_CORE_APPROVALS) {
+    const oldest = runtime.abandonedApprovals.keys().next().value as string | undefined;
+    if (!oldest) break;
+    runtime.abandonedApprovals.delete(oldest);
+  }
+}
+
+export function renderCoreEngineAbandonedApprovalCard(input: {
+  requestId: string;
+  toolName: string;
+  toolInput?: unknown;
+  workerName?: string;
+  replyTo?: string;
+  replyInThread?: boolean;
+  locale?: Locale;
+  createdAt?: number;
+}): Record<string, unknown> {
+  const locale = input.locale ?? "zh";
+  const notice = hostT(locale, "引擎已放弃等待，回复后会重新发起");
+  const details = input.toolInput === undefined ? undefined : (() => {
+    try { return JSON.stringify(input.toolInput, null, 2); } catch { return String(input.toolInput); }
+  })();
+  let fenceWidth = 3;
+  for (const match of (details ?? "").matchAll(/`+/g)) fenceWidth = Math.max(fenceWidth, match[0].length + 1);
+  const fence = "`".repeat(fenceWidth);
+  const toolInputBlock = details === undefined ? "" : `\n\n${fence}json\n${details}\n${fence}`;
+  const workerTag = input.workerName?.trim()
+    ? (!isChineseLocale(locale) ? ` (from \`@${input.workerName.trim()}\`)` : `（来自 \`@${input.workerName.trim()}\`）`)
+    : "";
+  const appApproval: AppApprovalMeta = {
+    version: 1,
+    requestId: input.requestId,
+    kind: "approval",
+    state: "engine_abandoned",
+    title: hostT(locale, "请求审批：{0}", input.toolName),
+    detail: summarizeApprovalDetail(input.toolName, input.toolInput),
+    toolName: input.toolName,
+    ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+    ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
+  };
+  return {
+    schema: "2.0",
+    ...(channelProfile() === "gateway" ? { appApproval } : {}),
+    config: {
+      update_multi: true,
+      summary: { content: `⚠️ ${notice} — ${input.toolName}` },
+    },
+    header: {
+      title: { tag: "plain_text", content: `⚠️ ${notice}` },
+    },
+    body: {
+      direction: "vertical",
+      padding: "12px 12px 12px 12px",
+      elements: [
+        { tag: "markdown", content: `**${hostT(locale, "请求审批")}**${workerTag}\n${input.toolName}${toolInputBlock}` },
+        { tag: "markdown", content: `⚠️ ${notice}` },
+        {
+          tag: "column_set",
+          columns: [
+            {
+              tag: "column",
+              width: "weighted",
+              weight: 1,
+              elements: [{
+                tag: "button",
+                element_id: "approval_retry",
+                text: { tag: "plain_text", content: hostT(locale, "重新发起") },
+                type: "primary",
+                behaviors: [callbackBehavior({
+                  cctb_lark: "approval_retry",
+                  requestId: input.requestId,
+                  ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+                  ...(input.replyInThread ? { replyInThread: true } : {}),
+                })],
+              }],
+            },
+            {
+              tag: "column",
+              width: "weighted",
+              weight: 1,
+              elements: [{
+                tag: "button",
+                element_id: "approval_dismiss",
+                text: { tag: "plain_text", content: hostT(locale, "不再执行") },
+                type: "default",
+                behaviors: [callbackBehavior({
+                  cctb_lark: "approval_dismiss",
+                  requestId: input.requestId,
+                  ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+                  ...(input.replyInThread ? { replyInThread: true } : {}),
+                })],
+              }],
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
 export async function requestCoreApproval(input: {
   channel: CoreChannelLike;
   runtime: CoreServiceRuntime;
@@ -197,40 +361,38 @@ export async function requestCoreApproval(input: {
   requireInteractiveActor?: boolean;
   onPresented?: () => void;
   abortSignal?: AbortSignal;
+  engineAbortSignal?: AbortSignal;
 }): Promise<EngineApprovalDecision> {
   if (input.abortSignal?.aborted) {
     return { behavior: "deny" };
   }
+  const effectiveEngineAbortSignal = input.engineAbortSignal
+    ?? (input.request.abortSignal && input.request.abortSignal !== input.abortSignal ? input.request.abortSignal : undefined);
+  if (effectiveEngineAbortSignal?.aborted) {
+    return { behavior: "deny" };
+  }
+
+  const isGatewayProfile = input.channel.profile === "gateway" || channelProfile() === "gateway";
+  const runWithProfile = <T>(fn: () => T): T => (
+    isGatewayProfile && channelProfile() !== "gateway" ? withChannelProfile("gateway", fn) : fn()
+  );
 
   const requestId = randomUUID();
-  return await new Promise<EngineApprovalDecision>((resolve, reject) => {
+  const createdAt = Date.now();
+  return await runWithProfile(() => new Promise<EngineApprovalDecision>((resolve, reject) => {
     const cleanup = () => cleanupPendingApproval(input.runtime, requestId);
-    const timer = setTimeout(() => {
-      const pending = input.runtime.pendingApprovals.get(requestId);
-      if (!pending) {
-        return;
-      }
-      pending.cancelled = true;
-      cleanup();
-      pending.resolve({ behavior: "deny" });
-      const locale = input.locale ?? "zh";
-      pending.closedCard = renderCorePendingTimedOutCard(pending, locale);
-      // Flip the pending card read-only IN PLACE so it stops looking answerable
-      // (a silent in-place edit doesn't push-notify, so the text notice below
-      // still goes out as the audible signal).
-      if (pending.managedCard) {
-        void updateManagedCard(input.channel, pending.managedCard, pending.closedCard)
-          .catch(() => undefined);
-      }
-      const expiredText = isAskUserQuestionRequest(input.request)
-        ? hostT(locale, "问题已过期（29 分钟未提交），没有代你选择答案。仍需回答时可以直接发消息。")
-        : renderCoreApprovalExpired(locale);
-      void input.channel.send(
-        input.chatId,
-        { text: expiredText },
-        coreReplyOptions(input.replyTo, input.replyInThread),
-      ).catch(() => undefined);
-    }, CORE_APPROVAL_TIMEOUT_MS);
+    // Owner-facing approvals and questions wait indefinitely without automatic deny
+    // (CORE_APPROVAL_TIMEOUT_MS is null). They settle only when the owner answers,
+    // the turn is stopped, or the engine itself abandons waiting.
+    const timer = CORE_APPROVAL_TIMEOUT_MS !== null && CORE_APPROVAL_TIMEOUT_MS > 0
+      ? setTimeout(() => {
+        const current = input.runtime.pendingApprovals.get(requestId);
+        if (!current) return;
+        current.cancelled = true;
+        cleanup();
+        current.resolve({ behavior: "deny" });
+      }, CORE_APPROVAL_TIMEOUT_MS)
+      : undefined;
 
     const projectWorkflow = input.projectWorkflow ?? input.channel.currentProjectWorkflow?.();
     const requireInteractiveActor = Boolean(
@@ -243,6 +405,7 @@ export async function requestCoreApproval(input: {
       ...(projectWorkflow ? { projectWorkflow } : {}),
       ...(requireInteractiveActor ? { requireInteractiveActor: true } : {}),
       requestId,
+      createdAt,
       asyncQuestion: input.asyncQuestion,
       chatId: input.chatId,
       ...(input.conversationKey ? { conversationKey: input.conversationKey } : {}),
@@ -259,26 +422,107 @@ export async function requestCoreApproval(input: {
       supportsAnswerProgress: input.request.supportsAnswerProgress,
       resolve,
       reject,
-      timer,
+      ...(timer ? { timer } : {}),
       abortSignal: input.abortSignal,
+      engineAbortSignal: effectiveEngineAbortSignal,
     };
 
     if (input.abortSignal || input.asyncQuestion) {
-      pending.abortHandler = () => {
+      pending.abortHandler = () => runWithProfile(() => {
         pending.cancelled = true;
-        pending.closedCard = renderCorePendingInterruptedCard(pending, input.locale ?? "zh");
+        const locale = input.locale ?? "zh";
+        pending.closedCard = renderCorePendingInterruptedCard(
+          pending,
+          locale,
+          buildPendingAppApprovalMeta(requestId, input.request, "cancelled", createdAt, input.replyTo, locale, Date.now()),
+        );
         cleanup();
         resolve({ behavior: "deny" });
-        // Same treatment as the timeout: flip the pending card read-only IN
-        // PLACE so it visibly dies with the turn (/stop, stop button, preempt,
-        // goal abort) instead of lingering fully answerable. No extra text
-        // notice here — the stop flow already posts its own confirmation.
+        // Flip the pending card read-only IN PLACE so it visibly dies with the
+        // turn (/stop, stop button, preempt, goal abort) instead of lingering
+        // fully answerable. No extra text notice here — the stop flow already
+        // posts its own confirmation.
         if (pending.managedCard) {
           void updateManagedCard(input.channel, pending.managedCard, pending.closedCard)
             .catch(() => undefined);
         }
-      };
+      });
       input.abortSignal?.addEventListener("abort", pending.abortHandler, { once: true });
+    }
+
+    if (effectiveEngineAbortSignal) {
+      pending.engineAbortHandler = () => runWithProfile(() => {
+        if (input.abortSignal?.aborted || !input.runtime.pendingApprovals.has(requestId)) {
+          return;
+        }
+        const locale = input.locale ?? "zh";
+        const isQuestion = isAskUserQuestionRequest(input.request);
+        const abandonedNotice = hostT(locale, "引擎已放弃等待，回复后会重新发起");
+        const abandonedMeta = buildPendingAppApprovalMeta(requestId, input.request, "engine_abandoned", createdAt, input.replyTo, locale);
+        const abandonedCard = isQuestion
+          ? renderCoreAskUserQuestionCard({
+            requestId,
+            toolInput: input.request.toolInput,
+            engine: input.request.engine,
+            ...(input.request.workerName ? { workerName: input.request.workerName } : {}),
+            replyInThread: input.replyInThread,
+            locale,
+            notice: abandonedNotice,
+            appApproval: abandonedMeta,
+            includeRetryButton: true,
+            replyTo: input.replyTo,
+          })
+          : renderCoreEngineAbandonedApprovalCard({
+            requestId,
+            toolName: input.request.toolName,
+            toolInput: input.request.toolInput,
+            ...(input.request.workerName ? { workerName: input.request.workerName } : {}),
+            replyTo: input.replyTo,
+            replyInThread: input.replyInThread,
+            locale,
+            createdAt,
+          });
+        pending.closedCard = abandonedCard;
+        cleanup();
+        rememberAbandonedCoreApproval(input.runtime, {
+          ...(projectWorkflow ? { projectWorkflow } : {}),
+          ...(requireInteractiveActor ? { requireInteractiveActor: true } : {}),
+          requestId,
+          kind: isQuestion ? "question" : "approval",
+          chatId: input.chatId,
+          ...(input.conversationKey ? { conversationKey: input.conversationKey } : {}),
+          ...(input.bridgeChatType ? { bridgeChatType: input.bridgeChatType } : {}),
+          ...(input.requesterUserId !== undefined ? { requesterUserId: input.requesterUserId } : {}),
+          ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+          ...(input.replyInThread ? { replyInThread: true } : {}),
+          ...(isQuestion ? { askUserQuestionInput: input.request.toolInput } : {}),
+          approvalEngine: input.request.engine,
+          ...(input.request.workerName ? { approvalWorkerName: input.request.workerName } : {}),
+          approvalToolName: input.request.toolName,
+          approvalToolInput: input.request.toolInput,
+          approvalScopes: input.request.approvalScopes,
+          managedCard: pending.managedCard,
+          presentation: pending.presentation,
+          createdAt,
+        });
+        resolve({ behavior: "deny" });
+        void (async () => {
+          await pending.presentation?.catch(() => undefined);
+          const entry = input.runtime.abandonedApprovals.get(requestId);
+          if (entry && pending.managedCard) entry.managedCard = pending.managedCard;
+          if (!input.runtime.abandonedApprovals.has(requestId)) return;
+          if (pending.managedCard) {
+            await updateManagedCard(input.channel, pending.managedCard, abandonedCard).catch(() => undefined);
+          } else {
+            await input.channel.send(
+              input.chatId,
+              { text: `⚠️ ${abandonedNotice}` },
+              coreReplyOptions(input.replyTo, input.replyInThread),
+            ).catch(() => undefined);
+          }
+        })();
+      });
+      effectiveEngineAbortSignal.addEventListener("abort", pending.engineAbortHandler, { once: true });
     }
 
     input.runtime.pendingApprovals.set(requestId, pending);
@@ -290,6 +534,7 @@ export async function requestCoreApproval(input: {
         ...(input.request.workerName ? { workerName: input.request.workerName } : {}),
         replyInThread: input.replyInThread,
         locale: input.locale,
+        appApproval: buildPendingAppApprovalMeta(requestId, input.request, "pending", createdAt, input.replyTo, input.locale ?? "zh"),
       });
       pending.presentation = (async () => {
         // Prefer a CardKit managed card: the form can then be turned read-only
@@ -339,6 +584,7 @@ export async function requestCoreApproval(input: {
       approvalScopes: input.request.approvalScopes,
       replyInThread: input.replyInThread,
       locale: input.locale,
+      appApproval: buildPendingAppApprovalMeta(requestId, input.request, "pending", createdAt, input.replyTo, input.locale ?? "zh"),
     });
     pending.presentation = (async () => {
       // Prefer a CardKit managed card so the decision handler can flip it to a
@@ -371,7 +617,7 @@ export async function requestCoreApproval(input: {
       cleanup();
       reject(error instanceof Error ? error : new Error(String(error)));
     });
-  });
+  }));
 }
 
 function renderCoreApprovalFallbackText(requestId: string, request: EngineApprovalRequest, locale: Locale): string {
@@ -451,6 +697,9 @@ function renderCoreAskUserQuestionCard(input: {
   selections?: Record<string, unknown>;
   /** Why the previous submit was rejected; shown at the top of the form. */
   notice?: string;
+  appApproval?: AppApprovalMeta;
+  includeRetryButton?: boolean;
+  replyTo?: string;
 }): Record<string, unknown> {
   const locale = input.locale ?? "zh";
   const questions = normalizeAskUserQuestions(input.toolInput);
@@ -578,6 +827,7 @@ function renderCoreAskUserQuestionCard(input: {
 
   return {
     schema: "2.0",
+    ...(channelProfile() === "gateway" && input.appApproval ? { appApproval: input.appApproval } : {}),
     config: {
       update_multi: true,
       summary: {
@@ -606,6 +856,18 @@ function renderCoreAskUserQuestionCard(input: {
           } } : {}),
           elements: formElements,
         },
+        ...(input.includeRetryButton ? [{
+          tag: "button",
+          element_id: "approval_retry",
+          text: { tag: "plain_text", content: hostT(locale, "重新发起") },
+          type: "default",
+          behaviors: [callbackBehavior({
+            cctb_lark: "approval_retry",
+            requestId: input.requestId,
+            ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+            ...(input.replyInThread ? { replyInThread: true } : {}),
+          })],
+        }] : []),
       ],
     },
   };
@@ -619,6 +881,7 @@ function renderCoreAskUserQuestionSubmittedCard(
   feedback?: string,
   followup?: AnswerFollowup,
   cancelValue?: Record<string, unknown>,
+  appApproval?: AppApprovalMeta,
 ): Record<string, unknown> {
   const questions = normalizeAskUserQuestions(toolInput);
   const none = hostT(locale, "（未选）");
@@ -631,6 +894,7 @@ function renderCoreAskUserQuestionSubmittedCard(
   const title = hostT(locale, "已提交");
   return {
     schema: "2.0",
+    ...(channelProfile() === "gateway" && appApproval ? { appApproval } : {}),
     ...(followup ? { answerFollowup: followup } : {}),
     config: { update_multi: true, summary: { content: title } },
     header: { title: { tag: "plain_text", content: `✅ ${title}` } },
@@ -698,6 +962,7 @@ function renderCorePendingTimedOutCard(
 function renderCorePendingInterruptedCard(
   pending: { askUserQuestionInput?: unknown; approvalToolName?: string },
   locale: Locale,
+  appApproval?: AppApprovalMeta,
 ): Record<string, unknown> {
   const isAsk = pending.askUserQuestionInput !== undefined;
   const title = isAsk
@@ -708,13 +973,14 @@ function renderCorePendingInterruptedCard(
     : pending.approvalToolName
       ? hostT(locale, "任务已停止，该请求（{0}）无需再审批。", pending.approvalToolName)
       : hostT(locale, "任务已停止，该请求无需再审批。");
-  return renderCorePendingClosedCard("⏹", title, body);
+  return renderCorePendingClosedCard("⏹", title, body, appApproval);
 }
 
 /** Shared read-only shell for the timed-out / interrupted pending-card flips. */
-function renderCorePendingClosedCard(icon: string, title: string, body: string): Record<string, unknown> {
+function renderCorePendingClosedCard(icon: string, title: string, body: string, appApproval?: AppApprovalMeta): Record<string, unknown> {
   return {
     schema: "2.0",
+    ...(channelProfile() === "gateway" && appApproval ? { appApproval } : {}),
     config: { update_multi: true, summary: { content: title } },
     header: { title: { tag: "plain_text", content: `${icon} ${title}` } },
     body: {
@@ -1115,6 +1381,16 @@ export async function handleCoreApprovalTextCommand(input: {
       replyInThread: pending.replyInThread,
       locale,
       decidedStatus: cardStatus,
+      appApproval: {
+        version: 1,
+        requestId: pending.requestId,
+        kind: "approval",
+        state: "answered",
+        ...(pending.approvalToolName ? { toolName: pending.approvalToolName } : {}),
+        ...(pending.replyTo ? { replyTo: pending.replyTo } : {}),
+        ...(pending.createdAt !== undefined ? { createdAt: pending.createdAt } : {}),
+        answeredAt: Date.now(),
+      },
     });
     settleThenUpdateManagedCard(input.channel, pending.managedCard, resolvedCard, postReply);
   } else {
@@ -1157,6 +1433,9 @@ type CoreCardInput = {
 };
 
 export async function handleCoreCardAction(input: CoreCardInput): Promise<boolean> {
+  if (input.channel.profile === "gateway" && channelProfile() !== "gateway") {
+    return withChannelProfile("gateway", () => handleCoreCardAction(input));
+  }
   const raw = actionValue(input.event.action.value);
   if (raw?.cctb_lark !== "approval_delivery" && raw?.cctb_lark !== "approval_readback") return processCoreCardAction(input);
   const value = actionValue(raw.card);
@@ -1567,6 +1846,119 @@ async function processCoreCardAction(input: CoreCardInput, report?: (outcome: "r
   ) {
     const pending = input.runtime.pendingApprovals.get(value.requestId);
     if (!pending) {
+      const abandoned = input.runtime.abandonedApprovals.get(value.requestId);
+      if (abandoned && abandoned.kind === "question") {
+        const approvalConversationKey = abandoned.conversationKey ?? `lark:${abandoned.chatId}`;
+        const approvalBridgeChatType = abandoned.bridgeChatType ?? "private";
+        if (!pendingCoreApprovalMatchesEvent(abandoned as unknown as PendingCoreApproval, input.event, approvalConversationKey)) {
+          await input.channel.send(input.event.chatId, { text: renderApprovalNoPending(locale) }, coreReplyOptions(input.event.messageId, replyInThread));
+          return true;
+        }
+        if (!await ensureCoreCardActionAccess({
+          ...input,
+          conversationKey: approvalConversationKey,
+          bridgeChatType: approvalBridgeChatType,
+          replyInThread: abandoned.replyInThread ?? replyInThread,
+          action: "approval",
+        })) return true;
+        await abandoned.presentation?.catch(() => undefined);
+        const askAuth = authorizeCorePendingDecision({
+          channel: input.channel,
+          pending: abandoned as unknown as PendingCoreApproval,
+          actor: input.event.decisionActor,
+        });
+        if (!askAuth.ok) {
+          await input.channel.send(input.event.chatId, { text: askAuth.notice }, coreReplyOptions(input.event.messageId, abandoned.replyInThread ?? replyInThread));
+          return true;
+        }
+        const questions = normalizeAskUserQuestions(abandoned.askUserQuestionInput);
+        const formValue = inspectCoreCardActionFormValue(input.event).value;
+        const labelForAbandoned = (question: AskUserQuestionCardQuestion, rawValue: string): string => {
+          const trimmed = rawValue.trim();
+          const idx = Number(trimmed);
+          if (trimmed !== "" && Number.isInteger(idx) && idx >= 0 && idx < question.options.length) return question.options[idx]!.label;
+          return trimmed;
+        };
+        const answers: Record<string, string> = Object.create(null) as Record<string, string>;
+        questions.forEach((question, index) => {
+          const raw = formValue[askFormFieldName(index)];
+          let answer = Array.isArray(raw)
+            ? raw.filter((e): e is string => typeof e === "string").map((e) => labelForAbandoned(question, e)).join(", ")
+            : typeof raw === "string" ? labelForAbandoned(question, raw.trim()) : "";
+          const other = abandoned.approvalEngine === "kimi" || !question.allowFreeText ? "" : stringValue(formValue[askFormOtherFieldName(index)])?.trim() ?? "";
+          if (other) answer = answer ? (question.multiSelect ? `${answer}, ${other}` : answer) : other;
+          answers[question.question] = answer;
+        });
+        const missing = questions.filter((q) => q.required && !(answers[q.question] ?? "").trim());
+        if (missing.length > 0) {
+          const notice = `${hostT(locale, "引擎已放弃等待，回复后会重新发起")} · ${hostT(locale, "请先选择：{0}", missing.map((q) => q.header).join(hostT(locale, "、")))}`;
+          const retryCard = renderCoreAskUserQuestionCard({
+            requestId: abandoned.requestId,
+            toolInput: abandoned.askUserQuestionInput,
+            engine: abandoned.approvalEngine,
+            ...(abandoned.approvalWorkerName ? { workerName: abandoned.approvalWorkerName } : {}),
+            ...(abandoned.replyInThread ?? replyInThread ? { replyInThread: true } : {}),
+            locale,
+            selections: formValue,
+            notice,
+            includeRetryButton: true,
+            replyTo: abandoned.replyTo,
+          });
+          if (abandoned.managedCard) await updateManagedCard(input.channel, abandoned.managedCard, retryCard).catch(() => undefined);
+          else await input.channel.send(input.event.chatId, { text: notice }, coreReplyOptions(input.event.messageId, replyInThread));
+          return true;
+        }
+        if (report && !await report("resolving")) return true;
+        input.runtime.abandonedApprovals.delete(value.requestId);
+        const answeredMeta: AppApprovalMeta = {
+          version: 1,
+          requestId: abandoned.requestId,
+          kind: "question",
+          state: "answered",
+          ...(abandoned.replyTo ? { replyTo: abandoned.replyTo } : {}),
+          createdAt: abandoned.createdAt,
+          answeredAt: Date.now(),
+        };
+        const submittedCard = renderCoreAskUserQuestionSubmittedCard(
+          abandoned.askUserQuestionInput,
+          answers,
+          locale,
+          hostT(locale, "已重新发起原请求。"),
+          undefined,
+          undefined,
+          answeredMeta,
+        );
+        if (abandoned.managedCard) {
+          settleThenUpdateManagedCard(input.channel, abandoned.managedCard, submittedCard);
+        } else if (input.channel.updateCard) {
+          await input.channel.updateCard(input.event.messageId, submittedCard).catch(() => undefined);
+        }
+        await report?.("applied");
+        if (input.bridge && input.stateDir) {
+          const formatted = questions.map((q) => `${q.question}\n${answers[q.question] ?? ""}`).join("\n\n");
+          const userId = stableCoreNumericId(`user:${coreOperatorRawId(input.event.operator)}`);
+          void input.runtime.chatQueue.enqueue(approvalConversationKey, async () => {
+            await runCoreCardChoice({
+              channel: input.channel,
+              createRunCard: input.createRunCard,
+              bridge: input.bridge!,
+              runtime: input.runtime,
+              stateDir: input.stateDir!,
+              chatId: abandoned.chatId,
+              replyTo: abandoned.replyTo ?? input.event.messageId,
+              replyInThread: abandoned.replyInThread ?? replyInThread,
+              conversationKey: approvalConversationKey,
+              bridgeChatType: approvalBridgeChatType,
+              userId,
+              text: `User answers:\n${formatted}`,
+              locale,
+              instanceName: input.instanceName,
+            });
+            return true;
+          }).catch(() => undefined);
+        }
+        return true;
+      }
       if (input.channel.closeInactiveQuestion && await ensureCoreCardActionAccess({ ...input,
         conversationKey: `lark:${input.event.chatId}`, bridgeChatType: await input.channel.getChatMode?.(input.event.chatId) === "group" ? "group" : "private",
         replyInThread, action: "approval",
@@ -1892,6 +2284,16 @@ async function processCoreCardAction(input: CoreCardInput, report?: (outcome: "r
 
     const root = objectValue(pending.askUserQuestionInput) ?? {};
     cleanupPendingApproval(input.runtime, value.requestId);
+    const answeredQuestionMeta: AppApprovalMeta = {
+      version: 1,
+      requestId: pending.requestId,
+      kind: "question",
+      state: "answered",
+      ...(pending.replyTo ? { replyTo: pending.replyTo } : {}),
+      ...(pending.createdAt !== undefined ? { createdAt: pending.createdAt } : {}),
+      ...(input.event.decisionActor ? { answeredBy: input.event.decisionActor.deviceId ?? input.event.decisionActor.userId } : {}),
+      answeredAt: Date.now(),
+    };
     let feedbackClosed = false;
     let previousFeedback = asyncPhase ? asyncAnswerFeedback(asyncPhase, locale) : questionFeedback(undefined, locale);
     const onAnswerProgress = pending.supportsAnswerProgress && input.channel.profile === "gateway"
@@ -1901,7 +2303,7 @@ async function processCoreCardAction(input: CoreCardInput, report?: (outcome: "r
         const feedback = questionFeedback(progress, locale);
         if (feedback === previousFeedback) return;
         previousFeedback = feedback;
-        pending.closedCard = renderCoreAskUserQuestionSubmittedCard(pending.askUserQuestionInput, answers, locale, feedback);
+        pending.closedCard = renderCoreAskUserQuestionSubmittedCard(pending.askUserQuestionInput, answers, locale, feedback, undefined, undefined, answeredQuestionMeta);
         if (pending.managedCard) void updateManagedCard(input.channel, pending.managedCard, pending.closedCard).catch(() => undefined);
       } : undefined;
     const decision: EngineApprovalDecision = {
@@ -1916,7 +2318,7 @@ async function processCoreCardAction(input: CoreCardInput, report?: (outcome: "r
     };
 
     const submittedCard = renderCoreAskUserQuestionSubmittedCard(pending.askUserQuestionInput, answers, locale,
-      input.channel.profile === "gateway" ? previousFeedback : undefined, followupMetadata(), cancelAnswerValue());
+      input.channel.profile === "gateway" ? previousFeedback : undefined, followupMetadata(), cancelAnswerValue(), answeredQuestionMeta);
     pending.closedCard = submittedCard;
 
     // Fallback (CardKit unavailable, this form was sent the legacy way, or the
@@ -2090,6 +2492,17 @@ async function processCoreCardAction(input: CoreCardInput, report?: (outcome: "r
         replyInThread: pending.replyInThread ?? replyInThread,
         locale,
         decidedStatus: cardStatus,
+        appApproval: {
+          version: 1,
+          requestId: value.requestId,
+          kind: "approval",
+          state: "answered",
+          ...(pending.approvalToolName ? { toolName: pending.approvalToolName } : {}),
+          ...(pending.replyTo ? { replyTo: pending.replyTo } : {}),
+          ...(pending.createdAt !== undefined ? { createdAt: pending.createdAt } : {}),
+          ...(input.event.decisionActor ? { answeredBy: input.event.decisionActor.deviceId ?? input.event.decisionActor.userId } : {}),
+          answeredAt: Date.now(),
+        },
       });
       settleThenUpdateManagedCard(input.channel, pending.managedCard, resolvedCard, postResolutionReply);
     } else {
@@ -2113,6 +2526,129 @@ async function processCoreCardAction(input: CoreCardInput, report?: (outcome: "r
           requestId: value.requestId,
         },
       });
+    }
+    return true;
+  }
+
+  if (
+    (value.cctb_lark === "approval_retry" || value.cctb_lark === "approval_dismiss") &&
+    typeof value.requestId === "string"
+  ) {
+    const abandoned = input.runtime.abandonedApprovals.get(value.requestId);
+    const approvalConversationKey = abandoned?.conversationKey ?? `lark:${input.event.chatId}`;
+    const approvalBridgeChatType = abandoned?.bridgeChatType
+      ?? (await input.channel.getChatMode?.(input.event.chatId) === "group" ? "group" : "private");
+    if (abandoned && !pendingCoreApprovalMatchesEvent(abandoned as unknown as PendingCoreApproval, input.event, approvalConversationKey)) {
+      await input.channel.send(input.event.chatId, { text: renderApprovalNoPending(locale) }, coreReplyOptions(input.event.messageId, replyInThread));
+      return true;
+    }
+    if (!await ensureCoreCardActionAccess({
+      ...input,
+      conversationKey: approvalConversationKey,
+      bridgeChatType: approvalBridgeChatType,
+      replyInThread: abandoned?.replyInThread ?? replyInThread,
+      action: "approval",
+    })) return true;
+    if (abandoned) {
+      const auth = authorizeCorePendingDecision({
+        channel: input.channel,
+        pending: abandoned as unknown as PendingCoreApproval,
+        actor: input.event.decisionActor,
+      });
+      if (!auth.ok) {
+        await input.channel.send(input.event.chatId, { text: auth.notice }, coreReplyOptions(input.event.messageId, abandoned.replyInThread ?? replyInThread));
+        return true;
+      }
+    } else if (input.channel.profile === "gateway" || channelProfile() === "gateway") {
+      const actor = input.event.decisionActor;
+      if (!actor?.deviceId || actor.interactiveDecision !== true || actor.botProvenance === true) {
+        await input.channel.send(input.event.chatId, { text: PLAIN_HUMAN_DECISION_NOTICE }, coreReplyOptions(input.event.messageId, replyInThread));
+        return true;
+      }
+    }
+    await abandoned?.presentation?.catch(() => undefined);
+    if (report && !await report("resolving")) return true;
+    input.runtime.abandonedApprovals.delete(value.requestId);
+    const replyTo = abandoned?.replyTo ?? (typeof value.replyTo === "string" ? value.replyTo : undefined);
+    if (value.cctb_lark === "approval_dismiss") {
+      const cancelledCard = renderCorePendingInterruptedCard(
+        { askUserQuestionInput: abandoned?.askUserQuestionInput, approvalToolName: abandoned?.approvalToolName },
+        locale,
+        {
+          version: 1,
+          requestId: value.requestId,
+          kind: abandoned?.kind ?? "approval",
+          state: "cancelled",
+          ...(abandoned?.approvalToolName ? { toolName: abandoned.approvalToolName } : {}),
+          ...(replyTo ? { replyTo } : {}),
+          ...(abandoned?.createdAt !== undefined ? { createdAt: abandoned.createdAt } : {}),
+          answeredAt: Date.now(),
+        },
+      );
+      if (abandoned?.managedCard) settleThenUpdateManagedCard(input.channel, abandoned.managedCard, cancelledCard);
+      else if (input.channel.updateCard) await input.channel.updateCard(input.event.messageId, cancelledCard).catch(() => undefined);
+      await report?.("applied");
+      return true;
+    }
+
+    let retryPrompt = "";
+    if (replyTo && input.channel.fetchMessage) {
+      const original = await input.channel.fetchMessage(replyTo).catch(() => null);
+      if (original?.content) {
+        try {
+          const parsed = JSON.parse(original.content) as { text?: unknown };
+          if (typeof parsed.text === "string" && parsed.text.trim()) retryPrompt = parsed.text.trim();
+        } catch {
+          if (original.content.trim()) retryPrompt = original.content.trim();
+        }
+      }
+    }
+    if (!retryPrompt) {
+      retryPrompt = abandoned?.approvalToolName
+        ? `请继续执行刚才未完成的操作（${abandoned.approvalToolName}）。`
+        : "请继续执行刚才未完成的请求。";
+    }
+    const reissuedTitle = hostT(locale, "已重新发起");
+    const reissuedBody = hostT(locale, "已重新发起原请求。");
+    const reissuedCard = renderCorePendingClosedCard("✅", reissuedTitle, reissuedBody, {
+      version: 1,
+      requestId: value.requestId,
+      kind: abandoned?.kind ?? "approval",
+      state: "answered",
+      ...(abandoned?.approvalToolName ? { toolName: abandoned.approvalToolName } : {}),
+      ...(replyTo ? { replyTo } : {}),
+      ...(abandoned?.createdAt !== undefined ? { createdAt: abandoned.createdAt } : {}),
+      answeredAt: Date.now(),
+    });
+    if (abandoned?.managedCard) {
+      settleThenUpdateManagedCard(input.channel, abandoned.managedCard, reissuedCard);
+    } else if (input.channel.updateCard) {
+      await input.channel.updateCard(input.event.messageId, reissuedCard).catch(() => undefined);
+    } else {
+      await input.channel.send(input.event.chatId, { text: reissuedBody }, coreReplyOptions(input.event.messageId, abandoned?.replyInThread ?? replyInThread));
+    }
+    await report?.("applied");
+    if (input.bridge && input.stateDir) {
+      const userId = stableCoreNumericId(`user:${coreOperatorRawId(input.event.operator)}`);
+      void input.runtime.chatQueue.enqueue(approvalConversationKey, async () => {
+        await runCoreCardChoice({
+          channel: input.channel,
+          createRunCard: input.createRunCard,
+          bridge: input.bridge!,
+          runtime: input.runtime,
+          stateDir: input.stateDir!,
+          chatId: abandoned?.chatId ?? input.event.chatId,
+          replyTo: replyTo ?? input.event.messageId,
+          replyInThread: abandoned?.replyInThread ?? replyInThread,
+          conversationKey: approvalConversationKey,
+          bridgeChatType: approvalBridgeChatType,
+          userId,
+          text: retryPrompt,
+          locale,
+          instanceName: input.instanceName,
+        });
+        return true;
+      }).catch(() => undefined);
     }
     return true;
   }
@@ -2867,43 +3403,50 @@ async function runCoreCardChoice(input: {
       }
     };
     abortController.signal.throwIfAborted();
-    const result = await input.bridge.handleAuthorizedMessage({
-      disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
-      chatId: coreAccessChatIdFromConversationKey(input.conversationKey),
-      userId: input.userId,
-      chatType: input.bridgeChatType,
-      conversationKey: input.conversationKey,
-      locale,
-      text: input.text,
-      files: [],
-      requestOutputDir,
-      workspaceOverride,
-      abortSignal: abortController.signal,
-      onApprovalRequest: async (request) => {
-        runCard?.setPhase?.(request.toolName === "AskUserQuestion" ? "waiting_answer" : "waiting_approval");
-        try { return await requestCoreApproval({
-        channel: input.channel,
-        runtime: input.runtime,
-        chatId: input.chatId,
+    const choiceEngineAbort = new AbortController();
+    let result: Awaited<ReturnType<CoreBridgeLike["handleAuthorizedMessage"]>>;
+    try {
+      result = await input.bridge.handleAuthorizedMessage({
+        disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
+        chatId: coreAccessChatIdFromConversationKey(input.conversationKey),
+        userId: input.userId,
+        chatType: input.bridgeChatType,
         conversationKey: input.conversationKey,
-        bridgeChatType: input.bridgeChatType,
-        requesterUserId: input.userId,
-        replyTo: input.replyTo,
-        replyInThread: input.replyInThread,
         locale,
-        request,
-        abortSignal: AbortSignal.any([abortController.signal, ...(request.abortSignal ? [request.abortSignal] : [])]),
-        }); } finally { runCard?.setPhase?.("working"); }
-      },
-      instructions: larkAgentInstructions({
-        engine: cfg.engine,
-        claudeChrome: cfg.claudeChrome,
-        timezone: cfg.timezone,
-        context: "card",
-      }),
-      turnInstructions: larkMediaTaskInstruction(input.text),
-      onEngineEvent: handleEngineEvent,
-    });
+        text: input.text,
+        files: [],
+        requestOutputDir,
+        workspaceOverride,
+        abortSignal: abortController.signal,
+        onApprovalRequest: async (request) => {
+          runCard?.setPhase?.(request.toolName === "AskUserQuestion" ? "waiting_answer" : "waiting_approval");
+          try { return await requestCoreApproval({
+          channel: input.channel,
+          runtime: input.runtime,
+          chatId: input.chatId,
+          conversationKey: input.conversationKey,
+          bridgeChatType: input.bridgeChatType,
+          requesterUserId: input.userId,
+          replyTo: input.replyTo,
+          replyInThread: input.replyInThread,
+          locale,
+          request,
+          abortSignal: abortController.signal,
+          engineAbortSignal: request.abortSignal ? AbortSignal.any([request.abortSignal, choiceEngineAbort.signal]) : choiceEngineAbort.signal,
+          }); } finally { runCard?.setPhase?.("working"); }
+        },
+        instructions: larkAgentInstructions({
+          engine: cfg.engine,
+          claudeChrome: cfg.claudeChrome,
+          timezone: cfg.timezone,
+          context: "card",
+        }),
+        turnInstructions: larkMediaTaskInstruction(input.text),
+        onEngineEvent: handleEngineEvent,
+      });
+    } finally {
+      if (!abortController.signal.aborted) choiceEngineAbort.abort(new Error("engine_abandoned"));
+    }
     await recordBridgeTurnUsage(input.stateDir, result.usage, cfg.budgetUsd);
     generatedText = runCard?.resolveFinalText(result.text) ?? result.text;
     // Keep the run visibly delivering until files and other post-turn output
@@ -3134,40 +3677,47 @@ async function runCoreArchiveContinueCardAction(input: {
       }
     };
     workflowOutcome = "failed";
-    const result = await input.bridge.handleAuthorizedMessage({
-      disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
-      chatId: coreAccessChatIdFromConversationKey(input.conversationKey),
-      userId: input.userId,
-      chatType: input.bridgeChatType,
-      conversationKey: input.conversationKey,
-      locale,
-      text: workflowResult.text,
-      files: workflowResult.files,
-      requestOutputDir,
-      workspaceOverride,
-      abortSignal: abortController.signal,
-      onApprovalRequest: async (request) => await requestCoreApproval({
-        channel: input.channel,
-        runtime: input.runtime,
-        chatId: input.chatId,
+    const archiveEngineAbort = new AbortController();
+    let result: Awaited<ReturnType<CoreBridgeLike["handleAuthorizedMessage"]>>;
+    try {
+      result = await input.bridge.handleAuthorizedMessage({
+        disableRuntimeTimeout: cfg.disableRuntimeTimeout === true,
+        chatId: coreAccessChatIdFromConversationKey(input.conversationKey),
+        userId: input.userId,
+        chatType: input.bridgeChatType,
         conversationKey: input.conversationKey,
-        bridgeChatType: input.bridgeChatType,
-        requesterUserId: input.userId,
-        replyTo: input.replyTo,
-        replyInThread: input.replyInThread,
         locale,
-        request,
-        abortSignal: AbortSignal.any([abortController.signal, ...(request.abortSignal ? [request.abortSignal] : [])]),
-      }),
-      instructions: larkAgentInstructions({
-        engine: cfg.engine,
-        claudeChrome: cfg.claudeChrome,
-        timezone: cfg.timezone,
-        context: "card",
-      }),
-      turnInstructions: larkMediaTaskInstruction(workflowResult.text),
-      onEngineEvent: handleEngineEvent,
-    });
+        text: workflowResult.text,
+        files: workflowResult.files,
+        requestOutputDir,
+        workspaceOverride,
+        abortSignal: abortController.signal,
+        onApprovalRequest: async (request) => await requestCoreApproval({
+          channel: input.channel,
+          runtime: input.runtime,
+          chatId: input.chatId,
+          conversationKey: input.conversationKey,
+          bridgeChatType: input.bridgeChatType,
+          requesterUserId: input.userId,
+          replyTo: input.replyTo,
+          replyInThread: input.replyInThread,
+          locale,
+          request,
+          abortSignal: abortController.signal,
+          engineAbortSignal: request.abortSignal ? AbortSignal.any([request.abortSignal, archiveEngineAbort.signal]) : archiveEngineAbort.signal,
+        }),
+        instructions: larkAgentInstructions({
+          engine: cfg.engine,
+          claudeChrome: cfg.claudeChrome,
+          timezone: cfg.timezone,
+          context: "card",
+        }),
+        turnInstructions: larkMediaTaskInstruction(workflowResult.text),
+        onEngineEvent: handleEngineEvent,
+      });
+    } finally {
+      if (!abortController.signal.aborted) archiveEngineAbort.abort(new Error("engine_abandoned"));
+    }
     await recordBridgeTurnUsage(input.stateDir, result.usage, cfg.budgetUsd);
     const delivery = await deliverCoreResponse({
       channel: input.channel,
@@ -3370,9 +3920,12 @@ function cleanupPendingApproval(runtime: CoreServiceRuntime, requestId: string):
     return;
   }
   runtime.pendingApprovals.delete(requestId);
-  clearTimeout(pending.timer);
+  if (pending.timer) clearTimeout(pending.timer);
   if (pending.abortSignal && pending.abortHandler) {
     pending.abortSignal.removeEventListener("abort", pending.abortHandler);
+  }
+  if (pending.engineAbortSignal && pending.engineAbortHandler) {
+    pending.engineAbortSignal.removeEventListener("abort", pending.engineAbortHandler);
   }
 }
 

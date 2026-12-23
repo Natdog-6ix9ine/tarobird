@@ -833,8 +833,15 @@ export class PiRpcAdapter implements CodexAdapter {
     turn.scope.signal.addEventListener("abort", () => input.abortSignal?.removeEventListener("abort", stop), { once: true });
     if (this.turnRuntimeLimitMs && !input.disableRuntimeTimeout) {
       const limit = this.turnRuntimeLimitMs;
-      turn.turnTimer = setTimeout(() => { turn.timedOut = `Pi turn timed out after ${minutes(limit)}`; void this.stopTurn(turn); }, limit);
-      turn.turnTimer.unref?.();
+      const armTurnLimit = (delayMs: number) => {
+        turn.turnTimer = setTimeout(() => {
+          if (turn.humanWaits > 0) { armTurnLimit(Math.min(limit, 60_000)); return; }
+          turn.timedOut = `Pi turn timed out after ${minutes(limit)}`;
+          void this.stopTurn(turn);
+        }, delayMs);
+        turn.turnTimer.unref?.();
+      };
+      armTurnLimit(limit);
     }
     this.noteActivity(turn);
     // An abort that came before the listener was attached is never delivered to it.

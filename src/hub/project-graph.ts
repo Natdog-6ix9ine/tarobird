@@ -373,16 +373,40 @@ export async function advanceProjectGraph(run: GraphRun, conversationId: string,
         return;
       }
       const reply = await messages.waitHandoff(run.ownerId, conversationId, identity, guard, true);
-      const queuedAt = current.queuedAt! + (current.attentionAt === undefined ? 0 : Math.max(0, now - current.attentionAt));
+      const replyAttentionCreatedAt = (reply.attention as { createdAt?: number } | undefined)?.createdAt;
+      const wasAwaitingHuman = Boolean(
+        current.attention
+        || current.attentionAt !== undefined
+        || (current.review && !current.review.result.retired && (current.review.result.state === "escalate" || current.review.reconciling)),
+      );
+      const isAwaitingHuman = !stopping && Boolean(
+        reply.attention
+        || current.attention?.reconciling
+        || (current.review && !current.review.result.retired && current.review.reconciling),
+      );
+      const humanWaitStart = current.attentionAt !== undefined
+        ? current.attentionAt
+        : reply.attention
+          ? Math.min(now, Math.max(current.queuedAt!, replyAttentionCreatedAt ?? now))
+          : undefined;
+      const queuedAt = wasAwaitingHuman && !isAwaitingHuman
+        ? now
+        : current.queuedAt! + (humanWaitStart === undefined ? 0 : Math.max(0, now - humanWaitStart));
+      const cleanAttention = reply.attention
+        ? (() => {
+          const { createdAt: _createdAt, ...visibleAttention } = reply.attention as typeof reply.attention & { createdAt?: number };
+          return visibleAttention;
+        })()
+        : undefined;
       const settled = { ...current, request: identity.requestId, queuedAt, attention: undefined, attentionAt: undefined, stoppingAt: undefined };
       if (reply.status === "pending") {
         if (stopExpired) { update(index, { ...settled, state: "paused", issue: "stop_unconfirmed" }); return; }
-        if (!reply.attention && !stopping && now - queuedAt > deadline) {
+        if (!isAwaitingHuman && !stopping && now - queuedAt > deadline) {
           update(index, { ...settled, state: "paused", issue: "step_timeout" }); return;
         }
         const attempts = (current.attempts ?? 0) + 1;
-        update(index, { ...settled, attempts, stoppingAt, attention: stopping ? undefined : reply.attention, attentionAt: reply.attention ? now : undefined,
-          startedAt: current.startedAt ?? (reply.active ? now : undefined), nextAt: now + (reply.attention || draining ? 1500 : Math.min(5000, 1000 * 2 ** Math.min(4, attempts))) });
+        update(index, { ...settled, attempts, stoppingAt, attention: stopping ? undefined : cleanAttention, attentionAt: isAwaitingHuman ? now : undefined,
+          startedAt: current.startedAt ?? (reply.active ? now : undefined), nextAt: now + (isAwaitingHuman || draining ? 1500 : Math.min(5000, 1000 * 2 ** Math.min(4, attempts))) });
         return;
       }
       const done = { ...settled, finishedAt: now, result: reply.text, recovering: undefined, feedback: undefined };

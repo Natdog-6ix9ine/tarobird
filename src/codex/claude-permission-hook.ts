@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 import type { EngineApprovalDecision, EngineApprovalRequest } from "./adapter.js";
+import { APPROVAL_BRIDGE_HEARTBEAT_MS } from "../core/shared/approval-timeouts.js";
 
 export const CLAUDE_PERMISSION_HOOK_PATH = "/claude-permission";
 export const CLAUDE_PERMISSION_MCP_SERVER_NAME = "cctb_approval";
@@ -67,6 +68,13 @@ export function resolveClaudePermissionMcpServerInvocation(): ClaudePermissionMc
   }
 
   const tsPath = fileURLToPath(new URL("./claude-permission-mcp-server.ts", import.meta.url));
+  const localTsxCli = path.resolve(process.cwd(), "node_modules/tsx/dist/cli.mjs");
+  if (existsSync(tsPath) && existsSync(localTsxCli)) {
+    return {
+      command: process.execPath,
+      args: [localTsxCli, tsPath],
+    };
+  }
   const localTsx = path.resolve(process.cwd(), "node_modules/.bin/tsx");
   if (existsSync(tsPath) && existsSync(localTsx)) {
     return {
@@ -192,6 +200,8 @@ export async function startClaudePermissionHookServer(
   const hookPath = `${CLAUDE_PERMISSION_HOOK_PATH}/${token}`;
 
   const server = createServer(async (request, response) => {
+    request.socket.setTimeout(0);
+    request.socket.setKeepAlive(true, APPROVAL_BRIDGE_HEARTBEAT_MS);
     const requestPath = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     if (request.method !== "POST" || requestPath !== hookPath) {
       writeJson(response, 404, { error: "not found" });
@@ -206,10 +216,42 @@ export async function startClaudePermissionHookServer(
       return;
     }
 
+    const requestAbortController = new AbortController();
+    const forwardServerAbort = () => requestAbortController.abort();
+    approvalAbortController.signal.addEventListener("abort", forwardServerAbort, { once: true });
+    let responseFinished = false;
+    response.on("close", () => {
+      if (!responseFinished) {
+        requestAbortController.abort(new Error("claude_permission_client_disconnected"));
+      }
+    });
+    // Begin a chunked 200 JSON response immediately and emit periodic leading
+    // whitespace heartbeats so HTTP clients (including fetch/undici) and OS
+    // sockets never drop during arbitrarily long owner approval waits.
+    response.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-cache",
+      "Connection": "close",
+    });
+    const heartbeat = setInterval(() => {
+      if (!response.writableEnded && !response.destroyed) {
+        response.write(" ");
+      }
+    }, APPROVAL_BRIDGE_HEARTBEAT_MS);
+    heartbeat.unref?.();
+    const finishChunkedJson = (payload: Record<string, unknown>) => {
+      clearInterval(heartbeat);
+      approvalAbortController.signal.removeEventListener("abort", forwardServerAbort);
+      responseFinished = true;
+      if (!response.writableEnded && !response.destroyed) {
+        response.end(JSON.stringify(payload));
+      }
+    };
+
     try {
       const key = sessionApprovalKey(input);
       if (sessionApprovedKeys.has(key)) {
-        writeJson(response, 200, renderClaudePermissionPromptToolResponse({ behavior: "allow", scope: "session" }, input));
+        finishChunkedJson(renderClaudePermissionPromptToolResponse({ behavior: "allow", scope: "session" }, input));
         return;
       }
 
@@ -218,7 +260,7 @@ export async function startClaudePermissionHookServer(
       if (pending) {
         decision = await pending;
       } else {
-        const decisionPromise = onApprovalRequest(toEngineApprovalRequest(input, approvalAbortController.signal));
+        const decisionPromise = onApprovalRequest(toEngineApprovalRequest(input, requestAbortController.signal));
         pendingApprovalByKey.set(key, decisionPromise);
         try {
           decision = await decisionPromise;
@@ -229,11 +271,15 @@ export async function startClaudePermissionHookServer(
       if (decision.behavior === "allow" && decision.scope === "session") {
         sessionApprovedKeys.add(key);
       }
-      writeJson(response, 200, renderClaudePermissionPromptToolResponse(decision, input));
+      finishChunkedJson(renderClaudePermissionPromptToolResponse(decision, input));
     } catch {
-      writeJson(response, 200, renderClaudePermissionPromptToolResponse({ behavior: "deny" }, input));
+      finishChunkedJson(renderClaudePermissionPromptToolResponse({ behavior: "deny" }, input));
     }
   });
+  server.timeout = 0;
+  server.headersTimeout = 0;
+  server.requestTimeout = 0;
+  server.keepAliveTimeout = 0;
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

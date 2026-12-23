@@ -20,6 +20,7 @@ import { registerProjectWorkflowNavigator } from "./teamwork/workflow-navigation
 import { useWorkflowAttention, WorkflowInbox } from "./teamwork/WorkflowAttention.js";
 import { WorkerForm, changeWorker, deliveryExample, workerFor, type WorkerActions } from "./teamwork/ProjectWorkers.js";
 import { ProjectReviewer, type ReviewerActions } from "./teamwork/ProjectReviewer.js";
+import { ProjectObserve } from "./teamwork/ProjectObserve.js";
 import "./projects.css";
 
 /** `enabled` is the sticky navigation mode (a project Host); `live` gates network work and writes.
@@ -416,6 +417,8 @@ function WorkflowOverview({ center, project, show, actions, example, configure, 
       <small>{t("开启后，SuperAgent 会直接启动明确的工程任务，风险操作仍需审批。")}</small>
     </section>}
     {!project.archived && <ProjectReviewer key={JSON.stringify([project.id, project.approvalBotId, project.approvalMode, project.gateApprovalMode, project.approvalPolicy])}
+      project={project} actions={actions} bots={center.connection.state.bots}/>}
+    {!project.archived && <ProjectObserve key={JSON.stringify([project.id, project.observe])}
       project={project} actions={actions} bots={center.connection.state.bots}/>}
     <div className="prj-columns">
       <section><h3>{t("工程 Bot")} · {bots.length}</h3>

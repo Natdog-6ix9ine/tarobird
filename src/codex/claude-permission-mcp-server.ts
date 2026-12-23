@@ -1,6 +1,8 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { z } from "zod";
 
-import { APPROVAL_BRIDGE_FETCH_TIMEOUT_MS } from "../core/shared/approval-timeouts.js";
+import { APPROVAL_BRIDGE_HEARTBEAT_MS } from "../core/shared/approval-timeouts.js";
 
 type JsonRpcRequest = {
   jsonrpc?: string;
@@ -46,6 +48,55 @@ function sendError(id: string | number | undefined, code: number, message: strin
   }) + "\n");
 }
 
+function postJsonWithoutTimeout(urlString: string, payload: Record<string, unknown>): Promise<{ statusCode: number; bodyText: string }> {
+  return new Promise((resolve, reject) => {
+    let url: URL;
+    try {
+      url = new URL(urlString);
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    const body = JSON.stringify(payload);
+    const requestFn = url.protocol === "https:" ? httpsRequest : httpRequest;
+    const req = requestFn(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          "Connection": "keep-alive",
+        },
+      },
+      (res) => {
+        res.setEncoding("utf8");
+        let text = "";
+        res.on("data", (chunk: string) => {
+          // Heartbeat whitespace before JSON keeps the stream alive without
+          // unbounded memory growth over multi-day human waits.
+          if (!text && /^\s+$/.test(chunk)) return;
+          text += chunk;
+          if (Buffer.byteLength(text, "utf8") > 4 * 1024 * 1024) {
+            req.destroy(new Error("Approval bridge response exceeded 4 MiB."));
+          }
+        });
+        res.on("end", () => {
+          resolve({ statusCode: res.statusCode ?? 0, bodyText: text });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.setTimeout(0);
+    req.on("socket", (socket) => {
+      socket.setTimeout(0);
+      socket.setKeepAlive(true, APPROVAL_BRIDGE_HEARTBEAT_MS);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
 async function resolvePermission(args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const approvalUrl = process.env.CCTB_CLAUDE_APPROVAL_URL;
   if (!approvalUrl) {
@@ -56,23 +107,17 @@ async function resolvePermission(args: Record<string, unknown>): Promise<Record<
   }
 
   try {
-    const response = await fetch(approvalUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(args),
-      signal: AbortSignal.timeout(APPROVAL_BRIDGE_FETCH_TIMEOUT_MS),
-    });
+    const response = await postJsonWithoutTimeout(approvalUrl, args);
 
-    if (!response.ok) {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
       return {
         behavior: "deny",
-        message: `Approval bridge returned HTTP ${response.status}.`,
+        message: `Approval bridge returned HTTP ${response.statusCode}.`,
       };
     }
 
-    const payload = ApprovalBridgeResponseSchema.safeParse(await response.json());
+    const parsedJson = JSON.parse(response.bodyText.trim()) as unknown;
+    const payload = ApprovalBridgeResponseSchema.safeParse(parsedJson);
     if (payload.success) {
       return payload.data;
     }

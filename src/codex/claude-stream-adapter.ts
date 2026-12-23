@@ -486,6 +486,8 @@ type ClaudeWorker = {
   side?: ClaudeSideQuestionChannel;
   sessionApprovedKeys: Set<string>;
   pendingApprovalByKey: Map<string, Promise<EngineApprovalDecision>>;
+  /** Open owner approval/question waits; pauses the inactivity watchdog while > 0. */
+  humanApprovalWaits: number;
   control: ClaudeNativeControl;
   stopFence?: ClaudeStopFence;
   /** A turn held open while its not-yet-folded steer becomes the next native turn. */
@@ -2085,6 +2087,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       permissionMode,
       sessionApprovedKeys: new Set(),
       pendingApprovalByKey: new Map(),
+      humanApprovalWaits: 0,
       control: new ClaudeNativeControl((payload) => this.writeJson(worker, payload), (uuid, state) => this.handleCommandLifecycle(worker, uuid, state)),
       steerObservers: new Map(),
       nativeInputs: new Map(),
@@ -3641,11 +3644,16 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       if (!approvalHandler) {
         decision = { behavior: "deny" };
       } else {
+        worker.humanApprovalWaits += 1;
+        this.armTurnInactivityWatchdog(worker);
         try {
           reportAnswerProgress(taskNotificationOwner, { phase: "waiting_input" });
           decision = await approvalHandler(request);
         } catch {
           decision = { behavior: "deny" };
+        } finally {
+          worker.humanApprovalWaits = Math.max(0, worker.humanApprovalWaits - 1);
+          this.armTurnInactivityWatchdog(worker);
         }
       }
     } else if (worker.approvalMode !== "normal") {
@@ -3657,6 +3665,8 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       if (worker.sessionApprovedKeys.has(key)) {
         decision = { behavior: "allow", scope: "session" };
       } else {
+        worker.humanApprovalWaits += 1;
+        this.armTurnInactivityWatchdog(worker);
         try {
           const inFlight = worker.pendingApprovalByKey.get(key);
           if (inFlight) {
@@ -3678,6 +3688,9 @@ export class ClaudeStreamAdapter implements CodexAdapter {
           }
         } catch {
           decision = { behavior: "deny" };
+        } finally {
+          worker.humanApprovalWaits = Math.max(0, worker.humanApprovalWaits - 1);
+          this.armTurnInactivityWatchdog(worker);
         }
       }
     }
@@ -4925,6 +4938,9 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (pending.timeout) {
       clearTimeout(pending.timeout);
       pending.timeout = undefined;
+    }
+    if (worker.humanApprovalWaits > 0) {
+      return;
     }
 
     pending.timeout = setTimeout(() => {

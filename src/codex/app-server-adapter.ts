@@ -3324,6 +3324,9 @@ export class CodexAppServerAdapter implements CodexAdapter {
       signal.removeEventListener("abort", cancelWait);
       owner.interactionAbortController.signal.removeEventListener("abort", abort);
       if (this.interactiveRequests.get(request.id) === active) this.interactiveRequests.delete(request.id);
+      if (pending && this.isPendingTurnTracked(form.threadId, pending)) {
+        this.scheduleTurnInactivityTimeout(form.threadId, pending, pending.inactivityTimeoutDisabled ? null : this.turnInactivityTimeoutMs);
+      }
     }
   }
 
@@ -3391,6 +3394,9 @@ export class CodexAppServerAdapter implements CodexAdapter {
       signal.removeEventListener("abort", cancelWait);
       owner.interactionAbortController.signal.removeEventListener("abort", abort);
       if (this.interactiveRequests.get(request.id) === active) this.interactiveRequests.delete(request.id);
+      if (pending && this.isPendingTurnTracked(threadId, pending)) {
+        this.scheduleTurnInactivityTimeout(threadId, pending, pending.inactivityTimeoutDisabled ? null : this.turnInactivityTimeoutMs);
+      }
     }
   }
 
@@ -4056,18 +4062,26 @@ export class CodexAppServerAdapter implements CodexAdapter {
       };
 
       if (timeoutMs !== null) {
-        pendingTurn.timeout = setTimeout(() => {
-          abortTurn(
-            this.withDiagnostics(
-              this.withAppServerState(
-                `${turnErrorPrefix} timed out after ${Math.max(1, Math.round(timeoutMs / 60_000))} minutes`,
-                threadId,
-                pendingTurn,
+        const armTotalTurnTimeout = (remainingMs: number) => {
+          pendingTurn.timeout && clearTimeout(pendingTurn.timeout);
+          pendingTurn.timeout = setTimeout(() => {
+            if (this.hasActiveInteractiveRequest(threadId)) {
+              armTotalTurnTimeout(Math.min(timeoutMs, 60_000));
+              return;
+            }
+            abortTurn(
+              this.withDiagnostics(
+                this.withAppServerState(
+                  `${turnErrorPrefix} timed out after ${Math.max(1, Math.round(timeoutMs / 60_000))} minutes`,
+                  threadId,
+                  pendingTurn,
+                ),
+                pendingTurn.stderrOffset,
               ),
-              pendingTurn.stderrOffset,
-            ),
-          );
-        }, timeoutMs);
+            );
+          }, remainingMs);
+        };
+        armTotalTurnTimeout(timeoutMs);
       }
 
       this.pendingTurns.set(threadId, pendingTurn);
@@ -4218,6 +4232,13 @@ export class CodexAppServerAdapter implements CodexAdapter {
     );
   }
 
+  private hasActiveInteractiveRequest(threadId: string): boolean {
+    for (const entry of this.interactiveRequests.values()) {
+      if (entry.threadId === threadId && !entry.resolved) return true;
+    }
+    return false;
+  }
+
   private scheduleTurnInactivityTimeout(
     threadId: string,
     pending: PendingTurn,
@@ -4226,12 +4247,15 @@ export class CodexAppServerAdapter implements CodexAdapter {
     pending.inactivityTimeout && clearTimeout(pending.inactivityTimeout);
     pending.inactivityTimeout = undefined;
 
-    if (timeoutMs === null) {
+    if (timeoutMs === null || this.hasActiveInteractiveRequest(threadId)) {
       return;
     }
 
     pending.inactivityTimeout = setTimeout(() => {
       pending.inactivityTimeout = undefined;
+      if (this.hasActiveInteractiveRequest(threadId)) {
+        return;
+      }
       const pendingTurnState = this.pendingTurns.get(threadId);
       if (this.isPendingTurnTracked(threadId, pending)) {
         pending.lastInactivityAt = Date.now();

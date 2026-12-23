@@ -4,6 +4,7 @@ import type { Message } from "../../../src/client-protocol/index.js";
 import type { WorkflowRef } from "../../../src/client-protocol/projects.js";
 import { writeClipboardText } from "../clipboard-write.js";
 import { t } from "../i18n.js";
+import { useNeedsYouInboxContext } from "../needs-you-inbox.js";
 import { WorkflowReportsContext } from "./WorkflowReportArtifacts.js";
 import {
   annotateWorkflowReferences,
@@ -20,17 +21,27 @@ import "./workflow-ref-card.css";
 export { annotateWorkflowReferences, extractWorkflowRunIds };
 
 const ProjectBotMessageContext = createContext(false);
+const BotMessageActiveContext = createContext(false);
 
 export function ProjectBotMessageProvider({ message, children }: { message: Message; children: ReactNode }) {
   const { project } = useContext(WorkflowReportsContext);
+  const isBot = message.authorType === "bot" && !message.forwardedFrom;
   const active = Boolean(
     project
-    && message.authorType === "bot"
+    && isBot
     && message.conversationId === project.conversationId
-    && !message.forwardedFrom
     && (!project.botId || message.authorId === project.botId),
   );
-  return <ProjectBotMessageContext.Provider value={active}>{children}</ProjectBotMessageContext.Provider>;
+  return (
+    <BotMessageActiveContext.Provider value={isBot}>
+      <ProjectBotMessageContext.Provider value={active}>{children}</ProjectBotMessageContext.Provider>
+    </BotMessageActiveContext.Provider>
+  );
+}
+
+export function useBotInteractiveMarkdown(allowInteractive = true): boolean {
+  const isBot = useContext(BotMessageActiveContext);
+  return allowInteractive && isBot;
 }
 
 export function useProjectWorkflowMarkdown(allowInteractive = true): boolean {
@@ -66,10 +77,18 @@ function workflowToneLabel(tone: WorkflowCardTone, rawState?: string, runId = ""
 }
 
 export function WorkflowRefCard({ runId, workflowRef }: { runId?: string; workflowRef?: WorkflowRef }) {
-  const { project, flows, openRun } = useContext(WorkflowReportsContext);
+  const { project, flows, attention, openRun } = useContext(WorkflowReportsContext);
+  const { pendingRunIds } = useNeedsYouInboxContext();
   const resolvedRunId = workflowRef?.runId ?? runId ?? "";
   const flow = flows.find(item => item.id === resolvedRunId);
   const display = resolveWorkflowCardDisplay(resolvedRunId, flow, workflowRef, project?.id);
+  const hasPendingAttention = Boolean(
+    attention?.some(item => item.flowId === resolvedRunId && item.review?.state !== "pending"),
+  );
+  const needsYou = Boolean(
+    resolvedRunId
+    && (pendingRunIds.has(resolvedRunId) || display.tone === "approval" || hasPendingAttention),
+  );
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -96,7 +115,7 @@ export function WorkflowRefCard({ runId, workflowRef }: { runId?: string; workfl
   const tooltip = `${summary} (${resolvedRunId})`;
 
   return (
-    <span className="wf-ref-card" data-state={display.tone} data-workflow-run-id={resolvedRunId}>
+    <span className="wf-ref-card" data-state={display.tone} data-needs-you={needsYou || undefined} data-workflow-run-id={resolvedRunId}>
       <button
         type="button"
         className="wf-ref-open"
@@ -128,6 +147,7 @@ export function WorkflowRefCard({ runId, workflowRef }: { runId?: string; workfl
             <span className="wf-ref-progress">{progressText}</span>
           </>
         )}
+        {needsYou && <span className="wf-ref-needs-you">{t("待你处理")}</span>}
       </button>
       <button
         type="button"

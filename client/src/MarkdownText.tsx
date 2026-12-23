@@ -2,7 +2,15 @@ import "./reply-typography.css";
 import { WorkbenchLink } from "./WorkbenchEntry.js";
 import { useBotLabels } from "./BotReferences.js";
 import { annotateBotReferences } from "./bot-references.js";
-import { annotateWorkflowReferences, renderPendingWorkflowReferences, useProjectWorkflowMarkdown, WorkflowRefCard } from "./teamwork/WorkflowRefCard.js";
+import { annotateNeedsYouLines } from "./needs-you-inbox.js";
+import { NeedsYouChatLink, renderPendingNeedsYouLines } from "./NeedsYouInbox.js";
+import {
+  annotateWorkflowReferences,
+  renderPendingWorkflowReferences,
+  useBotInteractiveMarkdown,
+  useProjectWorkflowMarkdown,
+  WorkflowRefCard,
+} from "./teamwork/WorkflowRefCard.js";
 import { Fragment, memo, useMemo, startTransition, useEffect, useRef, useState, type ReactElement } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
@@ -32,6 +40,8 @@ const components: Components = {
   span: (props) => {
     const runId = (props as { "data-workflow-run-id"?: string })["data-workflow-run-id"];
     if (runId) return <WorkflowRefCard runId={runId} />;
+    const needsYouQuery = (props as { "data-needs-you-query"?: string })["data-needs-you-query"];
+    if (needsYouQuery) return <NeedsYouChatLink query={needsYouQuery}>{props.children}</NeedsYouChatLink>;
     return <span {...props} />;
   },
   table: MarkdownTable,
@@ -47,6 +57,8 @@ const previewComponents: Components = {
   span: (props) => {
     const runId = (props as { "data-workflow-run-id"?: string })["data-workflow-run-id"];
     if (runId) return <span>{runId}</span>;
+    const needsYouQuery = (props as { "data-needs-you-query"?: string })["data-needs-you-query"];
+    if (needsYouQuery) return <span>{props.children}</span>;
     return <span {...props} />;
   },
   table: ({ children }) => <div className="table-scroll"><table>{children}</table></div>,
@@ -56,14 +68,18 @@ const TreeChunk = memo(function TreeChunk({ chunk, preview }: { chunk: Chunk; pr
   useLocale();
   const labels = useBotLabels();
   const workflowRefs = useProjectWorkflowMarkdown(!preview);
+  const botInteractive = useBotInteractiveMarkdown(!preview);
   const tree = useMemo(() => {
-    const annotated = annotateBotReferences(chunk.tree, labels);
-    return workflowRefs ? annotateWorkflowReferences(annotated) : annotated;
-  }, [chunk.tree, labels, workflowRefs]);
+    let annotated = annotateBotReferences(chunk.tree, labels);
+    if (workflowRefs) annotated = annotateWorkflowReferences(annotated);
+    if (botInteractive) annotated = annotateNeedsYouLines(annotated);
+    return annotated;
+  }, [chunk.tree, labels, workflowRefs, botInteractive]);
   return <div className="markdown-chunk">{toJsxRuntime(tree, { Fragment, jsx, jsxs, components: preview ? previewComponents : components, ignoreInvalidStyle: true }) as ReactElement}</div>;
 });
 function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) {
   const workflowRefs = useProjectWorkflowMarkdown(!preview);
+  const botInteractive = useBotInteractiveMarkdown(!preview);
   const [initial] = useState(() => cachedMarkdown(text));
   const job = useRef<ReturnType<typeof createMarkdownJob> | null>(null); const previous = useRef<Chunk[]>(initial ?? []);
   const paintFrame = useRef<number | undefined>(undefined), shown = useRef(initial?.length ?? 0), paintRevision = useRef(0);
@@ -93,11 +109,18 @@ function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) 
   }, [text]);
   // If a platform blocks workers, preserve readable escaped content instead of
   // stalling the composer with a synchronous full-document parse.
-  if (failed || !chunks.length) return <><div className="markdown-pending">{workflowRefs ? renderPendingWorkflowReferences(text) : text}</div>{failed && <button type="button" className="markdown-retry" title={t("重新加载此消息的排版")} onClick={event => {
+  if (failed || !chunks.length) {
+    const fallbackBody = botInteractive
+      ? renderPendingNeedsYouLines(text, workflowRefs ? renderPendingWorkflowReferences : undefined)
+      : workflowRefs
+        ? renderPendingWorkflowReferences(text)
+        : text;
+    return <><div className="markdown-pending">{fallbackBody}</div>{failed && <button type="button" className="markdown-retry" title={t("重新加载此消息的排版")} onClick={event => {
     const root = event.currentTarget.closest<HTMLElement>(".markdown");
     if (root) { root.tabIndex = -1; root.addEventListener("blur", () => root.removeAttribute("tabindex"), { once: true }); root.focus({ preventScroll: true }); }
     cancelPaint(); shown.current = 0; setChunks([]); setFailed(false); job.current?.retry();
   }}><RotateCw size={14}/>{t("恢复排版")}</button>}</>;
+  }
   return <>{chunks.map((chunk, index) => <TreeChunk key={index} chunk={chunk} preview={preview}/>)}</>;
 }
 export const MarkdownText = memo(function MarkdownText({ text, preview, reply = false }: { text: string; preview?: boolean; reply?: boolean }) {

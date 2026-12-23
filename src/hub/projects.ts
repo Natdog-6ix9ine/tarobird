@@ -6,7 +6,7 @@ import { createBotSchema, type CreateBotInput } from "../client-protocol/bots.js
 import { projectBotCommandSchema, projectFlowCommandSchema, type ProjectFlowCommand, type ProjectRunPlan } from "../client-protocol/projects.js";
 import { readValidatedConfigFile } from "../state/instance-config.js";
 import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controller.js";
-import { effectiveProjectGateMode, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, projectSchema, projectWorkerLabel, type CreateProject, type Project, type ProjectEdit, type ProjectBotCommand, type ProjectWorker } from "../client-protocol/projects.js";
+import { effectiveProjectGateMode, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, PROJECT_OBSERVE_DEFAULT_INTERVAL_MINUTES, projectSchema, projectWorkerLabel, type CreateProject, type Project, type ProjectEdit, type ProjectBotCommand, type ProjectWorker } from "../client-protocol/projects.js";
 import { replaceBotPersona, superAgentPersona, withBotInstructions, writeBotInstructions } from "../runtime/bot-instructions.js";
 import { REVIEWER_BOT_PERSONA } from "./guardian-policy.js";
 import { enforcePlanGates } from "./plan-risk.js";
@@ -415,6 +415,28 @@ export class Projects {
           gateApprovalMode: nextGateMode,
           approvalPolicy: nextApprovalPolicy,
           ...(policyChanged ? { policyGeneration: (current.policyGeneration ?? 0) + 1 } : {}),
+        });
+      }
+      if (input.action === "observe") {
+        await requireOwnerDecision();
+        const selected = input.botId === null
+          ? undefined
+          : input.botId ?? current.observe?.botId;
+        if (selected) {
+          const alive = projectHasWorker(current, selected) && await this.store.db.get(
+            "SELECT 1 FROM bots b JOIN managed_bots m ON m.bot_id=b.id WHERE b.id=? AND m.owner_id=? AND b.deleted_at IS NULL AND COALESCE(b.role,'') NOT IN ('worker','dispatcher')",
+            [selected, owner]);
+          if (!alive) throw new HubError("project_bot_not_found", 409);
+        }
+        const previous = current.observe;
+        return this.write(owner, {
+          ...current,
+          observe: {
+            enabled: input.enabled,
+            ...(selected ? { botId: selected } : {}),
+            intervalMinutes: input.intervalMinutes ?? previous?.intervalMinutes ?? PROJECT_OBSERVE_DEFAULT_INTERVAL_MINUTES,
+            ...(previous?.lastRunAt !== undefined ? { lastRunAt: previous.lastRunAt } : {}),
+          },
         });
       }
       if (input.action === "create") {

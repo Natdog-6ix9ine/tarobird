@@ -2697,6 +2697,7 @@ async function runNormalizedCoreMessage(
         };
         const resolveFinalText = async (text: string): Promise<string> => cleanAppDeliveryText(resolveRunCardFinalText(text));
         const deliveryPreflight = { stateDir: input.stateDir, requestOutputDir, workspaceOverride };
+        let activeTurnEngineAbort = new AbortController();
         const bridgeTurnInput: Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0] = {
           chatId: normalized.bridgeAccessChatId,
           userId: normalized.bridgeUserId,
@@ -2729,7 +2730,8 @@ async function runNormalizedCoreMessage(
             replyInThread: Boolean(normalized.threadId),
             locale,
             request,
-            abortSignal: AbortSignal.any([runController.signal, ...(request.abortSignal ? [request.abortSignal] : [])]),
+            abortSignal: runController.signal,
+            engineAbortSignal: request.abortSignal ? AbortSignal.any([request.abortSignal, activeTurnEngineAbort.signal]) : activeTurnEngineAbort.signal,
           }); } finally { runCard?.setPhase?.("working"); }
           },
           onEngineEvent: handleInitialEngineEvent,
@@ -2757,6 +2759,7 @@ async function runNormalizedCoreMessage(
         const runBridgeTurn = async (turnInput: Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0]) => {
           const attempt = ++nativeGoalAttempt;
           nativeGoalAttemptOpen = true;
+          const attemptEngineAbort = activeTurnEngineAbort = new AbortController();
           try {
             const response = await withProjectReviewIsolation(normalized.botSource?.requestId, cfg.engine, () => input.bridge.handleAuthorizedMessage({ ...turnInput,
               ...(cfg.engine === "claude" ? { onNativeGoal: (update: ClaudeNativeGoalUpdate) => {
@@ -2785,6 +2788,7 @@ async function runNormalizedCoreMessage(
             return response;
           } finally {
             if (attempt === nativeGoalAttempt) nativeGoalAttemptOpen = false;
+            if (!runController.signal.aborted) attemptEngineAbort.abort(new Error("engine_abandoned"));
           }
         };
         runCard?.beginAnswerAttempt();

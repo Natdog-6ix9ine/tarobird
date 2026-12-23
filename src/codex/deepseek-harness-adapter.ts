@@ -246,6 +246,7 @@ type PendingTurn = {
   abortListener?: () => void;
   hardTimeout?: ReturnType<typeof setTimeout>;
   inactivityTimeout?: ReturnType<typeof setTimeout>;
+  humanApprovalWaits?: number;
   lastActivityAt: number;
   timeoutsDisabled: boolean;
 };
@@ -2891,6 +2892,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     if (hasLiveOwner() && grantKey && grants?.has(grantKey)) {
       decision = { behavior: "allow", scope: "session" };
     } else if (pending?.input.onApprovalRequest) {
+      pending.humanApprovalWaits = (pending.humanApprovalWaits ?? 0) + 1;
+      this.scheduleInactivityTimeout(pending);
       try {
         await this.emit(pending, {
           type: "permission_request",
@@ -2913,6 +2916,9 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         );
       } catch {
         decision = { behavior: "deny" };
+      } finally {
+        pending.humanApprovalWaits = Math.max(0, (pending.humanApprovalWaits ?? 1) - 1);
+        this.noteTurnActivity(pending);
       }
     } else if (watcher?.onApprovalRequest) {
       try {
@@ -2995,6 +3001,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     }
     let decision: EngineApprovalDecision = { behavior: "deny" };
     if (pending?.input.onApprovalRequest) {
+      pending.humanApprovalWaits = (pending.humanApprovalWaits ?? 0) + 1;
+      this.scheduleInactivityTimeout(pending);
       try {
         await this.emit(pending, { type: "permission_request", toolName: "AskUserQuestion", toolInput: { questions }, sessionId });
         decision = await this.waitForPendingOperation(
@@ -3010,6 +3018,9 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
         );
       } catch {
         decision = { behavior: "deny" };
+      } finally {
+        pending.humanApprovalWaits = Math.max(0, (pending.humanApprovalWaits ?? 1) - 1);
+        this.noteTurnActivity(pending);
       }
     } else if (watcher?.onApprovalRequest) {
       try {
@@ -3468,14 +3479,21 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       return;
     }
     if (this.turnTimeoutMs !== null) {
-      pending.hardTimeout = setTimeout(() => {
-        pending.hardTimeout = undefined;
-        this.cancelTimedOutTurn(
-          pending,
-          `DeepSeek Harness turn timed out after ${formatTimeoutMinutes(this.turnTimeoutMs!)}`,
-        );
-      }, this.turnTimeoutMs);
-      pending.hardTimeout.unref?.();
+      const armHardTimeout = (delayMs: number) => {
+        pending.hardTimeout = setTimeout(() => {
+          pending.hardTimeout = undefined;
+          if ((pending.humanApprovalWaits ?? 0) > 0) {
+            armHardTimeout(Math.min(this.turnTimeoutMs!, 60_000));
+            return;
+          }
+          this.cancelTimedOutTurn(
+            pending,
+            `DeepSeek Harness turn timed out after ${formatTimeoutMinutes(this.turnTimeoutMs!)}`,
+          );
+        }, delayMs);
+        pending.hardTimeout.unref?.();
+      };
+      armHardTimeout(this.turnTimeoutMs);
     }
     this.scheduleInactivityTimeout(pending);
   }
@@ -3497,6 +3515,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       pending.settled
       || pending.timeoutsDisabled
       || this.inactivityTimeoutMs === null
+      || (pending.humanApprovalWaits ?? 0) > 0
       || pending.outstandingToolCalls.size > 0
       || pending.liveJobs.size > 0
       || pending.liveSubagents.size > 0
@@ -3509,6 +3528,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       pending.inactivityTimeout = undefined;
       if (
         pending.settled
+        || (pending.humanApprovalWaits ?? 0) > 0
         || pending.outstandingToolCalls.size > 0
         || pending.liveJobs.size > 0
         || pending.liveSubagents.size > 0

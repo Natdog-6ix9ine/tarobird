@@ -10,6 +10,7 @@ import { nativeInputProgressSchema } from "../client-protocol/native-input.js";
 import { steeringApplicationSchema } from "../client-protocol/steering-outcome.js";
 import { deletedMessage, deleteMessagesSchema, personalMessageEvent, messageEventId } from "../client-protocol/message-deletion.js";
 import { MAX_CLEAR_MESSAGES, MESSAGE_CLEAR_ACTIVE, clearMessagesInputSchema, hasPendingCardAction, type ClearMessagesInput, type ClearMessagesPlan, type ClearMessagesResult } from "../client-protocol/message-clear.js";
+import { appApprovalMetaSchema } from "../client-protocol/approval-card-meta.js";
 import { isRunActive, anyRun, nativeRun, scopedJournal, runSummarySchema, hasFoldedScopedRun } from "../client-protocol/run.js";
 import { RUN_PLAN_ACTIVITY, runPlanActivity, runPlanPreview } from "../client-protocol/run-plan.js";
 import { runChangesSummarySchema } from "../client-protocol/run-changes.js";
@@ -1421,6 +1422,36 @@ export class HubStore {
     });
   }
   messageForUser(userId: string, id: string): Promise<Message> { return this.db.serial(async () => { const row = await this.db.get<MessageRow>("SELECT * FROM messages WHERE id=? AND NOT EXISTS(SELECT 1 FROM message_deletions d WHERE d.message_id=messages.id AND d.user_id=?)", [id, userId]); if (!row) throw new HubError("message_not_found", 404); await this.requireMember(userId, row.conversation_id); return this.decodeMessage(row); }); }
+  async abandonedApprovalRetrySource(userId: string, conversationId: string, replyTo?: string): Promise<Message | undefined> {
+    if (!replyTo) return;
+    const row = await this.db.get<MessageRow>(`SELECT m.* FROM messages m JOIN conversations c ON c.id=m.conversation_id
+      WHERE m.id=? AND m.conversation_id=? AND c.type='direct' AND c.origin IS NULL AND c.archived=0
+        AND m.author_type='user' AND m.author_id=? AND m.status!='deleted'
+        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id=m.id AND d.user_id=?)`,
+    [replyTo, conversationId, userId, userId]);
+    if (!row) return;
+    const source = this.decodeMessage(row);
+    if (source.botSource || source.groupDiscussion || source.forwardedFrom || source.historyContext || row.workbench_receipt_json
+      || source.blocks.some(block => block.type !== "text" && !("attachmentId" in block))) return;
+    return source;
+  }
+  async settleAbandonedApprovalInTransaction(old: Message, requestId: string, kind: "approval" | "question", deviceId: string, retry: boolean): Promise<HubEvent> {
+    const blocks: Block[] = old.blocks.map(block => {
+      if (block.type !== "card") return block;
+      const meta = appApprovalMetaSchema.safeParse(block.extra?.appApproval);
+      if (!meta.success || meta.data.state !== "engine_abandoned" || meta.data.requestId !== requestId) return block;
+      return {
+        ...block,
+        title: retry ? "已重新发起" : "不再执行",
+        elements: [{ type: "markdown", text: retry ? "已重新发起原请求。" : "此项已关闭。" }],
+        extra: { ...block.extra, appApproval: { ...meta.data, kind, state: retry ? "answered" : "cancelled", answeredBy: deviceId, answeredAt: Date.now() } },
+      };
+    });
+    if (blocks.every((block, index) => block === old.blocks[index])) throw new HubError("action_unavailable", 409);
+    const message = { ...old, blocks, version: old.version + 1 };
+    await this.saveMessage(message);
+    return this.append(message.conversationId, "message.updated", message);
+  }
   /** Queue operations already hold the database transaction and emit only after commit. */
   async queuedMessageInTransaction(id: string): Promise<Message> {
     const row = await this.db.get<MessageRow>("SELECT * FROM messages WHERE id=?", [id]);
@@ -1597,10 +1628,118 @@ export class HubStore {
         const message = this.interruptedRunMessage(old, "interrupted", "处理因实例重启而中断，以上内容已保留，待确认操作已关闭。", true);
         await this.saveMessage(message); events.push(await this.append(message.conversationId, "message.updated", message));
       }
+      const orphanApprovalRows = await this.db.all<MessageRow>(`SELECT m.* FROM messages m JOIN conversation_members cm
+        ON cm.conversation_id=m.conversation_id AND cm.member_type='bot' AND cm.member_id=m.author_id
+        WHERE m.author_id=? AND m.author_type='bot' AND m.status IN ('pending','streaming','complete')
+        AND m.created_at < ?
+        AND (instr(m.blocks_json,'cctb_lark')>0 OR instr(m.blocks_json,'tarocub_questions')>0)
+        AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.reply_to AND d.bot_id=m.author_id AND d.status='pending')`, [botId, before]);
+      for (const row of orphanApprovalRows) {
+        if (await isPendingContinuation(row.conversation_id, row.id)) continue;
+        const old = this.decodeMessage(row);
+        if (!hasPendingCardAction(old.blocks)) continue;
+        const message = this.abandonedApprovalMessage(old);
+        if (!message) continue;
+        await this.saveMessage(message);
+        events.push(await this.append(message.conversationId, "message.updated", message));
+      }
       if (events.length) await this.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)", [Date.now(), botId, "runs.recovered", JSON.stringify({ before, settled: events.length })]);
       return events;
     });
     for (const event of events) this.emit(event);
+  }
+  private abandonedApprovalMessage(old: Message): Message | undefined {
+    let requestId: string | undefined;
+    let kind: "approval" | "question" = "approval";
+    const findMeta = (elements: CardElement[]) => {
+      for (const el of elements) {
+        if (el.type === "form" && el.extra?.tarocub_questions && typeof el.extra.tarocub_questions === "object") {
+          const q = el.extra.tarocub_questions as { requestId?: unknown };
+          if (typeof q.requestId === "string" && q.requestId) { requestId ??= q.requestId; kind = "question"; }
+        }
+        if (el.type === "button" && el.value && typeof el.value === "object" && !Array.isArray(el.value)) {
+          const val = el.value as Record<string, unknown>;
+          if (typeof val.requestId === "string" && val.requestId) {
+            requestId ??= val.requestId;
+            if (val.cctb_lark === "ask_user_question") kind = "question";
+          }
+        }
+        if (el.children?.length) findMeta(el.children);
+      }
+    };
+    for (const block of old.blocks) {
+      if (block.type === "card") {
+        const meta = appApprovalMetaSchema.safeParse(block.extra?.appApproval);
+        if (meta.success) { requestId ??= meta.data.requestId; kind = meta.data.kind; }
+        findMeta(block.elements);
+      }
+    }
+    if (!requestId) return undefined;
+    const notice = "⚠️ 引擎已放弃等待，回复后会重新发起";
+    const stripInteractiveButtons = (elements: CardElement[]): CardElement[] =>
+      elements.flatMap((el) => {
+        if (el.type === "button" && el.value && typeof el.value === "object" && !Array.isArray(el.value)) {
+          const val = el.value as Record<string, unknown>;
+          if (val.cctb_lark === "approval" || val.cctb_lark === "ask_user_question") return [];
+        }
+        if (el.type === "form") return [{ ...el, disabled: true }];
+        if (el.children?.length) {
+          const kept = stripInteractiveButtons(el.children);
+          return kept.length ? [{ ...el, children: kept }] : [];
+        }
+        return [el];
+      });
+    let updatedCard = false;
+    const blocks: Block[] = old.blocks.map((block) => {
+      if (block.type !== "card" || updatedCard) return block;
+      if (!hasPendingCardAction([block])) return block;
+      updatedCard = true;
+      const existingMeta = appApprovalMetaSchema.safeParse(block.extra?.appApproval);
+      const preserved = stripInteractiveButtons(block.elements);
+      const retryButton: CardElement = {
+        type: "button",
+        id: "approval_retry",
+        actionId: "approval_retry",
+        style: "primary",
+        text: "重新发起",
+        value: {
+          cctb_lark: "approval_retry",
+          requestId: requestId!,
+          ...(old.replyTo ? { replyTo: old.replyTo } : {}),
+        },
+      };
+      const dismissButton: CardElement = {
+        type: "button",
+        id: "approval_dismiss",
+        actionId: "approval_dismiss",
+        style: "default",
+        text: "不再执行",
+        value: {
+          cctb_lark: "approval_dismiss",
+          requestId: requestId!,
+          ...(old.replyTo ? { replyTo: old.replyTo } : {}),
+        },
+      };
+      return {
+        ...block,
+        title: notice,
+        elements: [
+          ...preserved,
+          { type: "markdown", text: notice },
+          { type: "columns", children: [{ type: "column", children: [retryButton] }, { type: "column", children: [dismissButton] }] },
+        ],
+        extra: {
+          ...block.extra,
+          appApproval: {
+            ...(existingMeta.success ? existingMeta.data : { version: 1 as const, requestId: requestId!, kind }),
+            state: "engine_abandoned" as const,
+            ...(old.replyTo ? { replyTo: old.replyTo } : {}),
+            createdAt: existingMeta.success && existingMeta.data.createdAt !== undefined ? existingMeta.data.createdAt : old.createdAt,
+          },
+        },
+      };
+    });
+    return updatedCard ? { ...old, version: old.version + 1, status: "complete", blocks } : undefined;
   }
   async appendBotEvent(botId: string, conversationId: string, kind: "turn.state" | "reaction", payload: unknown): Promise<void> { const event = await this.db.transaction(async () => { await this.requireBot(botId, conversationId); return this.append(conversationId, kind, payload); }); this.emit(event); }
   async markRead(userId: string, conversationId: string, seq: number, validate?: TransactionGuard): Promise<void> {

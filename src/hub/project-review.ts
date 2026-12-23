@@ -364,7 +364,7 @@ async function ensureUpgradedReviewerPersona(stateDir: string | undefined, revie
   }).catch(() => undefined);
 }
 
-async function inspectReviewerActivity(
+export async function inspectHandoffActivity(
   store: HubStore,
   owner: string,
   projectConversationId: string,
@@ -1109,7 +1109,7 @@ export async function reviewProjectCard(input: {
     const response = await messages.waitHandoff(owner, project.conversationId, identity, input.guard, true);
     if (response.attention) return persistEscalation("审批 Bot 自身需要交互，转交你处理。");
     if (response.status === "pending") return baseTask;
-    const toolCheck = await inspectReviewerActivity(store, owner, project.conversationId, project.botId, baseTask.requestId, messages, input.guard);
+    const toolCheck = await inspectHandoffActivity(store, owner, project.conversationId, project.botId, baseTask.requestId, messages, input.guard);
     if (!toolCheck.ok) {
       return persistEscalation(toolCheck.reason);
     }
@@ -1625,7 +1625,7 @@ export async function reviewProjectGate(input: {
     const response = await messages.waitHandoff(owner, project.conversationId, identity, input.guard, true);
     if (response.attention) return escalate("审批 Bot 自身需要交互，转交你处理。");
     if (response.status === "pending") return pinnedTask;
-    const toolCheck = await inspectReviewerActivity(store, owner, project.conversationId, project.botId, pinnedTask.requestId, messages, input.guard);
+    const toolCheck = await inspectHandoffActivity(store, owner, project.conversationId, project.botId, pinnedTask.requestId, messages, input.guard);
     if (!toolCheck.ok) {
       return escalate(toolCheck.reason);
     }

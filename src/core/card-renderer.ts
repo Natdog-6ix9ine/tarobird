@@ -1,4 +1,5 @@
 import { projectApprovalCommand } from "./project-command.js";
+import type { AppApprovalMeta } from "../client-protocol/approval-card-meta.js";
 import { addCodexWebSources, renderCodexWebCitations, type CodexWebCitationOptions } from "../runtime/codex-web-citations.js";
 import { summarizeRun, type RunRecord } from "./run-record.js";
 import type { EngineStreamEvent, EngineApprovalScopes } from "../codex/adapter.js";
@@ -82,6 +83,7 @@ export interface CoreApprovalCardInput {
   locale?: Locale;
   /** When set, the card is rendered resolved (this status line replaces the buttons) — used to update the card in place after the operator decides. */
   decidedStatus?: string;
+  appApproval?: AppApprovalMeta;
 }
 
 export interface CoreQueueWaitCardInput {
@@ -2020,6 +2022,7 @@ export function renderCoreApprovalCard(input: CoreApprovalCardInput): Record<str
 
   return {
     schema: "2.0",
+    ...(channelProfile() === "gateway" && input.appApproval ? { appApproval: input.appApproval } : {}),
     config: {
       update_multi: true,
       summary: {

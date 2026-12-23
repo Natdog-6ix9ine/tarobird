@@ -1722,9 +1722,13 @@ export class AntigravityAcpAdapter implements CodexAdapter {
     turn.totalTimer.unref?.();
   }
 
-  /** Hard total turn ceiling: never re-armed indefinitely, even while a swarm is active. */
+  /** Hard total turn ceiling: pauses while waiting on an owner permission/question decision. */
   private async onTotalTimeout(turn: Turn): Promise<void> {
     if (turn.done || turn.stopRequested || turn.worker.removed) return;
+    if (turn.worker.pendingPermissions > 0) {
+      this.armTotalTimeout(turn);
+      return;
+    }
     if (turn.worker.swarm?.active && !turn.worker.swarm.stoppedByUser && !turn.worker.swarm.timedOut) {
       this.markSwarmEnded(turn.worker.swarm, "timeout", turn.worker.sessionId);
       this.clearSwarmCeilingTimer(turn.worker);

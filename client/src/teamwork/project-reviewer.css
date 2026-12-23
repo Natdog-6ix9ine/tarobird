@@ -6,8 +6,10 @@
 .prj-reviewer-fields{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:10px}
 .prj-reviewer-fields label{display:grid;min-width:0;gap:5px;font-size:13px}
 .prj-reviewer-fields .prj-reviewer-policy{grid-column:1 / -1}
-.prj-reviewer-fields select,.prj-reviewer-fields textarea{box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:8px}
+.prj-reviewer-fields select,.prj-reviewer-fields textarea,.prj-reviewer-fields input[type=number]{box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:8px}
 .prj-reviewer-fields select{text-overflow:ellipsis}
+.prj-observe-toggle{align-items:center;grid-template-columns:minmax(0,1fr) auto}
+.prj-observe-toggle input{width:auto;margin:0}
 .prj-reviewer-fields textarea{resize:vertical;font:inherit;line-height:1.45;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm)}
 .prj-reviewer p{margin:0}
 .prj-reviewer code{color:var(--text);font-size:inherit;white-space:nowrap}

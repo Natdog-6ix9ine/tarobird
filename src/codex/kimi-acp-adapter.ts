@@ -399,6 +399,7 @@ type KimiWorker = {
   ignoredHookTerminalStarts: number[];
   /** Polls the wire for Kimi-owned turns whose end produced no hook. */
   kimiTurnWatchTimer?: ReturnType<typeof setTimeout>;
+  humanApprovalWaits?: number;
   lastActivityAt: number;
   removed: boolean;
   failureError?: Error;
@@ -2745,9 +2746,18 @@ export class KimiAcpAdapter implements CodexAdapter {
         this.markActivity(worker);
       }
     });
+    const withHumanWait = async <T>(fn: () => Promise<T>): Promise<T> => {
+      worker.humanApprovalWaits = (worker.humanApprovalWaits ?? 0) + 1;
+      try {
+        return await fn();
+      } finally {
+        worker.humanApprovalWaits = Math.max(0, (worker.humanApprovalWaits ?? 1) - 1);
+        if (worker.pendingTurn) this.armInactivityTimeout(worker, worker.pendingTurn);
+      }
+    };
     const connection = acpClient()
-      .onRequest(acpMethods.client.session.requestPermission, ({ params }) => this.handlePermissionRequest(worker, params))
-      .onRequest(acpMethods.client.elicitation.create, ({ params }) => this.handleElicitationRequest(worker, params))
+      .onRequest(acpMethods.client.session.requestPermission, ({ params }) => withHumanWait(() => this.handlePermissionRequest(worker, params)))
+      .onRequest(acpMethods.client.elicitation.create, ({ params }) => withHumanWait(() => this.handleElicitationRequest(worker, params)))
       .onNotification(acpMethods.client.session.update, ({ params }) => this.queueKimiSessionUpdate(worker, params))
       .onRequest(acpMethods.client.terminal.create, ({ params }) => this.createAcpTerminal(worker, params))
       .onRequest(acpMethods.client.terminal.output, ({ params }) => this.readAcpTerminal(worker, params))
@@ -6144,11 +6154,18 @@ export class KimiAcpAdapter implements CodexAdapter {
       return;
     }
     if (this.turnTimeoutMs !== null && this.turnTimeoutMs > 0) {
-      pending.totalTimeout = setTimeout(() => {
-        const minutes = Math.max(1, Math.round(this.turnTimeoutMs! / 60_000));
-        this.requestStop(worker, pending, new Error(`Kimi ACP turn timed out after ${minutes} minutes`));
-      }, this.turnTimeoutMs);
-      pending.totalTimeout.unref?.();
+      const armTotal = (delayMs: number) => {
+        pending.totalTimeout = setTimeout(() => {
+          if ((worker.humanApprovalWaits ?? 0) > 0) {
+            armTotal(Math.min(this.turnTimeoutMs!, 60_000));
+            return;
+          }
+          const minutes = Math.max(1, Math.round(this.turnTimeoutMs! / 60_000));
+          this.requestStop(worker, pending, new Error(`Kimi ACP turn timed out after ${minutes} minutes`));
+        }, delayMs);
+        pending.totalTimeout.unref?.();
+      };
+      armTotal(this.turnTimeoutMs);
     }
     this.armInactivityTimeout(worker, pending);
   }
@@ -6166,6 +6183,10 @@ export class KimiAcpAdapter implements CodexAdapter {
       clearTimeout(pending.inactivityTimeout);
     }
     pending.inactivityTimeout = setTimeout(() => {
+      if ((worker.humanApprovalWaits ?? 0) > 0) {
+        this.armInactivityTimeout(worker, pending);
+        return;
+      }
       // An outstanding tool call IS activity, even with a silent session
       // stream. Kimi 0.31.1 does not forward AgentSwarm subagents' progress to
       // the parent session: a turn that fanned out into a swarm produced zero

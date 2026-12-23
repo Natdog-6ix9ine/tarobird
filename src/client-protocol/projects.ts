@@ -12,6 +12,17 @@ export const PROJECT_DUPLICATE_MESSAGE = "相同任务正在等待你的审批�
 export const PROJECT_HUMAN_DECISION_ERROR = "project_human_decision_required";
 export const PROJECT_HUMAN_DECISION_MESSAGE =
   "该审批只能由你本人在已配对的桌面或手机 App 的工作流待审批面板中确认。Bot 和命令行均不能代为批准或拒绝。";
+export const PROJECT_OBSERVE_DEFAULT_INTERVAL_MINUTES = 120;
+export const PROJECT_OBSERVE_MIN_INTERVAL_MINUTES = 30;
+export const PROJECT_OBSERVE_MAX_INTERVAL_MINUTES = 100_000_000;
+export const projectObserveSchema = z.strictObject({
+  enabled: z.boolean(),
+  botId: idSchema.optional(),
+  intervalMinutes: z.number().int().min(PROJECT_OBSERVE_MIN_INTERVAL_MINUTES).max(PROJECT_OBSERVE_MAX_INTERVAL_MINUTES)
+    .default(PROJECT_OBSERVE_DEFAULT_INTERVAL_MINUTES),
+  lastRunAt: z.number().int().nonnegative().optional(),
+});
+export type ProjectObserve = z.infer<typeof projectObserveSchema>;
 
 export function effectiveProjectGateMode(
   project: Pick<{ approvalBotId?: string; gateApprovalMode?: "manual" | "suggest" | "auto" }, "approvalBotId" | "gateApprovalMode">,
@@ -65,6 +76,12 @@ export const projectBotCommandSchema = z.discriminatedUnion("action", [
     gateMode: z.enum(["manual", "suggest", "auto"]).optional(),
     approvalPolicy: z.string().trim().max(PROJECT_APPROVAL_POLICY_MAX_CHARS).optional(),
   }),
+  z.strictObject({
+    action: z.literal("observe"),
+    enabled: z.boolean(),
+    botId: idSchema.nullable().optional(),
+    intervalMinutes: z.number().int().min(PROJECT_OBSERVE_MIN_INTERVAL_MINUTES).max(PROJECT_OBSERVE_MAX_INTERVAL_MINUTES).optional(),
+  }),
   z.strictObject({ action: z.literal("reuse"), botId: idSchema, approval: z.boolean() }),
   z.strictObject({ action: z.literal("share"), botId: idSchema, borrowable: z.boolean() }),
   z.strictObject({ action: z.literal("create"), requestId: idSchema, name: createBotSchema.shape.name, approval: z.boolean(), settings: workerSettings.optional(),
@@ -85,6 +102,7 @@ export const projectSchema = createProjectSchema.omit({ requestId: true }).exten
   gateApprovalMode: z.enum(["manual", "suggest", "auto"]).optional(),
   approvalPolicy: z.string().trim().max(PROJECT_APPROVAL_POLICY_MAX_CHARS).optional(),
   policyGeneration: z.number().int().nonnegative().optional(),
+  observe: projectObserveSchema.optional(),
 });
 export const projectListSchema = z.object({ items: z.array(projectSchema) });
 export const projectEditSchema = z.union([

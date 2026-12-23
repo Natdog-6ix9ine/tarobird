@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "../../src/client-protocol/index.js";
 import type { Project, ProjectFlow } from "../../src/client-protocol/projects.js";
 import { setLocale } from "../src/i18n.js";
+import { NeedsYouInboxContext } from "../src/needs-you-inbox.js";
+import { renderPendingNeedsYouLines } from "../src/NeedsYouInbox.js";
 import {
   ProjectBotMessageProvider,
   renderPendingWorkflowReferences,
@@ -143,5 +145,35 @@ describe("WorkflowRefCard rendering and live flow sync", () => {
     const doc = parseHTML(userHtml).document;
     expect(doc.querySelector(".wf-ref-card")).toBeNull();
     expect(doc.querySelector(".sample")?.textContent).toContain(SAMPLE_RUN_A);
+  });
+
+  it("shows 待你处理 tag on workflow cards with pending inbox decisions and links SA 需要你处理 lines", () => {
+    const html = renderToStaticMarkup(
+      <NeedsYouInboxContext.Provider
+        value={{
+          enabled: true,
+          openInbox: () => {},
+          pendingRunIds: new Set([SAMPLE_RUN_A]),
+          activeDecisionCount: 1,
+          snoozedDecisionCount: 0,
+        }}
+      >
+        <WorkflowReportsContext.Provider value={{ project, flows: [flow] }}>
+          <div>
+            <WorkflowRefCard runId={SAMPLE_RUN_A} />
+            <div className="sa-lines">
+              {renderPendingNeedsYouLines("交付完成\n需要你处理：审批「汇总」节点\n需要你处理：无")}
+            </div>
+          </div>
+        </WorkflowReportsContext.Provider>
+      </NeedsYouInboxContext.Provider>,
+    );
+    const doc = parseHTML(html).document;
+    const card = doc.querySelector(".wf-ref-card");
+    expect(card?.getAttribute("data-needs-you")).toBe("true");
+    expect(doc.querySelector(".wf-ref-needs-you")?.textContent).toBe("待你处理");
+    const links = doc.querySelectorAll(".nyi-chat-link");
+    expect(links.length).toBe(1);
+    expect(links[0]?.textContent).toContain("需要你处理：审批「汇总」节点");
   });
 });

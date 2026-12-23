@@ -14792,7 +14792,7 @@ describe("core service compatibility profile", () => {
     });
   });
 
-  it("flips an unanswered AskUserQuestion card to a timed-out state without claiming a default answer", async () => {
+  it("keeps an unanswered AskUserQuestion card open past 29 minutes without auto-denying or claiming a default answer", async () => {
     vi.useFakeTimers();
     try {
       const runtime = createCoreServiceRuntime();
@@ -14804,6 +14804,7 @@ describe("core service compatibility profile", () => {
           updateElement: vi.fn(async () => true),
         },
       });
+      let settled = false;
       const pending = requestCoreApproval({
         channel, runtime, chatId: "oc_chat", replyTo: "om_1",
         request: {
@@ -14815,29 +14816,41 @@ describe("core service compatibility profile", () => {
             ],
           },
         } satisfies EngineApprovalRequest,
+      }).then((decision) => {
+        settled = true;
+        return decision;
       });
-      // Let the managed-card send settle so pending.managedCard is tracked
-      // (the managed send being called isn't enough — the handle lands after the async
-      // send resolves).
       const requestId = [...runtime.pendingApprovals.keys()][0]!;
       await vi.waitFor(() => {
         expect(runtime.pendingApprovals.get(requestId)?.managedCard).toBeTruthy();
       });
 
-      await vi.advanceTimersByTimeAsync(29 * 60 * 1000 + 50);
-      // The pending resolves as deny (default path continues).
-      await expect(pending).resolves.toEqual({ behavior: "deny" });
-      // The managed card was flipped in place to the timed-out state.
-      await vi.waitFor(() => {
-        const flipped = (update.mock.calls as unknown[][]).map((call) => JSON.stringify(call[1])).join("\n");
-        expect(flipped).toContain("选择已超时");
-        expect(flipped).toContain("没有代你选择默认选项");
-      });
-      // And the audible notice says what actually happened (not just "expired").
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+      expect(settled).toBe(false);
+      expect(runtime.pendingApprovals.has(requestId)).toBe(true);
+      expect(update).not.toHaveBeenCalled();
       const texts = (channel.send.mock.calls as unknown[][])
         .map((call) => (call[1] as { text?: string }).text)
         .filter((text): text is string => typeof text === "string");
-      expect(texts.some((text) => text.includes("问题已过期") && text.includes("没有代你选择答案"))).toBe(true);
+      expect(texts.join("\n")).not.toContain("问题已过期");
+
+      await handleCoreCardAction({
+        channel,
+        runtime,
+        event: {
+          chatId: "oc_chat",
+          messageId: "om_mc",
+          operator: { openId: "ou_user" },
+          action: {
+            value: { cctb_lark: "ask_user_question", action: "form_submit", requestId },
+            form_value: { q0: "1" },
+          },
+        },
+      });
+      await expect(pending).resolves.toMatchObject({
+        behavior: "allow",
+        updatedInput: { answers: { "Which mode?": "Careful" } },
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -15510,34 +15523,43 @@ describe("core service compatibility profile", () => {
     );
   });
 
-  it("renders Lark approval timeout replies in English when Lark locale is English", async () => {
+  it("keeps Lark approvals open and renders engine abandonment in English", async () => {
     vi.useFakeTimers();
     const runtime = createCoreServiceRuntime();
     const channel = fakeChannel();
+    const engineAbort = new AbortController();
     const pending = requestCoreApproval({
       channel,
       runtime,
       chatId: "oc_chat",
       replyTo: "om_request",
       locale: "en",
+      engineAbortSignal: engineAbort.signal,
       request: {
         engine: "claude",
         toolName: "Bash",
         toolInput: { command: "npm test" },
       } satisfies EngineApprovalRequest,
     });
+    const requestId = [...runtime.pendingApprovals.keys()][0]!;
 
     try {
-      await vi.runAllTimersAsync();
-
-      await expect(pending).resolves.toEqual({ behavior: "deny" });
-      expect(channel.send).toHaveBeenCalledWith(
-        "oc_chat",
-        { text: "Approval expired (denied)." },
-        { replyTo: "om_request" },
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+      expect(runtime.pendingApprovals.has(requestId)).toBe(true);
+      expect(channel.send).not.toHaveBeenCalledWith(
+        "oc_chat", { text: "Approval expired (denied)." }, { replyTo: "om_request" },
       );
+
+      engineAbort.abort();
+      await expect(pending).resolves.toEqual({ behavior: "deny" });
+      expect(runtime.abandonedApprovals.has(requestId)).toBe(true);
+      await vi.waitFor(() => expect(channel.send).toHaveBeenCalledWith(
+        "oc_chat",
+        { text: expect.stringContaining("The engine stopped waiting; replying will re-issue the request") },
+        { replyTo: "om_request" },
+      ));
     } finally {
-      runtime.pendingApprovals.clear();
+      engineAbort.abort();
       vi.useRealTimers();
     }
   });

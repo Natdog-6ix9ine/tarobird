@@ -1307,12 +1307,12 @@ export class BotMessages {
       } satisfies OutgoingTrace);
     });
   }
-  private async findPendingApprovalInTransaction(conversationId: string, botId: string | undefined, replyTo: string | undefined, since: number, workflowOwner?: string): Promise<(BotCommPendingApproval & { version?: number }) | undefined> {
+  private async findPendingApprovalInTransaction(conversationId: string, botId: string | undefined, replyTo: string | undefined, since: number, workflowOwner?: string): Promise<(BotCommPendingApproval & { version?: number; createdAt?: number }) | undefined> {
     if (workflowOwner && botId && replyTo) {
       let before = Number.MAX_SAFE_INTEGER;
       for (;;) {
-        const row = await this.store.db.get<{ cursor: number; id: string; version: number; blocks_json: string }>(
-          `SELECT m.rowid AS cursor,m.id,m.version,m.blocks_json FROM messages m
+        const row = await this.store.db.get<{ cursor: number; id: string; version: number; created_at: number; blocks_json: string }>(
+          `SELECT m.rowid AS cursor,m.id,m.version,m.created_at,m.blocks_json FROM messages m
            WHERE m.conversation_id=? AND m.author_type='bot' AND m.author_id=? AND m.reply_to=? AND m.rowid<?
            AND m.status NOT IN ('deleted','error') AND (instr(m.blocks_json,'cctb_lark') OR instr(m.blocks_json,'tarocub_questions'))
            AND NOT EXISTS(SELECT 1 FROM message_deletions d WHERE d.message_id=m.id AND d.user_id=?)
@@ -1321,20 +1321,20 @@ export class BotMessages {
         before = row.cursor;
         try {
           const summary = summarizePendingCard(row.id, JSON.parse(row.blocks_json));
-          if (summary) return { ...summary, version: row.version };
+          if (summary) return { ...summary, version: row.version, createdAt: row.created_at };
         } catch { continue; }
       }
     }
     const rows = botId
-      ? await this.store.db.all<{ id: string; blocks_json: string }>(
-        `SELECT id, blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=? AND status NOT IN ('deleted','error')
+      ? await this.store.db.all<{ id: string; created_at: number; blocks_json: string }>(
+        `SELECT id, created_at, blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' AND author_id=? AND status NOT IN ('deleted','error')
          AND ${replyTo ? "reply_to=?" : "reply_to IS NULL AND created_at>=?"} ORDER BY created_at DESC, id DESC LIMIT 20`,
         // With the input message known, only a card that answers it counts: a later unrelated card of the same
         // Bot must not turn every older exchange into "needs approval".
         replyTo ? [conversationId, botId, replyTo] : [conversationId, botId, since],
       )
-      : await this.store.db.all<{ id: string; blocks_json: string }>(
-        `SELECT id, blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' AND status NOT IN ('deleted','error')
+      : await this.store.db.all<{ id: string; created_at: number; blocks_json: string }>(
+        `SELECT id, created_at, blocks_json FROM messages WHERE conversation_id=? AND author_type='bot' AND status NOT IN ('deleted','error')
          AND created_at>=? ORDER BY created_at DESC, id DESC LIMIT 20`,
         [conversationId, since],
       );
@@ -1342,7 +1342,7 @@ export class BotMessages {
       try {
         const blocks = JSON.parse(row.blocks_json) as Block[];
         const summary = summarizePendingCard(row.id, blocks);
-        if (summary) return summary;
+        if (summary) return { ...summary, createdAt: row.created_at };
       } catch { /* ignore malformed historical blocks */ }
     }
     return undefined;

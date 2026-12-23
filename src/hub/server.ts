@@ -138,6 +138,10 @@ import { AUTH_STATUS_CAPABILITY } from "../client-protocol/auth-status.js";
 import { desktopControllerEnrollmentSchema, desktopControllerMarkerKey, resolveInteractiveDecisionDeviceInTransaction, writeDeviceCapabilitiesInTransaction } from "./local-controller.js";
 import { projectWorkflowBindingSchema, type ProjectWorkflowBinding, type VerifiedDecisionActor } from "../client-protocol/decision-actor.js";
 import { recordApprovalReceipt, extractLogicalApprovalRequestId, retireCardDecisionForHumanInTransaction, settleProjectAutoActionDelivery, verifyProjectAutoActionBeforeDelivery } from "./project-review.js";
+import { HubInbox } from "./inbox.js";
+import { INBOX_CHANGED_EVENT, INBOX_PATH } from "../client-protocol/inbox.js";
+import { appApprovalMetaSchema } from "../client-protocol/approval-card-meta.js";
+import { hasPendingCardAction } from "../client-protocol/message-clear.js";
 import { readFile, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { createServer as createTlsServer } from "node:https";
@@ -253,6 +257,7 @@ export class HubServer {
   readonly workspaceFiles: HubWorkspaceFiles;
   readonly runChanges: HubRunChanges;
   readonly engineSettings: HubEngineSettings;
+  readonly inbox: HubInbox;
   readonly widgetSettings: HubWidgetSettings;
   private readonly sideSessions: HubSideSessions;
   readonly voiceSettings: HubVoiceSettings;
@@ -543,10 +548,13 @@ export class HubServer {
         reconcile: (botId, call) => this.callBot(botId, "botMessage.steer.reconcile", call, STEER_RECONCILE_TIMEOUT_MS),
         dispatch: botId => { this.trackTask(this.dispatchPending(botId).catch(() => options.onWarning?.("queue_dispatch_failed"))); } }, options.trustedBotCollaboration ?? !!options.managedBots);
     this.projects = new Projects(store, options.stateDir);
+    this.inbox = new HubInbox(store, options.stateDir);
     this.agentWorkflows = new AgentWorkflows(store, this.botMessages, async () => {
       if (this.stopping) throw new HubError("hub_stopping", 503);
     }, Date.now, (botId, conversationId, userId, messageId) => this.callBot(botId, "stop", { conversationId, userId, messageId }),
-    botId => this.dispatchActions(botId), options.stateDir, actionId => this.inFlightActions.has(actionId));
+    botId => this.dispatchActions(botId), options.stateDir, actionId => this.inFlightActions.has(actionId),
+    messageHostId(this.auth.publicKey));
+    this.agentWorkflows.onStateChanged = (ownerId) => this.notifyInboxChanged(ownerId);
     this.dispatch = new HubDispatch(store, {
       source: () => this.botMessages.ownSource(),
       conversationCreated: (userId, conversation) => conversationsCreated(userId, [conversation]),
@@ -734,6 +742,15 @@ export class HubServer {
       if (event.kind === "message.created" && typeof event.payload === "object" && event.payload !== null && !Array.isArray(event.payload) && event.payload.authorType === "user") {
         this.trackTask(this.dispatchPending().catch(() => options.onWarning?.("queue_dispatch_failed")));
       }
+      if (event.kind === "read" || event.kind === "message.deleted") {
+        this.notifyInboxChanged();
+      } else if ((event.kind === "message.created" || event.kind === "message.updated") && typeof event.payload === "object" && event.payload !== null && !Array.isArray(event.payload)) {
+        const msg = event.payload as { authorType?: unknown; status?: unknown; blocks?: unknown };
+        const hasApprovalExtra = Array.isArray(msg.blocks) && msg.blocks.some(b => b && typeof b === "object" && (b as { type?: unknown; extra?: Record<string, unknown> }).type === "card" && (b as { extra?: Record<string, unknown> }).extra?.appApproval !== undefined);
+        if (msg.authorType === "bot" && (msg.status === "complete" || msg.status === "error" || hasPendingCardAction(msg.blocks) || hasApprovalExtra)) {
+          this.notifyInboxChanged();
+        }
+      }
     }));
     this.disposers.push(store.onRemoteDispatch((dispatch) => {
       this.trackTask(this.crossHostGroups.deliverQueuedQuestions(dispatch).catch(() => options.onWarning?.("cross_host_group_dispatch_failed")));
@@ -755,6 +772,34 @@ export class HubServer {
       if (checking || this.stopping) return; checking = true;
       void this.sweep().catch(() => options.onWarning?.("hub_sweep_failed")).finally(() => { checking = false; });
     }, 500); sweep.unref(); this.disposers.push(() => clearInterval(sweep));
+    const wsHeartbeat = setInterval(() => {
+      if (this.stopping) return;
+      for (const client of this.clients) {
+        if (client.ws.readyState === WebSocket.OPEN) {
+          try { client.ws.ping(); } catch { /* ignore socket close races */ }
+        }
+      }
+      for (const bot of this.bots.values()) {
+        if (bot.ws.readyState === WebSocket.OPEN) {
+          try { bot.ws.ping(); } catch { /* ignore socket close races */ }
+        }
+      }
+    }, 30_000);
+    wsHeartbeat.unref();
+    this.disposers.push(() => clearInterval(wsHeartbeat));
+  }
+  private notifyInboxChanged(ownerId?: string): void {
+    if (this.stopping || this.clients.size === 0) return;
+    this.trackTask(this.store.db.serial(async () => {
+      const owners = await this.store.db.all<{ id: string }>("SELECT id FROM users WHERE role='owner'");
+      const ownerSet = new Set(owners.map(o => o.id));
+      for (const client of this.clients) {
+        const uid = client.session?.userId;
+        if (!uid || !ownerSet.has(uid)) continue;
+        if (ownerId && uid !== ownerId) continue;
+        this.publishClient(client, { v: 1, type: INBOX_CHANGED_EVENT });
+      }
+    }).catch(() => undefined));
   }
   private attachListener(server: Server, host: string, port: number, tls: boolean, instance: boolean, exposure?: ListenerExposure, managed = false, tlsOptions?: TlsOptions, edgeProxy = false): void {
     assertSafeBind(host, tls, exposure);
@@ -762,6 +807,7 @@ export class HubServer {
       authority: certificateAuthorityFromChain(tlsOptions?.cert), sniAuthorities: tlsOptions?.sniAuthorities };
     this.listeners.push(listener);
     server.on("connection", (socket) => {
+      socket.setKeepAlive?.(true, 30_000);
       this.connections.add(socket);
       socket.once("close", () => this.connections.delete(socket));
     });
@@ -1695,19 +1741,19 @@ export class HubServer {
     });
   }
 
-  private async handleInteractionSubmit(
-    client: Client,
-    userId: string,
-    frame: Extract<ClientFrame, { type: "interaction.submit" }>,
+  private async submitCardInteraction(
+    actor: { userId: string; deviceId?: string; frameBotProvenance: boolean; inboxOnly?: boolean },
+    frame: Pick<Extract<ClientFrame, { type: "interaction.submit" }>, "conversationId" | "messageId" | "messageVersion" | "actionId" | "values" | "clientActionId">,
     validate: () => Promise<void>,
-    frameBotProvenance: boolean,
-  ): Promise<void> {
+  ): Promise<{ alreadyExisted: boolean }> {
+    const { userId, deviceId, frameBotProvenance } = actor;
     const message = await this.store.messageForUser(userId, frame.messageId);
     if (message.conversationId !== frame.conversationId || message.authorType !== "bot" || message.status === "deleted") {
       throw new HubError("interaction_forbidden", 403);
     }
     const find = (elements: CardElement[]): CardElement | undefined => {
       for (const e of elements) {
+        if (e.disabled) continue;
         if (e.actionId === frame.actionId) return e;
         const nested = find(e.children ?? []);
         if (nested) return nested;
@@ -1716,7 +1762,16 @@ export class HubServer {
     let action: CardElement | undefined;
     for (const block of message.blocks) if (block.type === "card") action ??= find(block.elements);
     const actionValue = action?.value && typeof action.value === "object" ? (action.value as Record<string, unknown>) : undefined;
-    const isApprovalAction = Boolean(actionValue && (actionValue.cctb_lark === "approval" || actionValue.cctb_lark === "ask_user_question"));
+    const isApprovalAction = Boolean(
+      actionValue
+      && (
+        actionValue.cctb_lark === "approval"
+        || actionValue.cctb_lark === "ask_user_question"
+        || actionValue.cctb_lark === "approval_retry"
+        || actionValue.cctb_lark === "approval_dismiss"
+      ),
+    );
+    if (actor.inboxOnly && !isApprovalAction) throw new HubError("action_unavailable", 409);
     let projectWorkflow = await this.store.db.serial(() =>
       this.projectInputInTransaction(message.replyTo),
     );
@@ -1724,23 +1779,24 @@ export class HubServer {
     if (projectWorkflow) {
       if (userId !== projectWorkflow.ownerId) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
       await this.store.db.serial(() =>
-        assertHumanProjectDecisionDeviceInTransaction(this.store.db, userId, client.session?.deviceId, frameBotProvenance),
+        assertHumanProjectDecisionDeviceInTransaction(this.store.db, userId, deviceId, frameBotProvenance),
       );
     } else if (isApprovalAction) {
       if (frameBotProvenance) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
       const resolved = await this.store.db.serial(() =>
-        resolveInteractiveDecisionDeviceInTransaction(this.store.db, client.session?.deviceId, userId),
+        resolveInteractiveDecisionDeviceInTransaction(this.store.db, deviceId, userId),
       );
       if (!resolved) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
     }
-    if (await this.store.actionExists(userId, frame.clientActionId, frame)) {
-      await this.sendClient(client, { v: 1, type: "interaction.ack", clientActionId: frame.clientActionId });
-      return;
+    const canonicalFrame = { v: 1 as const, type: "interaction.submit" as const, ...frame };
+    if (await this.store.actionExists(userId, frame.clientActionId, canonicalFrame)) {
+      return { alreadyExisted: true };
     }
     if (!action || action.disabled) throw new HubError("action_unavailable", 409);
 
     let reviewToInterrupt: { sourceBotId: string; requestId: string } | undefined;
     let projectChatForInterrupt: string | undefined;
+    const retryEvents: HubEvent[] = [];
     await this.store.db.transaction(async () => {
       await validate();
       const current = await this.store.db.get<{ version: number }>("SELECT version FROM messages WHERE id=? AND status!='deleted'", [message.id]);
@@ -1752,29 +1808,59 @@ export class HubServer {
         const verifiedDeviceId = await assertHumanProjectDecisionDeviceInTransaction(
           this.store.db,
           userId,
-          client.session?.deviceId,
+          deviceId,
           frameBotProvenance,
         );
         actorRecord = { userId, role: "owner", deviceId: verifiedDeviceId, interactiveDecision: true };
       } else if (isApprovalAction) {
         if (frameBotProvenance) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
-        const resolved = await resolveInteractiveDecisionDeviceInTransaction(this.store.db, client.session?.deviceId, userId);
+        const resolved = await resolveInteractiveDecisionDeviceInTransaction(this.store.db, deviceId, userId);
         if (!resolved) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
         actorRecord = { userId, role: resolved.role, deviceId: resolved.deviceId, interactiveDecision: true };
       } else {
         const resolved = !frameBotProvenance
-          ? await resolveInteractiveDecisionDeviceInTransaction(this.store.db, client.session?.deviceId, userId)
+          ? await resolveInteractiveDecisionDeviceInTransaction(this.store.db, deviceId, userId)
           : undefined;
         const userRow = await this.store.db.get<{ role: "owner" | "member" }>("SELECT role FROM users WHERE id=?", [userId]);
         actorRecord = {
           userId,
           role: resolved?.role ?? userRow?.role ?? "member",
-          ...(client.session?.deviceId ? { deviceId: client.session.deviceId } : {}),
+          ...(deviceId ? { deviceId } : {}),
           interactiveDecision: Boolean(resolved),
           ...(frameBotProvenance ? { botProvenance: true } : {}),
         };
       }
-      const deliveryId = await this.store.enqueueActionInTransaction(userId, frame.clientActionId, frame, message.authorId, frame.conversationId, {
+      if (actionValue?.cctb_lark === "approval_retry" || actionValue?.cctb_lark === "approval_dismiss") {
+        const requestId = actionValue.requestId;
+        const meta = message.blocks.flatMap(block => {
+          const parsed = block.type === "card" ? appApprovalMetaSchema.safeParse(block.extra?.appApproval) : undefined;
+          return parsed?.success && parsed.data.requestId === requestId && parsed.data.state === "engine_abandoned" ? [parsed.data] : [];
+        })[0];
+        if (!meta || actorRecord.role !== "owner" || !actorRecord.deviceId) throw new HubError("action_unavailable", 409);
+        const retry = actionValue.cctb_lark === "approval_retry";
+        if (retry) {
+          const source = await this.store.abandonedApprovalRetrySource(userId, message.conversationId, message.replyTo);
+          if (!source || projectWorkflow || await this.projectInputInTransaction(source.id)) throw new HubError("action_unavailable", 409);
+          const bots = await this.store.db.all<{ member_id: string }>(
+            "SELECT member_id FROM conversation_members WHERE conversation_id=? AND member_type='bot'",
+            [source.conversationId],
+          );
+          if (bots.length !== 1 || bots[0]?.member_id !== message.authorId) throw new HubError("action_unavailable", 409);
+          const sent = await this.store.sendMessageInTransaction(userId, {
+            conversationId: source.conversationId,
+            clientMsgId: `approval_retry_${hashSecret(JSON.stringify([message.id, meta.requestId]))}`,
+            text: source.blocks.flatMap(block => block.type === "text" ? [block.text] : []).join("\n"),
+            attachments: source.blocks.flatMap(block => "attachmentId" in block ? [block.attachmentId] : []),
+            replyTo: source.replyTo,
+            previewUrl: source.previewUrl,
+            previewStyle: source.previewStyle,
+          });
+          if (sent.event) retryEvents.push(sent.event);
+        }
+        retryEvents.push(await this.store.settleAbandonedApprovalInTransaction(message, meta.requestId, meta.kind, actorRecord.deviceId, retry));
+        return;
+      }
+      const deliveryId = await this.store.enqueueActionInTransaction(userId, frame.clientActionId, canonicalFrame, message.authorId, frame.conversationId, {
         conversationId: frame.conversationId,
         messageId: message.id,
         messageVersion: message.version,
@@ -1839,6 +1925,10 @@ export class HubServer {
         );
       }
     });
+    if (retryEvents.length) {
+      this.store.emitCommitted(retryEvents);
+      return { alreadyExisted: false };
+    }
     if (reviewToInterrupt && projectChatForInterrupt) {
       await this.botMessages
         .interruptHandoff(
@@ -1850,8 +1940,24 @@ export class HubServer {
         )
         .catch(() => undefined);
     }
-    await this.store.audit("interaction.queued", client.session!.deviceId, { messageId: message.id });
+    await this.store.audit("interaction.queued", deviceId ?? userId, { messageId: message.id });
+    this.notifyInboxChanged(projectWorkflow?.ownerId);
     void this.dispatchActions(message.authorId).catch(() => this.options.onWarning?.("action_dispatch_failed"));
+    return { alreadyExisted: false };
+  }
+
+  private async handleInteractionSubmit(
+    client: Client,
+    userId: string,
+    frame: Extract<ClientFrame, { type: "interaction.submit" }>,
+    validate: () => Promise<void>,
+    frameBotProvenance: boolean,
+  ): Promise<void> {
+    await this.submitCardInteraction(
+      { userId, deviceId: client.session?.deviceId, frameBotProvenance },
+      frame,
+      validate,
+    );
     await this.sendClient(client, { v: 1, type: "interaction.ack", clientActionId: frame.clientActionId });
   }
 
@@ -2485,7 +2591,11 @@ export class HubServer {
       this.trackTask(this.crossHostGroups.onBotMessagePublished(botId, message).catch(() => this.options.onWarning?.("cross_host_reply_forward_failed")));
       return message;
     }
-    if (method === "approval.receipt") return recordApprovalReceipt(this.store, botId, params, this.options.stateDir);
+    if (method === "approval.receipt") {
+      const ok = await recordApprovalReceipt(this.store, botId, params, this.options.stateDir);
+      if (ok) this.notifyInboxChanged();
+      return ok;
+    }
     if (method === "approval.claim") {
       const claim = z.strictObject({ messageId: idSchema, requestId: idSchema, choice: z.enum(["once", "session", "deny"]) }).parse(params);
       return this.store.db.transaction(async () => {
@@ -3099,6 +3209,84 @@ export class HubServer {
         await requireOwner();
         await reply(200, message); return;
       }
+      if (route === INBOX_PATH && req.method === "GET") {
+        if (requestHasBotProvenance(req.headers, url)) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+        await requireOwner();
+        await reply(200, await this.inbox.getInbox(userId, validateResourceInQueue));
+        return;
+      }
+      const interactionRoute = /^\/api\/conversations\/([A-Za-z0-9_-]+)\/interactions$/.exec(route);
+      if (interactionRoute && req.method === "POST") {
+        const conversationId = interactionRoute[1]!;
+        const rawBody = await this.jsonBody(req, 64 * 1024);
+        const botProvenance = requestHasBotProvenance(req.headers, url, rawBody);
+        if (botProvenance) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+        await requireOwner();
+        const parsed = z.object({
+          conversationId: idSchema.optional(),
+          messageId: idSchema,
+          messageVersion: z.number().int().nonnegative().optional(),
+          actionId: z.string().min(1).max(256),
+          values: z.record(z.string(), z.json()).optional(),
+          answer: z.string().max(16_000).optional(),
+          clientActionId: idSchema.optional(),
+        }).strict().parse(rawBody);
+        if (parsed.conversationId && parsed.conversationId !== conversationId) {
+          throw new HubError("interaction_forbidden", 403);
+        }
+        await serial(() => this.store.requireMember(userId, conversationId));
+        const values: Record<string, Json> = { ...(parsed.values ?? {}) };
+        const inlineAnswer =
+          typeof parsed.answer === "string" && parsed.answer.trim()
+            ? parsed.answer.trim()
+            : typeof values.answer === "string" && values.answer.trim() && values.q0 === undefined && values.q0_other === undefined
+              ? values.answer.trim()
+              : undefined;
+        if (inlineAnswer && values.q0 === undefined && values.q0_other === undefined) {
+          delete values.answer;
+          const targetMessage = await this.store.messageForUser(userId, parsed.messageId);
+          let form: CardElement | undefined;
+          const findQuestionOptions = (elements: CardElement[]) => {
+            for (const el of elements) {
+              if (form) return;
+              if (el.disabled) continue;
+              if (el.type === "form" && el.extra?.tarocub_questions && el.children?.some(child => child.actionId === parsed.actionId && !child.disabled)) {
+                form = el;
+                return;
+              }
+              if (el.children?.length) findQuestionOptions(el.children);
+            }
+          };
+          for (const block of targetMessage.blocks) {
+            if (block.type === "card") findQuestionOptions(block.elements);
+          }
+          const questions = (form?.extra?.tarocub_questions as { questions?: unknown } | undefined)?.questions;
+          const question = Array.isArray(questions) && questions.length === 1
+            ? questions[0] as { options?: Array<{ label?: unknown }>; multiSelect?: boolean; allowFreeText?: boolean; input?: unknown } | undefined
+            : undefined;
+          if (!question || question.multiSelect) throw new HubError("action_unavailable", 409);
+          const matches = Array.isArray(question.options) ? question.options.flatMap((option, index) =>
+            typeof option?.label === "string" && option.label.trim().toLowerCase() === inlineAnswer.toLowerCase() ? [index] : []) : [];
+          if (matches.length === 1 && !question.input) values.q0 = String(matches[0]);
+          else if (matches.length === 0 && question.allowFreeText) values.q0_other = inlineAnswer;
+          else throw new HubError("action_unavailable", 409);
+        }
+        const clientActionId = parsed.clientActionId ?? `action_${randomUUID().replace(/-/g, "")}`;
+        await this.submitCardInteraction(
+          { userId, deviceId: session.deviceId, frameBotProvenance: false, inboxOnly: true },
+          {
+            conversationId,
+            messageId: parsed.messageId,
+            ...(parsed.messageVersion !== undefined ? { messageVersion: parsed.messageVersion } : {}),
+            actionId: parsed.actionId,
+            values,
+            clientActionId,
+          },
+          validateInQueue,
+        );
+        await reply(200, { ok: true, clientActionId });
+        return;
+      }
       if (route === "/api/projects/attention" && req.method === "GET") {
         await requireOwner();
         await reply(200, await this.agentWorkflows.attention(userId, validateResourceInQueue)); return;
@@ -3152,7 +3340,7 @@ export class HubServer {
           const current = await this.projects.getInTransaction(userId, projectId, validateResourceInQueue);
           if (current.archived && req.method === "POST") throw new HubError("project_archived", 409);
           Object.assign(project, { approvalBotId: undefined, executorId: undefined, workers: undefined,
-            approvalMode: undefined, gateApprovalMode: undefined, approvalPolicy: undefined, policyGeneration: undefined }, current);
+            approvalMode: undefined, gateApprovalMode: undefined, approvalPolicy: undefined, policyGeneration: undefined, observe: undefined }, current);
         };
         if (projectRoute[2] === "/catalog") {
           if (req.method !== "GET") throw new HubError("method_not_allowed", 405);

@@ -287,6 +287,10 @@ export class HubConnection {
   subscribeCommands(listener: (values: Json, botId?: string, query?: string, conversationId?: string) => void): () => void {
     this.commandListeners.add(listener); return () => { this.commandListeners.delete(listener); };
   }
+  private readonly inboxListeners = new Set<() => void>();
+  subscribeInboxChanged(listener: () => void): () => void {
+    this.inboxListeners.add(listener); return () => { this.inboxListeners.delete(listener); };
+  }
   // Design sharing (Opus-owned section): one raw transport, one correlator.
   private readonly designShareFrameListeners = new Set<(frame: DesignShareServerFrame) => void>();
   private readonly designShareStatusListeners = new Set<(online: boolean) => void>();
@@ -931,6 +935,7 @@ export class HubConnection {
         }
         if (frame.type === "interaction.ack" && typeof frame.clientActionId === "string") { if (!receiveFailed) await this.ack(frame.clientActionId, false, undefined, true); return; }
         if (frame.type === "notifications.changed") { void this.refreshNotificationPreferences().catch(() => undefined); return; }
+        if (frame.type === "inbox.changed") { this.inboxListeners.forEach(listener => listener()); return; }
         if (frame.type === "avatar.updated") { this.acceptAvatar(avatarSchema.parse(frame.avatar)); return; }
         if (frame.type === "bot.status") { this.acceptBot(botSchema.parse(frame.bot)); return; }
         if (frame.type === "command.completions") {
