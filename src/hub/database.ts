@@ -500,6 +500,59 @@ CREATE TRIGGER IF NOT EXISTS push_outbox_receipt_guard BEFORE INSERT ON push_out
 CREATE INDEX IF NOT EXISTS action_deliveries_pending ON action_deliveries(bot_id,status,created_at);
 CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT, kind TEXT NOT NULL, detail_json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id,created_at);
+
+-- Additive SA2 ledger storage; installing these tables alone changes no old
+-- state. Wire-up must coordinate the runtime schema fence before enabling new
+-- SA2 turns: a pre-SA2 Host must not consume their durable deliveries.
+CREATE TABLE IF NOT EXISTS sa2_projects (
+ project_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+ decision_revision INTEGER NOT NULL DEFAULT 0, memory_revision INTEGER NOT NULL DEFAULT 0, question_slot TEXT
+);
+CREATE TABLE IF NOT EXISTS sa2_requirements (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES sa2_projects(project_id), seq INTEGER NOT NULL,
+ title TEXT NOT NULL, original_text TEXT NOT NULL, spec TEXT, status TEXT NOT NULL,
+ planning_conversation_id TEXT UNIQUE, requirement_conversation_id TEXT UNIQUE,
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(project_id,seq)
+);
+CREATE TABLE IF NOT EXISTS sa2_tasks (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES sa2_projects(project_id),
+ requirement_id TEXT NOT NULL REFERENCES sa2_requirements(id), kind TEXT NOT NULL,
+ title TEXT NOT NULL, goal TEXT NOT NULL, acceptance TEXT NOT NULL, status TEXT NOT NULL,
+ bot_id TEXT, conversation_id TEXT UNIQUE, input_message_id TEXT, branch TEXT, worktree TEXT, base_commit TEXT,
+ attempts INTEGER NOT NULL DEFAULT 0, result TEXT, verified INTEGER NOT NULL DEFAULT 0,
+ stop_requested INTEGER NOT NULL DEFAULT 0, approval_id TEXT UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sa2_tasks_project_status ON sa2_tasks(project_id,status);
+CREATE INDEX IF NOT EXISTS sa2_tasks_requirement ON sa2_tasks(requirement_id);
+CREATE TABLE IF NOT EXISTS sa2_questions (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES sa2_projects(project_id),
+ requirement_id TEXT NOT NULL REFERENCES sa2_requirements(id), round INTEGER NOT NULL,
+ text TEXT NOT NULL, options_json TEXT NOT NULL, recommendation TEXT, status TEXT NOT NULL,
+ answer TEXT, review_revision INTEGER NOT NULL, asked_message_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ UNIQUE(requirement_id,round)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS sa2_one_asked_question ON sa2_questions(project_id) WHERE status='asked';
+CREATE TABLE IF NOT EXISTS sa2_notices (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES sa2_projects(project_id),
+ target TEXT NOT NULL, requirement_id TEXT REFERENCES sa2_requirements(id),
+ body TEXT NOT NULL, delivered_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS sa2_pending_notices ON sa2_notices(project_id) WHERE delivered_at IS NULL;
+CREATE TABLE IF NOT EXISTS sa2_requests (
+ project_id TEXT NOT NULL REFERENCES sa2_projects(project_id), request_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY(project_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS sa2_decisions (
+ id TEXT PRIMARY KEY, requirement_id TEXT NOT NULL REFERENCES sa2_requirements(id),
+ revision INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sa2_decisions_requirement ON sa2_decisions(requirement_id,revision);
+CREATE TABLE IF NOT EXISTS sa2_merge_approvals (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES sa2_projects(project_id),
+ task_ids_json TEXT NOT NULL, owner_message_id TEXT NOT NULL, original_text TEXT NOT NULL,
+ created_at INTEGER NOT NULL, accepted_at INTEGER, cancelled_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS sa2_merge_approvals_project ON sa2_merge_approvals(project_id);
 -- Ticket settlement checks one input's replies repeatedly, not the worker
 -- conversation's full history. Keep the result order in the same small range.
 CREATE INDEX IF NOT EXISTS messages_bot_replies ON messages(conversation_id,reply_to,author_id,created_at,id) WHERE author_type='bot' AND status!='deleted';
