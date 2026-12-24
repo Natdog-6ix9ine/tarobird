@@ -1,6 +1,5 @@
 import { parseCoreApprovalTextCommand, PROJECT_TEXT_APPROVAL_NOTICE } from "../client-protocol/approval-text.js";
 import { CHAT_CREATE_BOT, TRUSTED_BOT_COLLABORATION, chatCreateBotRequestSchema, parseChatBotCommand } from "../client-protocol/chat-create-bot.js";
-import { CHAT_DRAFT_CAPABILITY } from "../client-protocol/bot-draft.js";
 import { HISTORY_RELEASE_AFTER_MS, HubConversationHistory } from "./conversation-history.js";
 import { LocaleSchema } from "../runtime/locale.js";
 import { CONVERSATION_HISTORY_CAPABILITY, HISTORY_SIDE_REASON_QUERY, compatHistoryReason, historyChangeSchema } from "../client-protocol/conversation-history.js";
@@ -47,12 +46,12 @@ import { chromePatchSchema, chromeResultSchema } from "../client-protocol/chrome
 import { networkCanonical, networkHostRoutes } from "../client-protocol/private-network.js";
 import { collectWorkspaceRoutes } from "../client-protocol/routes.js";
 import { BotMessages, messageHostId } from "./bot-messages.js";
-import { Projects, projectDraftCatalog, workflowProjects } from "./projects.js";
+import { Projects, workflowProjects } from "./projects.js";
 import { LEDGER_MESSAGE_PREFIX, ProjectLedger, type LedgerTaskCard } from "./project-ledger.js";
 import { projectLedgerGit } from "./project-ledger-git.js";
 import { reviewTaskCard, type TaskReviewResult } from "./project-task-review.js";
 import { projectRouterRequestSchema } from "../client-protocol/project-ledger.js";
-import { PROJECTS_CAPABILITY, PROJECT_HUMAN_DECISION_ERROR, createProjectSchema, projectEditSchema, projectFlowCommandSchema, projectBotCommandSchema, projectRunPlanSchema } from "../client-protocol/projects.js";
+import { PROJECTS_CAPABILITY, PROJECT_HUMAN_DECISION_ERROR, createProjectSchema, projectEditSchema, projectBotCommandSchema } from "../client-protocol/projects.js";
 import { STEER_CALL_TIMEOUT_MS, STEER_RECONCILE_TIMEOUT_MS, STEER_STATUS_TIMEOUT_MS, botMessageSteeringProofTarget } from "./bot-message-steering.js";
 import { BOT_MESSAGE_STEER_CAPABILITY, botMessageSteeringCommandSchema } from "../client-protocol/bot-message-delivery.js";
 import { HubAgentBuses } from "./agent-bus.js";
@@ -63,8 +62,7 @@ import { GROUP_DISCUSSION_WORKER_CAPABILITY, GROUP_PARALLEL_CAPABILITY } from ".
 import { AGENT_BUS_WORKER_CAPABILITY } from "../client-protocol/agent-bus.js";
 import { BOT_TRANSFER_BYTES } from "./bot-message-transport.js";
 import { botLocalRequestSchema, TargetResolutionError } from "../client-protocol/bot-messages.js";
-import { AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY, AGENT_WORKFLOW_DIRECTORY_CAPABILITY, agentHandoffDirectorySchema, agentHandoffSendSchema, agentHandoffWaitSchema, agentWorkflowCommandSchema, agentWorkflowDirectorySchema, agentWorkflowStateSchema, type AgentHandoffPeer } from "../client-protocol/agent-handoff.js";
-import { AgentWorkflows, assertHumanProjectDecisionDeviceInTransaction } from "./agent-workflow.js";
+import { AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY, agentHandoffDirectorySchema, agentHandoffSendSchema, agentHandoffWaitSchema, type AgentHandoffPeer } from "../client-protocol/agent-handoff.js";
 import { HubPromptQueue, supportsPromptQueueEngine } from "./prompt-queue.js";
 import { ATTACHMENT_ADMIN_DELETE_PATH, ATTACHMENT_ADMIN_LIST_PATH, ATTACHMENT_ADMIN_SUMMARY_PATH, attachmentAdminDeleteSchema, attachmentAdminListQuerySchema } from "../client-protocol/attachment-admin.js";
 import { attachmentAdminList, attachmentAdminSummary, retireAttachments } from "./attachment-admin.js";
@@ -137,11 +135,12 @@ import { deleteBotSchema, renameBotSchema } from "../client-protocol/bots.js";
 import { type RouteAlert } from "./route-monitor.js";
 import { createHash, randomBytes, timingSafeEqual, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { CHAT_DRAFT_CAPABILITY } from "../client-protocol/bot-draft.js";
 import { attachmentResponse } from "./attachment-response.js";
 import { AUTH_STATUS_CAPABILITY } from "../client-protocol/auth-status.js";
 import { desktopControllerEnrollmentSchema, desktopControllerMarkerKey, resolveInteractiveDecisionDeviceInTransaction, writeDeviceCapabilitiesInTransaction } from "./local-controller.js";
-import { projectWorkflowBindingSchema, type ProjectWorkflowBinding, type VerifiedDecisionActor } from "../client-protocol/decision-actor.js";
-import { recordApprovalReceipt, extractLogicalApprovalRequestId, retireCardDecisionForHumanInTransaction, settleProjectAutoActionDelivery, verifyProjectAutoActionBeforeDelivery } from "./project-review.js";
+import type { VerifiedDecisionActor } from "../client-protocol/decision-actor.js";
+import { readDurableCardDecisionInTransaction, recordApprovalReceipt, extractLogicalApprovalRequestId, retireCardDecisionForHumanInTransaction, settleProjectAutoActionDelivery, verifyProjectAutoActionBeforeDelivery } from "./project-review.js";
 import { HubInbox } from "./inbox.js";
 import { INBOX_CHANGED_EVENT, INBOX_PATH } from "../client-protocol/inbox.js";
 import { appApprovalMetaSchema } from "../client-protocol/approval-card-meta.js";
@@ -271,7 +270,6 @@ export class HubServer {
   readonly hostRoutes: HostRoutes;
   readonly cloudflare: HubCloudflareTunnel;
   readonly botMessages: BotMessages;
-  readonly agentWorkflows: AgentWorkflows;
   readonly projects: Projects;
   private readonly projectLedger: ProjectLedger;
   readonly agentBuses: HubAgentBuses;
@@ -557,12 +555,6 @@ export class HubServer {
       stop: async (userId, botId, conversationId, messageId) => { await this.callBot(botId, "stop", { conversationId, userId, messageId }); },
       review: card => this.reviewLedgerCard(card) });
     this.inbox = new HubInbox(store, options.stateDir);
-    this.agentWorkflows = new AgentWorkflows(store, this.botMessages, async () => {
-      if (this.stopping) throw new HubError("hub_stopping", 503);
-    }, Date.now, (botId, conversationId, userId, messageId) => this.callBot(botId, "stop", { conversationId, userId, messageId }),
-    botId => this.dispatchActions(botId), options.stateDir, actionId => this.inFlightActions.has(actionId),
-    messageHostId(this.auth.publicKey));
-    this.agentWorkflows.onStateChanged = (ownerId) => this.notifyInboxChanged(ownerId);
     this.dispatch = new HubDispatch(store, {
       source: () => this.botMessages.ownSource(),
       conversationCreated: (userId, conversation) => conversationsCreated(userId, [conversation]),
@@ -969,7 +961,6 @@ export class HubServer {
       hub.pushWorker.start();
       hub.dispatch.start();
       hub.startNetworkSync();
-      if (hub.botMessages.trustedWorkspace) hub.startAgentWorkflows();
       store.activityIndex.start();
       // Recover persisted `sending` cross-host questions in the background, after
       // listeners bind (callback routes are live) and Bots start: a sleeping peer
@@ -999,15 +990,6 @@ export class HubServer {
   }
   get shutdownComplete(): boolean { return this.closed; }
   close(): Promise<void> { this.beginShutdown(); return this.closing ??= this.finishClose(); }
-  private startAgentWorkflows() {
-    let active = false;
-    const timer = setInterval(() => {
-      if (active || this.stopping || this.hostDrainStatus().draining) return;
-      active = true;
-      this.trackTask(this.agentWorkflows.tick().catch(() => this.options.onWarning?.("agent_workflow_tick_failed")).finally(() => { active = false; }));
-    }, 2000);
-    timer.unref(); this.disposers.push(() => clearInterval(timer));
-  }
   private startNetworkSync(): void {
     const tick = () => {
       if (this.stopping || this.networkTick) return;
@@ -1516,7 +1498,7 @@ export class HubServer {
           if (client.capabilities.includes("management.v1")) {
             const user = await this.store.user(session.userId);
             const bots = listedBots(await this.store.bots(session.userId, client.capabilities.includes("bots.delete.v1")), client.capabilities);
-            await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, CROSS_HOST_GROUP_CREATE_CAPABILITY, ...(this.botMessages.trustedWorkspace ? [TRUSTED_BOT_COLLABORATION, AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY, AGENT_WORKFLOW_DIRECTORY_CAPABILITY] : []), ...(this.botManager ? [CHAT_CREATE_BOT, ...(this.botMessages.trustedWorkspace ? [PROJECTS_CAPABILITY] : [])] : [])],
+            await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, CROSS_HOST_GROUP_CREATE_CAPABILITY, ...(this.botMessages.trustedWorkspace ? [TRUSTED_BOT_COLLABORATION, AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY] : []), ...(this.botManager ? [CHAT_CREATE_BOT, ...(this.botMessages.trustedWorkspace ? [PROJECTS_CAPABILITY] : [])] : [])],
               uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations: [], avatars: [] });
             client.readySent = true; client.syncing = false;
             client.pendingPublications.length = 0; client.pendingSync.clear();
@@ -1541,7 +1523,7 @@ export class HubServer {
           const user = await this.store.user(session.userId);
           const bots = listedBots(await this.store.bots(session.userId, client.capabilities.includes("bots.delete.v1")), client.capabilities);
           const avatars = await this.avatars.list(session.userId, session);
-          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, CROSS_HOST_GROUP_CREATE_CAPABILITY, ...(this.botMessages.trustedWorkspace ? [TRUSTED_BOT_COLLABORATION, AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY, AGENT_WORKFLOW_DIRECTORY_CAPABILITY] : []), ...(this.botManager ? [CHAT_CREATE_BOT, ...(this.botMessages.trustedWorkspace ? [PROJECTS_CAPABILITY] : [])] : [])], uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), avatars });
+          await this.sendClient(client, { v: 1, type: "ready", sessionToken: session.token, expiresAt: session.expiresAt, serverTime: Date.now(), serverCapabilities: [...SERVER_CAPABILITIES, CROSS_HOST_GROUP_CREATE_CAPABILITY, ...(this.botMessages.trustedWorkspace ? [TRUSTED_BOT_COLLABORATION, AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY] : []), ...(this.botManager ? [CHAT_CREATE_BOT, ...(this.botMessages.trustedWorkspace ? [PROJECTS_CAPABILITY] : [])] : [])], uploadLimits: { maxFileBytes: this.attachments.maxFileBytes, chunkBytes: CHUNK_BYTES }, user, bots, conversations, ...(conversationFolders ? { conversationFolders } : {}), ...(conversationPins ? { conversationPins } : {}), ...(crossHostFolderOrder ? { crossHostFolderOrder } : {}), avatars });
           while (client.pendingPublications.length) await this.sendClient(client, client.pendingPublications.shift());
           client.readySent = true;
           if (client.capabilities.includes(CONVERSATION_SYNC_CAPABILITY)) {
@@ -1719,22 +1701,11 @@ export class HubServer {
     await validate();
     return { ...actor, validate };
   }
-  private async projectInputInTransaction(messageId?: string): Promise<ProjectWorkflowBinding | undefined> {
-    if (!messageId) return;
-    const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [`project-workflow-input:v1:${messageId}`]);
-    if (!row) return this.botMessages.recoverProjectInputInTransaction(messageId);
-    const binding = projectWorkflowBindingSchema.parse(JSON.parse(row.value));
-    if (binding.handoff && binding.handoff.messageId !== messageId) throw new HubError("project_approval_stale", 409);
-    return binding;
-  }
-
-  private async readTurnSecurityMetadata(message: Message): Promise<{ decisionActor?: VerifiedDecisionActor; projectWorkflow?: ProjectWorkflowBinding }> {
+  private async readTurnSecurityMetadata(message: Message): Promise<{ decisionActor?: VerifiedDecisionActor }> {
     return this.store.db.serial(async () => {
-      const projectWorkflow = await this.projectInputInTransaction(message.id);
       if (message.botSource) {
         return {
           decisionActor: { userId: message.authorId, role: "owner", interactiveDecision: false, botProvenance: true },
-          ...(projectWorkflow ? { projectWorkflow } : {}),
         };
       }
       if (message.authorType === "user" && message.clientMsgId) {
@@ -1752,7 +1723,6 @@ export class HubServer {
               [target.messageId, message.conversationId, target.version]);
             return {
               decisionActor: { ...saved, role: device?.role ?? saved.role, interactiveDecision: !!device && !!current },
-              ...(projectWorkflow ? { projectWorkflow } : {}),
             };
           } catch { /* fall closed below */ }
         }
@@ -1764,9 +1734,22 @@ export class HubServer {
         ...(message.authorType === "user"
           ? { decisionActor: { userId: message.authorId, role: userRow?.role ?? "member", interactiveDecision: false } }
           : {}),
-        ...(projectWorkflow ? { projectWorkflow } : {}),
       };
     });
+  }
+
+  private async taskCardDecisionInTransaction(message: Message) {
+    const requestId = extractLogicalApprovalRequestId(message);
+    if (!requestId) return undefined;
+    const decision = await readDurableCardDecisionInTransaction(this.store.db, message.conversationId, requestId);
+    return decision?.task ? decision : undefined;
+  }
+
+  private async assertHumanProjectDecisionDeviceInTransaction(userId: string, deviceId: string | undefined, frameBotProvenance: boolean) {
+    if (frameBotProvenance || !deviceId || deviceId.startsWith("cli_")) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+    const resolved = await resolveInteractiveDecisionDeviceInTransaction(this.store.db, deviceId, userId);
+    if (!resolved || resolved.role !== "owner") throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+    return resolved.deviceId;
   }
 
   private async submitCardInteraction(
@@ -1800,15 +1783,10 @@ export class HubServer {
       ),
     );
     if (actor.inboxOnly && !isApprovalAction) throw new HubError("action_unavailable", 409);
-    let projectWorkflow = await this.store.db.serial(() =>
-      this.projectInputInTransaction(message.replyTo),
-    );
-    projectWorkflow ??= await this.agentWorkflows.pendingAttentionBinding(frame.conversationId, message.id, isApprovalAction ? message.authorId : undefined);
-    if (projectWorkflow) {
-      if (userId !== projectWorkflow.ownerId) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
-      await this.store.db.serial(() =>
-        assertHumanProjectDecisionDeviceInTransaction(this.store.db, userId, deviceId, frameBotProvenance),
-      );
+    const taskCard = await this.store.db.serial(() => this.taskCardDecisionInTransaction(message));
+    if (taskCard) {
+      if (userId !== taskCard.ownerId) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+      await this.store.db.serial(() => this.assertHumanProjectDecisionDeviceInTransaction(userId, deviceId, frameBotProvenance));
     } else if (isApprovalAction) {
       if (frameBotProvenance) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
       const resolved = await this.store.db.serial(() =>
@@ -1830,16 +1808,11 @@ export class HubServer {
       await validate();
       const current = await this.store.db.get<{ version: number }>("SELECT version FROM messages WHERE id=? AND status!='deleted'", [message.id]);
       if (!current || current.version !== message.version || (frame.messageVersion !== undefined && frame.messageVersion !== current.version)
-        || ((projectWorkflow || isApprovalAction) && frame.messageVersion === undefined)) throw new HubError("project_approval_stale", 409);
+        || ((taskCard || isApprovalAction) && frame.messageVersion === undefined)) throw new HubError("project_approval_stale", 409);
       let actorRecord: VerifiedDecisionActor;
-      if (projectWorkflow) {
-        if (userId !== projectWorkflow.ownerId) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
-        const verifiedDeviceId = await assertHumanProjectDecisionDeviceInTransaction(
-          this.store.db,
-          userId,
-          deviceId,
-          frameBotProvenance,
-        );
+      if (taskCard) {
+        if (userId !== taskCard.ownerId) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
+        const verifiedDeviceId = await this.assertHumanProjectDecisionDeviceInTransaction(userId, deviceId, frameBotProvenance);
         actorRecord = { userId, role: "owner", deviceId: verifiedDeviceId, interactiveDecision: true };
       } else if (isApprovalAction) {
         if (frameBotProvenance) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
@@ -1869,7 +1842,7 @@ export class HubServer {
         const retry = actionValue.cctb_lark === "approval_retry";
         if (retry) {
           const source = await this.store.abandonedApprovalRetrySource(userId, message.conversationId, message.replyTo);
-          if (!source || projectWorkflow || await this.projectInputInTransaction(source.id)) throw new HubError("action_unavailable", 409);
+          if (!source) throw new HubError("action_unavailable", 409);
           const bots = await this.store.db.all<{ member_id: string }>(
             "SELECT member_id FROM conversation_members WHERE conversation_id=? AND member_type='bot'",
             [source.conversationId],
@@ -1891,7 +1864,7 @@ export class HubServer {
       }
       if (message.id.startsWith(LEDGER_MESSAGE_PREFIX)) {
         // The Host itself asked. Nothing is delivered to the Bot named on the card.
-        if (actionValue?.cctb_lark !== "approval" || typeof actionValue.requestId !== "string" || projectWorkflow
+        if (actionValue?.cctb_lark !== "approval" || typeof actionValue.requestId !== "string"
           || actorRecord.role !== "owner" || !actorRecord.deviceId) throw new HubError("action_unavailable", 409);
         ledgerDelivery = (await this.projectLedger.decideCardInTransaction({ cardId: message.id, requestId: actionValue.requestId,
           allow: actionValue.decision === "allow_once", actor: actorRecord, events: retryEvents })).deliverTo;
@@ -1908,13 +1881,9 @@ export class HubServer {
         value: action!.value ?? {},
         values: frame.values,
         decisionActor: actorRecord,
-        ...(projectWorkflow ? { projectWorkflow } : {}),
       });
-      if (projectWorkflow) {
-        const logicalRequestId =
-          (typeof actionValue?.requestId === "string" ? actionValue.requestId : undefined)
-          ?? extractLogicalApprovalRequestId(message)
-          ?? `${message.id}:${frame.actionId}`;
+      if (taskCard) {
+        const logicalRequestId = taskCard.logicalRequestId;
         const decisionStr = typeof actionValue?.decision === "string" ? actionValue.decision : "";
         const humanAction: "approve" | "reject" | "answer" =
           actionValue?.cctb_lark === "ask_user_question"
@@ -1927,9 +1896,8 @@ export class HubServer {
         const retired = await retireCardDecisionForHumanInTransaction(this.store, {
           deliveryId,
           clientActionId: frame.clientActionId,
-          ownerId: projectWorkflow.ownerId,
-          projectId: projectWorkflow.projectId,
-          handoff: projectWorkflow.handoff,
+          ownerId: taskCard.ownerId,
+          projectId: taskCard.projectId,
           conversationId: frame.conversationId,
           messageId: message.id,
           messageVersion: message.version,
@@ -1940,8 +1908,8 @@ export class HubServer {
         });
         if (retired.reviewToInterrupt) {
           reviewToInterrupt = retired.reviewToInterrupt;
-          const projects = await workflowProjects(this.store, projectWorkflow.ownerId);
-          projectChatForInterrupt = projects.find(p => p.id === projectWorkflow!.projectId)?.conversationId;
+          const projects = await workflowProjects(this.store, taskCard.ownerId);
+          projectChatForInterrupt = projects.find(p => p.id === taskCard.projectId)?.conversationId;
         }
         await this.store.db.run(
           "INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)",
@@ -1950,7 +1918,7 @@ export class HubServer {
             actorRecord.deviceId ?? userId,
             "project.card_decided",
             JSON.stringify({
-              projectId: projectWorkflow.projectId,
+              projectId: taskCard.projectId,
               conversationId: frame.conversationId,
               messageId: message.id,
               version: message.version,
@@ -1983,7 +1951,7 @@ export class HubServer {
         .catch(() => undefined);
     }
     await this.store.audit("interaction.queued", deviceId ?? userId, { messageId: message.id });
-    this.notifyInboxChanged(projectWorkflow?.ownerId);
+    this.notifyInboxChanged(taskCard?.ownerId);
     void this.dispatchActions(message.authorId).catch(() => this.options.onWarning?.("action_dispatch_failed"));
     return { alreadyExisted: false };
   }
@@ -2090,15 +2058,13 @@ export class HubServer {
                 const requestId = extractLogicalApprovalRequestId(card);
                 if (!requestId || (choice.kind === "id" && requestId !== choice.requestId)) continue;
                 if (choice.kind !== "id" && targets.length && live.get(card.authorId) !== requestId) continue;
-                if (await this.projectInputInTransaction(card.replyTo)
-                  || await this.agentWorkflows.pendingAttentionBindingInTransaction(card.conversationId, id, card.authorId)) refusalBot = card.authorId;
+                if (await this.taskCardDecisionInTransaction(card)) refusalBot = card.authorId;
                 else {
                   eligible = choice.kind === "id" || !live.has(card.authorId) || live.get(card.authorId) === requestId;
                   textDecision = { requestId, messageId: id, version: card.version, choice: choice.choice };
                 }
                 break;
               }
-              if (!refusalBot && !textDecision) refusalBot = await this.agentWorkflows.pendingGateBotInTransaction(frame.conversationId, choice.kind === "id" ? choice.requestId : undefined);
               if (refusalBot) return;
             }
             const actorRecord: VerifiedDecisionActor = {
@@ -2535,32 +2501,6 @@ export class HubServer {
         || !await this.liveRunSource(botId, conversationId, contextMessageId, connection)) throw new HubError("bot_forbidden", 403);
       return this.projectLedger.route(botId, conversationId, contextMessageId, request);
     }
-    if (method === "chat.draft.catalog") {
-      const { conversationId, messageId, network } = z.object({ conversationId: idSchema, messageId: idSchema, network: z.boolean().optional() }).strict().parse(params);
-      const connection = this.bots.get(botId);
-      if (!connection || connection.ws !== socket || !connection.ready || this.stopping) throw new HubError("bot_forbidden", 403);
-      const conversation = await this.store.conversationForBot(botId, conversationId);
-      const message = await this.store.messageForBot(botId, messageId);
-      if (conversation.type !== "direct" || conversation.archived || conversation.ticket || conversation.ownerId !== message.authorId ||
-        message.conversationId !== conversationId || message.authorType !== "user" || message.status === "deleted" || message.botSource || message.forwardedFrom ||
-        !await this.liveRunSource(botId, conversationId, messageId, connection)) throw new HubError("bot_forbidden", 403);
-      await this.store.requireOwner(message.authorId);
-      const scoped = projectDraftCatalog(await this.store.db.serial(() => workflowProjects(this.store, message.authorId)), botId, conversationId);
-      if (scoped) {
-        if (this.bots.get(botId) !== connection || !await this.liveRunSource(botId, conversationId, messageId, connection)) throw new HubError("bot_forbidden", 403);
-        return scoped;
-      }
-      if (network && this.botMessages.trustedWorkspace) {
-        const authorize = async () => {
-          if (this.bots.get(botId) !== connection || !await this.liveRunSourceInTransaction(botId, conversationId, messageId, connection)) throw new HubError("bot_forbidden", 403);
-          await this.store.requireOwner(message.authorId);
-        };
-        return this.agentHandoffDirectory(message.authorId, authorize, true);
-      }
-      const bots = await this.store.bots(message.authorId);
-      if (this.bots.get(botId) !== connection || !await this.liveRunSource(botId, conversationId, messageId, connection)) throw new HubError("bot_forbidden", 403);
-      return bots.filter(bot => bot.role !== "worker").slice(0, 100).map(bot => ({ botId: bot.id, name: bot.name, engine: bot.engine }));
-    }
     if (method === "pi.session.authorize") {
       const input = z.object({ conversationId: idSchema, userId: idSchema }).strict().parse(params);
       if (!this.bots.get(botId)?.piSession) return { allowed: false };
@@ -2662,8 +2602,7 @@ export class HubServer {
         if (!device) return false;
         const card = await this.store.queuedMessageInTransaction(target.messageId);
         if (card.authorType !== "bot" || card.authorId !== botId || card.conversationId !== reply.conversationId || card.version !== target.version || card.status === "deleted" || extractLogicalApprovalRequestId(card) !== claim.requestId) return false;
-        if (await this.projectInputInTransaction(card.replyTo)
-          || await this.agentWorkflows.pendingAttentionBindingInTransaction(card.conversationId, card.id, card.authorId)) return false;
+        if (await this.taskCardDecisionInTransaction(card)) return false;
         const clientActionId = "text_" + reply.id;
         const action = { conversationId: card.conversationId, messageId: card.id, messageVersion: card.version, textReplyId: reply.id,
           userId: device.userId, decisionActor: actor, actionId: clientActionId,
@@ -3239,24 +3178,12 @@ export class HubServer {
         const input = z.object({ command: z.record(z.string(), z.unknown()), proof: deviceActionProofSchema }).strict().parse(await this.jsonBody(req));
         await reply(200, await this.botMessages.grant(input.command, validateInQueue, () => this.auth.consumeBotMessageGrant(session, hashSecret(networkCanonical(input.command)), input.proof), session.deviceId)); return;
       }
-      const handoffRoute = /^\/api\/conversations\/([\w-]{1,128})\/agent-handoff\/(directory|send|wait|workflow)$/.exec(route);
+      const handoffRoute = /^\/api\/conversations\/([\w-]{1,128})\/agent-handoff\/(directory|send|wait)$/.exec(route);
       if (route === "/api/generated-files" && req.method === "POST") {
         await requireOwner();
         const result = await generatedFile(this, { session, instanceAllowed, edgeProxy, remoteAddress: req.socket.remoteAddress,
           validate: validateResourceInQueue }, await this.jsonBody(req));
         await reply(200, result); return;
-      }
-      const workflowCard = /^\/api\/projects\/attention\/([\w-]{1,128})$/.exec(route);
-      if (workflowCard && req.method === "GET") {
-        await requireOwner();
-        const pending = (await this.agentWorkflows.attention(userId, validateResourceInQueue)).find(item => item.messageId === workflowCard[1]);
-        if (!pending || pending.dispatch) throw new HubError("project_approval_stale", 409);
-        const message = await this.store.messageForUser(userId, pending.messageId);
-        if (message.authorType !== "bot" || message.authorId !== pending.botId || message.conversationId !== pending.conversationId
-          || message.status === "deleted" || message.status === "error" || message.forwardedFrom || message.historyContext
-          || pending.version !== undefined && pending.version !== message.version) throw new HubError("project_approval_stale", 409);
-        await requireOwner();
-        await reply(200, message); return;
       }
       if (route === INBOX_PATH && req.method === "GET") {
         if (requestHasBotProvenance(req.headers, url)) throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
@@ -3336,19 +3263,7 @@ export class HubServer {
         await reply(200, { ok: true, clientActionId });
         return;
       }
-      if (route === "/api/projects/attention" && req.method === "GET") {
-        await requireOwner();
-        await reply(200, await this.agentWorkflows.attention(userId, validateResourceInQueue)); return;
-      }
-      if (route === "/api/projects/presence" && req.method === "POST") {
-        await requireOwner();
-        const rawBody = await this.jsonBody(req, 4096);
-        const botProvenance = requestHasBotProvenance(req.headers, url, rawBody);
-        const { actionDigest } = z.strictObject({ actionDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(rawBody);
-        await reply(200, await this.auth.prepareProjectDecisionPresence(actionDigest, token ?? "", session, botProvenance));
-        return;
-      }
-      const projectRoute = /^\/api\/projects(?:\/(prj_[a-f0-9]{32})(\/workflows|\/bots|\/run|\/catalog)?)?$/.exec(route);
+      const projectRoute = /^\/api\/projects(?:\/(prj_[a-f0-9]{32})(\/bots)?)?$/.exec(route);
       if (projectRoute && (req.method === "GET" || req.method === "POST")) {
         await requireOwner();
         const projectId = projectRoute[1];
@@ -3385,57 +3300,9 @@ export class HubServer {
           );
           return;
         }
-        const projectGuard = async () => {
-          const current = await this.projects.getInTransaction(userId, projectId, validateResourceInQueue);
-          if (current.archived && req.method === "POST") throw new HubError("project_archived", 409);
-          Object.assign(project, { approvalBotId: undefined, executorId: undefined, workers: undefined,
-            approvalMode: undefined, gateApprovalMode: undefined, approvalPolicy: undefined, policyGeneration: undefined, observe: undefined }, current);
-        };
-        if (projectRoute[2] === "/catalog") {
-          if (req.method !== "GET") throw new HubError("method_not_allowed", 405);
-          await reply(200, await this.agentWorkflows.workflowCatalog(userId, projectId, validateResourceInQueue)); return;
-        }
-        if (projectRoute[2] === "/run") {
-          if (req.method !== "POST") throw new HubError("method_not_allowed", 405);
-          if (!this.botManager || !this.botMessages.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
-          const plan = projectRunPlanSchema.parse(await this.jsonBody(req, 128 * 1024));
-          const similar = await this.agentWorkflows.findSimilarProjectRun(userId, projectId, plan, validateResourceInQueue);
-          const result = await this.projects.run(userId, project, plan, this.botManager, validateResourceInQueue,
-            (start, register) => this.agentWorkflows.projectRuns(userId, project, projectGuard, messageHostId(this.auth.publicKey), start,
-              { deviceId: session.deviceId, botProvenance: true }, register), similar);
-          await reply(200, result && typeof result === "object" ? { ...result as Record<string, unknown>, ...(similar ? { similarFamily: similar.similarFamily } : {}) } : result);
-          return;
-        }
-        const rawCommand = req.method === "POST" ? await this.jsonBody(req, 128 * 1024) : undefined;
-        const botProvenance = requestHasBotProvenance(req.headers, url, rawCommand);
-        if (rawCommand && typeof rawCommand === "object" && (rawCommand as Record<string, unknown>).action === "decide" && botProvenance) {
-          throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
-        }
-        const command = rawCommand !== undefined ? projectFlowCommandSchema.parse(rawCommand) : undefined;
-        if (command?.action === "start" && command.steps.some((step, index) => !("targetBotId" in step) && !command.graph?.nodes[index]?.botId)) {
-          if (!this.botManager || !this.botMessages.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
-          project.executorId = await this.projects.executor(userId, project, this.botManager, validateResourceInQueue);
-        }
-        await reply(200, await this.agentWorkflows.projectRuns(userId, project, projectGuard, messageHostId(this.auth.publicKey), command, {
-          deviceId: session.deviceId,
-          botProvenance,
-          ...(command?.action === "decide" && command.presenceToken
-            ? {
-              consumePresenceToken: (actionDigest: string) =>
-                this.auth.consumeProjectDecisionPresenceInTransaction(session, actionDigest, command.presenceToken!).then(() => undefined),
-            }
-            : {}),
-        })); return;
+        throw new HubError("method_not_allowed", 405);
       }
       const standaloneHandoffDirectory = route === "/api/agent-handoff/directory";
-      if (route === "/api/agent-handoff/workflows" && req.method === "GET") {
-        await reply(200, agentWorkflowDirectorySchema.parse(await this.agentWorkflows.list(userId, validateInQueue))); return;
-      }
-      if (handoffRoute?.[2] === "workflow" && (req.method === "GET" || req.method === "POST")) {
-        const command = req.method === "POST" ? agentWorkflowCommandSchema.parse(await this.jsonBody(req, BOT_TRANSFER_BYTES)) : undefined;
-        const state = await this.agentWorkflows.request(userId, handoffRoute[1]!, validateInQueue, command);
-        await reply(200, agentWorkflowStateSchema.parse(state)); return;
-      }
       if ((standaloneHandoffDirectory || handoffRoute?.[2] === "directory") && req.method === "GET") {
         if (!this.botMessages.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
         const authorize = async () => {

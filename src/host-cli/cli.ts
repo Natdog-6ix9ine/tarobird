@@ -14,8 +14,8 @@ import { QwenAsrSetup } from "../runtime/qwen-asr-setup.js";
 import { assertWindowsRuntimeAdmission } from "./windows-state-admission.js";
 import { planDirectoryRecovery, verifyDirectoryRecovery } from "./directory-recovery.js";
 import { runBotMessagesCommand } from "./bot-messages.js";
-import { agentHandoffSendSchema, agentHandoffWaitSchema, agentWorkflowCommandSchema } from "../client-protocol/agent-handoff.js";
-import { withProjectStatusLabels, PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, createProjectSchema, projectEditSchema, projectFlowCommandSchema, projectBotCommandSchema, projectRunPlanSchema } from "../client-protocol/projects.js";
+import { agentHandoffSendSchema, agentHandoffWaitSchema } from "../client-protocol/agent-handoff.js";
+import { PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, PROJECT_HUMAN_DECISION_ERROR, PROJECT_HUMAN_DECISION_MESSAGE, createProjectSchema, projectEditSchema, projectBotCommandSchema } from "../client-protocol/projects.js";
 import { allowedEnginesOption, runTicketsCommand } from "./tickets.js";
 import { runAttachmentsCommand } from "./attachments.js";
 import { runMessagesCommand } from "./messages.js";
@@ -229,29 +229,11 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     parallel 为并行回复：不 @ 时全员各自回复用户，@ 时仅点名 Bot；designated 为指定 Bot 回复
   groups directory                        列出已共享的远程 Bot
   projects list | show PROJECT | create --from FILE | edit PROJECT --from FILE
-  projects run PROJECT --from FILE   一次创建缺少的工程 Bot 并启动工作流；--from - 从标准输入读取 UTF-8 JSON
-    {"requestId":"brief_1","name":"简报","goal":"撰写简报","nodes":[{"id":"write","title":"写作","instruction":"返回 Markdown","worker":{"new":{"name":"撰稿人","permission":"normal"}}}],"edges":[]}
-    已有 Bot 用 worker:"名称"；新建权限默认 normal。同一请求重试须保留原 requestId 和计划。节点可设 gate / humanGate，连线用 id/fromNodeId/toNodeId。
-    可加 --reuse-if-similar：若 Host 找到相似工作流，则直接在该家族中重跑。
-  projects bots PROJECT [--from FILE]   列出可复用 Bot，或传入 create / reuse / approval 命令
+  projects bots PROJECT [--from FILE]   列出可复用 Bot，或传入 Bot 命令
     approval 可启用派发门禁；关闭门禁、更换审批 Bot 或修改审批策略，须由本人在 App 的工程设置中操作。
-  projects workflows PROJECT [--from FILE]   列出执行记录和模板，或传入 start（可带 from 修订）/ save / pause / stop / resume / archive / unarchive / pin / saveDraft / saveTemplate 命令
-                                             pause 默认等待节点完成；mode: "interrupt" 请求立即中断。resume 请带上暂停记录的 revision
-                                             有待审批门禁时，请本人在已验证的 App 中打开该工程的工作流，选择执行记录并停止运行。
-    复用运行：用原 name、原 goal、原 graph、原 steps 再跑一次时，start 命令加上
-    "from":{"runId":"flow_example","revision":10,"mode":"restart","reuse":[]}；这是同一工作流家族的新运行，不会新建工作流。
-    定点修订：先用 --json 找到最近一次相关的已完成且未被替代的运行。用新 requestId、原 name、原 goal 作为 text、原 graph，
-    把原 steps 转为 [{"instruction":"…"},…]，只在目标指令中加入反馈。--from FILE 的 start 命令加上：
-    "from":{"runId":"flow_example","revision":10,"mode":"node","nodeId":"writer","reuse":["research"]}
-    用实际 id 和 revision；reuse 按图中顺序列出所有不受影响的节点 ID（包括上游），目标及下游重做。冲突时重新读取，不要改为全量启动。
-    人工审批：${PROJECT_HUMAN_DECISION_MESSAGE}
-  projects catalog PROJECT [--json]          列出可复用的工作流家族：每个家族一行（最近优先、最多 30 个），含 familyId、名称、
-                                            目标摘要、节点、最近运行 ID/状态/时间与运行次数；不含产物和日志。
   handoff directory CONVERSATION          列出当前设备和已共享设备上的接收 Bot
   handoff send|wait CONVERSATION --from FILE
     派发参数：sourceBotId、targetHostId、targetBotId、text、requestId（handoff_ 开头）；wait 只需 sourceBotId、requestId。
-  handoff workflow CONVERSATION [--from FILE]
-    查看工作流或执行 JSON 操作：save {config}、start {requestId,text}、resume/stop {runId}；JSON 中用 action 指定操作。
   groups create --members local:BOT,remote:HOST:BOT [--title T] [--request-id ID]
   groups members GROUP                    查看群的按会话与跨主机成员、旧会话与跨主机提问状态
   groups add-member GROUP --bot BOT [--host HOST] [--session SESSION] [--history none|all|recent:N]
@@ -357,19 +339,6 @@ stop/restart/update 默认等待任务收尾，--force 仅用于明确中断 sto
 Windows --force 只终止已确认所属的后台任务；最初控制管道已失联时不会猜测并强杀。
 `;
 
-async function readProjectPlan() {
-  if (process.stdin.isTTY) throw new Error("请通过管道传入工程计划 JSON。");
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of process.stdin) {
-    const bytes = Buffer.from(chunk);
-    size += bytes.length;
-    if (size > 128 * 1024) throw new Error("工程计划超过 128 KiB。");
-    chunks.push(bytes);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8").replace(/^\uFEFF/, ""));
-}
-
 async function readJson(file: string) {
   if (!(await lstat(file)).isFile()) throw new Error("输入必须是普通 JSON 文件。");
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -397,7 +366,7 @@ async function packageDirectory(entry: string): Promise<string> {
 }
 export async function runHostCli(argv: string[]): Promise<void> {
   const { values: v, positionals: p, tokens } = parseArgs({ args: argv, allowPositionals: true, strict: true, tokens: true, options: {
-    "state-dir": { type: "string" }, name: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" }, "reuse-if-similar": { type: "boolean" },
+    "state-dir": { type: "string" }, name: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     config: { type: "string" }, apply: { type: "boolean" }, "verify-replacement": { type: "boolean" },
     watch: { type: "boolean" }, "stop-watch": { type: "boolean" },
     days: { type: "string" }, mode: { type: "string" }, adapter: { type: "string" }, "threshold-seconds": { type: "string" }, enabled: { type: "string" }, engine: { type: "string" }, model: { type: "string" }, effort: { type: "string" }, workspace: { type: "string" }, permission: { type: "string" },
@@ -429,10 +398,10 @@ export async function runHostCli(argv: string[]): Promise<void> {
   if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "create-workspace", "connect-workspace", "share-workspace", "activate-workspace", "pause-sharing", "resume-sharing", "offer", "routes", "prove-workspace-route", "edit-workspace-route", "propose", "admit", "join", "reinstate", "leave", "remove", "dissolve"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
   if (v.help || !command || command === "help") { console.log(HOST_CLI_HELP); return; }
   if (extra.length) throw new Error("多余的位置参数。请执行 tarobot --help。");
-  const commands = ["projects", "managed-relay", "history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
+  const commands = ["projects", "managed-relay", "history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations", "handoff"];
   if (!commands.includes(command)) throw new Error(`未知命令：${command}。请执行 tarobot --help。`);
   const allowed: Record<string, string[]> = {
-    projects: ["from", "reuse-if-similar"],
+    projects: ["from"],
     "managed-relay": ["config", "apply", "verify-replacement", "watch", "stop-watch"],
     history: ["bot", "anchor", "message", "cursor", "revision", "request-id", "title", "action"],
     screens: ["from", "yes", "permission", "request-id"],
@@ -456,11 +425,11 @@ export async function runHostCli(argv: string[]): Promise<void> {
     changes: ["bot", "path", "preview", "message", "operation"],
     bus: ["from", "revision", "text-file", "request-id", "run", "yes", "coordinator", "members", "abandon"],
     groups: ["from", "revision", "text-file", "file", "run", "request-id", "reply-to", "participants", "supersedes", "then", "if-running", "host", "bot", "session", "member", "members", "history", "new-session", "title"],
+    handoff: ["from"],
   };
   if (command === "projects" && (v["context-message"] !== undefined || v["source-bot"] !== undefined)) {
     throw Object.assign(new Error(PROJECT_HUMAN_DECISION_MESSAGE), { code: PROJECT_HUMAN_DECISION_ERROR });
   }
-  if (v["reuse-if-similar"] !== undefined && (command !== "projects" || sub !== "run")) throw new Error("--reuse-if-similar 仅支持 projects run。");
   for (const key of Object.keys(v)) if (!["state-dir", "json", "help", ...(allowed[command] ?? [])].includes(key)) throw new Error(`此命令不支持 --${key}。请执行 tarobot --help。`);
   const workspaceFrom = v["workspace-from"];
   if (workspaceFrom !== undefined && (!workspaceFrom || !(command === "pair" && v["workspace-invite"] && !v.lan && !v.tailscale && !v.routes && !v.address && !v["detect-routes"] && v.wait === undefined
@@ -1036,16 +1005,19 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
   if (command === "workbench") { await output(await runWorkbenchCommand(directory, sub, argument, { from: v.from, requestId: v["request-id"], contextMessageId: v["context-message"], file: v.file })); return; }
   await withHostManagement(directory, async management => {
     if (command === "projects") {
-      const needsId = sub === "show" || sub === "edit" || sub === "workflows" || sub === "bots" || sub === "run" || sub === "catalog";
+      if (sub === "run" || sub === "workflows" || sub === "catalog") {
+        throw new Error(`projects ${sub} 已移除。请使用 tarobird projects --help。`);
+      }
+      const needsId = sub === "show" || sub === "edit" || sub === "bots";
       if (!needsId && sub !== "list" && sub !== "create" || needsId && !/^prj_[a-f0-9]{32}$/.test(argument ?? "")) throw new Error("请使用 tarobird projects --help。");
-      const input = sub === "run" ? projectRunPlanSchema : sub === "bots" && v.from ? projectBotCommandSchema : sub === "create" ? createProjectSchema : sub === "edit" ? projectEditSchema : sub === "workflows" && v.from ? projectFlowCommandSchema : undefined;
+      const input = sub === "bots" && v.from ? projectBotCommandSchema : sub === "create" ? createProjectSchema : sub === "edit" ? projectEditSchema : undefined;
       if (Boolean(input) !== Boolean(v.from)) throw new Error("请检查 projects 子命令及 --from 参数。");
-      const rawPayload = input && v.from ? ((sub === "run" || sub === "workflows") && v.from === "-" ? await readProjectPlan() : await readJson(v.from)) : undefined;
-      const payload = input && rawPayload !== undefined ? input.parse(sub === "run" && v["reuse-if-similar"] ? { ...rawPayload, reuseIfSimilar: true } : rawPayload) : undefined;
-      const route = `/api/projects${needsId ? `/${argument}` : ""}${sub === "workflows" || sub === "bots" || sub === "run" || sub === "catalog" ? `/${sub}` : ""}`;
+      const rawPayload = input && v.from ? await readJson(v.from) : undefined;
+      const payload = input && rawPayload !== undefined ? input.parse(rawPayload) : undefined;
+      const route = `/api/projects${needsId ? `/${argument}` : ""}${sub === "bots" ? `/${sub}` : ""}`;
       try {
         const result = await management.client.request(route, payload ? "POST" : "GET", payload);
-        await output(sub === "workflows" || sub === "run" ? withProjectStatusLabels(result) : result);
+        await output(result);
       } catch (error) {
         if (error instanceof HostCliError && error.code === PROJECT_DUPLICATE_ERROR) {
           throw Object.assign(new Error(PROJECT_DUPLICATE_MESSAGE), { code: error.code, cause: error });
@@ -1053,9 +1025,7 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
         if (error instanceof HostCliError && error.code === PROJECT_HUMAN_DECISION_ERROR) {
           const guidance = sub === "bots"
             ? "请由本人在已验证的桌面或手机 App 中打开工程设置，修改派发门禁、审批 Bot 或审批策略。"
-            : sub === "workflows" && payload && "action" in payload && payload.action === "stop"
-              ? "该运行有待审批门禁。请本人在已验证的桌面或手机 App 中打开该工程的工作流，选择对应的执行记录并停止运行，无需批准任务。"
-              : PROJECT_HUMAN_DECISION_MESSAGE;
+            : PROJECT_HUMAN_DECISION_MESSAGE;
           throw Object.assign(new Error(guidance), { code: error.code, cause: error });
         }
         throw error;
@@ -1063,8 +1033,9 @@ ${invitation.workspace ? `工作室「${invitation.workspace.networkName}」：�
       return;
     }
     if (command === "handoff") {
-      if (!argument || !/^[\w-]{1,128}$/.test(argument) || !sub || !["directory", "send", "wait", "workflow"].includes(sub)) throw new Error("请使用 tarobot handoff --help。");
-      const schema = sub === "send" ? agentHandoffSendSchema : sub === "wait" ? agentHandoffWaitSchema : sub === "workflow" ? agentWorkflowCommandSchema : undefined;
+      if (sub === "workflow") throw new Error("handoff workflow 已移除。请使用 tarobot handoff --help。");
+      if (!argument || !/^[\w-]{1,128}$/.test(argument) || !sub || !["directory", "send", "wait"].includes(sub)) throw new Error("请使用 tarobot handoff --help。");
+      const schema = sub === "send" ? agentHandoffSendSchema : sub === "wait" ? agentHandoffWaitSchema : undefined;
       if (v.from && !schema || !v.from && (sub === "send" || sub === "wait")) throw new Error("请使用 tarobot handoff --help。");
       const payload = v.from && schema ? schema.parse(await readJson(v.from)) : undefined;
       const route = `/api/conversations/${argument}/agent-handoff/${sub}${sub === "directory" ? "?scope=all" : ""}`;

@@ -234,26 +234,6 @@ export class HubDatabase {
         // 26: native history operations keep durable admission fences that old Hosts must not ignore.
         // 27: designated group reply mode and cross-host per-session group tables.
         // 28: cross-host Superagent dispatch writes per-node settings and remote attempt fields into strict JSON columns, plus durable remote stop intents.
-        // Workflow node chats created before the origin marker existed are
-        // derived once from the durable run records whose progress names them.
-        if (!await result.get("SELECT 1 FROM meta WHERE key='conversation_origin_backfill_v1'")) {
-          const runs = await result.all<{ value: string }>("SELECT value FROM meta WHERE key GLOB 'agent-workflow:conversation:*'");
-          const nodeChats = new Set<string>();
-          for (const row of runs) {
-            try {
-              const run = (JSON.parse(row.value) as { run?: { progress?: unknown; sequential?: unknown } }).run;
-              for (const nodes of [run?.progress, run?.sequential]) {
-                if (!Array.isArray(nodes)) continue;
-                for (const node of nodes) {
-                  const id = (node as { conversationId?: unknown } | null)?.conversationId;
-                  if (typeof id === "string" && id) nodeChats.add(id);
-                }
-              }
-            } catch { /* An unreadable legacy run cannot name a conversation. */ }
-          }
-          for (const id of nodeChats) await result.run("UPDATE conversations SET origin='project-node' WHERE id=? AND origin IS NULL", [id]);
-          await result.run("INSERT OR REPLACE INTO meta VALUES('conversation_origin_backfill_v1','1')");
-        }
         await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','29')");
       });
       return result;

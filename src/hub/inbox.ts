@@ -13,16 +13,10 @@ import {
 import { parseApprovalInput } from "../client-protocol/approval-input.js";
 import { blocksText, isSilentBotMessage, type Block, type CardElement } from "../client-protocol/index.js";
 import { hasPendingCardAction } from "../client-protocol/message-clear.js";
-import { effectiveProjectGateMode, readWorkflowRef, type Project } from "../client-protocol/projects.js";
+import type { Project } from "../client-protocol/projects.js";
 import { redactSecrets } from "../runtime/secret-redaction.js";
 import { failedBotReply } from "./bot-messages.js";
-import { buildNodeExecutionEnvelope, type NodeRun } from "./project-graph.js";
-import {
-  hasSecretLikeContent,
-  readDurableCardDecisionInTransaction,
-  resolveWorkerSnapshot,
-  type ReviewTask,
-} from "./project-review.js";
+import { readDurableCardDecisionInTransaction } from "./project-review.js";
 import { workflowProjects } from "./projects.js";
 import type { HubStore } from "./store.js";
 
@@ -41,8 +35,6 @@ type DecisionRecord = InboxItem & {
 type ProjectionSource = InboxSource & {
   conversationTitle?: string;
   projectName?: string;
-  runName?: string;
-  nodeTitle?: string;
 };
 
 type ProjectionItem = DecisionRecord & { source: ProjectionSource };
@@ -69,72 +61,13 @@ function hasFoldedScopedRun(blocks: Block[]): boolean {
   });
 }
 
-type StoredWorkflowRun = {
-  id: string;
-  ownerId?: string;
-  text: string;
-  state: string;
-  step: number;
-  queued?: boolean;
-  revision: number;
-  createdAt?: number;
-  finishedAt?: number;
-  issue?: string;
-  supersededBy?: string;
-  archived?: boolean;
-  approvalBots?: string[];
-  config: {
-    name: string;
-    sourceBotId: string;
-    steps: Array<{ targetHostId: string; targetBotId: string; instruction: string }>;
-  };
-  graph?: {
-    nodes: Array<{
-      id: string;
-      title: string;
-      x: number;
-      y: number;
-      botId?: string;
-      gate?: boolean;
-      humanGate?: boolean;
-      acceptance?: string;
-      context?: "auto" | "continue" | "fresh";
-      outcomes?: Array<{ id: string; name: string; when: string }>;
-    }>;
-    edges: Array<{
-      id: string;
-      fromNodeId: string;
-      toNodeId: string;
-      relation: "handoff" | "broadcast" | "merge" | "review_loop";
-      branch?: "IF" | "ELSE";
-      outcome?: string;
-      note?: string;
-      payload?: "full" | "summary" | "none";
-      maxRounds: number;
-      curveStyle: "auto" | "straight" | "bezier" | "step";
-    }>;
-    layoutPreset: "free" | "horizontal" | "vertical" | "ring" | "tidy";
-  };
-  progress?: NodeRun[];
-  sequential?: NodeRun[];
-  reviewer?: {
-    id: string;
-    mode?: "suggest" | "auto";
-    gateMode?: "manual" | "suggest" | "auto";
-    policyGeneration?: number;
-  };
-};
-
-type WorkflowCardContext = {
-  project: Project;
-  run: StoredWorkflowRun;
-  nodeIndex: number;
-  nodeId?: string;
-  nodeTitle: string;
-  node: NodeRun;
-  botId: string;
-  botName?: string;
-};
+function hasLegacyWorkflowMetadata(blocks: Block[]): boolean {
+  return blocks.some((block) => {
+    const extra = (block as { extra?: unknown }).extra;
+    if (extra && typeof extra === "object" && ("workflowRef" in extra || Array.isArray((extra as { workflowRuns?: unknown }).workflowRuns))) return true;
+    return block.type === "text" && Array.isArray((block as { workflowRuns?: unknown }).workflowRuns);
+  });
+}
 
 type ParsedCardButtons = {
   requestId?: string;
@@ -271,22 +204,6 @@ function summarizeCardTitleAndDetail(
   };
 }
 
-function describeWorkflowFailure(run: StoredWorkflowRun): string {
-  const nodes = run.progress ?? run.sequential ?? [];
-  const failedNodes = nodes
-    .map((node, index) => ({ node, title: run.graph?.nodes[index]?.title ?? `步骤 ${index + 1}` }))
-    .filter(({ node }) => node.state === "failed" || node.state === "paused");
-  if (failedNodes.length > 0) {
-    const summary = failedNodes
-      .slice(0, 3)
-      .map(({ node, title }) => `${title}${node.issue ? `（${node.issue}）` : ""}`)
-      .join("、");
-    return cleanDetail(`失败节点：${summary}`, 400);
-  }
-  if (run.issue) return cleanDetail(`原因：${run.issue}`, 400);
-  return "工作流执行失败";
-}
-
 export class HubInbox {
   constructor(
     private readonly store: HubStore,
@@ -336,269 +253,30 @@ export class HubInbox {
       const botNames = new Map(botRows.map((b) => [b.id, b.name]));
 
       const projects = (await workflowProjects(this.store, ownerId)).filter((p) => !p.archived);
-      const projectByBot = new Map<string, Project>();
       const projectByConversation = new Map<string, Project>();
-      for (const project of projects) {
-        projectByBot.set(project.botId, project);
-        projectByConversation.set(project.conversationId, project);
-      }
-
-      const workflowRows = await this.store.db.all<{ key: string; value: string }>(
-        "SELECT key, value FROM meta WHERE key GLOB 'agent-workflow:conversation:*' ORDER BY rowid ASC",
-      );
+      for (const project of projects) projectByConversation.set(project.conversationId, project);
 
       const allDecisions: ProjectionItem[] = [];
       const failedRuns: ProjectionItem[] = [];
-      const nonTerminalRunIds = new Set<string>();
-      const workflowCardMap = new Map<string, WorkflowCardContext>();
-
-      for (const row of workflowRows) {
-        let parsedState: { run?: StoredWorkflowRun };
-        try {
-          parsedState = JSON.parse(row.value) as { run?: StoredWorkflowRun };
-        } catch {
-          continue;
-        }
-        const run = parsedState.run;
-        if (!run || run.ownerId !== ownerId || run.supersededBy || run.archived) continue;
-        if (run.state !== "completed" && run.state !== "failed") {
-          nonTerminalRunIds.add(run.id);
-        }
-        const conversationId = row.key.slice("agent-workflow:conversation:".length).split(":", 1)[0] ?? "";
-        const project = projectByConversation.get(conversationId) ?? projectByBot.get(run.config.sourceBotId);
-        if (run.createdAt !== undefined && !project) continue;
-
-        const nodes = run.progress ?? run.sequential ?? [];
-        for (const [index, node] of nodes.entries()) {
-          const graphNode = run.graph?.nodes[index];
-          const rawNodeTitle = graphNode?.title ?? (run.config.steps[index]?.instruction.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || `步骤 ${index + 1}`);
-          const safeNodeTitle = hasSecretLikeContent(rawNodeTitle) ? `步骤 ${index + 1}` : rawNodeTitle;
-          const workerBotId = run.config.steps[index]?.targetBotId ?? "";
-          const workerBotName =
-            project?.workers?.find((w) => w.id === workerBotId)?.name
-            ?? botNames.get(workerBotId);
-
-          if (node.conversationId && node.attention?.messageId && project) {
-            workflowCardMap.set(`${node.conversationId}\0${node.attention.messageId}`, {
-              project,
-              run,
-              nodeIndex: index,
-              nodeId: graphNode?.id,
-              nodeTitle: safeNodeTitle,
-              node,
-              botId: workerBotId,
-              botName: workerBotName,
-            });
-          }
-
-          // Settled human gate decision record (for durable decision history queries).
-          if (options.includeSettledDecisions && project && graphNode && node.decidedBy?.kind === "human") {
-            allDecisions.push({
-              id: `gate:${project.id}:${run.id}:${graphNode.id}:${node.round}`,
-              kind: node.gateReview?.state === "escalate" ? "review_escalation" : "gate",
-              state: "answered",
-              title: cleanSingleLine(`派发前审批：${safeNodeTitle}`, 140),
-              detail: cleanDetail(run.config.steps[index]?.instruction || run.text, 600),
-              detailDigest: node.decidedBy.envelopeDigest,
-              source: {
-                conversationId: project.conversationId,
-                projectId: project.id,
-                projectName: project.name,
-                runId: run.id,
-                runName: run.config.name,
-                nodeId: graphNode.id,
-                nodeTitle: safeNodeTitle,
-                ...(workerBotId ? { botId: workerBotId } : {}),
-                ...(workerBotName ? { botName: workerBotName } : {}),
-              },
-              createdAt: run.createdAt ?? node.decidedBy.at,
-              answeredBy: node.decidedBy.deviceId ?? "owner",
-              answeredAt: node.decidedBy.at,
-            });
-          }
-
-          // Pending human workflow gate / escalated gate review.
-          const runAcceptsGate =
-            ["ready", "queued"].includes(run.state)
-            || (run.state === "paused" && (!run.issue || run.issue === "approval_required" || run.issue === "approval_rejected"));
-          if (
-            project
-            && run.graph
-            && run.progress
-            && graphNode
-            && workerBotId
-            && runAcceptsGate
-            && node.state === "approval"
-            && !node.approved
-          ) {
-            const currentGateMode = effectiveProjectGateMode(project);
-            const gateMsgId = `gate_${sha256(JSON.stringify([run.id, graphNode.id, node.round]))}`;
-            const rawGateReview =
-              node.gateReview
-              ?? (node.review && node.review.messageId === gateMsgId && node.review.version === node.round
-                ? node.review.result
-                : node.lockedEscalation);
-            // While the G7 AI reviewer is actively running within its 120s window, do not ask the human yet.
-            const agentStillReviewing =
-              !graphNode.humanGate
-              && currentGateMode === "auto"
-              && run.reviewer?.gateMode === "auto"
-              && Boolean(project.approvalBotId)
-              && (!rawGateReview || (rawGateReview.state === "pending" && !rawGateReview.retired))
-              && !node.lockedEscalation;
-            if (agentStillReviewing) continue;
-
-            const { envelope } = buildNodeExecutionEnvelope(
-              {
-                id: run.id,
-                ownerId,
-                text: run.text,
-                config: run.config,
-                graph: run.graph,
-                progress: run.progress,
-                approvalBots: run.approvalBots,
-                issue: run.issue,
-              },
-              index,
-            );
-            const workerSnapshot = await resolveWorkerSnapshot(this.store, ownerId, workerBotId, this.stateDir);
-            const reviewedDigest = sha256(JSON.stringify([envelope.envelopeDigest, workerSnapshot?.digest]));
-            const isEscalated = Boolean(rawGateReview && !rawGateReview.retired && rawGateReview.state === "escalate");
-            const kind: InboxItemKind = isEscalated ? "review_escalation" : "gate";
-            const risk: InboxRisk | undefined =
-              rawGateReview && !rawGateReview.retired && (isEscalated || rawGateReview.reason)
-                ? {
-                  level: rawGateReview.riskLevel ?? (isEscalated ? "high" : "unknown"),
-                  rationale: cleanDetail(rawGateReview.reason ?? "转交人工审批", 300),
-                }
-                : undefined;
-            const endpoint = `/api/projects/${project.id}/workflows`;
-            const createdAt = (node.review as ReviewTask | undefined)?.started ?? run.createdAt ?? 0;
-            const safeRunName = hasSecretLikeContent(run.config.name) ? "工作流" : run.config.name;
-            allDecisions.push({
-              id: `gate:${project.id}:${run.id}:${graphNode.id}:${node.round}`,
-              kind,
-              state: "pending",
-              title: cleanSingleLine(
-                isEscalated ? `升级审批：${safeNodeTitle}` : `派发前审批：${safeNodeTitle}`,
-                140,
-              ),
-              detail: cleanDetail(envelope.instruction || envelope.goal || run.text, 600),
-              detailDigest: reviewedDigest,
-              ...(risk ? { risk } : {}),
-              source: {
-                conversationId: project.conversationId,
-                projectId: project.id,
-                projectName: project.name,
-                runId: run.id,
-                runName: safeRunName,
-                nodeId: graphNode.id,
-                nodeTitle: safeNodeTitle,
-                botId: workerBotId,
-                ...(workerBotName ? { botName: workerBotName } : {}),
-              },
-              createdAt,
-              actions: [
-                {
-                  id: "approve",
-                  label: "允许",
-                  kind: "approve",
-                  endpoint,
-                  body: {
-                    action: "decide",
-                    runId: run.id,
-                    nodeId: graphNode.id,
-                    round: node.round,
-                    approve: true,
-                    envelopeDigest: reviewedDigest,
-                  },
-                },
-                {
-                  id: "deny",
-                  label: "拒绝",
-                  kind: "deny",
-                  endpoint,
-                  body: {
-                    action: "decide",
-                    runId: run.id,
-                    nodeId: graphNode.id,
-                    round: node.round,
-                    approve: false,
-                    envelopeDigest: reviewedDigest,
-                  },
-                },
-                {
-                  id: "open",
-                  label: "打开工作流",
-                  kind: "open",
-                  endpoint,
-                  body: {
-                    projectId: project.id,
-                    runId: run.id,
-                    nodeId: graphNode.id,
-                    conversationId: project.conversationId,
-                  },
-                },
-              ],
-            });
-          }
-        }
-
-        if (run.state === "failed" && run.issue !== "stopped") {
-          const safeRunName = hasSecretLikeContent(run.config.name) ? "工作流" : run.config.name;
-          const targetChatId = project?.conversationId ?? conversationId;
-          const openEndpoint = project ? `/api/projects/${project.id}/workflows` : `/api/conversations/${targetChatId}`;
-          failedRuns.push({
-            id: `failed:run:${run.id}`,
-            kind: "failed_run",
-            state: "pending",
-            title: cleanSingleLine(`工作流失败：${safeRunName}`, 140),
-            detail: describeWorkflowFailure(run),
-            source: {
-              ...(targetChatId ? { conversationId: targetChatId } : {}),
-              ...(project ? { projectId: project.id, projectName: project.name } : {}),
-              runId: run.id,
-              runName: safeRunName,
-              botId: run.config.sourceBotId,
-              ...(botNames.get(run.config.sourceBotId) ? { botName: botNames.get(run.config.sourceBotId) } : {}),
-            },
-            createdAt: run.finishedAt ?? run.createdAt ?? 0,
-            actions: [
-              {
-                id: "open",
-                label: project ? "打开工作流" : "打开对话",
-                kind: "open",
-                endpoint: openEndpoint,
-                body: {
-                  ...(targetChatId ? { conversationId: targetChatId } : {}),
-                  ...(project ? { projectId: project.id } : {}),
-                  runId: run.id,
-                },
-              },
-            ],
-          });
-        }
-      }
 
       // Query candidate approval, question, and abandoned cards in owner conversations.
       const cardRows = await this.store.db.all<{
         id: string;
         conversation_id: string;
         conversation_title: string;
-        conversation_origin: string | null;
         author_id: string;
         reply_to: string | null;
         blocks_json: string;
         version: number;
         created_at: number;
       }>(
-        `SELECT m.id, m.conversation_id, c.title AS conversation_title, c.origin AS conversation_origin,
-                m.author_id, m.reply_to, m.blocks_json, m.version, m.created_at
+        `SELECT m.id, m.conversation_id, c.title AS conversation_title, m.author_id, m.reply_to, m.blocks_json, m.version, m.created_at
          FROM messages m
          JOIN conversations c ON c.id = m.conversation_id
          WHERE c.owner_id = ?
            AND c.archived = 0
            AND COALESCE(c.hidden, 0) = 0
+           AND c.origin IS NULL
            AND m.author_type = 'bot'
            AND m.status NOT IN ('deleted', 'error')
            AND m.forwarded_json IS NULL
@@ -618,6 +296,7 @@ export class HubInbox {
         }
         const parsed = inspectCardBlocks(blocks);
         if (!parsed) continue;
+        if (hasLegacyWorkflowMetadata(blocks)) continue;
         const hasLiveDecisionAction = hasPendingCardAction(blocks);
         const hasLiveRetryAction = Boolean(parsed.retryActionId);
         let state: InboxItemState | undefined;
@@ -634,77 +313,37 @@ export class HubInbox {
         }
 
         const requestId = parsed.requestId ?? row.id;
-        const wfCtx = workflowCardMap.get(`${row.conversation_id}\0${row.id}`);
-        const durableDecision = await readDurableCardDecisionInTransaction(this.store.db, row.conversation_id, requestId);
+        const durableDecisionAll = await readDurableCardDecisionInTransaction(this.store.db, row.conversation_id, requestId);
+        const durableDecision = durableDecisionAll?.task ? durableDecisionAll : undefined;
 
         if (durableDecision?.state === "human_decided") {
           if (!options.includeSettledDecisions) continue;
           state = "answered";
         }
 
-        // Never offer an answer button in the inbox for a card an active G7 auto-reviewer
-        // is handling itself (or already auto-settled). Only surface once G7 escalates.
+        // Hide cards that the source-v1 task auto-reviewer is handling or has auto-settled.
         let kind: InboxItemKind = parsed.kind === "question" ? "question" : "approval";
         let risk: InboxRisk | undefined;
-
-        if (state === "pending" && kind === "approval" && wfCtx?.project.approvalBotId && wfCtx.project.approvalMode === "auto") {
-          if (
-            durableDecision
-            && ["pending_review", "allow_queued", "reconciling", "allow_delivered", "deny"].includes(durableDecision.state)
-          ) {
-            continue;
-          }
-          const nodeReviewState = wfCtx.node.review?.result.state;
-          const runActive = ["ready", "queued"].includes(wfCtx.run.state);
-          if (!durableDecision && runActive && nodeReviewState !== "escalate") {
-            continue;
-          }
+        if (state === "pending" && kind === "approval" && durableDecision
+          && ["pending_review", "allow_queued", "reconciling", "allow_delivered", "deny"].includes(durableDecision.state)) {
+          continue;
         }
-
-        const escalatedReason =
-          durableDecision?.state === "escalate"
-            ? durableDecision.reason
-            : wfCtx?.node.review?.result.state === "escalate" && !wfCtx.node.review.result.retired
-              ? wfCtx.node.review.result.reason
-              : undefined;
-        const escalatedRiskLevel =
-          durableDecision?.state === "escalate"
-            ? durableDecision.riskLevel
-            : wfCtx?.node.review?.result.state === "escalate"
-              ? wfCtx.node.review.result.riskLevel
-              : undefined;
-        if (durableDecision?.state === "escalate" || (wfCtx?.node.review?.result.state === "escalate" && !wfCtx.node.review.result.retired)) {
+        if (durableDecision?.state === "escalate") {
           if (kind === "approval") kind = "review_escalation";
           risk = {
-            level: escalatedRiskLevel ?? "high",
-            rationale: cleanDetail(escalatedReason ?? "转交人工审批", 300),
+            level: durableDecision.riskLevel ?? "high",
+            rationale: cleanDetail(durableDecision.reason ?? "转交人工审批", 300),
           };
-        } else if (wfCtx?.node.review && !wfCtx.node.review.result.retired && wfCtx.node.review.result.reason) {
-          risk = {
-            level: wfCtx.node.review.result.riskLevel ?? "unknown",
-            rationale: cleanDetail(wfCtx.node.review.result.reason, 300),
-          };
-        }
-
-        // If this card came from a project-node conversation whose workflow run has already
-        // finished/stopped/superseded and is no longer live in workflowCardMap, skip stale worker cards.
-        if (row.conversation_origin === "project-node" && !wfCtx && state === "pending" && !durableDecision) {
-          continue;
         }
 
         const { title, detail, detailDigest } = summarizeCardTitleAndDetail(blocks, parsed);
-        const botName = wfCtx?.botName ?? botNames.get(row.author_id);
-        const projectForChat = wfCtx?.project ?? projectByConversation.get(row.conversation_id);
+        const botName = botNames.get(row.author_id);
+        const projectForChat = (durableDecision && projects.find((p) => p.id === durableDecision.projectId))
+          ?? projectByConversation.get(row.conversation_id);
         const source: ProjectionSource = {
           conversationId: row.conversation_id,
           ...(row.conversation_title ? { conversationTitle: row.conversation_title } : {}),
           ...(projectForChat ? { projectId: projectForChat.id, projectName: projectForChat.name } : {}),
-          ...(wfCtx ? {
-            runId: wfCtx.run.id,
-            runName: hasSecretLikeContent(wfCtx.run.config.name) ? "工作流" : wfCtx.run.config.name,
-            ...(wfCtx.nodeId ? { nodeId: wfCtx.nodeId } : {}),
-            nodeTitle: wfCtx.nodeTitle,
-          } : {}),
           botId: row.author_id,
           ...(botName ? { botName } : {}),
         };
@@ -758,7 +397,7 @@ export class HubInbox {
             });
           }
         } else if (state === "engine_abandoned") {
-          if (parsed.retryActionId && !wfCtx && await this.store.abandonedApprovalRetrySource(ownerId, row.conversation_id, row.reply_to ?? undefined)) {
+          if (parsed.retryActionId && await this.store.abandonedApprovalRetrySource(ownerId, row.conversation_id, row.reply_to ?? undefined)) {
             actions.push({
               id: "retry",
               label: "重新发起",
@@ -776,27 +415,21 @@ export class HubInbox {
         }
         actions.push({
           id: "open",
-          label: wfCtx ? "打开工作流" : "打开对话",
+          label: "打开对话",
           kind: "open",
-          endpoint: wfCtx ? `/api/projects/${wfCtx.project.id}/workflows` : `/api/conversations/${row.conversation_id}`,
+          endpoint: `/api/conversations/${row.conversation_id}`,
           body: {
             conversationId: row.conversation_id,
             messageId: row.id,
-            ...(wfCtx ? { projectId: wfCtx.project.id, runId: wfCtx.run.id, ...(wfCtx.nodeId ? { nodeId: wfCtx.nodeId } : {}) } : {}),
           },
         });
 
         const createdAt = parsed.appApproval?.createdAt ?? row.created_at;
-        const humanCardDecision = wfCtx?.node.cardDecisions?.find(
-          (d) => d.requestId === requestId && d.actor === "human",
-        );
         const answeredBy =
           parsed.appApproval?.answeredBy
-          ?? humanCardDecision?.deviceId
           ?? (state === "answered" ? "owner" : undefined);
         const answeredAt =
           parsed.appApproval?.answeredAt
-          ?? humanCardDecision?.at
           ?? (durableDecision?.state === "human_decided" ? durableDecision.updatedAt : undefined);
 
         allDecisions.push({
@@ -846,13 +479,6 @@ export class HubInbox {
       );
 
       const unreadResults: ProjectionItem[] = [];
-      const representedRunIds = new Set<string>([
-        ...nonTerminalRunIds,
-        ...failedRuns.flatMap((item) => (item.source.runId ? [item.source.runId] : [])),
-        ...allDecisions
-          .filter((item) => item.state === "pending" || item.state === "engine_abandoned")
-          .flatMap((item) => (item.source.runId ? [item.source.runId] : [])),
-      ]);
 
       for (const row of unreadRows) {
         let blocks: Block[];
@@ -864,52 +490,28 @@ export class HubInbox {
         if (isSilentBotMessage({ blocks }) || hasFoldedScopedRun(blocks)) continue;
         // Skip cards that are already represented as pending/abandoned decisions in Section 1.
         if (inspectCardBlocks(blocks)) continue;
+        // Old workflow notifications keep their stored records but never surface in "needs you".
+        if (hasLegacyWorkflowMetadata(blocks)) continue;
 
-        // Skip workflow gate/progress notifications whose workflow runs are still active/paused/failed.
-        const attachedWorkflowRuns = blocks.flatMap((b) =>
-          b.type === "text" && Array.isArray((b as { workflowRuns?: unknown }).workflowRuns)
-            ? ((b as { workflowRuns: Array<{ id?: string; gate?: unknown }> }).workflowRuns)
-            : [],
-        );
-        if (
-          attachedWorkflowRuns.length > 0
-          && attachedWorkflowRuns.every((entry) => Boolean(entry.gate) || (typeof entry.id === "string" && representedRunIds.has(entry.id)))
-        ) {
-          continue;
-        }
-
-        const wfRef = blocks.map((b) => readWorkflowRef(b as { extra?: Record<string, unknown> })).find(Boolean);
-        if (wfRef?.state && wfRef.state !== "completed" && wfRef.state !== "failed") {
-          continue;
-        }
-        if (wfRef?.runId && representedRunIds.has(wfRef.runId)) {
-          continue;
-        }
-        if (wfRef?.runId) representedRunIds.add(wfRef.runId);
-
-        const project = (wfRef?.projectId ? projects.find((p) => p.id === wfRef.projectId) : undefined)
-          ?? projectByConversation.get(row.conversation_id);
+        const project = projectByConversation.get(row.conversation_id);
         const botName = botNames.get(row.author_id);
-        const isFailure = row.status === "error" || failedBotReply(blocks) || wfRef?.state === "failed";
+        const isFailure = row.status === "error" || failedBotReply(blocks);
         const excerpt = cleanDetail(blocksText(blocks), 360) || (isFailure ? "执行失败" : "收到新回复");
         const source: ProjectionSource = {
           conversationId: row.conversation_id,
           ...(row.conversation_title ? { conversationTitle: row.conversation_title } : {}),
           ...(project ? { projectId: project.id, projectName: project.name } : {}),
-          ...(wfRef?.runId ? { runId: wfRef.runId, ...(wfRef.name ? { runName: wfRef.name } : {}) } : {}),
           botId: row.author_id,
           ...(botName ? { botName } : {}),
         };
         const openAction: InboxAction = {
           id: "open",
-          label: wfRef?.runId && project ? "打开工作流" : "打开对话",
+          label: "打开对话",
           kind: "open",
-          endpoint: wfRef?.runId && project ? `/api/projects/${project.id}/workflows` : `/api/conversations/${row.conversation_id}`,
+          endpoint: `/api/conversations/${row.conversation_id}`,
           body: {
             conversationId: row.conversation_id,
             messageId: row.id,
-            ...(project ? { projectId: project.id } : {}),
-            ...(wfRef?.runId ? { runId: wfRef.runId } : {}),
           },
         };
 
@@ -918,10 +520,7 @@ export class HubInbox {
             id: `failed:msg:${row.id}`,
             kind: "failed_run",
             state: "pending",
-            title: cleanSingleLine(
-              wfRef?.name ? `工作流失败：${wfRef.name}` : `${botName ?? "Bot"} 执行失败`,
-              140,
-            ),
+            title: cleanSingleLine(`${botName ?? "Bot"} 执行失败`, 140),
             detail: excerpt,
             source,
             createdAt: row.created_at,
@@ -932,10 +531,7 @@ export class HubInbox {
             id: `result:msg:${row.id}`,
             kind: "result",
             state: "pending",
-            title: cleanSingleLine(
-              wfRef?.name ? `工作流已完成：${wfRef.name}` : `${row.conversation_title || botName || "新结果"}`,
-              140,
-            ),
+            title: cleanSingleLine(`${row.conversation_title || botName || "新结果"}`, 140),
             detail: excerpt,
             source,
             createdAt: row.created_at,

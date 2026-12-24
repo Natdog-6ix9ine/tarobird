@@ -6,7 +6,6 @@ export const INBOX_CHANGED_EVENT = "inbox.changed" as const;
 export const inboxItemKindSchema = z.enum([
   "approval",
   "question",
-  "gate",
   "review_escalation",
   "failed_run",
   "result",
@@ -48,8 +47,6 @@ export type InboxRisk = z.infer<typeof inboxRiskSchema>;
 export const inboxSourceSchema = z.object({
   conversationId: z.string().optional(),
   projectId: z.string().optional(),
-  runId: z.string().optional(),
-  nodeId: z.string().optional(),
   botId: z.string().optional(),
   botName: z.string().optional(),
 });

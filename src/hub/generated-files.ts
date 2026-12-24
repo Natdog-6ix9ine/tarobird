@@ -3,17 +3,15 @@ import path from "node:path";
 import AdmZip from "adm-zip";
 import { z } from "zod";
 import { idSchema } from "../client-protocol/id.js";
-import { PROJECT_FILE_LIMIT, type ProjectFlow } from "../client-protocol/projects.js";
+import { PROJECT_FILE_LIMIT } from "../client-protocol/projects.js";
 import { safeGeneratedSegment } from "../runtime/generated-file-policy.js";
 import type { AuthSession } from "./auth.js";
-import { messageHostId } from "./bot-messages.js";
 import { HubError } from "./errors.js";
 import { accessGenerated, launchGeneratedFile, openGeneratedAttachment, readGenerated, unavailable, type LaunchFile } from "./generated-file-access.js";
 import { isLoopback } from "./network.js";
-import { nodeTitle } from "./project-graph.js";
 import type { HubServer } from "./server.js";
 
-type Host = Pick<HubServer, "store" | "auth" | "attachments" | "projects" | "agentWorkflows">;
+type Host = Pick<HubServer, "store" | "auth" | "attachments" | "projects">;
 type Context = {
   session: Pick<AuthSession, "deviceId" | "userId">; instanceAllowed: boolean; edgeProxy: boolean;
   remoteAddress?: string; validate: () => Promise<void>;
@@ -26,7 +24,60 @@ const request = z.union([
 const resultName = "最终结果.md", recordName = "运行记录.json";
 const downloadLimit = 16 * 1024 * 1024;
 
-function outputFiles(flow: ProjectFlow) {
+type LegacyFlow = {
+  id: string;
+  state: string;
+  revision?: number;
+  total: number;
+  steps: string[];
+  graph?: { nodes?: Array<{ title?: string }> };
+  artifacts?: { dir: string; files: string[]; fileStatuses?: Array<"added" | "modified" | "deleted"> };
+};
+
+function legacyFlow(run: Record<string, unknown>): LegacyFlow | undefined {
+  if (typeof run.id !== "string" || typeof run.state !== "string") return undefined;
+  const config = run.config && typeof run.config === "object" ? run.config as Record<string, unknown> : {};
+  const rawSteps = Array.isArray(config.steps) ? config.steps : [];
+  const steps = rawSteps.map(step => {
+    const record = step && typeof step === "object" ? step as Record<string, unknown> : {};
+    return typeof record.instruction === "string" ? record.instruction : "";
+  });
+  const rawGraph = run.graph && typeof run.graph === "object" ? run.graph as Record<string, unknown> : undefined;
+  const rawNodes = rawGraph && Array.isArray(rawGraph.nodes) ? rawGraph.nodes : [];
+  const graph = rawGraph
+    ? { nodes: rawNodes.map(node => {
+      const record = node && typeof node === "object" ? node as Record<string, unknown> : {};
+      return { title: typeof record.title === "string" ? record.title : undefined };
+    }) }
+    : undefined;
+  const rawArtifacts = run.artifacts && typeof run.artifacts === "object" ? run.artifacts as Record<string, unknown> : undefined;
+  const artifacts = rawArtifacts && typeof rawArtifacts.dir === "string" && Array.isArray(rawArtifacts.files)
+    && rawArtifacts.files.every(file => typeof file === "string")
+    ? {
+      dir: rawArtifacts.dir,
+      files: rawArtifacts.files as string[],
+      ...(Array.isArray(rawArtifacts.fileStatuses)
+        ? { fileStatuses: rawArtifacts.fileStatuses.filter((status): status is "added" | "modified" | "deleted" =>
+          status === "added" || status === "modified" || status === "deleted") }
+        : {}),
+    }
+    : undefined;
+  return {
+    id: run.id,
+    state: run.state,
+    ...(typeof run.revision === "number" ? { revision: run.revision } : {}),
+    total: steps.length,
+    steps,
+    ...(graph ? { graph } : {}),
+    ...(artifacts ? { artifacts } : {}),
+  };
+}
+
+function nodeTitle(flow: LegacyFlow, index: number) {
+  return flow.graph?.nodes?.[index]?.title ?? (flow.steps?.[index]?.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || `步骤 ${index + 1}`);
+}
+
+function outputFiles(flow: LegacyFlow) {
   const names = [resultName, recordName];
   for (let index = 0; index < flow.total; index++) {
     const clean = Array.from(nodeTitle(flow, index).normalize("NFC").replace(/[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+/g, "-").trim())
@@ -37,7 +88,7 @@ function outputFiles(flow: ProjectFlow) {
   return names;
 }
 
-async function archive(root: string, output: string, flow: ProjectFlow, limit: number) {
+async function archive(root: string, output: string, flow: LegacyFlow, limit: number) {
   const zip = new AdmZip();
   let remaining = limit;
   for (const name of outputFiles(flow)) {
@@ -48,7 +99,7 @@ async function archive(root: string, output: string, flow: ProjectFlow, limit: n
   return zip.toBufferPromise();
 }
 
-function resolveTarget(root: string, flow: ProjectFlow, target: number | "directory" | "record" | "result") {
+function resolveTarget(root: string, flow: LegacyFlow, target: number | "directory" | "record" | "result") {
   if (typeof target === "number") {
     const file = flow.artifacts?.files[target];
     if (!file || flow.artifacts?.fileStatuses?.[target] === "deleted" || /^(?:workflow-outputs|node_modules)\//i.test(file)) throw unavailable();
@@ -92,15 +143,30 @@ export async function generatedFile(host: Host, context: Context, raw: unknown, 
     const project = await host.projects.get(userId, input.projectId, guard);
     const root = project.folders[0];
     if (!root) throw unavailable();
-    const current = async () => {
-      const runs = await host.agentWorkflows.projectRuns(userId, project, async () => {
-        const latest = await host.projects.getInTransaction(userId, project.id, guard);
-        if (latest.conversationId !== project.conversationId || latest.folders[0] !== root) throw unavailable();
-      }, messageHostId(host.auth.publicKey));
-      const flow = "items" in runs && runs.items.find(item => item.id === input.runId);
+    const current = async () => host.store.db.serial(async () => {
+      await guard();
+      const latest = await host.projects.getInTransaction(userId, project.id, async () => {});
+      if (latest.conversationId !== project.conversationId || latest.folders[0] !== root) throw unavailable();
+      const rows = await host.store.db.all<{ value: string }>(
+        "SELECT value FROM meta WHERE key GLOB ? ORDER BY rowid DESC",
+        [`agent-workflow:conversation:${project.conversationId}:*`],
+      );
+      let found: LegacyFlow | undefined;
+      for (const row of rows) {
+        let parsed: { run?: Record<string, unknown> };
+        try {
+          parsed = JSON.parse(row.value) as { run?: Record<string, unknown> };
+        } catch {
+          continue;
+        }
+        if (!parsed.run || parsed.run.ownerId !== userId || parsed.run.id !== input.runId) continue;
+        found = legacyFlow(parsed.run);
+        break;
+      }
+      const flow = found;
       if (!flow || !flow.artifacts || flow.revision !== input.revision || !["completed", "failed"].includes(flow.state)) throw unavailable();
       return flow;
-    };
+    });
     const flow = await current();
     const relative = resolveTarget(root, flow, input.target);
     const authorize = async () => {
