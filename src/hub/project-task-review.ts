@@ -37,10 +37,40 @@ const ownerResult = (reason: string, riskLevel?: RiskLevel): Extract<TaskReviewR
   ({ state: "owner", reason, ...(riskLevel ? { riskLevel } : {}) });
 
 const shellTools = /^(?:bash|pwsh|powershell|shell|shell_command|exec_command)$/i;
+const claudeShellTools = /^(?:bash|powershell)$/i;
+const claudeShellKeys = new Set(["command", "description", "timeout", "run_in_background", "dangerouslyDisableSandbox"]);
 const localTools = /^(?:git|node|npm|npx|pnpm|pnpx|yarn|bun|bunx|vitest|jest|tsc|python3?|pytest|pip3?|cargo|go|make|cmake|gradlew?|dotnet|mvn|uv)$/i;
 
 /** Codex-style engines ask to leave the sandbox; DeepSeek Harness names the wider mode. */
 const escalations = new Set<unknown>(["require_escalated", "danger-full-access"]);
+
+type ShellCheck = { ok: true; command: string } | { ok: false; reason: string };
+
+function dshShellInput(toolName: string, input: Record<string, unknown>): ShellCheck {
+  const { command, justification, sandbox_permissions } = input;
+  if (!shellTools.test(toolName) || typeof command !== "string" || typeof justification !== "string" || !justification.trim()
+    || !escalations.has(sandbox_permissions)) return { ok: false, reason: "This is not a supported shell sandbox escalation." };
+  return { ok: true, command };
+}
+
+/** Claude's Bash/PowerShell tool has no workdir or sandbox: its command runs with the owner's own account rights. */
+function claudeShellInput(toolName: string, input: Record<string, unknown>): ShellCheck {
+  if (!claudeShellTools.test(toolName)) return { ok: false, reason: "This is not a supported one-time shell approval." };
+  if (Object.keys(input).some(key => !claudeShellKeys.has(key))) return { ok: false, reason: "This is not a supported one-time shell approval." };
+  if (input.run_in_background !== undefined && input.run_in_background !== false) {
+    return { ok: false, reason: "This command requires an owner decision." };
+  }
+  if (input.dangerouslyDisableSandbox !== undefined && input.dangerouslyDisableSandbox !== false) {
+    return { ok: false, reason: "This command requires an owner decision." };
+  }
+  const { command, description, timeout } = input;
+  if (typeof command !== "string" || !command.trim()
+    || (description !== undefined && typeof description !== "string")
+    || (timeout !== undefined && (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0))) {
+    return { ok: false, reason: "This is not a supported one-time shell approval." };
+  }
+  return { ok: true, command };
+}
 
 function requiresOwner(input: string): boolean {
   // Merging stderr into stdout and showing only some lines of the output change nothing about what the command does.
@@ -105,10 +135,13 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     if (evidence.secretDetected) return ownerResult("The tool approval may contain sensitive information.");
     if (evidence.preTruncated) return ownerResult("The review evidence was truncated.");
     if (!card.value.projectCommand || card.value.projectCommand !== evidence.command) return ownerResult("The card does not match the requested operation.");
-    const { command, justification, sandbox_permissions } = evidence.input;
-    if (!shellTools.test(evidence.toolName) || typeof command !== "string" || typeof justification !== "string" || !justification.trim()
-      || !escalations.has(sandbox_permissions)) return ownerResult("This is not a supported shell sandbox escalation.");
-    if (requiresOwner(command)) return ownerResult("This command requires an owner decision.");
+    const worker = await resolveWorkerSnapshot(store, owner, task.botId, stateDir);
+    if (!worker) return ownerResult(unavailable);
+    const shell = worker.engine === "claude"
+      ? claudeShellInput(evidence.toolName, evidence.input)
+      : dshShellInput(evidence.toolName, evidence.input);
+    if (!shell.ok) return ownerResult(shell.reason);
+    if (requiresOwner(shell.command)) return ownerResult("This command requires an owner decision.");
 
     const scope = await db.get<{ worktree: string; original_text: string; title: string; goal: string; acceptance: string }>(
       `SELECT t.worktree,t.title,t.goal,t.acceptance,r.original_text FROM sa2_tasks t
@@ -118,8 +151,6 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
       || !withinWorktree(scope.worktree, evidence.input.workdir) || !withinWorktree(scope.worktree, evidence.input.cwd)) {
       return ownerResult("The command or task context cannot be bound to this task's own worktree.");
     }
-    const worker = await resolveWorkerSnapshot(store, owner, task.botId, stateDir);
-    if (!worker) return ownerResult(unavailable);
     const saved: TaskDecision = {
       projectId: project.id, ownerId: owner, task: { id: task.id, attempt: task.attempts, inputMessageId: task.inputMessageId, worktree: scope.worktree },
       conversationId: task.conversationId, botId: task.botId, logicalRequestId: card.value.requestId,
@@ -130,7 +161,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     };
     if (await readDurableCardDecisionInTransaction(db, saved.conversationId, saved.logicalRequestId)
       || !await liveTaskDecisionCardInTransaction(store, saved, stateDir)) return ownerResult(stale);
-    const prompt = taskPrompt(input, scope.worktree, worker.permission, evidence);
+    const prompt = taskPrompt(input, scope.worktree, worker.permission, worker.engine, evidence);
     if ("state" in prompt) return prompt;
     await writeDurableCardDecisionInTransaction(db, saved);
     return { saved, created: true as const, prompt: prompt.text };
@@ -194,7 +225,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
       if (!(error instanceof HubError && error.code === "agent_handoff_not_found")) throw error;
       const worker = await db.serial(() => resolveWorkerSnapshot(store, owner, task.botId, stateDir));
       if (!worker || worker.digest !== saved.workerDigest || !card.evidence || card.evidence.secretDetected) return defer(stale);
-      const prompt = taskPrompt(input, saved.task.worktree, worker.permission, card.evidence);
+      const prompt = taskPrompt(input, saved.task.worktree, worker.permission, worker.engine, card.evidence);
       if ("state" in prompt) return defer(prompt.reason);
       return await requestReview(prompt.text);
     }
@@ -232,14 +263,14 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
   }
 }
 
-function taskPrompt(input: TaskReviewInput, worktree: string, permission: string, evidence: { untrustedEvidence: unknown; preTruncated: boolean }) {
+function taskPrompt(input: TaskReviewInput, worktree: string, permission: string, engine: string, evidence: { untrustedEvidence: unknown; preTruncated: boolean }) {
   const { project, task, requirementText } = input;
   if (hasSecretValue(JSON.stringify([project.name, project.approvalPolicy, requirementText, task.title, task.goal, task.acceptance]))) {
     return ownerResult("The task context may contain sensitive information.");
   }
   const prompt = composeGuardianReviewPrompt({
     reviewKind: "tool_card", projectName: project.name, approvalPolicy: project.approvalPolicy, workerPermission: permission,
-    taskEscalation: { ownerText: requirementText, worktree },
+    taskEscalation: { ownerText: requirementText, worktree, engine },
     planContext: { nodeTitle: task.title, goal: task.goal, acceptance: task.acceptance },
     untrustedEvidence: evidence.untrustedEvidence, preTruncated: evidence.preTruncated,
   });

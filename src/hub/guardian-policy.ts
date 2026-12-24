@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
-import { redactSecrets } from "../runtime/secret-redaction.js";
 
 export const PROJECT_REVIEW_TIMEOUT_MS = 120_000;
 export const GUARDIAN_MAX_PROMPT_BYTES = 48 * 1024;
@@ -434,7 +432,7 @@ export type GuardianPlanContext = {
 };
 
 export type ComposeGuardianPromptInput = {
-  reviewKind: "tool_card" | "workflow_gate";
+  reviewKind?: "tool_card";
   projectName?: string;
   projectFolders?: readonly string[];
   approvalPolicy?: string;
@@ -442,7 +440,7 @@ export type ComposeGuardianPromptInput = {
   ownerMessages?: readonly string[];
   ownerMessagesOmitted?: number;
   planContext?: GuardianPlanContext;
-  taskEscalation?: { ownerText: string; worktree: string };
+  taskEscalation?: { ownerText: string; worktree: string; engine?: string };
   untrustedEvidence: unknown;
   preTruncated?: boolean;
   maxBytes?: number;
@@ -465,13 +463,15 @@ export function composeGuardianReviewPrompt(input: ComposeGuardianPromptInput): 
 
   const workspaceLines = [
     ">>> PROJECT WORKSPACE CONTEXT START",
-    `Review stage: ${input.reviewKind === "tool_card" ? "mid-execution tool permission request (allow_once)" : "pre-dispatch workflow node gate"}`,
+    "Review stage: mid-execution tool permission request (allow_once)",
     ...(input.projectName ? [`Project name: ${JSON.stringify(input.projectName)}`] : []),
     ...(input.projectFolders?.length ? [`Project workspace folders: ${JSON.stringify(input.projectFolders)}`] : []),
     ...(input.workerPermission ? [`Execution Bot permission mode: ${JSON.stringify(input.workerPermission)}`] : []),
     ...(input.taskEscalation ? [
       `Only permitted working directory (including its subdirectories): ${JSON.stringify(input.taskEscalation.worktree)}`,
-      "Approval runs exactly this one command OUTSIDE the sandbox with full access. Ordinary project test, build and dependency install commands may be allowed only within this task's own worktree.",
+      input.taskEscalation.engine === "claude"
+        ? "Approval runs exactly this one command with the owner's normal account rights; there is no sandbox. Ordinary project test, build and dependency install commands may be allowed only within this task's own worktree."
+        : "Approval runs exactly this one command OUTSIDE the sandbox with full access. Ordinary project test, build and dependency install commands may be allowed only within this task's own worktree.",
       "Do not allow any action that reaches outside this worktree, reads credentials, changes the system, merges, pushes, deletes branches/worktrees/remote refs, rewrites history or publishes. Escalate if unsure.",
     ] : []),
     "<<< PROJECT WORKSPACE CONTEXT END",
@@ -575,30 +575,6 @@ export function composeGuardianReviewPrompt(input: ComposeGuardianPromptInput): 
   }
 
   return { prompt: candidate, truncated };
-}
-
-/**
- * Redacts any credential/secret patterns from historical owner chat messages before
- * placing them in the reviewer's trusted context window, so an unrelated secret
- * pasted earlier in chat is never forwarded to the reviewer Bot.
- */
-export function sanitizeOwnerContextMessage(
-  raw: string,
-  hasSecret: (value: string) => boolean,
-): string {
-  let cleaned = redactSecrets(raw).trim();
-  if (!cleaned) return "";
-  if (hasSecret(cleaned)) {
-    cleaned = cleaned
-      .replace(/:\/\/[^\s/]+@/g, "://[REDACTED]@")
-      .replace(/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|eyJ)[\w.+/-]{6,}/g, "[REDACTED_TOKEN]")
-      .replace(/-----BEGIN [\w ]*KEY-----[\s\S]*?(?:-----END [\w ]*KEY-----|$)/g, "[REDACTED_KEY]")
-      .replace(/[a-z\d+_-]{36,}/gi, "[REDACTED_ID]");
-  }
-  if (hasSecret(cleaned)) {
-    return "[owner message omitted due to credential/secret pattern]";
-  }
-  return cleaned;
 }
 
 // ---------------------------------------------------------------------------
@@ -1021,54 +997,4 @@ export function inspectReviewerToolEntries(
   }
 
   return { ok: true };
-}
-
-const RISK_LEVEL_ZH: Record<RiskLevel, string> = {
-  low: "低风险",
-  medium: "中风险",
-  high: "高风险",
-  critical: "极高风险",
-};
-
-export function riskLevelLabelZh(riskLevel?: RiskLevel): string | undefined {
-  return riskLevel ? RISK_LEVEL_ZH[riskLevel] : undefined;
-}
-
-export function formatAutoApprovalAuditLine(input: {
-  outcome: ApprovalOutcome;
-  riskLevel?: RiskLevel;
-  target?: string;
-  rationale?: string;
-  hasSecret?: (value: string) => boolean;
-}): string {
-  const isSecret = input.hasSecret ?? (() => false);
-  const head =
-    input.outcome === "allow"
-      ? "自动审批：允许"
-      : input.outcome === "deny"
-        ? "自动审批：拒绝"
-        : "已转交你确认";
-  const risk = riskLevelLabelZh(input.riskLevel);
-  const cleanTarget =
-    input.target && !isSecret(input.target)
-      ? input.target.replace(/[\r\n\u2028\u2029]+/g, " ").trim()
-      : "";
-  const fallbackRationale =
-    input.outcome === "allow"
-      ? "常规操作已放行"
-      : input.outcome === "deny"
-        ? "高危或违规操作已拒绝"
-        : "请核对原始请求后确认";
-  const cleanRationale =
-    input.rationale && !isSecret(input.rationale)
-      ? input.rationale.replace(/[\r\n\u2028\u2029]+/g, " ").trim() || fallbackRationale
-      : fallbackRationale;
-  const body = cleanTarget ? `「${cleanTarget}」${cleanRationale}` : cleanRationale;
-  return [head, ...(risk ? [risk] : []), body].join(" · ");
-}
-
-export function sha256Hex(value: unknown): string {
-  return createHash("sha256")
-    .update(typeof value === "string" ? value : JSON.stringify(value))
-    .digest("hex");
 }
