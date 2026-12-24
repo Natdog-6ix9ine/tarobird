@@ -28,12 +28,16 @@ export type ModelCatalogRead = {
   /** False when the engine did not answer and the choices are this release's fallback. */
   answered: boolean;
 };
+/** Creating a project or Bot is no Bot RPC and shows its progress: a cold start on a busy computer may take this long. */
+const DEEPSEEK_CREATION_DEADLINE_MS = 60_000;
 export type ModelCatalogOptions = {
   /** Skip the other engines' short-lived discovery caches, joining a read in
    * progress; the Hub's catalog cache owns their freshness. */
   reread?: boolean;
   /** DeepSeek's persistent catalog home. A managed Bot shares its Host's. */
   deepseekCatalogHome?: string;
+  /** Creation waits for a slow DeepSeek start instead of failing. */
+  patient?: boolean;
 };
 /** The Host directory's DeepSeek catalog home, for the Hub and its Bot processes alike. */
 export function deepseekCatalogHome(hostDirectory: string): string { return path.join(hostDirectory, "deepseek-catalog"); }
@@ -48,7 +52,7 @@ export async function readModelCatalogAnswer(engine: InstanceEngine, env = proce
   const reread = options.reread ?? false;
   if (engine === "deepseek") {
     const catalogHome = options.deepseekCatalogHome ?? (env.TAROBOT_HOST_DIR?.trim() ? deepseekCatalogHome(env.TAROBOT_HOST_DIR.trim()) : undefined);
-    const result = await discoverDeepSeekModels(env, cwd, fresh, catalogHome ? { catalogHome } : {}), selected = result.models.find(model => model.id === result.defaultModel);
+    const result = await discoverDeepSeekModels(env, cwd, fresh, { ...catalogHome ? { catalogHome } : {}, ...options.patient ? { refreshDeadlineMs: DEEPSEEK_CREATION_DEADLINE_MS } : {} }), selected = result.models.find(model => model.id === result.defaultModel);
     return { choices: [{ id: "", ...(selected ? { label: `${selected.provider} / ${selected.label}`, provider: selected.provider, modelId: selected.modelId } : {}), efforts: selected?.efforts ?? [""] }, ...result.models], status: result.status, answered: result.status !== "unavailable" };
   }
   if (engine === "pi") {

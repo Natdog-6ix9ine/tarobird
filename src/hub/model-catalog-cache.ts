@@ -27,6 +27,8 @@ export type ModelCatalogRequest = {
   refresh?: boolean;
   /** Return an answer read after this time: creation waits for a stale answer's replacement. */
   after?: number;
+  /** Creation: give a cold DeepSeek the long budget. A read already in progress keeps its own. */
+  patient?: boolean;
 };
 type Reader = (engine: InstanceEngine, env: NodeJS.ProcessEnv, cwd: string | undefined, fresh: boolean, options: ModelCatalogOptions) => Promise<ModelCatalogRead>;
 type Entry = { value?: ModelCatalogRead; readAt: number; retryAt: number; inflight?: Promise<ModelCatalogRead> };
@@ -110,7 +112,7 @@ export class ModelCatalogCache {
         return { ...answer(), stale: true };
       }
     }
-    const pending = entry.inflight ?? this.start(key, entry, engine, env, executable, cwd, !!request.refresh);
+    const pending = entry.inflight ?? this.start(key, entry, engine, env, executable, cwd, !!request.refresh, request.patient);
     const result = await pending;
     // An explicit reread reports what this read found; others what the cache now holds.
     return request.refresh || !entry.value ? { ...result, readAt: entry.readAt || this.now() } : answer();
@@ -123,9 +125,9 @@ export class ModelCatalogCache {
     this.entries.set(key, entry);
   }
 
-  private start(key: string, entry: Entry, engine: InstanceEngine, env: NodeJS.ProcessEnv, executable: string, cwd: string | undefined, explicit: boolean): Promise<ModelCatalogRead> {
+  private start(key: string, entry: Entry, engine: InstanceEngine, env: NodeJS.ProcessEnv, executable: string, cwd: string | undefined, explicit: boolean, patient = false): Promise<ModelCatalogRead> {
     this.file(key, entry);
-    const options: ModelCatalogOptions = { reread: true, ...this.options.deepseekCatalogHome ? { deepseekCatalogHome: this.options.deepseekCatalogHome } : {} };
+    const options: ModelCatalogOptions = { reread: true, ...patient ? { patient } : {}, ...this.options.deepseekCatalogHome ? { deepseekCatalogHome: this.options.deepseekCatalogHome } : {} };
     const promise = this.read(engine, env, cwd, explicit, options).catch(() => fallbackModelCatalog(engine)).then(result => {
       if (entry.inflight === promise) entry.inflight = undefined;
       // An explicit reread reports what the engine says now. A passive read

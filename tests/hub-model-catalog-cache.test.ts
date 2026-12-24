@@ -39,6 +39,16 @@ it("serves a fresh answer without starting another read, and coalesces concurren
   expect(calls).toHaveLength(1);
 });
 
+it("asks for the long DeepSeek budget only when creation reads the list", async () => {
+  const { calls, read } = reader(), cache = new ModelCatalogCache({}, read, () => clock);
+  const creation = cache.get("deepseek", env, "dsh", undefined, { refresh: true, patient: true }); await settle();
+  expect(calls[0]).toMatchObject({ fresh: true, options: { patient: true } });
+  calls[0]!.resolve(answer("natdog/m")); await creation;
+  const reload = cache.get("deepseek", env, "dsh", undefined, { refresh: true }); await settle();
+  expect(calls[1]!.options.patient).toBeUndefined();
+  calls[1]!.resolve(answer("natdog/m")); await reload;
+});
+
 it("serves an older answer at once, marked stale, while one background read replaces it", async () => {
   const { calls, read } = reader(), cache = new ModelCatalogCache({}, read, () => clock);
   const pending = cache.get("claude", env, "claude", undefined); await settle(); calls[0]!.resolve(answer("old"));

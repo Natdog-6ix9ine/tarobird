@@ -242,7 +242,9 @@ export class BotManager {
           const workspace = spec.engine === "pi" || spec.engine === "omp" || spec.engine === "deepseek" ? spec.workspace || undefined : undefined;
           let engine = options.catalogs?.[spec.engine];
           if (!engine) {
-            engine = await this.engineCatalog(spec.engine, workspace, { refresh: spec.engine === "deepseek" }, true);
+            engine = await this.engineCatalog(spec.engine, workspace, { refresh: spec.engine === "deepseek", patient: true }, true);
+            // It may have joined a list read with the short budget; this one is its own.
+            if (spec.engine === "deepseek" && engine.available && engine.catalogStatus === "unavailable") engine = await this.engineCatalog(spec.engine, workspace, { refresh: true, patient: true }, true);
             // A stale list is fine to show, not to validate against: wait for its replacement.
             if (engine.stale) engine = await this.engineCatalog(spec.engine, workspace, { after: engine.readAt }, true);
           }

@@ -7,7 +7,7 @@ import { discoverDeepSeekModels, resetDeepSeekModelDiscoveryForTest } from "../s
 import { readModelCatalog } from "../src/runtime/model-catalog.js";
 
 const dirs: string[] = [];
-afterEach(async () => { resetDeepSeekModelDiscoveryForTest(); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+afterEach(async () => { resetDeepSeekModelDiscoveryForTest(); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))); });
 const catalog = { default: { provider: "alpha", model: "family/model", reasoningEffort: "medium" }, routableProviders: ["alpha", "beta"], failures: [], groups: [
   { id: "alpha", name: "A", models: [{ id: "family/model", name: "Shared", reasoning: { efforts: [{ id: "off", name: "Off" }, { id: "medium", name: "Medium" }], defaultEffort: "medium", secretMapping: "do-not-project" } }] },
   { id: "beta", name: "B", models: [{ id: "family/model", name: "Shared", apiKey: "do-not-project" }] },
@@ -121,6 +121,13 @@ it("gives an explicit refresh, and a reload after a failure, the longer startup 
   resetDeepSeekModelDiscoveryForTest();
   expect((await f.read(true, timing)).status).toBe("ready");
 }, 20_000);
+
+it("lets creation wait for a start slower than an ordinary refresh", async () => {
+  const f = await rereadFixture(); await f.setMode("delay-13000");
+  const read = (patient: boolean) => readModelCatalog("deepseek", f.env, f.workspace, true, { patient });
+  expect((await read(false)).status).toBe("unavailable");
+  expect((await read(true)).status).toBe("ready");
+}, 60_000);
 
 it("keeps the Hub's model/effort RPC budget above the explicit DeepSeek refresh budget", async () => {
   const { DEEPSEEK_CATALOG_REFRESH_DEADLINE_MS } = await import("../src/runtime/deepseek-model-discovery.js");

@@ -56,7 +56,9 @@ unavailable without starting another child. Passive reads keep a seven-second
 startup budget. Explicit refreshes and reads after a failure get twelve seconds,
 counted from the request and including that wait; the Hub gives model and
 effort RPCs fifteen seconds so such a refresh is not reported as an unconfirmed
-save.
+save. Creating a project or a Bot is not a Bot RPC and shows its progress, so its
+read may take sixty seconds: a cold start on a busy Windows computer was seen to
+exceed twelve seconds twice in a row (2026-12-24).
 
 The twelve-second budget comes from cold reads of DSH 0.2.2-rc.5 with synthetic
 providers on a 10-core Apple Silicon Mac (2026-11-21), all under other load:

@@ -164,10 +164,10 @@ export class Projects {
     const catalogs: Partial<Record<InstanceEngine, EngineCatalog>> = {};
     if (manager.engineCatalog) {
       await Promise.all([...needCatalog].map(async engine => {
-        let catalog = await manager.engineCatalog!(engine, undefined, { refresh: engine === "deepseek" }, true);
+        let catalog = await manager.engineCatalog!(engine, undefined, { refresh: engine === "deepseek", patient: true }, true);
         if (catalog.stale) catalog = await manager.engineCatalog!(engine, undefined, { after: catalog.readAt }, true);
         // A cold engine can exceed its startup limit once; the second read finds it warm.
-        if (catalog.available && catalog.catalogStatus === "unavailable") catalog = await manager.engineCatalog!(engine, undefined, { refresh: true }, true);
+        if (catalog.available && catalog.catalogStatus === "unavailable") catalog = await manager.engineCatalog!(engine, undefined, { refresh: true, patient: true }, true);
         if (!catalog.available) throw new HubError("bot_engine_unavailable", 409);
         catalogs[engine] = catalog;
       }));
