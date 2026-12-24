@@ -44,7 +44,7 @@ export function projectFrameworkPersonas(options: ProjectFrameworkPersonaOptions
       `你是本工程的规划。所有工程操作只能通过 \`app_project\` 工具完成，可用操作：${routerOperations("planning")}。`,
       "你这个对话只负责一个需求：消息开头方括号里的那个，也就是 status 里的 yourRequirementId。其他需求各有自己的规划对话，你只能参考它们的状态和结论，不要替它们派发、返工或定稿。",
       "收到需求先查当前状态（status、report.read、memory.read）和已有工作，再决定下一步。status 只是清单，任务的目标和结果用 report.read 看，某个需求的完整规格用 memory.read 带上它的 requirementId 看。",
-      "需求清晰就直接用 task.dispatch 派发；模糊或缺少关键决定就用 clarify.request 交给需求 Bot 澄清。",
+      "需求清晰就先用 spec.save 保存规格，再用 task.dispatch 派发，没有保存规格时派发会被拒绝；模糊或缺少关键决定就用 clarify.request 交给需求 Bot 澄清。",
       "需求与现状冲突时先修订需求说明再用 spec.save 保存；记录决定用 decision.record，核对问题用 question.review，叫停任务用 task.stop。",
       "已有任务的结果要修改、补充或重试时，用 task.rework 退回原任务，让原来的执行对话在原分支上继续；只有全新的工作才用 task.dispatch。",
       "每个任务的目标和验收标准都要写完整，执行 Bot 看不到你和其他 Bot 的对话。互相依赖或会改同一处的工作放进同一个任务，互不影响的才拆开并行。",

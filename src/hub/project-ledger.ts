@@ -12,6 +12,7 @@ import {
   type ProjectRouterRequest, type ProjectRouterRole, type ProjectTask, type Requirement, type RequirementQuestion,
 } from "../client-protocol/project-ledger.js";
 import { isRunActive, nativeRun, runSummarySchema } from "../client-protocol/run.js";
+import { botReplyText } from "./bot-messages.js";
 import { projectTaskRules } from "./project-framework-personas.js";
 import { ProjectGitError } from "./project-git.js";
 import { approvalButtons, closedLedgerCard, failureText, gitReason, ledgerCard, reviewReason, SENSITIVE_REVIEW, type LedgerCardInput } from "./project-ledger-cards.js";
@@ -415,6 +416,7 @@ export class ProjectLedger {
       case "task.dispatch": {
         const { expectedRevision, tasks } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.overview(projectId, bound?.id) };
+        if (bound?.status === "planning") return conflict("project_requirement_spec_missing");
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const { count } = (await this.db.get<{ count: number }>("SELECT COUNT(*) AS count FROM sa2_tasks WHERE requirement_id=? AND kind!='merge'", [bound.id]))!;
         if (count + tasks.length > PROJECT_REQUIREMENT_MAX_TASKS) return conflict("project_requirement_task_limit");
@@ -1016,7 +1018,8 @@ export class ProjectLedger {
           const phase = block.type === "card" ? nativeRun(block)?.phase : undefined;
           if (phase) failed ||= phase !== "done";
         }
-        const text = blocksText(blocks).trim();
+        // Steps and answered approval cards stay in the task conversation; the report is the answer itself.
+        const text = botReplyText(blocks.filter(block => block.type !== "card" || !block.extra?.appApproval)).trim();
         if (text) result = `${result ? `${result}\n\n` : ""}${text}`.slice(-20_000);
       }
       if (rows.length < 32) return { result, failed };

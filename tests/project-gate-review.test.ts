@@ -49,7 +49,7 @@ async function savedPermission(botId: string, engine: InstanceEngine) {
   return currentPermission(engine, config);
 }
 
-it("creates the built-in Bots on the chosen engine while keeping executor, reviewer and default workers normal", async () => {
+it("creates the built-in Bots on the chosen engine with limited executor, reviewer and default worker permissions", async () => {
   const engines: InstanceEngine[] = ["claude", "deepseek"];
   const manager = hub!["botManager"]!;
   for (const engine of engines) {
@@ -83,8 +83,7 @@ it("creates the built-in Bots on the chosen engine while keeping executor, revie
   }
 
   const claudeProject = (await hub!.projects.list("owner", guard)).items.find(item => item.engine === "claude")!;
-  const executorId = await hub!.projects.executor("owner", claudeProject, manager, guard);
-  expect(await savedPermission(executorId, "claude")).toBe("normal");
+  expect(await savedPermission(claudeProject.roles!.executor, "claude")).toBe("claude-accept-edits");
 
   const defaultWorker = await hub!.projects.worker("owner", await hub!.projects.get("owner", claudeProject.id, guard),
     projectBotCommandSchema.parse({ action: "create", requestId: "w_default", name: "DefaultWorker", approval: false }), manager, guard);

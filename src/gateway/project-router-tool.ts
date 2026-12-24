@@ -7,6 +7,7 @@ import { appToolRegistration } from "./app-tool-registration.js";
 import type { GatewayChannel } from "./channel.js";
 
 const HINTS: Record<string, string> = {
+  project_requirement_spec_missing: "This requirement has no saved specification yet. Save it with spec.save, then dispatch with the revision that call returns.",
   project_task_base_missing: "The goal names another task whose work is not merged. Put that task's id in basedOn, or leave the task out of the goal if it is not needed.",
   project_task_base_invalid: "basedOn must be the id of a write task that has not failed or been cancelled, and only a write task can use it.",
   project_task_bot_unconfirmed: "A requirement that creates a Bot holds only that create_bot task until the owner says more. The Bot does not exist until the owner confirms it. Do not give its work to another Bot: just end your turn.",

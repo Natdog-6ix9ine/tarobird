@@ -9,8 +9,9 @@ import { wholeFilePatch } from "../core/recorded-diff.js";
 import { ClaudeScopedEvents, type ClaudeScope } from "./claude-scoped-events.js";
 import { spawnEngine } from "../runtime/engine-process.js";
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 
@@ -3637,6 +3638,12 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     worker.taskNotificationWaiters.clear();
   }
 
+  private readsOwnInstructions(request: EngineApprovalRequest): boolean {
+    const file = (request.toolInput as { file_path?: unknown } | null)?.file_path;
+    return Boolean(this.instructionsPath) && request.toolName === "Read" && typeof file === "string" && path.isAbsolute(file)
+      && path.resolve(file) === path.resolve(this.instructionsPath!);
+  }
+
   private async handleControlRequest(worker: ClaudeWorker, parsed: ClaudeStreamEvent): Promise<void> {
     const requestId = parsed.request_id;
     const pending = this.activePendingTurn(worker);
@@ -3700,6 +3707,15 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (worker.appMcp?.owns(request.toolName)) {
       this.writeJson(worker, { type: "control_response", response: { subtype: "success", request_id: requestId, response: renderPermissionResponse({ behavior: "allow" }, toolInput) } });
       return;
+    }
+    // Every turn tells the Bot to read its own instructions file, which lies outside
+    // the working folder. The same text is already in its prompt, so do not ask a person.
+    if (!childRequest && this.readsOwnInstructions(request)) {
+      const info = await lstat(this.instructionsPath!).catch(() => undefined);
+      if (info?.isFile() && !info.isSymbolicLink()) {
+        this.writeJson(worker, { type: "control_response", response: { subtype: "success", request_id: requestId, response: renderPermissionResponse({ behavior: "allow" }, toolInput) } });
+        return;
+      }
     }
     const permissionEvent: Extract<EngineStreamEvent, { type: "permission_request" }> = {
       type: "permission_request",

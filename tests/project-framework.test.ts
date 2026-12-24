@@ -389,6 +389,19 @@ it("fails before creating any Bot when deepseek is unavailable on the Host", asy
   expect((await hub!.store.db.get<{ count: number }>("SELECT count(*) AS count FROM managed_bots"))?.count).toBe(0);
 });
 
+it("reads a cold deepseek catalogue once more before refusing", async () => {
+  catalogUnavailable = true;
+  const read = vi.mocked(BotManager.prototype.engineCatalog).getMockImplementation()!;
+  vi.spyOn(BotManager.prototype, "engineCatalog").mockImplementation(async function (this: BotManager, ...args) {
+    const result = await read.apply(this, args);
+    catalogUnavailable = false;
+    return result;
+  });
+  const project = await hub!.projects.create("owner", request("cold_deepseek", "Cold"), hub!["botManager"]!, guard);
+  expect(project.roles).toBeTruthy();
+  expect(catalogCalls.filter(call => call.id === "deepseek")).toHaveLength(2);
+});
+
 it("reads one catalogue per engine and creates Bots concurrently with a delayed manager", async () => {
   const reads: string[] = [];
   let active = 0, maxActive = 0;

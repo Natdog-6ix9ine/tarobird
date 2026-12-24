@@ -112,11 +112,37 @@ async function dispatch(submitted: Submitted, tasks: (ReturnType<typeof workItem
   return submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision, tasks });
 }
 
+it("says that the specification is missing when planning dispatches too early", async () => {
+  const submitted = await submit("Clear requirement");
+  await expect(submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision, tasks: [workItem("write")] }))
+    .rejects.toThrow("project_requirement_spec_missing");
+  expect(await dispatch(submitted, [workItem("write")])).toMatchObject({ ok: true });
+});
+
 async function reply(task: ProjectTask, status: "complete" | "error" | "streaming", text: string, id?: string) {
   await store.acknowledgeDelivery(task.botId!, task.inputMessageId!);
   return (await store.publishBotMessage(task.botId!, { id, conversationId: task.conversationId!, replyTo: task.inputMessageId!, status,
     blocks: [{ type: "text", text }] })).id;
 }
+
+it("reports the executor's answer without its steps and answered approval cards", async () => {
+  const submitted = await submit("Clean report");
+  await dispatch(submitted, [workItem("read")]);
+  await ledger.sweep();
+  const task = (await state(submitted.context)).tasks[0]!;
+  await store.acknowledgeDelivery(task.botId!, task.inputMessageId!);
+  const publish = (blocks: Block[]) => store.publishBotMessage(task.botId!, { conversationId: task.conversationId!, replyTo: task.inputMessageId!, status: "complete", blocks });
+  await publish([{ type: "card", summary: "Report", extra: { nativeRun: { phase: "done" } }, elements: [
+    { type: "markdown", text: "**已完成**" },
+    { type: "markdown", id: "md_1", text: "The report.\n\n任务结果：完成" },
+    { type: "collapsible", text: "**过程 · 1 步**", children: [{ type: "markdown", text: "SECRET STEP" }] },
+  ] }]);
+  await publish([{ type: "card", summary: "Approved", extra: { appApproval: { state: "answered" } }, elements: [{ type: "markdown", text: "**请求审批** npm test" }] }]);
+  await ledger.sweep(); await ledger.sweep();
+  const notice = (await ownerNotices()).at(-1)!;
+  expect(notice).toContain("The report.\n\n任务结果：完成");
+  expect(notice).not.toMatch(/SECRET STEP|请求审批|已完成\*\*/);
+});
 
 it("presents all rounds in requirement sequence and requires planning review after decisions", async () => {
   const first = await submit("First request");

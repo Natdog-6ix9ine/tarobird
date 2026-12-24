@@ -2,7 +2,7 @@ import { nativeRunProbe } from "./helpers/native-run.js";
 import { runEntryTitle, runDiff, runPlan } from "../client/src/run-presentation.js";
 import { summarizeRun } from "../src/core/run-record.js";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { writeTestSkill } from "./helpers/explicit-skill.js";
 import path from "node:path";
@@ -1160,6 +1160,36 @@ describe("ClaudeStreamAdapter", () => {
       text: "DONE",
       sessionId: "session-123",
     });
+  });
+
+  it("lets a Bot read its own instructions file without asking, and nothing beside it", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-own-instructions-"));
+    const instructionsPath = path.join(root, "AGENTS.md");
+    await writeFile(instructionsPath, "You are v1.", "utf8");
+    try {
+      const { children, spawnFn } = createSpawnHarness();
+      const approvalRequest = vi.fn().mockResolvedValue({ behavior: "deny" });
+      const adapter = new ClaudeStreamAdapter("claude", { spawnFn, instructionsPath });
+      const resultPromise = adapter.sendUserMessage("telegram-12345", { text: "Work", files: [], onApprovalRequest: approvalRequest });
+      await waitFor(() => children.length === 1 && children[0].stdin.lines.length === 1);
+      children[0].stdout.emitData('{"type":"system","subtype":"init","session_id":"session-123"}\n');
+      const ask = async (toolName: string, filePath: string) => {
+        const count = children[0].stdin.lines.length;
+        children[0].stdout.emitData(JSON.stringify({ type: "control_request", request_id: `ask-${count}`,
+          request: { subtype: "can_use_tool", tool_name: toolName, input: { file_path: filePath } } }) + "\n");
+        await waitFor(() => children[0].stdin.lines.length === count + 1);
+        return JSON.parse(children[0].stdin.lines[count]!).response.response.behavior;
+      };
+      expect(await ask("Read", instructionsPath)).toBe("allow");
+      expect(approvalRequest).not.toHaveBeenCalled();
+      expect(await ask("Edit", instructionsPath)).toBe("deny");
+      expect(await ask("Read", path.join(root, "config.json"))).toBe("deny");
+      expect(approvalRequest).toHaveBeenCalledTimes(2);
+      children[0].stdout.emitData('{"type":"result","subtype":"success","is_error":false,"result":"DONE","session_id":"session-123"}\n');
+      await resultPromise;
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("coalesces overlapping identical stdio approval requests", async () => {
