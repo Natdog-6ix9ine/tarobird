@@ -11,6 +11,7 @@ import { applyPermission, currentPermission, defaultPermission, permissionOption
 import { isRunActive, runSummarySchema } from "../client-protocol/run.js";
 import { antigravityEffortChoices, preferredAntigravityModel, type AntigravityModel } from "../codex/antigravity-models.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { fork, type ChildProcess } from "node:child_process";
 import { lstat, mkdir, readFile, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -44,8 +45,7 @@ type CatalogEngine = BotCatalog["engines"][number];
 /** Internal only: whether the list came from an earlier answer still being replaced. */
 type EngineRead = CatalogEngine & { stale?: true; answered?: boolean; confirmedIds?: readonly string[]; readAt: number };
 type ChatCreation = { command: ChatBotCommand; fingerprint: string };
-type CreationOptions = { internal?: true; dispatcherId?: string; chat?: ChatCreation; projectWorker?: true };
-type PendingCreation = { register: () => Promise<void>; activate: () => Promise<void> };
+type CreationOptions = { internal?: true; dispatcherId?: string; chat?: ChatCreation; projectWorker?: true; catalogs?: Partial<Record<InstanceEngine, EngineRead>> };
 export interface BotManagerOptions { entrypoint: string; env?: NodeJS.ProcessEnv; trustedLocalBus?: boolean; engineSettings?: HubEngineSettings }
 const restartResultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), result: z.object({ text: z.string() }) }),
@@ -59,6 +59,7 @@ export class BotManager {
   private failures = new Map<string, number[]>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private tail: Promise<unknown> = Promise.resolve();
+  private readonly creationBatch = new AsyncLocalStorage<true>();
   private stopping = false;
   private draining = false;
   private drainTail: Promise<void> = Promise.resolve();
@@ -180,9 +181,15 @@ export class BotManager {
     });
   }
   private enqueueCreation<T>(operation: () => Promise<T>) {
+    if (this.creationBatch.getStore()) return operation();
     const work = this.tail.then(operation);
     this.tail = work.catch(() => undefined);
     return work;
+  }
+  /** Runs independent creations inside one queue slot: each still goes through
+   * create() and its normal checks, while preparation and launches overlap. */
+  runCreationBatch<T>(operation: () => Promise<T>): Promise<T> {
+    return this.enqueueCreation(() => this.creationBatch.run(true, operation));
   }
   create(userId: string, input: CreateBotInput, validate?: TransactionGuard, options: CreationOptions = {}) {
     return this.enqueueCreation(async () => {
@@ -190,21 +197,8 @@ export class BotManager {
       return (await this.store.bots(userId)).find(bot => bot.id === botId)!;
     });
   }
-  withProjectWorkers<T>(userId: string, inputs: CreateBotInput[], validate: TransactionGuard,
-    start: (ids: string[], registerInTransaction: () => Promise<void>) => Promise<T>) {
-    return this.enqueueCreation(async () => {
-      const pending: PendingCreation[] = [];
-      const ids: string[] = [];
-      for (const input of inputs) ids.push(await this.createInQueue(userId, input, validate, { projectWorker: true }, pending));
-      const result = await start(ids, async () => {
-        for (const worker of pending) await worker.register();
-      });
-      await Promise.all(pending.map(worker => worker.activate()));
-      return result;
-    });
-  }
   private async createInQueue(userId: string, input: CreateBotInput, validate: TransactionGuard | undefined,
-    options: CreationOptions, pending?: PendingCreation[]) {
+    options: CreationOptions) {
       const authorize = async () => { await validate?.(); await this.store.requireOwner(userId); };
       if (this.stopping || this.draining) throw new HubError("hub_draining", 503);
       await this.store.db.serial(authorize);
@@ -236,7 +230,6 @@ export class BotManager {
       if (await this.store.db.serial(() => this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NOT NULL", [botId]))) throw new HubError("bot_deleted", 410);
       let row = await this.store.db.serial(() => this.store.db.get<Managed>("SELECT * FROM managed_bots WHERE bot_id=?", [botId]));
       if (row && (chat || row.specification_json !== JSON.stringify(spec))) throw new HubError("idempotency_conflict", 409);
-      if (row && pending) return botId;
       await this.refreshEnvironment();
       if (!row) {
         if (spec.workspace && (!path.isAbsolute(spec.workspace) || !await stat(spec.workspace).then((s) => s.isDirectory(), () => false))) throw new HubError("bot_workspace_unavailable");
@@ -247,9 +240,12 @@ export class BotManager {
         // other CLIs are never started to create a Bot.
         if (spec.engine === "deepseek" || (spec.engine === "pi" || spec.engine === "omp") && spec.model || spec.effort && (spec.engine === "kimi" || spec.engine === "pi" || spec.engine === "omp" || spec.engine === "antigravity")) {
           const workspace = spec.engine === "pi" || spec.engine === "omp" || spec.engine === "deepseek" ? spec.workspace || undefined : undefined;
-          let engine = await this.engineCatalog(spec.engine, workspace, { refresh: spec.engine === "deepseek" }, true);
-          // A stale list is fine to show, not to validate against: wait for its replacement.
-          if (engine.stale) engine = await this.engineCatalog(spec.engine, workspace, { after: engine.readAt }, true);
+          let engine = options.catalogs?.[spec.engine];
+          if (!engine) {
+            engine = await this.engineCatalog(spec.engine, workspace, { refresh: spec.engine === "deepseek" }, true);
+            // A stale list is fine to show, not to validate against: wait for its replacement.
+            if (engine.stale) engine = await this.engineCatalog(spec.engine, workspace, { after: engine.readAt }, true);
+          }
           if (!engine.available) throw new HubError("bot_engine_unavailable", 409);
           if (spec.engine === "deepseek") {
             if (engine.catalogStatus === "unavailable") throw new HubError("model_catalog_unavailable", 409);
@@ -287,11 +283,8 @@ export class BotManager {
           this.setTrustedBusParticipant(row!);
           this.failures.delete(botId); this.launch(botId);
         };
-        if (pending) pending.push({ register, activate });
-        else {
-          await this.store.db.transaction(register);
-          await activate();
-        }
+        await this.store.db.transaction(register);
+        await activate();
       } else if (!this.children.has(botId) && !this.timers.has(botId)) {
         this.setTrustedBusParticipant(row);
         await this.prepare(row);

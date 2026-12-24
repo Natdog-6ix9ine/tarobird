@@ -306,6 +306,34 @@ it("gives a task to a Bot the owner added, never to a role, the approval Bot or 
   expect((await state(submitted.context)).tasks[0]).toMatchObject({ status: "done", branch: `sa2/${own!.id}` });
 });
 
+it("uses task rules for the engine of the Bot receiving each task", async () => {
+  for (const [botId, engine] of [["claude_bot", "claude"], ["codex_bot", "codex"]]) {
+    await store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model,effort) VALUES(?,?,?,?,'','')",
+      [botId, botId, "fixture", engine]);
+  }
+  await store.db.run(`UPDATE meta SET value=json_set(value,'$.workers',json(?)) WHERE key GLOB 'projects:v1:*'`,
+    [JSON.stringify([{ id: "claude_bot", name: "Claude worker", approval: false }, { id: "codex_bot", name: "Codex worker", approval: false }])]);
+  const submitted = await submit("Write with each engine");
+  await dispatch(submitted, [
+    { ...workItem("write", 1), botId: "claude_bot" },
+    { ...workItem("write", 2), botId: "codex_bot" },
+  ]);
+  await ledger.sweep();
+  const [claudeTask, codexTask] = (await state(submitted.context)).tasks;
+  const input = async (task: ProjectTask) =>
+    (await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [task.inputMessageId!]))!.blocks_json;
+  const claudeText = await input(claudeTask!);
+  expect(claudeText).toContain("执行规则");
+  expect(claudeText).toContain("运行命令需要批准");
+  expect(claudeText).toContain("不要尝试绕过或规避拒绝");
+  expect(claudeText).not.toContain("sandbox_permissions");
+  const codexText = await input(codexTask!);
+  expect(codexText).toContain("执行规则");
+  expect(codexText).toContain("遵循当前引擎的权限和审批方式");
+  expect(codexText).not.toContain("sandbox_permissions");
+  expect(codexText).not.toContain("运行命令需要批准");
+});
+
 it("keeps other work out of a Bot-creation requirement until the owner says more", async () => {
   const submitted = await submit("I want a manual writer");
   const create = { ...workItem("write"), kind: "create_bot" as "write" };
