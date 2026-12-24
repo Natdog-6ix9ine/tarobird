@@ -84,6 +84,9 @@ import { readValidatedConfigFile, resolveEngineOverride } from "../state/instanc
 import { renderBackgroundTaskHeader } from "../runtime/background-task-header.js";
 import { redactSecrets } from "../runtime/secret-redaction.js";
 import { claudeManagedSearchServers, type NativeSearchMcpPlanner } from "../runtime/native-search-mcp.js";
+import { currentProjectRouterIsolation } from "../core/project-router-isolation.js";
+import { requiresProjectReviewIsolation } from "../core/project-review-isolation.js";
+import { PROJECT_ROUTER_TOOL, type ProjectRouterRole } from "../client-protocol/project-ledger.js";
 
 type SpawnOptions = {
   stdio: ["pipe", "pipe", "pipe"];
@@ -435,11 +438,34 @@ type ClaudeTaskNotificationWaiter = {
   graceTimer?: ReturnType<typeof setTimeout>;
 };
 
+const REVIEWER_LOCK_ALLOW = Object.freeze(["read", "glob", "grep"]);
+type ClaudeWorkerLock = Readonly<{ role: ProjectRouterRole | "reviewer"; allow: readonly string[] }>;
+const CLAUDE_LOCK_TOOL_NAMES: Readonly<Record<string, readonly string[]>> = {
+  read: ["Read"],
+  read_image: ["Read"],
+  glob: ["Glob"],
+  grep: ["Grep"],
+  [PROJECT_ROUTER_TOOL]: [`mcp__${CLAUDE_APP_MCP_SERVER}__${PROJECT_ROUTER_TOOL}`],
+};
+const claudeLockKey = (lock: ClaudeWorkerLock | undefined) => lock ? `${lock.role}\0${lock.allow.join("\0")}` : "";
+const claudeLockAllows = (lock: ClaudeWorkerLock, toolName: string) => lock.allow.some((name) => CLAUDE_LOCK_TOOL_NAMES[name]?.includes(toolName));
+const claudeLockBuiltinTools = (lock: ClaudeWorkerLock) =>
+  ["read", "glob", "grep"].filter((name) => lock.allow.includes(name)).map((name) => CLAUDE_LOCK_TOOL_NAMES[name]![0]).join(",");
+const captureClaudeWorkerLock = (): ClaudeWorkerLock | undefined => {
+  const router = currentProjectRouterIsolation();
+  if (router) return Object.freeze({ role: router.role, allow: router.allow });
+  if (requiresProjectReviewIsolation()) return Object.freeze({ role: "reviewer", allow: REVIEWER_LOCK_ALLOW });
+  return undefined;
+};
+
 type ClaudeWorker = {
   /** Observed native segment, not a preinstalled notification's UI state. */
   nativeTurnOpen: boolean;
   scoped: ClaudeScopedEvents;
   appMcp?: ClaudeAppMcp;
+  /** Captured project role lock; part of the worker reuse key. */
+  lock?: ClaudeWorkerLock;
+  lockKey: string;
   child: ClaudeChildProcess;
   stdoutDecoder: StringDecoder;
   stderrDecoder: StringDecoder;
@@ -1536,10 +1562,25 @@ export class ClaudeStreamAdapter implements CodexAdapter {
   }
 
   async sendUserMessage(sessionId: string, input: CodexUserMessageInput & ClaudeNativeGoalTurnInput): Promise<CodexAdapterResponse & { nativeGoal?: ClaudeNativeGoalReceipt }> {
+    // Capture the isolation AsyncLocalStorage value before any await can lose it,
+    // and pass the lock down explicitly. A locked worker is never reused unlocked.
+    const lock = captureClaudeWorkerLock();
     const agentInstructions = this.instructionsPath ? await this.loadInstructions() : null;
     const existingWorker = this.workers.get(sessionId);
     if (input.reviewAdmission === "native" && (!input.nativeInput?.id || !existingWorker || !this.canAdmitReviewInput(existingWorker, input))) this.rejectReviewInput(input);
-    const requestedTools = existingWorker && this.appMcpUnavailable.has(existingWorker) ? undefined : input.appPlatformTools;
+    let requestedTools: AppPlatformTools | undefined;
+    if (lock?.role === "reviewer") {
+      // Reviewers get read-only built-in tools and no App tools at all.
+      requestedTools = undefined;
+    } else if (lock) {
+      // Fail closed: a router turn never runs without its one App tool.
+      if (existingWorker && this.appMcpUnavailable.has(existingWorker)) throw new Error("router_isolation_unavailable");
+      const tools = input.appPlatformTools;
+      if (!tools || tools.definitions.length !== 1 || tools.definitions[0]?.name !== PROJECT_ROUTER_TOOL) throw new Error("router_isolation_unavailable");
+      requestedTools = tools;
+    } else {
+      requestedTools = existingWorker && this.appMcpUnavailable.has(existingWorker) ? undefined : input.appPlatformTools;
+    }
     const bridgeInstructions = requestedTools ? claudeAppInstructions(requestedTools.instructions) : input.instructions ?? null;
     // An override changes the worker's options key, so that session gets its own --model/--effort.
     const engineOptions = resolveEngineOverride("claude", await this.loadEngineOptions(), input.engineOverride);
@@ -1561,15 +1602,18 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         this.advanceTaskNotificationQueue(existingWorker);
       }
     }
-    let worker = await this.getOrCreateWorker(sessionId, agentInstructions, bridgeInstructions, approvalMode, effectiveWorkspace, engineOptions, requestedTools);
+    let worker = await this.getOrCreateWorker(sessionId, agentInstructions, bridgeInstructions, approvalMode, effectiveWorkspace, engineOptions, requestedTools, lock);
     // Tool configuration can be deferred while background work owns a worker.
     // Use only the contract actually installed on this worker. Claude may keep
     // a system-prompt snapshot on resume, so refresh the short App contract in
     // private turn guidance without resetting native history.
     const nativeTools = requestedTools && worker.appMcp?.matches(requestedTools) ? requestedTools : undefined;
-    const turnInput = { ...input, appPlatformTools: nativeTools, turnInstructions: nativeTools
+    if (lock && lock.role !== "reviewer" && !nativeTools) throw new Error("router_isolation_unavailable");
+    const turnInstructions = nativeTools
       ? claudeAppInstructions([nativeTools.instructions, nativeTools.turnInstructions].filter(Boolean).join("\n\n"))
-      : worker.appMcp || input.appPlatformTools ? [input.instructions, "Native App tools are unavailable for this turn. Use this turn's channel delivery procedures instead.", input.turnInstructions].filter(Boolean).join("\n\n") : input.turnInstructions };
+      : lock ? input.turnInstructions
+      : worker.appMcp || input.appPlatformTools ? [input.instructions, "Native App tools are unavailable for this turn. Use this turn's channel delivery procedures instead.", input.turnInstructions].filter(Boolean).join("\n\n") : input.turnInstructions;
+    const turnInput = { ...input, appPlatformTools: nativeTools, turnInstructions };
     turnInput.turnInstructions = [turnInput.turnInstructions, recoveryInstructions].filter(Boolean).join("\n\n") || undefined;
     // Claude's own `/goal` must stay a slash command; see buildTurnContent.
     const goalCommand = input.engineRecoveryContinuation ? null : parseClaudeGoalCommand(input.text);
@@ -1591,16 +1635,17 @@ export class ClaudeStreamAdapter implements CodexAdapter {
           try { response = await sendOwnTurn(worker, turnInput); break; }
           catch (error) {
             if (!(error instanceof ClaudeWorkerReplacedBeforeWriteError) || replaced >= 2 || input.abortSignal?.aborted || this.destroyPromise) throw error;
-            worker = await this.getOrCreateWorker(sessionId, agentInstructions, bridgeInstructions, approvalMode, effectiveWorkspace, engineOptions, requestedTools);
+            worker = await this.getOrCreateWorker(sessionId, agentInstructions, bridgeInstructions, approvalMode, effectiveWorkspace, engineOptions, requestedTools, lock);
           }
         }
       } catch (error) {
         // Only this typed pre-prompt handshake failure is safe to retry. Never
         // replay a model turn after an engine/tool/publish failure or user stop.
         if (!(error instanceof ClaudeAppMcpInitializationError) || input.abortSignal?.aborted || this.destroyPromise) throw error;
+        if (lock) throw new Error(`${lock.role === "reviewer" ? "project_review_isolation_unavailable" : "router_isolation_unavailable"}: ${error.message}`, { cause: error });
         const notice = hostT(input.locale, "Claude 原生 App 工具初始化失败，本轮已改用兼容文件交付；其他会话不受影响。");
         await this.emitEngineEvent(worker, { type: "assistant_text", text: notice, sessionId: worker.currentSessionId ?? undefined }, input.onEngineEvent);
-        worker = await this.getOrCreateWorker(sessionId, agentInstructions, input.instructions ?? null, approvalMode, effectiveWorkspace, engineOptions);
+        worker = await this.getOrCreateWorker(sessionId, agentInstructions, input.instructions ?? null, approvalMode, effectiveWorkspace, engineOptions, undefined, lock);
         // A deterministic rejection disables only this fallback worker. A slow
         // initialization can retry next turn, and healthy sessions stay native.
         if (error.reason === "rejected") this.appMcpUnavailable.add(worker);
@@ -1904,21 +1949,25 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     return { ...base, ...rejection, state: "unverified", ...named, ...(turn.lastReason ? { lastReason: turn.lastReason } : {}), ...(turn.capped ? { capped: true } : {}), verifiedBy };
   }
 
-  private async getOrCreateWorker(sessionId: string, agentInstructions: string | null, bridgeInstructions: string | null, approvalMode: ApprovalMode, workspacePath: string | undefined, engineOptions?: { effort?: string; model?: string; permissionMode?: string; chrome?: boolean }, appTools?: AppPlatformTools): Promise<ClaudeWorker> {
+  private async getOrCreateWorker(sessionId: string, agentInstructions: string | null, bridgeInstructions: string | null, approvalMode: ApprovalMode, workspacePath: string | undefined, engineOptions?: { effort?: string; model?: string; permissionMode?: string; chrome?: boolean }, appTools?: AppPlatformTools, lock?: ClaudeWorkerLock): Promise<ClaudeWorker> {
     if (this.destroyPromise) {
       throw new Error("Adapter destroyed");
     }
     if (this.sessionRestartPending(sessionId)) throw new Error("Claude's old process is still exiting");
     const combinedKey = combineInstructions(agentInstructions, bridgeInstructions);
-    const permissionMode = approvalMode === "normal" ? engineOptions?.permissionMode ?? "manual" : "bypassPermissions";
-    const chromeIntegration = engineOptions?.chrome ?? this.enableChromeIntegration;
-    const optionsKey = `${engineOptions?.effort ?? ""}:${engineOptions?.model ?? ""}:${permissionMode}:${chromeIntegration}`;
+    const locked = Boolean(lock);
+    const lockKey = claudeLockKey(lock);
+    const effectiveApprovalMode: ApprovalMode = locked ? "normal" : approvalMode;
+    const permissionMode = locked ? "manual" : effectiveApprovalMode === "normal" ? engineOptions?.permissionMode ?? "manual" : "bypassPermissions";
+    const chromeIntegration = locked ? false : engineOptions?.chrome ?? this.enableChromeIntegration;
+    const optionsKey = `${engineOptions?.effort ?? ""}:${engineOptions?.model ?? ""}:${permissionMode}:${chromeIntegration}${lockKey ? `:${lockKey}` : ""}`;
     const existing = this.workers.get(sessionId);
     if (existing) {
       if (
         existing.instructions === combinedKey &&
-        existing.approvalMode === approvalMode &&
+        existing.approvalMode === effectiveApprovalMode &&
         existing.engineOptionsKey === optionsKey &&
+        existing.lockKey === lockKey &&
         (appTools ? existing.appMcp?.matches(appTools) : !existing.appMcp) &&
         existing.workspacePath === workspacePath
       ) {
@@ -1942,6 +1991,12 @@ export class ClaudeStreamAdapter implements CodexAdapter {
         .filter((taskId) => !existing.finishedBackgroundTaskIds.has(taskId))
         .length;
       const count = runningTaskCount + (hasTaskReview ? 1 : 0);
+      if (existing.lockKey !== lockKey && count > 0) {
+        throw new Error(
+          `Claude session has ${count} background task${count === 1 ? "" : "s"} still running, so its project isolation lock cannot be changed yet. ` +
+          `Retry once ${count === 1 ? "it finishes" : "they finish"}, or send /reset to start a fresh session.`,
+        );
+      }
       if (count > 0) {
         if (existing.chromeIntegration !== chromeIntegration) {
           throw new Error("Claude browser integration changed while background tasks are still running. Wait for them to finish before sending the next task; the current work was not interrupted.");
@@ -1995,7 +2050,9 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     if (!isLogicalTelegramSessionId(sessionId)) {
       args.push("-r", sessionId);
     }
-    if (approvalMode === "bypass") {
+    if (lock) {
+      args.push("--restricted", "--tools", claudeLockBuiltinTools(lock), "--strict-mcp-config", "--permission-mode", "manual", "--disable-slash-commands");
+    } else if (approvalMode === "bypass") {
       args.push("--dangerously-skip-permissions");
     } else if (approvalMode === "full-auto") {
       args.push("--permission-mode", "bypassPermissions");
@@ -2012,10 +2069,11 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       args.push("--add-dir", workspacePath);
     }
 
-    // One additive --mcp-config (no --strict-mcp-config): user, project and
-    // plugin servers still load. The search entry carries no credential values.
-    const searchPlan = this.nativeSearchMcp?.() ?? null;
-    const searchServers = await claudeManagedSearchServers(searchPlan, this.childEnv, workspacePath);
+    // Unlocked turns keep the additive --mcp-config (user, project and plugin
+    // servers still load). A locked worker uses --strict-mcp-config and only the
+    // App server (router) or no MCP server at all (reviewer).
+    const searchPlan = locked ? null : this.nativeSearchMcp?.() ?? null;
+    const searchServers = locked ? undefined : await claudeManagedSearchServers(searchPlan, this.childEnv, workspacePath);
     const instructionsFile = combinedKey ? await createClaudeInstructionsFile(combinedKey) : null;
     let appMcpConfigFile: ClaudeInstructionsFile | null = null;
     try {
@@ -2081,7 +2139,9 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       instructions: combinedKey,
       instructionsFile,
       appMcpConfigFile,
-      approvalMode,
+      lock,
+      lockKey,
+      approvalMode: effectiveApprovalMode,
       engineOptionsKey: optionsKey,
       chromeIntegration,
       permissionMode,
@@ -3611,6 +3671,18 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       && worker.pendingTurn === pending && !pending.approvalAbortController.signal.aborted
       && !worker.taskNotificationTurnActive && childScope.owner.turnId === pending.turnId
       && childScope.owner.emit === pending.onEngineEvent);
+    // Locked workers never show an approval card for a tool outside their allow
+    // list; allowed tools are decided here, independent of the saved approval mode.
+    if (worker.lock) {
+      if (!claudeLockAllows(worker.lock, request.toolName)) {
+        this.writeJson(worker, { type: "control_response", response: { subtype: "success", request_id: requestId, response: renderPermissionResponse({ behavior: "deny" }, toolInput) } });
+        return;
+      }
+      if (!childRequest) {
+        this.writeJson(worker, { type: "control_response", response: { subtype: "success", request_id: requestId, response: renderPermissionResponse({ behavior: "allow" }, toolInput) } });
+        return;
+      }
+    }
     if (childRequest) {
       if (childScope) worker.scoped.emit(childScope, { type: "permission_request", toolName: request.toolName, toolInput: request.toolInput,
         ...(typeof parsed.request?.tool_use_id === "string" ? { toolUseId: parsed.request.tool_use_id } : {}) });
@@ -3656,6 +3728,8 @@ export class ClaudeStreamAdapter implements CodexAdapter {
           this.armTurnInactivityWatchdog(worker);
         }
       }
+    } else if (worker.lock) {
+      decision = { behavior: "allow", scope: "session" };
     } else if (worker.approvalMode !== "normal") {
       decision = { behavior: "allow", scope: "session" };
     } else if (!approvalHandler) {

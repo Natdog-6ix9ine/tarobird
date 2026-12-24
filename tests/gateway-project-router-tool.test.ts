@@ -23,8 +23,9 @@ const message: Message = { id: "planning_input", conversationId: conversation.id
 const setup = (channel: Parameters<typeof createAppPlatformTools>[0]["channel"], signal = new AbortController().signal) =>
   createAppPlatformTools({ channel, stateDir, conversationId: conversation.id, receipts: new GatewayReceipts(stateDir), signal });
 
-it.each(["sa", "planning", "requirement"] as const)("offers only the %s role's project operations", role => {
-  const tools = withProjectRouterIsolation(role, "deepseek", () => setup({ sendArtifact: vi.fn(), sendArtifactBatch: vi.fn(), projectRouter: vi.fn() }));
+const routerCases = (["deepseek", "claude"] as const).flatMap(engine => (["sa", "planning", "requirement"] as const).map(role => [engine, role] as const));
+it.each(routerCases)("offers only the %s %s role's project operations", (engine, role) => {
+  const tools = withProjectRouterIsolation(role, engine, () => setup({ sendArtifact: vi.fn(), sendArtifactBatch: vi.fn(), projectRouter: vi.fn() }));
   expect(tools.definitions.map(tool => tool.name)).toEqual(["app_project"]);
   const definition = tools.definitions[0]!;
   expect(definition.inputSchema).toMatchObject({ properties: { operation: { enum: PROJECT_ROUTER_PERMISSIONS[role] } } });

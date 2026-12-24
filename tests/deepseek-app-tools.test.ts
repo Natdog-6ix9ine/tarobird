@@ -106,7 +106,9 @@ describe("DeepSeek scoped native plugin", () => {
       expect(() => withProjectReviewIsolation("handoff_review_123", "unverified", invoke)).toThrow("isolation_unavailable");
       expect(invoke).not.toHaveBeenCalled();
       expect(withProjectReviewIsolation("handoff_review_123", "deepseek", invoke)).toBe(true);
+      expect(withProjectReviewIsolation("handoff_review_123", "claude", invoke)).toBe(true);
       expect(withProjectReviewIsolation("ordinary", "deepseek", invoke)).toBe(false);
+      expect(withProjectReviewIsolation("ordinary", "claude", invoke)).toBe(false);
     } finally { await fixtureState.close(); }
   });
   it("restricts direct and nested router executions, with native presentation and an immutable allow list", async () => {
@@ -150,6 +152,8 @@ describe("DeepSeek scoped native plugin", () => {
     ]);
     expect(requirement).toEqual({ role: "requirement", allow: ["app_project", "read", "read_image", "glob", "grep"] });
     expect(sa).toEqual({ role: "sa", allow: ["app_project"] });
+    expect(withProjectRouterIsolation("sa", "claude", run)).toEqual({ role: "sa", allow: ["app_project"] });
+    expect(withProjectRouterIsolation("requirement", "claude", run)).toEqual({ role: "requirement", allow: ["app_project", "read", "read_image", "glob", "grep"] });
     expect(withProjectRouterIsolation(undefined, "codex", run)).toBeUndefined();
   });
   it.each([true, false])("installs the workbench alongside the current native App tools (widgets=%s)", async widgets => {

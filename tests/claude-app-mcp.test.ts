@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import type { AppPlatformTools } from "../src/codex/adapter.js";
-import { ClaudeAppMcp } from "../src/codex/claude-app-mcp.js";
+import { ClaudeAppMcp, claudeAppInstructions } from "../src/codex/claude-app-mcp.js";
 import { ClaudeStreamAdapter } from "../src/codex/claude-stream-adapter.js";
 
 const fullName = "mcp__tarocub_app__app_send_file";
@@ -24,6 +24,11 @@ function server() {
 }
 
 describe("Claude SDK App MCP boundary", () => {
+  it("rewrites app_project and the other native App tool names to their MCP names", () => {
+    expect(claudeAppInstructions("Use app_project, app_send_file, app_capability and app_canvas_agent. Not app_projects.")).toBe(
+      "Use mcp__tarocub_app__app_project, mcp__tarocub_app__app_send_file, mcp__tarocub_app__app_capability and mcp__tarocub_app__app_canvas_agent. Not app_projects.",
+    );
+  });
   it("waits for both the CLI acknowledgment and a real tools listing", async () => {
     const f = server(); let ready = false;
     try {
