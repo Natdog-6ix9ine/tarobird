@@ -14,7 +14,7 @@ import { sourceAddress } from "../relay/sources.js";
 import { HubError, HubStore, type Device } from "./store.js";
 import { deviceActionSchema, deviceActionStatementSchema, deviceActionProofText, type DeviceAction, type DeviceActionStatement, type DeviceActionProof } from "../client-protocol/device-actions.js";
 import { networkManifestProof, networkProposalProof, networkPeerProof, signedNetworkProposalSchema, workspaceDissolutionProof, workspaceRouteChallengeProof, workspaceRouteProof, type WorkspaceRouteChallenge, type NetworkManifest, type NetworkProposal, type NetworkPeerRequest, type SignedNetworkProposal, type WorkspaceRouteAttestation } from "../client-protocol/private-network.js";
-import { desktopControllerChallengeSchema, desktopControllerProofSchema, desktopControllerProofText, hasInteractiveDecisionCapabilityInTransaction, localDesktopControllersInTransaction, migrateLegacyDeviceCapabilitiesInTransaction, readDeviceCapabilitiesInTransaction, resolveInteractiveDecisionDeviceInTransaction, writeDeviceCapabilitiesInTransaction, type DesktopControllerChallenge } from "./local-controller.js";
+import { desktopControllerChallengeSchema, desktopControllerProofSchema, desktopControllerProofText, hasInteractiveDecisionCapabilityInTransaction, localDesktopControllersInTransaction, migrateLegacyDeviceCapabilitiesInTransaction, readDeviceCapabilitiesInTransaction, writeDeviceCapabilitiesInTransaction, type DesktopControllerChallenge } from "./local-controller.js";
 import { pairRequestSchema, pairingInviteCreateSchema, pairingInviteRevokeSchema, pairingRequestIdSchema, sameWorkspacePairingScope, workspacePairingReviewSchema, workspacePairingScopeSchema, workspaceSharingRequestSchema, type PairResponse, type PairingInviteIssued, type PairingInviteList, type PairingInviteStatus, type WorkspaceAccess, type WorkspacePairingReview, type WorkspacePairingScope } from "../client-protocol/pairing-invites.js";
 import { PairingInviteRegistry, pairingFingerprint, type InviteCreator, type InviteRecord } from "./pairing-invites.js";
 import type { PairRequest, WorkspaceJoined } from "../client-protocol/pairing-invites.js";
@@ -72,7 +72,6 @@ export class HubAuth {
   private challenges = new Map<string, Challenge>();
   private tokens = new Map<string, AuthSession>();
   private actions = new Map<string, { session: AuthSession; statement: DeviceActionStatement }>();
-  private projectPresences = new Map<string, { session: AuthSession; sessionHash: string; deviceId: string; userId: string; actionDigest: string; expiresAt: number }>();
   private desktopControllers = new Map<string, DesktopControllerChallenge>();
   private limits = new Map<string, { count: number; until: number }>();
   private edgeLimits = new Map<string, { count: number; until: number }>();
@@ -127,7 +126,6 @@ export class HubAuth {
       this.nextLimitExpiry = next;
     }
     for (const [id, a] of this.actions) if (a.statement.expiresAt <= now || a.session.expiresAt <= now) this.actions.delete(id);
-    for (const [id, p] of this.projectPresences) if (p.expiresAt <= now || p.session.expiresAt <= now) this.projectPresences.delete(id);
     for (const [nonce, challenge] of this.desktopControllers) if (challenge.expiresAt <= now) this.desktopControllers.delete(nonce);
   }
   private rate(key: string, maximum: number, table: "anonymous" | "edge" | "device" | "trusted" = "anonymous"): void {
@@ -621,36 +619,6 @@ export class HubAuth {
       return true;
     });
   }
-  async prepareProjectDecisionPresence(rawDigest: unknown, token: string, session: AuthSession, botProvenance = false): Promise<{ presenceToken: string; actionDigest: string; expiresAt: number }> {
-    if (botProvenance) throw new HubError("project_human_decision_required", 403);
-    const actionDigest = z.string().regex(/^[a-f0-9]{64}$/).parse(rawDigest);
-    const sessionHash = hashSecret(token);
-    return this.store.db.serial(async () => {
-      this.prune();
-      if (this.tokens.get(sessionHash) !== session) throw new HubError("session_expired", 401);
-      await this.validateSessionInTransaction(session);
-      const actor = await resolveInteractiveDecisionDeviceInTransaction(this.store.db, session.deviceId, session.userId);
-      if (!actor) throw new HubError("project_human_decision_required", 403);
-      if (this.projectPresences.size >= 256 || [...this.projectPresences.values()].filter(entry => entry.deviceId === session.deviceId).length >= 16) {
-        throw new HubError("rate_limited", 429);
-      }
-      const presenceToken = randomBytes(32).toString("base64url");
-      const expiresAt = Math.min(session.expiresAt, this.now() + CHALLENGE_MS);
-      this.projectPresences.set(presenceToken, { session, sessionHash, deviceId: session.deviceId, userId: session.userId, actionDigest, expiresAt });
-      return { presenceToken, actionDigest, expiresAt };
-    });
-  }
-  async consumeProjectDecisionPresenceInTransaction(session: AuthSession | undefined, actionDigest: string, presenceToken: string): Promise<string> {
-    const permit = this.projectPresences.get(presenceToken);
-    this.projectPresences.delete(presenceToken);
-    if (!session || !permit || permit.expiresAt <= this.now()) throw new HubError("project_presence_expired", 403);
-    if (permit.session !== session || this.tokens.get(permit.sessionHash) !== session || permit.deviceId !== session.deviceId || permit.userId !== session.userId || permit.actionDigest !== actionDigest) {
-      throw new HubError("project_presence_invalid", 403);
-    }
-    const actor = await resolveInteractiveDecisionDeviceInTransaction(this.store.db, session.deviceId, session.userId);
-    if (!actor) throw new HubError("project_human_decision_required", 403);
-    return actor.deviceId;
-  }
   /** Caller holds the DB queue; marker and current owner/key must both match. */
   localDesktopControllersInTransaction(hostNameOnly = false): Promise<Map<string, string>> {
     return localDesktopControllersInTransaction(this.store.db, hostNameOnly);
@@ -892,7 +860,6 @@ export class HubAuth {
       for (const [hash, session] of this.tokens) if (session.deviceId === deviceId) this.tokens.delete(hash);
       for (const [id, c] of this.challenges) if (c.deviceId === deviceId) this.challenges.delete(id);
       for (const [id, a] of this.actions) if (a.session.deviceId === deviceId) this.actions.delete(id);
-      for (const [id, p] of this.projectPresences) if (p.deviceId === deviceId) this.projectPresences.delete(id);
       for (const listener of this.revocationListeners) { try { listener(deviceId); } catch { /* A listener cannot undo committed revocation. */ } }
     }
   }
