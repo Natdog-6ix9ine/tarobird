@@ -10,7 +10,7 @@ import {
   type InboxItemState,
 } from "../../src/client-protocol/inbox.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
-import type { Project, ProjectFlow } from "../../src/client-protocol/projects.js";
+import type { Project } from "../../src/client-protocol/projects.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 import type { HubConnection } from "./connection.js";
 import { HubHttpError } from "./http-error.js";
@@ -22,7 +22,6 @@ export type SnoozePreset = "1h" | "tomorrow";
 const DECISION_KIND_SET: ReadonlySet<InboxItemKind> = new Set<InboxItemKind>([
   "approval",
   "question",
-  "gate",
   "review_escalation",
 ]);
 
@@ -102,7 +101,6 @@ export type InboxView = {
     totalPendingDecisions: number;
     snoozedTotal: number;
   };
-  pendingRunIds: ReadonlySet<string>;
 };
 
 const compareOldestFirst = (a: InboxItem, b: InboxItem): number =>
@@ -118,7 +116,6 @@ export function selectInboxView(state: InboxReducerState, now: number): InboxVie
   const failed: InboxItem[] = [];
   const results: InboxItem[] = [];
   const snoozed: Array<{ item: InboxItem; until: number }> = [];
-  const pendingRunIds = new Set<string>();
   let activeDecisions = 0;
   let snoozedDecisions = 0;
 
@@ -131,7 +128,6 @@ export function selectInboxView(state: InboxReducerState, now: number): InboxVie
     const isSnoozed = !isFading && typeof until === "number" && until > now;
 
     if (!isFading && isDecisionKind(item.kind) && isActionableInboxState(item.state)) {
-      if (item.source.runId) pendingRunIds.add(item.source.runId);
       if (isSnoozed) snoozedDecisions++;
       else activeDecisions++;
     }
@@ -173,7 +169,6 @@ export function selectInboxView(state: InboxReducerState, now: number): InboxVie
       totalPendingDecisions: activeDecisions + snoozedDecisions,
       snoozedTotal: snoozed.length,
     },
-    pendingRunIds,
   };
 }
 
@@ -366,20 +361,6 @@ export function buildInboxActionBody(action: InboxAction, answerText?: string): 
   return base;
 }
 
-async function computeGatePresenceDigest(input: {
-  projectId: string;
-  runId: string;
-  nodeId: string;
-  round: number;
-  approve: boolean;
-  envelopeDigest: string;
-}): Promise<string> {
-  const payload = `project-gate-decide:v1:${input.projectId}:${input.runId}:${input.nodeId}:${input.round}:${input.approve ? "1" : "0"}:${input.envelopeDigest}`;
-  const bytes = new TextEncoder().encode(payload);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export async function executeInboxActionHttp(
   connection: HubConnection,
   action: InboxAction,
@@ -389,33 +370,6 @@ export async function executeInboxActionHttp(
     throw new Error("invalid_inbox_action_endpoint");
   }
   const body = buildInboxActionBody(action, answerText);
-  const gateMatch = /^\/api\/projects\/(prj_[a-f0-9]{32})\/workflows$/.exec(action.endpoint);
-  if (
-    gateMatch
-    && body.action === "decide"
-    && typeof body.runId === "string"
-    && typeof body.nodeId === "string"
-    && typeof body.round === "number"
-    && typeof body.approve === "boolean"
-    && typeof body.envelopeDigest === "string"
-    && !body.presenceToken
-  ) {
-    const actionDigest = await computeGatePresenceDigest({
-      projectId: gateMatch[1]!,
-      runId: body.runId,
-      nodeId: body.nodeId,
-      round: body.round,
-      approve: body.approve,
-      envelopeDigest: body.envelopeDigest,
-    });
-    const issued = await connection.http<{ presenceToken: string }>("/api/projects/presence", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: timeoutSignal(10_000),
-      body: JSON.stringify({ actionDigest }),
-    });
-    body.presenceToken = issued.presenceToken;
-  }
   await connection.http(action.endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -434,7 +388,6 @@ export function formatInboxWaitTime(createdAt: number, now: number): string {
 
 export type InboxSourceDirectory = {
   projects?: readonly Project[];
-  flows?: readonly ProjectFlow[];
   conversations?: readonly Conversation[];
   bots?: readonly { id: string; name: string }[];
 };
@@ -442,10 +395,6 @@ export type InboxSourceDirectory = {
 export function formatInboxSourceLabel(item: InboxItem, directory: InboxSourceDirectory = {}): string {
   const { source } = item;
   const project = source.projectId ? directory.projects?.find(p => p.id === source.projectId) : undefined;
-  const flow = source.runId ? directory.flows?.find(f => f.id === source.runId) : undefined;
-  const node = source.nodeId && flow?.graph?.nodes
-    ? flow.graph.nodes.find(n => n.id === source.nodeId)
-    : undefined;
   const botName = source.botName?.trim()
     || (source.botId ? directory.bots?.find(b => b.id === source.botId)?.name : undefined);
   const conversation = source.conversationId
@@ -455,10 +404,6 @@ export function formatInboxSourceLabel(item: InboxItem, directory: InboxSourceDi
   const trail: string[] = [];
   if (project?.name) trail.push(project.name);
   else if (source.projectId) trail.push(source.projectId);
-  if (flow?.name) trail.push(flow.name);
-  else if (source.runId) trail.push(source.runId.startsWith("flow_") && source.runId.length > 16 ? `${source.runId.slice(0, 11)}…` : source.runId);
-  if (node?.title) trail.push(node.title);
-  else if (source.nodeId) trail.push(source.nodeId);
 
   const pathPart = trail.join(" · ");
   if (pathPart && botName) return `${pathPart} / ${botName}`;
@@ -484,17 +429,11 @@ export function isNonEmptyNeedsYouTarget(raw: string): boolean {
 export function matchInboxItemFromChatQuery(items: readonly InboxItem[], query: string, conversationId?: string): InboxItem | undefined {
   const trimmed = query.trim();
   if (!trimmed) return undefined;
-  const runMatch = /flow_[0-9a-f]{40}/.exec(trimmed);
-  if (runMatch) {
-    const byRun = items.find(item => item.source.runId === runMatch[0]);
-    if (byRun) return byRun;
-  }
   const quoted = [...trimmed.matchAll(/「([^」]+)」/g)].map(match => match[1]!.trim()).filter(Boolean);
   for (const token of quoted) {
     const hit = items.find(item =>
       item.title.includes(token)
       || item.detail.includes(token)
-      || item.source.nodeId === token
       || item.source.botName === token,
     );
     if (hit) return hit;
@@ -973,17 +912,13 @@ export function useConnectionsInboxPendingCount(connections: readonly HubConnect
 export type NeedsYouInboxContextValue = {
   enabled: boolean;
   openInbox: (focusQueryOrId?: string) => void;
-  pendingRunIds: ReadonlySet<string>;
   activeDecisionCount: number;
   snoozedDecisionCount: number;
 };
 
-const EMPTY_SET: ReadonlySet<string> = new Set();
-
 export const NeedsYouInboxContext = createContext<NeedsYouInboxContextValue>({
   enabled: false,
   openInbox: () => {},
-  pendingRunIds: EMPTY_SET,
   activeDecisionCount: 0,
   snoozedDecisionCount: 0,
 });

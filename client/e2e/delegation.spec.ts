@@ -61,12 +61,7 @@ test("friendly collaboration routes duplicate names by ID and preserves exact so
     await dialog.getByRole("textbox", { name: "协作任务" }).fill("ASK_SOURCE exact routing");
     await page.screenshot({ path: info.outputPath("delegation-picker-desktop.png") });
     await dialog.getByRole("button", { name: "运行一次", exact: true }).click();
-    await expect(dialog.getByRole("status").getByText("任务已发送", { exact: false })).toBeVisible();
-    await dialog.getByRole("button", { name: "保存为工作流", exact: true }).click();
-    await dialog.getByRole("textbox", { name: "工作流名称", exact: true }).fill("从对话保存的工作流");
-    await dialog.getByRole("button", { name: "保存为工作流", exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByRole("button", { name: "打开工作流：从对话保存的工作流", exact: true })).toBeVisible();
     await expect.poll(() => calls.filter((call) => call.type === "bus").length).toBe(1); expect(calls[0]).toMatchObject({ id: beta, text: "ASK_SOURCE exact routing" });
     const snapshot = () => hub.store.snapshot("owner", conversation.id);
     await expect.poll(async () => (await snapshot()).messages.some((m) => blocksText(m.blocks).includes("ANSWER"))).toBe(true);

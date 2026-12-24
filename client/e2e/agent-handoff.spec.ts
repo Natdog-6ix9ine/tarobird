@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { networkManifestSchema } from "../../src/client-protocol/private-network.js";
@@ -8,19 +8,15 @@ import type { SignedBotPassport } from "../../src/client-protocol/bot-messages.j
 import { messageHostId } from "../../src/hub/bot-messages.js";
 import { networkId } from "../../src/hub/private-network.js";
 import { HubServer } from "../../src/hub/server.js";
-import { hashSecret } from "../../src/hub/auth.js";
-import { attachGateway } from "../../src/gateway/service.js";
-import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { selectConversation, waitForClientOnline } from "./fixtures/mobile.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 test.use({ serviceWorkers: "block" });
 
-test("a signed network Bot can receive a handoff once and reply to the original task", async ({ page }, info) => {
+test("a signed network Bot can receive a handoff once and reply to the original task", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "agent-handoff-"));
   const hub = await HubServer.start({ stateDir: path.join(root, "source"), clientDir: path.resolve("dist"), trustedBotCollaboration: true });
   const peer = await HubServer.start({ stateDir: path.join(root, "target"), trustedBotCollaboration: true });
-  let gateway: Awaited<ReturnType<typeof attachGateway>> | undefined;
   try {
     const nonce = randomBytes(32).toString("base64url");
     const manifest = networkManifestSchema.parse({ v: 3, id: networkId(hub.auth.publicKey, nonce), name: "Example Network", authorityKey: hub.auth.publicKey, genesisNonce: nonce, revision: 1,
@@ -88,116 +84,6 @@ test("a signed network Bot can receive a handoff once and reply to the original 
     await open();
     await dialog.getByRole("button", { name: "查看任务结果", exact: true }).click();
     await expect(dialog.getByText("审阅完成", { exact: true })).toBeVisible();
-    await dialog.getByRole("button", { name: "工作流", exact: true }).click();
-    await dialog.getByLabel("工作流名称", { exact: true }).fill("二段审校");
-    await dialog.getByRole("combobox", { name: "发起 Bot", exact: true }).selectOption(`${messageHostId(peer.auth.publicKey)}:reviewer`);
-    await dialog.getByRole("combobox", { name: "第 2 步", exact: true }).selectOption(`${messageHostId(hub.auth.publicKey)}:editor`);
-    await dialog.getByRole("button", { name: "保存工作流", exact: true }).click();
-    await expect.poll(() => hub.store.pendingForBot("editor")).toHaveLength(0);
-    await dialog.getByRole("textbox", { name: "共同任务", exact: true }).fill("审校这段文字");
-    await dialog.getByRole("button", { name: "运行工作流", exact: true }).click();
     await dialog.getByRole("button", { name: "关闭协作操作" }).click();
-    await expect.poll(async () => ({ pending: (await peer.store.pendingForBot("reviewer")).length, run: (await hub.agentWorkflows.request("owner", conversation.id, async () => {})).run?.state }), { timeout: 10_000 }).toEqual({ pending: 1, run: "queued" });
-    const replyToStep = async (host: HubServer, botId: string, text: string) => {
-      const [message] = await host.store.pendingForBot(botId);
-      expect(message).toBeDefined();
-      await host.store.publishBotMessage(botId, { conversationId: message!.conversationId, replyTo: message!.id, blocks: [{ type: "text", text }] });
-      await host.store.db.run("UPDATE deliveries SET status='accepted' WHERE message_id=? AND bot_id=?", [message!.id, botId]);
-      return message!;
-    };
-    await replyToStep(peer, "reviewer", "第一步的审校结果");
-    await expect.poll(async () => (await hub.store.pendingForBot("editor")).length, { timeout: 12_000 }).toBe(1);
-    const message = await replyToStep(hub, "editor", "输出已定稿");
-    expect(JSON.stringify(message.blocks)).toContain("第一步的审校结果");
-    await open();
-    await dialog.getByRole("button", { name: "工作流", exact: true }).click();
-    await expect(dialog.getByText("工作流已完成", { exact: true })).toBeVisible({ timeout: 10_000 });
-    await expect(dialog.getByText("输出已定稿", { exact: true })).toBeVisible();
-    await dialog.getByRole("button", { name: "关闭协作操作" }).click();
-
-    await page.getByRole("button", { name: "打开工作流", exact: true }).click();
-    const create = page.getByRole("dialog", { name: "新建工作流", exact: true });
-    await expect(create).toBeVisible();
-    await expect(create.getByText("设备 B", { exact: true })).toHaveCount(0);
-    await create.getByLabel("工作流名称", { exact: true }).fill("跨设备三步接力");
-    await create.getByRole("button", { name: "添加步骤", exact: true }).click();
-    const local = `${messageHostId(hub.auth.publicKey)}:source`;
-    const remote = `${messageHostId(peer.auth.publicKey)}:reviewer`;
-    const starter = create.getByRole("combobox", { name: "发起 Bot", exact: true });
-    await expect(starter.getByRole("option", { name: /^审阅助手 · 设备 B/ })).toHaveCount(1);
-    await starter.selectOption(local);
-    await create.getByRole("combobox", { name: "第 2 步", exact: true }).selectOption(remote);
-    await create.getByRole("combobox", { name: "第 3 步", exact: true }).selectOption(local);
-    await create.getByRole("button", { name: "保存工作流", exact: true }).click();
-    await create.getByRole("textbox", { name: "共同任务", exact: true }).fill("起草、审阅、定稿");
-    await expect(create.getByRole("button", { name: "运行工作流", exact: true })).toBeEnabled();
-    await create.getByRole("button", { name: "关闭", exact: true }).click();
-    await page.getByRole("button", { name: "打开工作流：跨设备三步接力", exact: true }).click();
-    const saved = page.getByRole("dialog", { name: "工作流", exact: true });
-    await expect(saved.getByRole("combobox", { name: "第 2 步", exact: true })).toHaveValue(remote);
-    await saved.getByRole("textbox", { name: "共同任务", exact: true }).fill("起草、审阅、定稿");
-    await saved.getByRole("button", { name: "运行工作流", exact: true }).click();
-    await expect.poll(async () => (await hub.store.pendingForBot("source")).length, { timeout: 12_000 }).toBe(1);
-    await replyToStep(hub, "source", "本机草稿");
-    await expect.poll(async () => (await peer.store.pendingForBot("reviewer")).length, { timeout: 12_000 }).toBe(1);
-    expect(JSON.stringify((await replyToStep(peer, "reviewer", "远端审阅建议")).blocks)).toContain("本机草稿");
-    await expect.poll(async () => (await hub.store.pendingForBot("source")).length, { timeout: 12_000 }).toBe(1);
-    expect(JSON.stringify((await replyToStep(hub, "source", "本机最终稿")).blocks)).toContain("远端审阅建议");
-    await expect(saved.getByText("本机最终稿", { exact: true })).toBeVisible({ timeout: 12_000 });
-    await saved.getByRole("button", { name: "关闭", exact: true }).click();
-
-    const stateDir = path.join(root, "draft-bot"), secret = randomBytes(32).toString("base64url");
-    await mkdir(stateDir);
-    await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "codex", model: "", locale: "zh" }));
-    await hub.store.db.run("UPDATE bots SET secret_hash=? WHERE id='source'", [hashSecret(secret)]);
-    await hub.store.db.run("UPDATE bots SET name='A' WHERE id='source'");
-    await hub.store.db.run("UPDATE bots SET name='B' WHERE id='editor'");
-    await peer.store.db.run("UPDATE bots SET name='B' WHERE id='reviewer'");
-    const draft = { scope: "network", name: "A 写通知 → B 核对 → A 定稿", steps: [
-      { bot: { hostId: messageHostId(hub.auth.publicKey), botId: "source" }, instruction: "根据共同任务起草通知。" },
-      { bot: { hostId: messageHostId(peer.auth.publicKey), botId: "reviewer" }, instruction: "核对日期、时间、地点并给出修改建议。" },
-      { bot: { hostId: messageHostId(hub.auth.publicKey), botId: "source" }, instruction: "根据 B 的核对结果输出最终通知。" },
-    ] };
-    let instructions: string | undefined;
-    gateway = await attachGateway({ stateDir, url: hub.instanceUrl.replace("http", "ws") + "/instance", secret, botId: "source", engine: "codex", model: "", effort: "", runtime: createCoreServiceRuntime(), bridge: { handleAuthorizedMessage: async turn => {
-      if (turn.text.includes("A、B 协同干活")) {
-        instructions = turn.turnInstructions;
-        const fence = "`".repeat(3);
-        return { text: ["我为你准备了跨设备工作流草案。", fence + "tarobird-workflow", JSON.stringify(draft), fence].join("\n") };
-      }
-      return { text: turn.text.includes("远端 B 的核对结果") ? "A 已完成最终通知" : "A 的通知草稿" };
-    } } });
-    await selectConversation(page, conversation.title);
-    const composer = page.getByRole("textbox", { name: "发给 设备 A · 派发测试 的消息", exact: true });
-    await composer.fill("创建一个 A、B 协同干活的例子");
-    await composer.press("Enter");
-    await page.getByRole("button", { name: "审阅工作流草案", exact: true }).click();
-    expect(instructions).toContain('scope:"network"');
-    expect(instructions).toContain(`"hostId":"${messageHostId(peer.auth.publicKey)}","hostName":"设备 B","botId":"reviewer","name":"B"`);
-    const review = page.getByRole("dialog", { name: "新建工作流", exact: true });
-    const second = review.getByRole("combobox", { name: "第 2 步", exact: true });
-    await expect(second).toHaveValue(remote);
-    await expect(second.getByRole("option", { name: /^B · 设备 A/ })).toHaveCount(1);
-    await expect(second.getByRole("option", { name: /^B · 设备 B/ })).toHaveCount(1);
-    await expect(review.getByRole("combobox", { name: "发起 Bot", exact: true })).toHaveValue(local);
-    await expect(review.getByRole("combobox", { name: "第 3 步", exact: true })).toHaveValue(local);
-    await review.getByRole("button", { name: "新建 Bot", exact: true }).nth(1).click();
-    const botForm = page.getByRole("dialog", { name: "新建 Bot", exact: true });
-    await expect(botForm).toBeVisible();
-    await botForm.getByRole("button", { name: "关闭新建对话" }).click();
-    await expect(second).toHaveValue(remote);
-    await page.setViewportSize({ width: 1440, height: 1120 });
-    await review.locator(".delegation-scroll").evaluate(element => { element.scrollTop = 0; });
-    await review.screenshot({ path: info.outputPath("network-workflow-review.png") });
-    await review.getByRole("button", { name: "保存工作流", exact: true }).click();
-    await expect.poll(async () => (await hub.agentWorkflows.list("owner", async () => {})).items.some(item => item.name === draft.name && item.state === undefined)).toBe(true);
-    await review.getByRole("textbox", { name: "共同任务", exact: true }).fill("起草开会通知");
-    await review.getByRole("button", { name: "运行工作流", exact: true }).click();
-    await expect.poll(async () => (await peer.store.pendingForBot("reviewer")).length, { timeout: 12_000 }).toBe(1);
-    expect(JSON.stringify((await replyToStep(peer, "reviewer", "远端 B 的核对结果")).blocks)).toContain("A 的通知草稿");
-    await expect(review.getByText("工作流已完成", { exact: true })).toBeVisible({ timeout: 12_000 });
-    await expect(review.getByText(/A 已完成最终通知/)).toBeVisible();
-    await review.screenshot({ path: info.outputPath("network-workflow-complete.png") });
-    expect((await hub.store.bots("owner")).map(bot => bot.id).sort()).toEqual(["editor", "source"]);
-  } finally { await page.close(); await gateway?.disconnect(); await hub.close(); await peer.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { await page.close(); await hub.close(); await peer.close(); await rm(root, { recursive: true, force: true }); }
 });

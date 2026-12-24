@@ -44,8 +44,6 @@ describe("needs-you-inbox protocol schema and ordering/snooze reducer", () => {
           source: {
             conversationId: "chat_sa",
             projectId: "prj_1",
-            runId: "flow_0123456789abcdef0123456789abcdef01234567",
-            nodeId: "cleanup",
             botId: "bot_worker",
             botName: "清理员",
           },
@@ -70,13 +68,8 @@ describe("needs-you-inbox protocol schema and ordering/snooze reducer", () => {
       makeItem({ id: "fail_old", kind: "failed_run", createdAt: NOW - 50 * 60_000 }),
       makeItem({ id: "fail_new", kind: "failed_run", createdAt: NOW - 15 * 60_000 }),
       makeItem({ id: "dec_newer", kind: "question", createdAt: NOW - 20 * 60_000 }),
-      makeItem({
-        id: "dec_oldest",
-        kind: "approval",
-        createdAt: NOW - 120 * 60_000,
-        source: { runId: "flow_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
-      }),
-      makeItem({ id: "dec_abandoned", kind: "gate", state: "engine_abandoned", createdAt: NOW - 90 * 60_000 }),
+      makeItem({ id: "dec_oldest", kind: "approval", createdAt: NOW - 120 * 60_000 }),
+      makeItem({ id: "dec_abandoned", kind: "approval", state: "engine_abandoned", createdAt: NOW - 90 * 60_000 }),
       makeItem({ id: "already_done", kind: "approval", state: "answered", createdAt: NOW - 200 * 60_000 }),
       makeItem({ id: "cancelled_one", kind: "question", state: "cancelled", createdAt: NOW - 180 * 60_000 }),
     ];
@@ -100,7 +93,6 @@ describe("needs-you-inbox protocol schema and ordering/snooze reducer", () => {
     // Badge counts pending decisions only (never failed_run or result).
     expect(view.counts.activeDecisions).toBe(3);
     expect(view.counts.snoozedDecisions).toBe(0);
-    expect(view.pendingRunIds.has("flow_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(true);
     expect(view.focusedId).toBe("dec_oldest");
   });
 
@@ -150,7 +142,7 @@ describe("needs-you-inbox protocol schema and ordering/snooze reducer", () => {
   it("supports keyboard focus movement and fades out answered items before removal", () => {
     const items: InboxItem[] = [
       makeItem({ id: "d1", kind: "approval", createdAt: NOW - 90_000 }),
-      makeItem({ id: "d2", kind: "gate", createdAt: NOW - 45_000 }),
+      makeItem({ id: "d2", kind: "question", createdAt: NOW - 45_000 }),
       makeItem({ id: "f1", kind: "failed_run", createdAt: NOW - 15_000 }),
     ];
     let state = inboxReducer(initialInboxReducerState, { type: "receive_items", items, now: NOW });
@@ -217,17 +209,16 @@ describe("needs-you-inbox protocol schema and ordering/snooze reducer", () => {
 
     const item = makeItem({
       id: "src_1",
-      kind: "gate",
+      kind: "approval",
       title: "部署生产环境",
-      source: { projectId: "prj_1", runId: "flow_1", nodeId: "n_deploy", botId: "b_1" },
+      source: { projectId: "prj_1", botId: "b_1" },
     });
     expect(
       formatInboxSourceLabel(item, {
         projects: [{ id: "prj_1", name: "电商后台" } as never],
-        flows: [{ id: "flow_1", name: "发布流水线", graph: { nodes: [{ id: "n_deploy", title: "生产部署" }] } } as never],
         bots: [{ id: "b_1", name: "发布员" } as never],
       }),
-    ).toBe("电商后台 · 发布流水线 · 生产部署 / 发布员");
+    ).toBe("电商后台 / 发布员");
 
     expect(
       buildInboxActionBody(

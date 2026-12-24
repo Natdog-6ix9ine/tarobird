@@ -1,5 +1,0 @@
-.workflow-report{min-width:0;max-width:100%;overflow-wrap:anywhere}
-.workflow-report-toggle{display:block;min-height:36px;max-width:100%;padding:6px 0;border:0;background:transparent;color:var(--accent,var(--blue));font:inherit;font-size:13px;text-align:start;cursor:pointer}
-.workflow-report-toggle:hover{text-decoration:underline}
-.workflow-report-toggle:focus-visible{outline:2px solid var(--accent,var(--blue));outline-offset:3px}
-@media(pointer:coarse){.workflow-report-toggle{min-height:44px}}

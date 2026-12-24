@@ -110,11 +110,9 @@ test("Bot creation settles the originating draft after switching conversations",
 test("a chat Bot draft prefills the creation form without submitting until confirmed", async ({ page }) => {
   const turns: { text: string; turnInstructions?: string }[] = [];
   const proposal = { name: "Editorial reviewer", engine: "codex", model: "", effort: "" };
-  const workflow = { name: "Editorial workflow", mode: "chain", coordinator: { botId: "alpha" }, members: [{ bot: { botId: "beta" } }] };
   const fence = String.fromCharCode(96).repeat(3);
   const setup = await fixture(page, undefined, turn => {
     turns.push(turn);
-    if (/工作流/.test(turn.text)) return [fence + "tarobird-workflow", JSON.stringify(workflow), fence].join("\n");
     return [fence + "tarobird-bot", JSON.stringify(proposal), fence].join("\n");
   });
   const submissions: unknown[] = [];
@@ -126,7 +124,7 @@ test("a chat Bot draft prefills the creation form without submitting until confi
       return route.fulfill({ status: 403, json: { error: "forbidden" } });
     });
     await selectConversation(page, setup.direct.title);
-    await expect(page.locator(".composer-toolbar")).not.toContainText(/起草 Bot|起草工作流|Skills/);
+    await expect(page.locator(".composer-toolbar")).not.toContainText(/起草 Bot|Skills/);
     const input = page.getByLabel("消息", { exact: true });
     const request = "帮我创建一个编辑审稿 Bot";
     await input.fill(request);
@@ -144,24 +142,6 @@ test("a chat Bot draft prefills the creation form without submitting until confi
     await expect.poll(() => submissions.length).toBe(1);
     expect(submissions[0]).toMatchObject({ name: proposal.name, engine: "codex", workspace: "" });
     await page.keyboard.press("Escape");
-    const busRequests: unknown[] = [];
-    await page.route("**/api/agent-buses", route => {
-      if (route.request().method() !== "POST") return route.continue();
-      busRequests.push(route.request().postDataJSON());
-      return route.fulfill({ json: { name: workflow.name } });
-    });
-    await input.fill("帮我用 alpha 和 beta 起草一个审稿工作流");
-    await input.press("Enter");
-    const reviewWorkflow = page.locator("article").getByRole("button", { name: "审阅工作流草案", exact: true });
-    await expect(reviewWorkflow).toBeVisible();
-    expect(turns.at(-1)?.turnInstructions).toContain('"botId":"beta"');
-    await reviewWorkflow.click();
-    const confirm = page.getByRole("button", { name: "确认并保存", exact: true });
-    await expect(confirm).toBeEnabled();
-    expect(busRequests).toHaveLength(0);
-    await confirm.click();
-    await expect(page.getByRole("status").filter({ hasText: "未自动运行" })).toBeVisible();
-    expect(busRequests).toHaveLength(1);
     expect(submissions).toHaveLength(1);
   } finally { await setup.dispose(); }
 });

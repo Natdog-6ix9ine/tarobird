@@ -3,13 +3,12 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { HubServer } from '../../src/hub/server.js';
-import { messageHostId } from '../../src/hub/bot-messages.js';
 import { createServer } from './fixtures/vite.js';
 import { preparePairing } from './fixtures/pairing-invite.js';
 import { waitForClientOnline } from './fixtures/mobile.js';
 
 test.use({ serviceWorkers: 'block' });
-test('workflow node chats stay out of the app badge; only the SuperAgent chat counts', async ({ page }) => {
+test('old project node chats stay out of the app badge; only the SuperAgent chat counts', async ({ page }) => {
   test.setTimeout(180_000);
   const root = await mkdtemp(path.join(os.tmpdir(), 'project-node-unread-'));
   const server = await createServer({ server: { port: 0, host: '127.0.0.1' }, plugins: [{
@@ -26,19 +25,11 @@ test('workflow node chats stay out of the app badge; only the SuperAgent chat co
     manager['launch'] = () => undefined;
     manager.engineAvailable = () => true;
     const guard = async () => {};
-    const project = await hub.projects.create('owner', { name: '工作流项目', requestId: 'project', folders: [folder], engine: 'codex' }, manager, guard);
+    const project = await hub.projects.create('owner', { name: '旧工程', requestId: 'project', folders: [folder], engine: 'claude' }, manager, guard);
     const team = await hub.projects.worker('owner', project, { action: 'create', requestId: 'worker', name: '执行员', approval: false }, manager, guard);
     const workerId = team.workers!.find(item => item.name === '执行员')!.id;
-    const first = await hub.store.createConversation('owner', [workerId], '工作流节点 1', 'node_chat_1', { origin: 'project-node' });
-    const second = await hub.store.createConversation('owner', [workerId], '工作流节点 2', 'node_chat_2', { origin: 'project-node' });
-    // A real project run names its node execution chats in progress.
-    const host = messageHostId(hub.auth.publicKey);
-    const config = { sourceBotId: project.botId, name: '发布流程', steps: [{ targetHostId: host, targetBotId: workerId, instruction: '规划' }, { targetHostId: host, targetBotId: workerId, instruction: '执行' }] };
-    await hub.store.db.run('INSERT INTO meta(key,value) VALUES(?,?)', [`agent-workflow:conversation:${project.conversationId}:run_1`, JSON.stringify({
-      config,
-      run: { id: 'run_1', config, text: '发布', step: 0, state: 'queued', revision: 1, ownerId: 'owner', createdAt: Date.now(), queued: false,
-        progress: [{ state: 'queued', round: 0, conversationId: first.id }, { state: 'queued', round: 0, conversationId: second.id }] },
-    })]);
+    const first = await hub.store.createConversation('owner', [workerId], '旧节点 1', 'node_chat_1', { origin: 'project-node' });
+    const second = await hub.store.createConversation('owner', [workerId], '旧节点 2', 'node_chat_2', { origin: 'project-node' });
     // The newest conversation opens by default, so node chats and the SuperAgent chat start unread.
     const current = await hub.store.createConversation('owner', [workerId], '当前对话', 'current');
     await page.addInitScript(() => { (window as any).__badgeCounts = []; });

@@ -67,7 +67,7 @@ export function useTurnStop(connection: HubConnection, conversationId: string, m
   }, [connection]);
   const confirm = () => { const value = owner.current; owner.current = undefined; setPending(undefined); value?.resolve(true); };
   const dialog = pending && visible && createPortal(<CreationDialog className="confirmation-dialog" title={t("停止当前消息？")} closeLabel={t("取消")} close={cancel} returnFocus={opener}>
-    <p>{t("将同时停止这个 Bot 在本对话中开的 {0} 个子任务。工作流不受影响。", pending.tasks.length)}</p>
+    <p>{t("将同时停止这个 Bot 在本对话中开的 {0} 个子任务。", pending.tasks.length)}</p>
     <ul className="turn-stop-tasks">{pending.tasks.map(task => <li key={task.id}>{task.label}</li>)}</ul>
     <div className="confirmation-actions"><button type="button" onClick={cancel}>{t("继续运行")}</button><button type="button" className="text-danger" onClick={confirm}>{t("确认停止")}</button></div>
   </CreationDialog>, document.body);

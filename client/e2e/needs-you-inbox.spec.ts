@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import type { InboxItem } from "../../src/client-protocol/inbox.js";
 import { BotManager } from "../../src/hub/bot-manager.js";
-import { messageHostId } from "../../src/hub/bot-messages.js";
 import { HubServer } from "../../src/hub/server.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
@@ -12,9 +11,7 @@ if (process.env.PROJECT_TEST_CHROME) {
   test.use({ launchOptions: { executablePath: process.env.PROJECT_TEST_CHROME } });
 }
 
-const SAMPLE_RUN_ID = "flow_7788990011223344556677889900112233445566";
-
-test("Needs You inbox: pending approval (key 1 allows & fades), failed run navigation, snooze, SA links, workflow tag, and phone full-screen sheet", async ({ page }) => {
+test("Needs You inbox: pending approval (key 1 allows & fades), failed run navigation, snooze, SA links, and phone full-screen sheet", async ({ page }) => {
   test.setTimeout(120_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "needs-you-inbox-e2e-"));
   const prototype = BotManager.prototype as unknown as { launch: (id: string) => void };
@@ -38,7 +35,7 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
     // Create a project (SA chat) + a second target conversation for failed-run navigation.
     const created = await hub.projects.create(
       "owner",
-      { name: "核心服务", requestId: "prj_nyi", folders: [folder], engine: "codex" },
+      { name: "核心服务", requestId: "prj_nyi", folders: [folder], engine: "claude" },
       manager,
       guard,
     );
@@ -52,49 +49,13 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
     const workerId = project.workers!.find(w => w.name === "部署执行员")!.id;
     const failedChat = await hub.store.createConversation("owner", [workerId], "巡检失败会话", "failed_chat_req");
 
-    // Seed a saved active workflow run in project meta so WorkflowRefCard resolves its name/progress.
-    const hostId = messageHostId(hub.auth.publicKey);
-    const runRecord = {
-      id: SAMPLE_RUN_ID,
-      ownerId: "owner",
-      state: "queued",
-      revision: 1,
-      step: 1,
-      text: "发布预发版本",
-      createdAt: Date.now() - 3_600_000,
-      graph: {
-        layoutPreset: "horizontal",
-        nodes: [
-          { id: "build", title: "构建镜像", botId: workerId, x: 0, y: 0 },
-          { id: "deploy", title: "生产清理与发布", botId: workerId, x: 320, y: 0 },
-        ],
-        edges: [{ id: "e1", fromNodeId: "build", toNodeId: "deploy", curveStyle: "auto", relation: "handoff", maxRounds: 5 }],
-      },
-      config: {
-        name: "版本发布流",
-        sourceBotId: project.botId,
-        steps: [
-          { instruction: "构建镜像", targetHostId: hostId, targetBotId: workerId },
-          { instruction: "生产清理与发布", targetHostId: hostId, targetBotId: workerId },
-        ],
-      },
-      progress: [
-        { state: "completed", round: 0, finishedAt: Date.now() - 3_500_000 },
-        { state: "queued", round: 0, startedAt: Date.now() - 3_400_000 },
-      ],
-    };
-    await hub.store.db.run(
-      "INSERT INTO meta(key,value) VALUES(?,?)",
-      [`agent-workflow:conversation:${project.conversationId}:${SAMPLE_RUN_ID}`, JSON.stringify({ config: runRecord.config, run: runRecord })],
-    );
-
-    // Publish SA message with both a workflow ref card AND "需要你处理：…" / "需要你处理：无" lines.
+    // Publish SA message with "需要你处理：…" / "需要你处理：无" lines.
     await hub.store.publishBotMessage(project.botId, {
       conversationId: project.conversationId,
       status: "complete",
       blocks: [{
         type: "text",
-        text: `流水线进行中：${SAMPLE_RUN_ID}\n\n需要你处理：审批「清理旧发布目录」\n\n备注：\n需要你处理：无`,
+        text: `流水线进行中：版本发布流\n\n需要你处理：审批「清理旧发布目录」\n\n备注：\n需要你处理：无`,
       }],
     });
 
@@ -110,8 +71,6 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
         source: {
           conversationId: project.conversationId,
           projectId: project.id,
-          runId: SAMPLE_RUN_ID,
-          nodeId: "deploy",
           botId: workerId,
           botName: "部署执行员",
         },
@@ -220,14 +179,7 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
     await expect(trigger.locator('[data-badge-tone="active"]')).toHaveText("3");
     await expect(page).toHaveTitle("(3) TaroBird");
 
-    // 2. W3 workflow card shows "待你处理" tag while dec_escalated is pending on SAMPLE_RUN_ID.
-    const saBubble = page.locator(".conversation-main .message.bot").filter({ hasText: "流水线进行中" }).first();
-    await expect(saBubble).toBeVisible({ timeout: 15_000 });
-    const wfCard = saBubble.locator(`.wf-ref-card[data-workflow-run-id="${SAMPLE_RUN_ID}"]`);
-    await expect(wfCard).toBeVisible({ timeout: 15_000 });
-    await expect(wfCard.locator(".wf-ref-needs-you")).toHaveText("待你处理");
-
-    // 3. SA "需要你处理：…" line links to the inbox (while "需要你处理：无" stays plain text).
+    // 2. SA "需要你处理：…" line links to the inbox (while "需要你处理：无" stays plain text).
     const saLinks = saBubble.locator(".nyi-chat-link");
     await expect(saLinks).toHaveCount(1);
     await expect(saLinks.first()).toContainText("审批「清理旧发布目录」");
@@ -263,8 +215,6 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
     });
     await expect(firstItem).toHaveCount(0);
     await expect(trigger.locator('[data-badge-tone="active"]')).toHaveText("2");
-    // Workflow card's "待你处理" tag clears once its pending decision is resolved.
-    await expect(wfCard.locator(".wf-ref-needs-you")).toHaveCount(0);
 
     // 5. Snooze: snooze dec_question for 1 hour -> moves to collapsed snoozed group, muted count shown.
     const questionItem = dialog.locator('[data-nyi-item-id="dec_question"]');
@@ -335,7 +285,7 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
   }
 });
 
-test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Enter opens workflow canvas, retry handles engine_abandoned, and inbox.changed syncs live", async ({ page }) => {
+test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Enter opens the conversation, retry handles engine_abandoned, and inbox.changed syncs live", async ({ page }) => {
   test.setTimeout(120_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "needs-you-inbox-kbd-"));
   const prototype = BotManager.prototype as unknown as { launch: (id: string) => void };
@@ -357,7 +307,7 @@ test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Ente
     await mkdir(folder);
     const created = await hub.projects.create(
       "owner",
-      { name: "支付网关", requestId: "prj_kbd", folders: [folder], engine: "codex" },
+      { name: "支付网关", requestId: "prj_kbd", folders: [folder], engine: "claude" },
       manager,
       guard,
     );
@@ -369,32 +319,6 @@ test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Ente
       guard,
     );
     const workerId = project.workers!.find(w => w.name === "网关维护员")!.id;
-    const hostId = messageHostId(hub.auth.publicKey);
-    const runRecord = {
-      id: SAMPLE_RUN_ID,
-      ownerId: "owner",
-      state: "failed",
-      revision: 1,
-      step: 1,
-      text: "校验网关证书",
-      createdAt: Date.now() - 1_800_000,
-      graph: {
-        layoutPreset: "horizontal",
-        nodes: [{ id: "verify", title: "校验网关证书", botId: workerId, x: 0, y: 0 }],
-        edges: [],
-      },
-      config: {
-        name: "证书巡检流",
-        sourceBotId: project.botId,
-        steps: [{ instruction: "校验网关证书", targetHostId: hostId, targetBotId: workerId }],
-      },
-      progress: [{ state: "failed", round: 0, finishedAt: Date.now() - 1_700_000, result: "证书即将到期" }],
-    };
-    await hub.store.db.run(
-      "INSERT INTO meta(key,value) VALUES(?,?)",
-      [`agent-workflow:conversation:${project.conversationId}:${SAMPLE_RUN_ID}`, JSON.stringify({ config: runRecord.config, run: runRecord })],
-    );
-
     await hub.store.publishBotMessage(project.botId, {
       conversationId: project.conversationId,
       status: "complete",
@@ -440,8 +364,6 @@ test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Ente
         source: {
           conversationId: project.conversationId,
           projectId: project.id,
-          runId: SAMPLE_RUN_ID,
-          nodeId: "verify",
           botName: "网关维护员",
         },
         createdAt: now - 5 * 60_000,
@@ -498,14 +420,11 @@ test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Ente
     expect(posted[1]).toEqual({ url: "/api/inbox/abandoned_1/retry", body: { reissue: true } });
     await expect(abandonedCard).toHaveCount(0);
 
-    // Focus automatically moves to failed_wf -> pressing Enter opens the workflow canvas for SAMPLE_RUN_ID!
+    // Focus automatically moves to failed_wf -> pressing Enter opens its conversation.
     await expect(dialog.locator('[data-nyi-item-id="failed_wf"]')).toHaveAttribute("data-focused", "true");
     await page.keyboard.press("Enter");
     await expect(dialog).toBeHidden();
-    const canvasDialog = page.locator(".prj-dialog.pw-dialog");
-    await expect(canvasDialog).toBeVisible({ timeout: 12_000 });
-    await expect(canvasDialog.getByLabel("运行记录", { exact: true })).toHaveValue(SAMPLE_RUN_ID);
-    await canvasDialog.getByRole("button", { name: "关闭", exact: true }).first().click();
+    await expect(page.locator(".conversation-header h1")).toContainText("支付网关");
 
     // Push a live `inbox.changed` WS frame from HubServer and verify the client refreshes its badge immediately!
     const trigger = page.getByRole("button", { name: "需要你处理", exact: true });
@@ -513,7 +432,7 @@ test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Ente
     inboxItems = [
       {
         id: "pushed_live",
-        kind: "gate",
+        kind: "approval",
         state: "pending",
         title: "人工放行生产流量切换",
         detail: "切换 100% 流量至 v2",
