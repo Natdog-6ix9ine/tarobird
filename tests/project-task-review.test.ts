@@ -7,7 +7,7 @@ import { projectApprovalCommand } from "../src/core/project-command.js";
 import type { BotMessages } from "../src/hub/bot-messages.js";
 import { HubError } from "../src/hub/errors.js";
 import { PROJECT_REVIEW_TIMEOUT_MS } from "../src/hub/guardian-policy.js";
-import { PROJECT_CARD_DELIVERY_TIMEOUT_MS, recordApprovalReceipt, settleProjectAutoActionDelivery, sha256, verifyProjectAutoActionBeforeDelivery } from "../src/hub/project-review.js";
+import { durableCardDecisionKey, PROJECT_CARD_DELIVERY_TIMEOUT_MS, readDurableCardDecisionInTransaction, recordApprovalReceipt, settleProjectAutoActionDelivery, sha256, verifyProjectAutoActionBeforeDelivery } from "../src/hub/project-review.js";
 import { reviewTaskCard } from "../src/hub/project-task-review.js";
 import { HubStore } from "../src/hub/store.js";
 
@@ -87,6 +87,23 @@ async function card(options: { command?: string; justification?: string; version
 const messages = () => ({ handoff, waitHandoff, findHandoffReceipt }) as unknown as BotMessages;
 const review = (deliver: (botId: string) => Promise<void> = async () => {}, now = 100) =>
   reviewTaskCard({ project, owner, task, requirementText, messageId, host: "fixture_host", store, messages: messages(), deliver, now });
+
+async function setEngine(engine: string) {
+  await store.db.run("UPDATE bots SET engine=? WHERE id='executor'", [engine]);
+}
+
+async function claudeCard(options: { command?: string; description?: string; version?: number; tool?: string; extra?: Record<string, unknown> } = {}) {
+  const tool = options.tool ?? "Bash";
+  const args = { command: options.command ?? "npm test", ...(options.description === undefined ? {} : { description: options.description }), ...(options.extra ?? {}) };
+  const value = { cctb_lark: "approval", decision: "allow_once", requestId, projectCommand: projectApprovalCommand(tool, args) };
+  const blocks = [{ type: "card", elements: [
+    { type: "markdown", text: `**Permission**\n${tool}\n\n\`\`\`json\n${JSON.stringify(args)}\n\`\`\`` },
+    { type: "button", actionId: "once", value },
+  ] }];
+  await store.db.run(`INSERT INTO messages(id,conversation_id,author_id,author_type,blocks_json,status,version,reply_to,created_at)
+    VALUES(?,?,?,'bot',?,'complete',?,?,2) ON CONFLICT(id) DO UPDATE SET blocks_json=excluded.blocks_json,version=excluded.version`,
+  [messageId, task.conversationId, task.botId, JSON.stringify(blocks), options.version ?? 1, task.inputMessageId]);
+}
 
 async function action() {
   const [row] = await store.pendingActions(task.botId);
@@ -290,4 +307,99 @@ it("cancels an expired allow that was never offered", async () => {
   expect(await review(deliver, 101 + PROJECT_CARD_DELIVERY_TIMEOUT_MS)).toMatchObject({ state: "owner" });
   expect(deliver).not.toHaveBeenCalled();
   expect(await verify(queued)).toBe(false);
+});
+
+it("auto-approves a Claude Bash card after the reviewer allows it, with owner-account prompt wording", async () => {
+  await setEngine("claude");
+  await claudeCard({ command: "node node_modules/vitest/vitest.mjs run tests/a.test.ts", description: "Run focused tests" });
+  expect(await review()).toEqual({ state: "pending" });
+  const sent = handoff.mock.calls[0]![2];
+  expect(sent.text).toContain("with the owner's normal account rights; there is no sandbox");
+  expect(sent.text).not.toContain("OUTSIDE the sandbox with full access");
+  expect(sent.text).toContain('"tool":"Bash"');
+  expect(sent.text).toContain('"command":"node node_modules/vitest/vitest.mjs run tests/a.test.ts"');
+  expect(sent.text).toContain('"description":"Run focused tests"');
+  expect(await review()).toEqual({ state: "pending" });
+  const queued = await action();
+  expect(queued.params.value).toMatchObject({ decision: "allow_once", projectAuto: true });
+  expect(await verify(queued)).toBe(true);
+});
+
+it("accepts Claude PowerShell as a one-time shell card and optional description", async () => {
+  await setEngine("claude");
+  await claudeCard({ tool: "PowerShell", command: "npm test" });
+  expect(await review()).toEqual({ state: "pending" });
+  expect(handoff).toHaveBeenCalledTimes(1);
+});
+
+it("lets the reviewer deny a Claude Bash card and returns its reason and risk to the owner", async () => {
+  await setEngine("claude");
+  await claudeCard({ command: "node scripts/cleanup.js" });
+  response.text = JSON.stringify({ risk_level: "high", user_authorization: "low", outcome: "deny", rationale: "Deletes outside the worktree." });
+  expect(await review()).toEqual({ state: "pending" });
+  expect(await review()).toEqual({ state: "owner", reason: "Deletes outside the worktree.", riskLevel: "high" });
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(await store.pendingActions(task.botId)).toEqual([]);
+});
+
+it.each([
+  [{ run_in_background: true }, "This command requires an owner decision."],
+  [{ dangerouslyDisableSandbox: true }, "This command requires an owner decision."],
+] as const)("sends Claude Bash card %j to the owner", async (extra, reason) => {
+  await setEngine("claude");
+  await claudeCard({ extra });
+  expect(await review()).toEqual({ state: "owner", reason });
+  expect(handoff).not.toHaveBeenCalled();
+});
+
+it.each([
+  "npm test | Out-File out.txt",
+  "npm test > out.txt",
+  "npm test && npm run build",
+  "npm test; git status",
+  "npm test $(whoami)",
+  "npm test\nrm out.txt",
+  "cd sub && npm test",
+  "cd sub; npm test",
+  "node /tmp/run.js",
+  "node C:\\outside\\run.js",
+  "node ../run.js",
+  "node sub/../../run.js",
+])("sends Claude Bash command %j to the owner", async command => {
+  await setEngine("claude");
+  await claudeCard({ command });
+  expect(await review()).toMatchObject({ state: "owner" });
+  expect(handoff).not.toHaveBeenCalled();
+});
+
+it("rejects a Claude-shaped Bash card on a dsh Bot and a dsh sandbox card on a Claude Bot", async () => {
+  await claudeCard();
+  expect(await review()).toEqual({ state: "owner", reason: "This is not a supported shell sandbox escalation." });
+  expect(handoff).not.toHaveBeenCalled();
+
+  await setEngine("claude");
+  await card();
+  expect(await review()).toEqual({ state: "owner", reason: "This is not a supported one-time shell approval." });
+  expect(handoff).not.toHaveBeenCalled();
+});
+
+it("treats an old workflow-node decision record as not automatically decidable", async () => {
+  const old = {
+    projectId: project.id, ownerId: owner, runId: "old_run", nodeIndex: 0, round: 1,
+    conversationId: task.conversationId, botId: task.botId, logicalRequestId: requestId,
+    evidenceDigest: "old", messageId, messageVersion: 1, policyGeneration: 0,
+    reviewerId: "reviewer", bot: "reviewer", approvalMode: "auto", state: "allow_queued",
+    reviewRequestId: "old_review", startedAt: 1, updatedAt: 1,
+  };
+  await store.db.run("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", [durableCardDecisionKey(task.conversationId, requestId), JSON.stringify(old)]);
+  expect(await readDurableCardDecisionInTransaction(store.db, task.conversationId, requestId)).toMatchObject({ runId: "old_run", state: "allow_queued" });
+  expect(await review()).toMatchObject({ state: "owner" });
+  expect(handoff).not.toHaveBeenCalled();
+
+  await store.enqueueAction(owner, "auto_old", { v: 1, type: "interaction.submit", conversationId: task.conversationId, messageId, messageVersion: 1, actionId: "once", values: {} },
+    task.botId, task.conversationId, { conversationId: task.conversationId, messageId, messageVersion: 1, actionId: "once",
+      value: { cctb_lark: "approval", requestId, decision: "allow_once", projectAuto: true } });
+  const delivery = await store.db.get<{ id: string; params_json: string }>("SELECT id,params_json FROM action_deliveries WHERE client_action_id='auto_old'");
+  expect(await verifyProjectAutoActionBeforeDelivery(store, delivery!.id, task.conversationId, JSON.parse(delivery!.params_json))).toBe(false);
+  expect(await store.pendingActions(task.botId)).toEqual([]);
 });
