@@ -177,6 +177,10 @@ const ENGINE_ID = /^(?:[a-z]+_)?(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|[\da
 /** The engine adds its own session and call ids to a card. They look like a key but the Bot does not write them. */
 const withoutEngineIds = (key: string, value: unknown) => ENGINE_ID_KEYS.has(key) && typeof value === "string" && ENGINE_ID.test(value) ? "<id>" : value;
 
+/** The Bot's own explanation. A password form needs the word "password" there; only an actual value matters. */
+const EXPLANATION_KEYS = new Set(["description", "justification", "reason"]);
+const withoutExplanation = (key: string, value: unknown) => EXPLANATION_KEYS.has(key) && typeof value === "string" ? "" : withoutEngineIds(key, value);
+
 function reviewDetail(elements: CardElement[], ownPath?: string) {
   const markdown = elements.find(element => element.type === "markdown")?.text;
   const request = markdown && parseApprovalInput(markdown);
@@ -190,10 +194,11 @@ function reviewDetail(elements: CardElement[], ownPath?: string) {
   const rawPayload = { toolRequest: { tool: tool.trim(), input } };
   const fullJson = JSON.stringify(rawPayload);
   const checked = withoutOwnPath(JSON.stringify(rawPayload, withoutEngineIds), ownPath);
-  if (hasSecretLikeContent(checked)) {
+  const secretValue = hasSecretValue(checked);
+  if (secretValue || hasSecretLikeContent(withoutOwnPath(JSON.stringify(rawPayload, withoutExplanation), ownPath))) {
     return {
       secretDetected: true as const,
-      secretValue: hasSecretValue(checked),
+      secretValue,
       evidenceDigest: sha256(fullJson),
       command: projectApprovalCommand(tool, input),
     };

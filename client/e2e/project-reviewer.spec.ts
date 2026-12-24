@@ -31,7 +31,7 @@ test("reviewer settings save card policy without a dispatch gate and clearing ke
     BotManager.prototype.engineAvailable = () => true;
     const manager = hub["botManager"]!, guard = async () => {};
     await pair(page, hub);
-    const project = await hub.projects.create("owner", { name: "工程甲", requestId: "reviewer", folders: [folder], engine: "deepseek" }, manager, guard);
+    const project = await hub.projects.create("owner", { name: "工程甲", requestId: "reviewer", folders: [folder], engine: "claude" }, manager, guard);
     const reviewerId = project.approvalBotId!;
     await page.locator(".prj-row").filter({ hasText: "刷新" }).getByRole("button", { name: "刷新", exact: true }).click();
     await page.locator(".prj-item").filter({ hasText: "工程甲" }).getByRole("button", { name: "管理 Bot", exact: true }).click();

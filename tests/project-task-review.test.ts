@@ -206,18 +206,27 @@ it("does not take the engine's own session ids for a key", async () => {
   expect(await review()).toEqual({ state: "pending" });
 });
 
-it.each([["Contains a password.", "The tool approval mentions sensitive terms."],
-  ["Use sk-abcdef123456", "The tool approval may contain sensitive information."],
-  ["Thread 01a2a5e9-ac99-7243-b7ac-67f5ec929e40", "The tool approval may contain sensitive information."]])(
-  "tells a sensitive word from a value: %s", async (justification, reason) => {
-    await card({ justification });
+it.each([[{ command: "npm test password" }, "The tool approval mentions sensitive terms."],
+  [{ justification: "Use sk-abcdef123456" }, "The tool approval may contain sensitive information."],
+  [{ justification: "password=hunter22" }, "The tool approval may contain sensitive information."],
+  [{ justification: "Thread 01a2a5e9-ac99-7243-b7ac-67f5ec929e40" }, "The tool approval may contain sensitive information."]])(
+  "keeps a sensitive command or an actual value for the owner: %j", async (options, reason) => {
+    await card(options);
     expect(await review()).toMatchObject({ state: "owner", reason });
     expect(handoff).not.toHaveBeenCalled();
   });
 
+it("lets the approval Bot review an explanation that only mentions a sensitive word", async () => {
+  await card({ justification: "Test the password generator." });
+  expect(await review()).toEqual({ state: "pending" });
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(await review()).toEqual({ state: "pending" });
+  expect((await action()).params.value).toMatchObject({ decision: "allow_once", projectAuto: true });
+});
+
 it.each(["question", "secret", "truncated", "manual", "no reviewer", "outside worktree"])("skips the reviewer for %s", async reason => {
   if (reason === "question") await card({ question: true });
-  if (reason === "secret") await card({ justification: "Contains a password." });
+  if (reason === "secret") await card({ command: "npm test password" });
   if (reason === "truncated") await card({ justification: "long reason ".repeat(500) });
   if (reason === "manual") project.approvalMode = "suggest";
   if (reason === "no reviewer") delete project.approvalBotId;

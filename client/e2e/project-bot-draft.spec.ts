@@ -22,7 +22,7 @@ test("only the project SA can prefill bypass; the owner must confirm it separate
     BotManager.prototype.engineAvailable = () => true;
     const manager = hub["botManager"]!, guard = async () => {};
     await mkdir(folder);
-    const project = await hub.projects.create("owner", { name: "DraftLab", requestId: "lab", folders: [folder], engine: "codex" }, manager, guard);
+    const project = await hub.projects.create("owner", { name: "DraftLab", requestId: "lab", folders: [folder], engine: "claude" }, manager, guard);
     const existing = await hub.projects.worker("owner", project, { action: "create", requestId: "old", name: "Existing", approval: false }, manager, guard);
     const other = await hub.store.createConversation("owner", [project.botId], "Ordinary", "other", { workspacePath: folder });
     const publish = (conversationId: string, name: string, permission?: string) => hub.store.publishBotMessage(project.botId, {
