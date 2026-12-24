@@ -10,9 +10,11 @@ import { removeTempRoot } from "./helpers/temp-files.js";
 
 import { describe, expect, it, vi } from "vitest";
 
-import type { EngineStreamEvent, EngineAnswerProgress, EngineApprovalDecision } from "../src/codex/adapter.js";
+import type { EngineStreamEvent, EngineAnswerProgress, EngineApprovalDecision, AppPlatformTools } from "../src/codex/adapter.js";
 import { applyCoreEngineEvent, initialCoreRunState } from "../src/core/card-renderer.js";
 import { ClaudeStreamAdapter } from "../src/codex/claude-stream-adapter.js";
+import { withProjectRouterIsolation } from "../src/core/project-router-isolation.js";
+import { withProjectReviewIsolation } from "../src/core/project-review-isolation.js";
 import * as processTree from "../src/codex/process-tree.js";
 import { APP_USER_STOP_REASON, APP_STOP_PROCESS_GRACE_MS } from "../src/runtime/turn-cancellation.js";
 import { classifyFailure } from "../src/runtime/error-classification.js";
@@ -4694,4 +4696,301 @@ it("gives a ticket session its own --model/--effort without touching other sessi
     adapter.destroy();
     await removeTempRoot(root);
   }
+});
+
+describe("Claude project isolation locks", () => {
+  const lockedAppTools = (call = vi.fn(async () => ({ text: '{"ok":true}' }))): AppPlatformTools => ({
+    definitions: [{ name: "app_project", description: "Project ledger", inputSchema: { type: "object" } }],
+    instructions: "Use app_project for project records.", turnInstructions: "Private project turn guidance.",
+    isRegistered: async () => false, register: async () => undefined, call,
+  });
+  const ordinaryAppTools = (): AppPlatformTools => ({
+    definitions: [
+      { name: "app_send_file", description: "Deliver a file", inputSchema: { type: "object" } },
+      { name: "app_project", description: "Project ledger", inputSchema: { type: "object" } },
+    ],
+    instructions: "Native App: use app_send_file and app_project.", turnInstructions: "Ordinary turn guidance.",
+    isRegistered: async () => false, register: async () => undefined, call: async () => ({ text: "{}" }),
+  });
+  const flagValue = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+  const mcpConfig = async (args: string[]) => JSON.parse(await readFile(flagValue(args, "--mcp-config")!, "utf8"));
+  const isResponse = (line: string, requestId: string) => {
+    try { return JSON.parse(line).response?.request_id === requestId; } catch { return false; }
+  };
+  const mcpListFrame = { type: "control_request", request_id: "mcp-list", request: { subtype: "mcp_message", server_name: "tarocub_app",
+    message: { jsonrpc: "2.0", id: 1, method: "tools/list" } } };
+  const handshake = async (child: FakeClaudeChildProcess, sessionId: string) => {
+    const init = JSON.parse(child.stdin.lines[0]!) as { request_id?: string };
+    child.stdout.emitData(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: init.request_id } }) + "\n");
+    child.stdout.emitData(JSON.stringify(mcpListFrame) + "\n");
+    await waitFor(() => child.stdin.lines.some((line) => JSON.parse(line).type === "user"));
+    child.stdout.emitData(JSON.stringify({ type: "system", subtype: "init", session_id: sessionId }) + "\n");
+  };
+  const finish = async (child: FakeClaudeChildProcess, sessionId: string, turn: Promise<unknown>, text = "done") => {
+    child.stdout.emitData(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, session_id: sessionId }) + "\n");
+    await expect(turn).resolves.toMatchObject({ text });
+  };
+  const permission = async (child: FakeClaudeChildProcess, requestId: string, toolName: string) => {
+    child.stdout.emitData(JSON.stringify({ type: "control_request", request_id: requestId, request: { subtype: "can_use_tool", tool_name: toolName, input: {} } }) + "\n");
+    await waitFor(() => child.stdin.lines.some((line) => isResponse(line, requestId)));
+    return JSON.parse(child.stdin.lines.find((line) => isResponse(line, requestId))!).response.response;
+  };
+  const searchPlanner = () => vi.fn(() => ({ name: "tarobot_search", command: "node", args: ["search-mcp"],
+    envKeys: ["TAROBOT_TEST_SEARCH_SECRET"], processEnv: { TAROBOT_TEST_SEARCH_SECRET: "secret" } }));
+
+  it.each(["sa", "planning"] as const)("starts a locked %s Claude router with no built-in tools and only the App MCP", async (role) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-locked-router-"));
+    const harness = createSpawnHarness(), planner = searchPlanner();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn, workspacePath: root, enableChromeIntegration: true, nativeSearchMcp: planner });
+    try {
+      const turn = withProjectRouterIsolation(role, "claude", () => adapter.sendUserMessage(`tarobot-router-${role}`, { text: "route", files: [], appPlatformTools: lockedAppTools() }));
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const child = harness.children[0]!, args = harness.calls[0]!.args;
+      expect(planner).not.toHaveBeenCalled();
+      expect(args).toContain("--restricted");
+      expect(args).toContain("--no-chrome"); expect(args).not.toContain("--chrome");
+      expect(flagValue(args, "--tools")).toBe("");
+      expect(args).toContain("--strict-mcp-config");
+      expect(args).toContain("--disable-slash-commands");
+      expect(flagValue(args, "--permission-mode")).toBe("manual");
+      expect(args).not.toContain("--dangerously-skip-permissions");
+      expect(args).not.toContain("bypassPermissions");
+      expect(args.filter((value) => value === "--add-dir")).toHaveLength(1);
+      expect(flagValue(args, "--add-dir")).toBe(root);
+      expect(args.filter((value) => value === "--mcp-config")).toHaveLength(1);
+      expect(await mcpConfig(args)).toEqual({ mcpServers: { tarocub_app: { type: "sdk", name: "tarocub_app" } } });
+      expect(harness.calls[0]!.options.env?.TAROBOT_TEST_SEARCH_SECRET).toBeUndefined();
+      await handshake(child, `router-${role}`);
+      await finish(child, `router-${role}`, turn);
+    } finally { await adapter.destroy(); await removeTempRoot(root); }
+  });
+
+  it("gives a locked requirement Claude router Read,Glob,Grep plus app_project", async () => {
+    const harness = createSpawnHarness(), planner = searchPlanner();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn, nativeSearchMcp: planner, enableChromeIntegration: true });
+    try {
+      const turn = withProjectRouterIsolation("requirement", "claude", () => adapter.sendUserMessage("tarobot-router-requirement", { text: "spec", files: [], appPlatformTools: lockedAppTools() }));
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const child = harness.children[0]!, args = harness.calls[0]!.args;
+      expect(flagValue(args, "--tools")).toBe("Read,Glob,Grep");
+      expect(args).toContain("--restricted"); expect(args).toContain("--strict-mcp-config");
+      expect(args).toContain("--no-chrome"); expect(args).not.toContain("--chrome");
+      expect(args).toContain("--disable-slash-commands");
+      expect(args).not.toContain("--dangerously-skip-permissions");
+      expect(planner).not.toHaveBeenCalled();
+      expect(await mcpConfig(args)).toEqual({ mcpServers: { tarocub_app: { type: "sdk", name: "tarocub_app" } } });
+      await handshake(child, "requirement-session");
+      await finish(child, "requirement-session", turn);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("gives a locked reviewer Claude worker Read,Glob,Grep and no App tools", async () => {
+    const harness = createSpawnHarness(), planner = searchPlanner();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn, nativeSearchMcp: planner, enableChromeIntegration: true });
+    try {
+      const turn = withProjectReviewIsolation("handoff_review_locked", "claude", () => adapter.sendUserMessage("tarobot-reviewer", {
+        text: "review", files: [], appPlatformTools: ordinaryAppTools(), instructions: "Review rules", turnInstructions: "Review turn",
+      }));
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const child = harness.children[0]!, args = harness.calls[0]!.args;
+      expect(flagValue(args, "--tools")).toBe("Read,Glob,Grep");
+      expect(args).toContain("--restricted"); expect(args).toContain("--strict-mcp-config");
+      expect(args).toContain("--no-chrome"); expect(args).not.toContain("--chrome");
+      expect(args).toContain("--disable-slash-commands");
+      expect(flagValue(args, "--permission-mode")).toBe("manual");
+      expect(args).not.toContain("--dangerously-skip-permissions");
+      expect(args).not.toContain("--mcp-config");
+      expect(planner).not.toHaveBeenCalled();
+      const firstFrame = JSON.parse(child.stdin.lines[0]!) as { type: string };
+      expect(firstFrame.type).toBe("user");
+      expect(child.stdin.lines.join("\n")).not.toContain("tarocub_app");
+      await finish(child, "reviewer-session", turn);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("keeps unlocked Claude arguments exactly as before when no isolation lock is captured", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-unlocked-args-")), configPath = path.join(root, "config.json");
+    const harness = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn, configPath, workspacePath: root });
+    try {
+      await writeFile(configPath, JSON.stringify({ engine: "claude", approvalMode: "bypass", claudeChrome: true }), "utf8");
+      const turn = adapter.sendUserMessage("tarobot-unlocked-args", { text: "hello", files: [] });
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) === 1);
+      expect(harness.calls[0]?.args).toEqual([
+        "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+        "--include-partial-messages", "--forward-subagent-text", "--permission-prompt-tool", "stdio",
+        "--chrome", "--dangerously-skip-permissions", "--add-dir", root,
+      ]);
+      await finish(harness.children[0]!, "unlocked-session", turn);
+    } finally { await adapter.destroy(); await removeTempRoot(root); }
+  });
+
+  it("denies locked Claude permission requests outside the allow list without an approval card", async () => {
+    const harness = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    const approval = vi.fn(async () => ({ behavior: "allow" as const }));
+    const events: EngineStreamEvent[] = [];
+    try {
+      const sa = withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("tarobot-router-sa-deny", {
+        text: "route", files: [], appPlatformTools: lockedAppTools(), onApprovalRequest: approval, onEngineEvent: (event) => { events.push(event); },
+      }));
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const saChild = harness.children[0]!;
+      await handshake(saChild, "sa-deny-session");
+      expect((await permission(saChild, "sa-app", "mcp__tarocub_app__app_project")).behavior).toBe("allow");
+      expect((await permission(saChild, "sa-read", "Read")).behavior).toBe("deny");
+      expect((await permission(saChild, "sa-bash", "Bash")).behavior).toBe("deny");
+      expect((await permission(saChild, "sa-other-app", "mcp__tarocub_app__app_send_file")).behavior).toBe("deny");
+      await finish(saChild, "sa-deny-session", sa);
+
+      const requirement = withProjectRouterIsolation("requirement", "claude", () => adapter.sendUserMessage("tarobot-router-req-deny", {
+        text: "spec", files: [], appPlatformTools: lockedAppTools(), onApprovalRequest: approval, onEngineEvent: (event) => { events.push(event); },
+      }));
+      await waitFor(() => (harness.children[1]?.stdin.lines.length ?? 0) >= 1);
+      const reqChild = harness.children[1]!;
+      await handshake(reqChild, "req-deny-session");
+      expect((await permission(reqChild, "req-read", "Read")).behavior).toBe("allow");
+      expect((await permission(reqChild, "req-glob", "Glob")).behavior).toBe("allow");
+      expect((await permission(reqChild, "req-bash", "Bash")).behavior).toBe("deny");
+      await finish(reqChild, "req-deny-session", requirement);
+
+      const review = withProjectReviewIsolation("handoff_review_deny", "claude", () => adapter.sendUserMessage("tarobot-reviewer-deny", {
+        text: "review", files: [], appPlatformTools: ordinaryAppTools(), onApprovalRequest: approval, onEngineEvent: (event) => { events.push(event); },
+      }));
+      await waitFor(() => (harness.children[2]?.stdin.lines.length ?? 0) === 1);
+      const reviewChild = harness.children[2]!;
+      expect((await permission(reviewChild, "review-read", "Read")).behavior).toBe("allow");
+      expect((await permission(reviewChild, "review-app", "mcp__tarocub_app__app_project")).behavior).toBe("deny");
+      expect((await permission(reviewChild, "review-send", "mcp__tarocub_app__app_send_file")).behavior).toBe("deny");
+      expect((await permission(reviewChild, "review-bash", "Bash")).behavior).toBe("deny");
+      await finish(reviewChild, "review-denied-session", review);
+      expect(approval).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type === "permission_request")).toHaveLength(0);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("never reuses a Claude worker across isolation locks", async () => {
+    const harness = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    try {
+      const unlocked = adapter.sendUserMessage("tarobot-reuse-lock", { text: "hello", files: [] });
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) === 1);
+      await finish(harness.children[0]!, "reuse-session", unlocked);
+
+      const sa = withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("reuse-session", { text: "route", files: [], appPlatformTools: lockedAppTools() }));
+      await waitFor(() => (harness.children[1]?.stdin.lines.length ?? 0) >= 1);
+      expect(harness.children).toHaveLength(2);
+      await handshake(harness.children[1]!, "reuse-session");
+      await finish(harness.children[1]!, "reuse-session", sa);
+
+      const sameSa = withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("reuse-session", { text: "route again", files: [], appPlatformTools: lockedAppTools() }));
+      await waitFor(() => harness.children[1]!.stdin.lines.filter((line) => JSON.parse(line).type === "user").length === 2);
+      expect(harness.children).toHaveLength(2);
+      await finish(harness.children[1]!, "reuse-session", sameSa);
+
+      const requirement = withProjectRouterIsolation("requirement", "claude", () => adapter.sendUserMessage("reuse-session", { text: "spec", files: [], appPlatformTools: lockedAppTools() }));
+      await waitFor(() => (harness.children[2]?.stdin.lines.length ?? 0) >= 1);
+      expect(harness.children).toHaveLength(3);
+      expect(flagValue(harness.calls[2]!.args, "--tools")).toBe("Read,Glob,Grep");
+      await handshake(harness.children[2]!, "reuse-session");
+      await finish(harness.children[2]!, "reuse-session", requirement);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("fails a locked Claude turn instead of reusing a different lock while background tasks run", async () => {
+    const harness = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    try {
+      const first = withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("tarobot-bg-lock", { text: "route", files: [], appPlatformTools: lockedAppTools() }));
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const child = harness.children[0]!;
+      await handshake(child, "bg-lock-session");
+      child.stdout.emitData(JSON.stringify({ type: "system", subtype: "task_started", task_id: "bg-1", session_id: "bg-lock-session" }) + "\n");
+      await finish(child, "bg-lock-session", first);
+      const promptsBefore = child.stdin.lines.filter((line) => JSON.parse(line).type === "user").length;
+
+      const changed = withProjectRouterIsolation("requirement", "claude", () => adapter.sendUserMessage("bg-lock-session", { text: "spec", files: [], appPlatformTools: lockedAppTools() }));
+      await expect(changed).rejects.toThrow("project isolation lock cannot be changed yet");
+      expect(harness.children).toHaveLength(1);
+      expect(child.stdin.lines.filter((line) => JSON.parse(line).type === "user")).toHaveLength(promptsBefore);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("fails closed when a locked Claude router has no app_project App tools", async () => {
+    const harness = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    const wrongTools: AppPlatformTools = {
+      definitions: [{ name: "app_send_file", description: "Deliver a file", inputSchema: { type: "object" } }],
+      instructions: "", isRegistered: async () => false, register: async () => undefined, call: async () => ({ text: "{}" }),
+    };
+    try {
+      await expect(withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("tarobot-missing-app", { text: "route", files: [] }))).rejects.toThrow("router_isolation_unavailable");
+      await expect(withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("tarobot-missing-app", { text: "route", files: [], appPlatformTools: wrongTools }))).rejects.toThrow("router_isolation_unavailable");
+      expect(harness.children).toHaveLength(0);
+
+      const rejected = withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("tarobot-rejected-app", { text: "route", files: [], appPlatformTools: lockedAppTools() }));
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const child = harness.children[0]!;
+      const init = JSON.parse(child.stdin.lines[0]!) as { request_id?: string };
+      child.stdout.emitData(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: init.request_id, error: "sensitive" } }) + "\n");
+      await expect(rejected).rejects.toThrow("router_isolation_unavailable");
+      await expect(rejected).rejects.toThrow("rejected native App tools");
+      expect(harness.children).toHaveLength(1);
+      expect(child.stdin.lines.some((line) => JSON.parse(line).type === "user")).toBe(false);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("fails a locked Claude router turn when the session's native App tools were disabled earlier", async () => {
+    const harness = createSpawnHarness();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn });
+    try {
+      const fallbackTurn = adapter.sendUserMessage("tarobot-app-unavailable", { text: "start", files: [], appPlatformTools: ordinaryAppTools() });
+      void fallbackTurn.catch(() => undefined);
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const failed = harness.children[0]!;
+      const init = JSON.parse(failed.stdin.lines[0]!) as { request_id?: string };
+      failed.stdout.emitData(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: init.request_id, error: "sensitive" } }) + "\n");
+      await waitFor(() => (harness.children[1]?.stdin.lines.length ?? 0) >= 1);
+      const fallback = harness.children[1]!;
+      fallback.stdout.emitData(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "fallback", session_id: "unavailable-session" }) + "\n");
+      await expect(fallbackTurn).resolves.toMatchObject({ text: "fallback" });
+
+      await expect(withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("unavailable-session", {
+        text: "route", files: [], appPlatformTools: lockedAppTools(),
+      }))).rejects.toThrow("router_isolation_unavailable");
+      expect(harness.children).toHaveLength(2);
+    } finally { await adapter.destroy(); }
+  });
+
+  it("keeps a locked Claude worker locked even when the Bot config says bypass and chrome", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-bypass-locked-")), configPath = path.join(root, "config.json");
+    const harness = createSpawnHarness(), planner = searchPlanner();
+    const adapter = new ClaudeStreamAdapter("claude", { spawnFn: harness.spawnFn, configPath, workspacePath: root, enableChromeIntegration: true, nativeSearchMcp: planner });
+    const approval = vi.fn(async () => ({ behavior: "allow" as const }));
+    try {
+      await writeFile(configPath, JSON.stringify({ engine: "claude", approvalMode: "bypass", claudeChrome: true, claudePermissionMode: "acceptEdits" }), "utf8");
+      const turn = withProjectRouterIsolation("sa", "claude", () => adapter.sendUserMessage("tarobot-bypass-locked", {
+        text: "route", files: [], appPlatformTools: lockedAppTools(), onApprovalRequest: approval,
+      }));
+      await waitFor(() => (harness.children[0]?.stdin.lines.length ?? 0) >= 1);
+      const child = harness.children[0]!, args = harness.calls[0]!.args;
+      expect(args).toContain("--restricted");
+      expect(args).toContain("--strict-mcp-config");
+      expect(args).toContain("--no-chrome"); expect(args).not.toContain("--chrome");
+      expect(args).not.toContain("--dangerously-skip-permissions");
+      expect(args).not.toContain("bypassPermissions");
+      expect(flagValue(args, "--permission-mode")).toBe("manual");
+      expect(flagValue(args, "--tools")).toBe("");
+      expect(args.filter((value) => value === "--add-dir")).toHaveLength(1);
+      expect(flagValue(args, "--add-dir")).toBe(root);
+      expect(await mcpConfig(args)).toEqual({ mcpServers: { tarocub_app: { type: "sdk", name: "tarocub_app" } } });
+      expect(planner).not.toHaveBeenCalled();
+      expect(harness.calls[0]!.options.env?.TAROBOT_TEST_SEARCH_SECRET).toBeUndefined();
+
+      await handshake(child, "bypass-locked-session");
+      expect((await permission(child, "bypass-bash", "Bash")).behavior).toBe("deny");
+      expect(approval).not.toHaveBeenCalled();
+      await finish(child, "bypass-locked-session", turn);
+    } finally { await adapter.destroy(); await removeTempRoot(root); }
+  });
 });
