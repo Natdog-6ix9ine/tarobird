@@ -4,7 +4,7 @@ import { stableCoreNumericId } from "../src/core/message-normalizer.js";
 import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import type { CoreChannelLike } from "../src/core/types.js";
 
-it.each([["owner", true], ["owner", false], ["member", false]] as const)("V1-01: trusted text from %s (protected=%s)", async (role, protectedRequest) => {
+it.each(["owner", "member"] as const)("V1-01: trusted text from %s", async (role) => {
   const runtime = createCoreServiceRuntime();
   const channel: CoreChannelLike = { profile: "gateway", send: vi.fn(async () => ({ messageId: "card" })), stream: vi.fn(), downloadResource: vi.fn() };
   const requesterUserId = stableCoreNumericId("user:gwuser_" + role);
@@ -12,7 +12,6 @@ it.each([["owner", true], ["owner", false], ["member", false]] as const)("V1-01:
   const controller = new AbortController();
   const settled = vi.fn();
   const pending = requestCoreApproval({ ...context, requesterUserId, abortSignal: controller.signal,
-    ...(protectedRequest ? { projectWorkflow: { projectId: "project", ownerId: role } } : {}),
     request: { engine: "codex", toolName: "Bash", toolInput: { command: "echo test" }, approvalScopes: { once: "once", session: "session" } },
   }).then(value => { settled(value); return value; });
   try {
@@ -32,13 +31,6 @@ it.each([["owner", true], ["owner", false], ["member", false]] as const)("V1-01:
     for (const wrong of [undefined, { ...textDecision, requestId: "old" }, { ...textDecision, choice: "deny" as const }]) {
       expect(await handleCoreApprovalTextCommand({ ...params, text: "批准", decisionActor: { ...actor, textDecision: wrong } })).toMatchObject({ outcome: "noop" });
       expect(settled).not.toHaveBeenCalled();
-    }
-    if (protectedRequest) {
-      expect(await handleCoreApprovalTextCommand({ ...params, text: "批准", decisionActor: { ...actor, textDecision } })).toMatchObject({ outcome: "noop" });
-      expect(channel.send).toHaveBeenLastCalledWith("worker", { text: "该审批需要你在 App 的工作流待审批面板中点击确认。" }, expect.anything());
-      expect(settled).not.toHaveBeenCalled();
-      expect(runtime.pendingApprovals.has(id!)).toBe(true);
-      return;
     }
     expect(await handleCoreApprovalTextCommand({ ...params, text: "批准", decisionActor: { ...actor, textDecision } })).toMatchObject({ outcome: "success" });
     expect(await pending).toEqual({ behavior: "allow", scope: "once" });

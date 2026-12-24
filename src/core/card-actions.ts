@@ -1,4 +1,4 @@
-import { parseCoreApprovalTextCommand, PROJECT_TEXT_APPROVAL_NOTICE } from "../client-protocol/approval-text.js";
+import { parseCoreApprovalTextCommand } from "../client-protocol/approval-text.js";
 import { projectApprovalCommand } from "./project-command.js";
 import { deliverEngineQuestion } from "./engine-question.js";
 import { pairQuestionInputs } from "./question-pair.js";
@@ -70,10 +70,10 @@ import { coreAccessChatIdFromConversationKey, coreAccessConversationKeyFromConve
 import { redactCoreErrorDetail } from "./redaction.js";
 import type { AbandonedCoreApproval, CoreChoiceCardRef, CoreServiceRuntime, PendingCoreApproval, PendingCoreBatch } from "./runtime.js";
 import type { CoreBridgeLike, CoreChannelLike, CoreSendOptions } from "./types.js";
-import type { ProjectWorkflowBinding, VerifiedDecisionActor } from "../client-protocol/decision-actor.js";
+import type { VerifiedDecisionActor } from "../client-protocol/decision-actor.js";
 
 export const PROJECT_HUMAN_DECISION_NOTICE =
-  "该审批只能由你本人在已配对的桌面或手机 App 的工作流待审批面板中确认。Bot 和命令行均不能代为批准或拒绝。";
+  "该审批只能由你本人在已配对的桌面或手机 App 中确认。Bot 和命令行均不能代为批准或拒绝。";
 export const PLAIN_HUMAN_DECISION_NOTICE =
   "该审批只能由已配对的桌面或手机 App 确认。Bot 和命令行均不能代为批准或拒绝。";
 
@@ -86,7 +86,6 @@ function authorizeCorePendingDecision(input: {
   projectCommand?: string;
 }): { ok: true } | { ok: false; reason: "human-decision-required" | "invalid-project-auto"; notice: string } {
   const { pending, actor } = input;
-  const projectWorkflow = pending.projectWorkflow;
   if (input.projectAuto === true) {
     const allowedCommand = projectApprovalCommand(pending.approvalToolName, pending.approvalToolInput);
     if (
@@ -103,7 +102,6 @@ function authorizeCorePendingDecision(input: {
   const protectedRequest = Boolean(
     input.channel.profile === "gateway"
     || channelProfile() === "gateway"
-    || projectWorkflow
     || pending.requireInteractiveActor,
   );
   if (!protectedRequest) {
@@ -113,11 +111,8 @@ function authorizeCorePendingDecision(input: {
     return {
       ok: false,
       reason: "human-decision-required",
-      notice: projectWorkflow ? PROJECT_HUMAN_DECISION_NOTICE : PLAIN_HUMAN_DECISION_NOTICE,
+      notice: PLAIN_HUMAN_DECISION_NOTICE,
     };
-  }
-  if (projectWorkflow && (actor.role !== "owner" || actor.userId !== projectWorkflow.ownerId)) {
-    return { ok: false, reason: "human-decision-required", notice: PROJECT_HUMAN_DECISION_NOTICE };
   }
   return { ok: true };
 }
@@ -357,7 +352,6 @@ export async function requestCoreApproval(input: {
   locale?: Locale;
   request: EngineApprovalRequest;
   asyncQuestion?: PendingCoreApproval["asyncQuestion"];
-  projectWorkflow?: ProjectWorkflowBinding;
   requireInteractiveActor?: boolean;
   onPresented?: () => void;
   abortSignal?: AbortSignal;
@@ -394,15 +388,12 @@ export async function requestCoreApproval(input: {
       }, CORE_APPROVAL_TIMEOUT_MS)
       : undefined;
 
-    const projectWorkflow = input.projectWorkflow ?? input.channel.currentProjectWorkflow?.();
     const requireInteractiveActor = Boolean(
       input.requireInteractiveActor
-      || projectWorkflow
       || input.channel.profile === "gateway"
       || channelProfile() === "gateway",
     );
     const pending: PendingCoreApproval = {
-      ...(projectWorkflow ? { projectWorkflow } : {}),
       ...(requireInteractiveActor ? { requireInteractiveActor: true } : {}),
       requestId,
       createdAt,
@@ -485,7 +476,6 @@ export async function requestCoreApproval(input: {
         pending.closedCard = abandonedCard;
         cleanup();
         rememberAbandonedCoreApproval(input.runtime, {
-          ...(projectWorkflow ? { projectWorkflow } : {}),
           ...(requireInteractiveActor ? { requireInteractiveActor: true } : {}),
           requestId,
           kind: isQuestion ? "question" : "approval",
@@ -609,7 +599,7 @@ export async function requestCoreApproval(input: {
         channel: input.channel,
         chatId: input.chatId,
         card: approvalCard,
-        fallbackText: projectWorkflow ? PROJECT_TEXT_APPROVAL_NOTICE : renderCoreApprovalFallbackText(requestId, input.request, input.locale ?? "zh"),
+        fallbackText: renderCoreApprovalFallbackText(requestId, input.request, input.locale ?? "zh"),
         options: coreReplyOptions(input.replyTo, input.replyInThread),
         locale: input.locale ?? "zh",
       });
@@ -1298,10 +1288,6 @@ export async function handleCoreApprovalTextCommand(input: {
       requestId: pending.requestId,
       reason: "different-conversation",
     };
-  }
-  if (pending.projectWorkflow) {
-    await input.channel.send(input.chatId, { text: PROJECT_TEXT_APPROVAL_NOTICE }, coreReplyOptions(input.messageId, input.replyInThread));
-    return { handled: true, outcome: "noop", choice: parsed.choice, requestId: pending.requestId, reason: "human-decision-required" };
   }
   if (pending.requesterUserId !== undefined && pending.requesterUserId !== input.userId) {
     await input.channel.send(input.chatId, { text: renderApprovalDifferentUser(locale) }, coreReplyOptions(input.messageId, input.replyInThread));

@@ -1793,11 +1793,9 @@ async function runNormalizedCoreMessage(
   const isDelegatedBotTurn = Boolean(normalized.botSource) && !input.channel.currentTicketNotice?.();
   const wakeEligible = cfg.subagentWakeParent !== false
     && !isDelegatedBotTurn
-    && !normalized.projectWorkflow
     && !normalized.agentBus
     && !normalized.groupDiscussion
     && conversationOrigin !== "project-node"
-    && !input.channel.currentProjectWorkflow?.()
     && !input.channel.currentTicket?.()
     && wakeDepth < MAX_SUBAGENT_WAKE_DEPTH;
   const turnAsyncSnapshot = AsyncLocalStorage.snapshot();
@@ -2152,7 +2150,7 @@ async function runNormalizedCoreMessage(
       }
       requestOutputDir = path.join(workspaceArtifactRoot(input.stateDir, "output"), safeSegment(normalized.messageId));
       await mkdir(requestOutputDir, { recursive: true });
-      if (!normalized.internalWake && !isDelegatedBotTurn && !normalized.projectWorkflow && !normalized.agentBus && !normalized.groupDiscussion && conversationOrigin !== "project-node" && !input.channel.currentProjectWorkflow?.() && !input.channel.currentTicket?.()) {
+      if (!normalized.internalWake && !isDelegatedBotTurn && !normalized.agentBus && !normalized.groupDiscussion && conversationOrigin !== "project-node" && !input.channel.currentTicket?.()) {
         const pendingSubagents = drainPendingSubagentResults(input.runtime, normalized.conversationKey);
         if (pendingSubagents.results.length > 0) {
           requestText = mergeSubagentResultsIntoUserPrompt(pendingSubagents.results, requestText);

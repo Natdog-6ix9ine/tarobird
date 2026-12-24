@@ -45,8 +45,6 @@ export interface CoreMessageResourceResponseLike {
 export type CardUpdateOptions = { runPlanRefresh?: true };
 
 export interface CoreChannelLike {
-  /** Hub-verified project workflow binding for the currently executing Gateway turn. */
-  currentProjectWorkflow?(): import("../client-protocol/decision-actor.js").ProjectWorkflowBinding | undefined;
   currentTicket?(): import("../client-protocol/index.js").Conversation["ticket"];
   currentTicketNotice?(): boolean;
   currentExecution?(): import("../client-protocol/index.js").Conversation["execution"];

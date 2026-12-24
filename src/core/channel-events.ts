@@ -3,7 +3,6 @@ export type ChatType = "p2p" | "group";
 export type RejectReason = string;
 export interface NormalizedMessage {
     decisionActor?: import("../client-protocol/decision-actor.js").VerifiedDecisionActor;
-    projectWorkflow?: import("../client-protocol/decision-actor.js").ProjectWorkflowBinding;
     reviewAdmission?: "native";
     nativeInput?: import("../client-protocol/native-input.js").NativeInputObserver;
     botSource?: import("../client-protocol/bot-messages.js").BotSource;

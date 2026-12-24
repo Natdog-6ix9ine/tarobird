@@ -1,4 +1,4 @@
-export const PROJECT_TEXT_APPROVAL_NOTICE = "该审批需要你在 App 的工作流待审批面板中点击确认。";
+export const PROJECT_TEXT_APPROVAL_NOTICE = "该审批需要你在 App 的审批卡片或「需要你处理」中点击确认。";
 
 type CoreApprovalChoice = "once" | "session" | "deny";
 
