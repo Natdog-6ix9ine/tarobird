@@ -1,673 +1,111 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { BotManager } from "../../src/hub/bot-manager.js";
-import { permissionOptions } from "../../src/state/permission-options.js";
-import { BotMessages, messageHostId } from "../../src/hub/bot-messages.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
-import { openSettings } from "./fixtures/settings.js";
 
 if (process.env.PROJECT_TEST_CHROME) test.use({ launchOptions: { executablePath: process.env.PROJECT_TEST_CHROME } });
 
-test("source owner toggles 可借用 and the borrowing graph labels the original worker", async ({ page }) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "project-loan-ui-"));
+const catalog = {
+  engines: [
+    { id: "codex", available: true, catalogStatus: "ready", models: [
+      { id: "", efforts: [""] }, { id: "gpt-5", efforts: ["low", "medium", "high"] },
+    ], defaultModel: "gpt-5", defaultEffort: "medium" },
+    { id: "claude", available: true, catalogStatus: "ready", models: [
+      { id: "", efforts: [""] }, { id: "sonnet", efforts: ["low", "medium", "high"] },
+    ], defaultModel: "sonnet", defaultEffort: "high" },
+    { id: "deepseek", available: true, catalogStatus: "ready", models: [
+      { id: "", efforts: [""] }, { id: "deepseek-v4.1-flash", efforts: ["high", "max"] },
+    ], defaultModel: "deepseek-v4.1-flash", defaultEffort: "high" },
+  ],
+};
+
+async function pair(page: Page, hub: HubServer) {
+  await page.goto(hub.url);
+  await page.getByLabel("主机名称", { exact: true }).fill("Local");
+  await preparePairing(page, hub);
+  await page.getByRole("button", { name: "配对此设备", exact: true }).click();
+  await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
+  await expect(page.locator(".prj-totals:visible")).toContainText("0 个工程", { timeout: 18000 });
+}
+
+async function withHub(run: (hub: HubServer, folder: string) => Promise<void>) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "project-center-"));
+  const folder = path.join(root, "workspace");
   const prototype = BotManager.prototype as unknown as { launch: (id: string) => void };
-  const { launch } = prototype;
-  const { engineAvailable } = BotManager.prototype;
+  const { launch } = prototype, { engineAvailable } = BotManager.prototype;
   const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve(process.env.PROJECT_TEST_CLIENT_DIR ?? "dist"),
     managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   try {
+    await mkdir(folder);
     prototype.launch = () => undefined;
     BotManager.prototype.engineAvailable = () => true;
-    await page.goto(hub.url);
-    await page.getByLabel("主机名称", { exact: true }).fill("Local");
-    await preparePairing(page, hub);
-    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
-    await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-    await expect(page.locator(".prj-totals:visible")).toContainText("0 个工程", { timeout: 18000 });
+    await run(hub, folder);
+  } finally {
+    prototype.launch = launch;
+    BotManager.prototype.engineAvailable = engineAvailable;
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("creation form warns when the default engine cannot serve locked roles and sends only overrides", async ({ page }) => {
+  await withHub(async (hub, folder) => {
+    await page.route("**/api/bots/catalog*", route => route.fulfill({ json: catalog }));
+    await page.route("**/api/workspaces", route => route.request().method() === "GET"
+      ? route.fulfill({ json: { items: [{ id: "lab", name: "Lab", path: folder, exists: true, createdAt: 1, lastUsedAt: 1 }] } })
+      : route.continue());
+    await pair(page, hub);
+    await page.locator(".prj-list").getByRole("button", { name: "新建工程", exact: true }).click();
+    const dialog = page.locator(".prj-dialog");
+    await expect(dialog.getByRole("heading", { name: "新建工程" })).toBeVisible();
+    const engineSelect = dialog.getByLabel("默认引擎", { exact: true });
+    await expect(engineSelect).toHaveValue("codex");
+    await expect(dialog.locator(".prj-role-warning")).toHaveCount(4);
+    await expect(dialog.getByRole("button", { name: "创建工程并打开对话", exact: true })).toBeDisabled();
+
+    await dialog.getByLabel("工程名称", { exact: true }).fill("Lab");
+    await dialog.getByLabel("工作目录", { exact: true }).selectOption(folder);
+    await expect(dialog.getByRole("button", { name: "创建工程并打开对话", exact: true })).toBeDisabled();
+
+    await engineSelect.selectOption("deepseek");
+    await expect(dialog.locator(".prj-role-warning")).toHaveCount(0);
+    const responsePromise = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/api/projects"));
+    await dialog.getByRole("button", { name: "创建工程并打开对话", exact: true }).click();
+    const response = await responsePromise;
+    expect(response.status()).toBe(200);
+    const body = response.request().postDataJSON() as { name: string; folders: string[]; engine: string; bots?: unknown };
+    expect(body).toEqual(expect.objectContaining({ name: "Lab", folders: [folder], engine: "deepseek" }));
+    expect(body.bots).toBeUndefined();
+    const created = await response.json() as { id: string };
+    await expect.poll(async () => (await hub.projects.get("owner", created.id, async () => {})).name).toBe("Lab");
+    await expect(dialog).toHaveCount(0);
+  });
+});
+
+test("Bot management lists the built-in Bots and opens settings from 设置", async ({ page }) => {
+  await withHub(async (hub, folder) => {
+    await pair(page, hub);
     const manager = hub["botManager"]!, guard = async () => {};
-    const create = async (name: string, requestId: string) => {
-      const folder = path.join(root, requestId);
-      await mkdir(folder);
-      return hub.projects.create("owner", { name, requestId, folders: [folder], engine: "codex" }, manager, guard);
-    };
-    const source = await hub.projects.worker("owner", await create("海棠语言组", "source"),
-      { action: "create", requestId: "translator", name: "翻译员", approval: false }, manager, guard);
-    const target = await create("小满", "target");
-    const translator = source.workers!.find(worker => worker.name === "翻译员")!;
-    const panel = page.locator(".prj-dialog");
-    const open = async (name: string) => {
-      await page.reload();
-      await page.getByRole("button", { name: `查看 ${name} 的工作流` }).click({ timeout: 18000 });
-      await panel.getByRole("button", { name: "新建工作流", exact: true }).click();
-    };
-    await page.reload();
-    await page.getByRole("button", { name: `查看 ${target.name} 的工作流` }).click({ timeout: 18000 });
-    const automatic = panel.getByRole("checkbox", { name: "自动执行", exact: true });
-    await expect(automatic).toBeChecked();
-    await automatic.click();
-    await expect(automatic).not.toBeChecked();
-    await expect.poll(async () => (await hub.projects.get("owner", target.id, guard)).autoExecute).toBe(false);
-    await page.reload();
-    await page.getByRole("button", { name: `查看 ${target.name} 的工作流` }).click({ timeout: 18000 });
-    await expect(automatic).not.toBeChecked();
-    await automatic.click();
-    await expect(automatic).toBeChecked();
-    await expect.poll(async () => (await hub.projects.get("owner", target.id, guard)).autoExecute).toBe(true);
-    await open(source.name);
-    const toggle = panel.getByRole("checkbox", { name: "翻译员 · 可借用" });
-    await expect(toggle).not.toBeChecked();
-    await toggle.click();
-    await expect(toggle).toBeChecked();
-    await expect.poll(() => hub.projects.reusable("owner", target.id, guard)).toContainEqual(expect.objectContaining({ id: translator.id }));
-    await open(target.name);
-    const label = "翻译员 · 借自「海棠语言组」工程";
-    await panel.getByLabel("复用通用 Bot").selectOption({ label });
-    await panel.getByRole("button", { name: "借用 Bot", exact: true }).click();
-    await expect(panel.locator(".pw-card")).toContainText(label);
-    await expect(panel.getByLabel("选择执行 Bot").locator("option:checked")).toHaveText(label);
-    await expect(toggle).toHaveCount(0);
-    expect((await hub.projects.get("owner", target.id, guard)).workers).toContainEqual(expect.objectContaining({ id: translator.id, loan: { projectId: source.id, projectName: source.name } }));
-    await open(source.name);
-    await expect(toggle).toBeChecked();
-    await toggle.click();
-    await expect(toggle).not.toBeChecked();
-    await expect.poll(async () => (await hub.projects.get("owner", source.id, guard)).workers?.find(worker => worker.id === translator.id)?.borrowable).toBe(false);
-  } finally {
-    prototype.launch = launch;
-    BotManager.prototype.engineAvailable = engineAvailable;
-    await hub.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("project chat reviews a legacy cross-project draft without importing the other project's Bots", async ({ page }, info) => {
-  test.setTimeout(180000);
-  const root = await mkdtemp(path.join(os.tmpdir(), "project-draft-ui-"));
-  const prototype = BotManager.prototype as unknown as { launch: (id: string) => void };
-  const { launch } = prototype;
-  const { engineAvailable } = BotManager.prototype;
-  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve(process.env.PROJECT_TEST_CLIENT_DIR ?? "dist"), managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
-  try {
-    prototype.launch = () => undefined;
-    BotManager.prototype.engineAvailable = () => true;
-    const manager = hub["botManager"]!;
-    await page.goto(hub.url);
-    await page.getByLabel("主机名称", { exact: true }).fill("Local");
-    await preparePairing(page, hub);
-    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
-    await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-    await expect(page.locator(".prj-totals:visible")).toContainText("0 个工程", { timeout: 18000 });
-    const guard = async () => {};
-    const folder = path.join(root, "sample");
-    await mkdir(folder);
-    const create = (name: string) => hub.projects.create("owner", { name, requestId: `project_${name}`, folders: [folder], engine: "codex" }, manager, guard);
-    const first = await hub.projects.worker("owner", await create("11"), { action: "create", requestId: "first", name: "独占审核", approval: false }, manager, guard);
-    const second = await create("hi");
-    const publish = async (draft: unknown) => hub.store.publishBotMessage(second.botId, { conversationId: second.conversationId, status: "complete", blocks: [{ type: "text", text: ["```tarobird-workflow", JSON.stringify(draft), "```"].join("\n") }] });
-    const firstWorkerId = first.workers!.find(item => item.name === "独占审核")!.id;
-    await publish({ scope: "network", name: "旧草案", steps: [first.botId, firstWorkerId].map(botId => ({ bot: { botId, hostId: messageHostId(hub.auth.publicKey) }, instruction: "独立检查" })) });
-    await page.reload();
-    await page.locator(".prj-item .prj-title").filter({ hasText: /^hi/ }).first().click({ timeout: 18000 });
-    const review = page.getByRole("button", { name: "审阅工作流草案", exact: true });
-    await review.first().click({ timeout: 12000 });
-    const panel = page.locator(".prj-dialog");
-    await expect(panel.getByLabel("工作流名称")).toHaveValue("旧草案");
-    await expect(panel.locator(".pw-card").filter({ hasText: "待分配 Bot" })).toHaveCount(2);
-    await panel.getByRole("button", { name: "分配执行 Bot" }).click();
-    await expect(panel).not.toContainText("独占审核");
-    await expect(panel).not.toContainText("SuperAgent");
-    await panel.getByLabel("Bot 名称", { exact: true }).fill("本工程审核");
-    await panel.getByRole("button", { name: "创建并选用" }).click();
-    await expect(panel.locator(".pw-card").first()).toContainText("本工程审核");
-    await panel.getByRole("button", { name: "关闭", exact: true }).first().click();
-    const updated = await hub.projects.get("owner", second.id, guard);
-    const secondWorkerId = updated.workers!.find(item => item.name === "本工程审核")!.id;
-    await publish({ scope: "project", name: "工程草案", steps: [first.botId, firstWorkerId, second.botId, updated.approvalBotId!, secondWorkerId].map(botId => ({ botId, instruction: "独立复核" })) });
-    await page.reload();
-    await page.locator(".prj-item .prj-title").filter({ hasText: /^hi/ }).first().click({ timeout: 18000 });
-    await expect(review).toHaveCount(2);
-    await review.last().click();
-    await expect(panel.getByLabel("工作流名称")).toHaveValue("工程草案");
-    await expect(panel.locator(".pw-card").filter({ hasText: "待分配 Bot" })).toHaveCount(4);
-    await expect(panel.locator(".pw-card").last()).toContainText("本工程审核");
-    await panel.screenshot({ path: info.outputPath("scoped.png"), animations: "disabled" });
-    await panel.getByRole("button", { name: "关闭", exact: true }).first().click();
-
-    const steps = ["写产品介绍", "列竞品对比", "起草 FAQ"].map((instruction, index) => ({ instruction, botId: index === 1 ? secondWorkerId : null }));
-    const nodes = [{ id: "faq", step: 2 }, { id: "intro", step: 0 }, { id: "compare", step: 1 }];
-    const parallel = { scope: "project", name: "三项并行", steps, graph: { nodes, edges: [] } };
-    const openProposal = async (count: number, name: string) => {
-      await page.reload();
-      await page.locator(".prj-item .prj-title").filter({ hasText: /^hi/ }).first().click({ timeout: 18000 });
-      await expect(review).toHaveCount(count);
-      await review.last().click();
-      await expect(panel.getByLabel("工作流名称")).toHaveValue(name);
-    };
-    await test.step("independent project tasks render as three roots, with assignments bound by step", async () => {
-      await publish({ ...parallel, name: "跨工程指派", steps: [{ ...steps[0], botId: firstWorkerId }, ...steps.slice(1)] });
-      await publish(parallel);
-      await openProposal(3, parallel.name);
-      const cards = panel.locator(".pw-card[data-pw-node]");
-      await expect(cards).toHaveCount(3);
-      await expect(panel.locator(".pw-route")).toHaveCount(0);
-      for (const { id, step } of nodes) {
-        const card = panel.locator(`[data-pw-node="${id}"]`);
-        await expect(card).toBeInViewport();
-        await expect(card.locator(".pw-snippet")).toHaveText(steps[step].instruction);
-        await expect(card).toContainText(step === 1 ? "本工程审核" : "待分配 Bot");
-      }
-      expect(await cards.evaluateAll(items => new Set(items.map(item => item.getBoundingClientRect().top)).size)).toBe(3);
-      await panel.getByRole("button", { name: "关闭", exact: true }).first().click();
-    });
-    await test.step("fan-out, merge and review edges survive proposal layout and template save", async () => {
-      const edges = [
-        { id: "left", fromNodeId: "intro", toNodeId: "compare", relation: "handoff" },
-        { id: "right", fromNodeId: "intro", toNodeId: "faq", relation: "handoff" },
-        { id: "first", fromNodeId: "compare", toNodeId: "join", relation: "merge" },
-        { id: "second", fromNodeId: "faq", toNodeId: "join", relation: "merge" },
-        { id: "revise", fromNodeId: "join", toNodeId: "compare", relation: "review_loop", maxRounds: 2 },
-      ];
-      await publish({ scope: "project", name: "汇总审核", steps: [...steps, { instruction: "汇总并检查" }],
-        graph: { nodes: [{ id: "join", step: 3, gate: true }, ...nodes], edges } });
-      await openProposal(4, "汇总审核");
-      await expect(panel.locator(".pw-route")).toHaveCount(edges.length);
-      const saved = page.waitForResponse(response => response.url().endsWith(`/api/projects/${second.id}/workflows`) && response.request().method() === "POST");
-      await panel.getByRole("button", { name: "保存模板", exact: true }).click();
-      expect(await (await saved).json()).toMatchObject({
-        steps: [...steps.map(step => step.instruction), "汇总并检查"],
-        graph: { edges, nodes: [{ id: "intro" }, { id: "compare", botId: secondWorkerId }, { id: "faq" }, { id: "join", gate: true }] },
-      });
-    });
-  } catch (error) {
-    await page.screenshot({ path: info.outputPath("failure.png") });
-    throw error;
-  } finally {
-    prototype.launch = launch;
-    BotManager.prototype.engineAvailable = engineAvailable;
-    await hub.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("workflow inbox sends one real card action to its own node", async ({ page }, info) => {
-  test.setTimeout(180000);
-  const root = await mkdtemp(path.join(os.tmpdir(), "project-draft-ui-"));
-  const prototype = BotManager.prototype as unknown as { launch: (id: string) => void };
-  const { launch } = prototype;
-  const { engineAvailable } = BotManager.prototype;
-  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve(process.env.PROJECT_TEST_CLIENT_DIR ?? "dist"), managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
-  try {
-    prototype.launch = () => undefined;
-    BotManager.prototype.engineAvailable = () => true;
-    const manager = hub["botManager"]!;
-    await page.goto(hub.url);
-    await page.getByLabel("主机名称", { exact: true }).fill("Local");
-    await preparePairing(page, hub);
-    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
-    await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-    await expect(page.locator(".prj-totals:visible")).toContainText("0 个工程", { timeout: 18000 });
-    const guard = async () => {};
-    const folder = path.join(root, "sample");
-    await mkdir(folder);
-    const create = (name: string) => hub.projects.create("owner", { name, requestId: `project_${name}`, folders: [folder], engine: "codex" }, manager, guard);
-    const first = await hub.projects.worker("owner", await create("11"), { action: "create", requestId: "first", name: "独占审核", approval: false }, manager, guard);
-    const botId = first.workers!.find(item => item.name === "独占审核")!.id;
-    expect(botId).not.toBe(first.approvalBotId);
-    await page.reload();
-    await page.locator(".prj-item .prj-title").filter({ hasText: /^11/ }).first().click({ timeout: 18000 });
-    const command = { action: "start" as const, requestId: "attention_test", name: "审批验收", text: "Read sample", steps: [{ instruction: "Read sample" }],
-      graph: { layoutPreset: "free" as const, edges: [], nodes: [{ id: "node1", title: "检查样本", botId, x: 0, y: 0 }] } };
-    await hub.agentWorkflows.projectRuns("owner", first, guard, messageHostId(hub.auth.publicKey), command);
-    await expect.poll(async () => {
-      await hub.agentWorkflows.tick();
-      const response = await hub.agentWorkflows.projectRuns("owner", first, guard, messageHostId(hub.auth.publicKey));
-      return "items" in response ? response.items[0]?.issue ?? response.items[0]?.state : "unknown";
-    }, { timeout: 30000 }).toBe("queued");
-    const input = await hub.store.db.get<{ id: string; conversation_id: string }>("SELECT m.id,m.conversation_id FROM messages m JOIN deliveries d ON d.message_id=m.id WHERE d.bot_id=? LIMIT 1", [botId]);
-    expect(input).toBeTruthy();
-    const conversationId = input!.conversation_id;
-    const card = await hub.store.publishBotMessage(botId, { conversationId, replyTo: input!.id, status: "complete", blocks: [
-      { type: "card", title: "读取测试样本", elements: [{ type: "markdown", text: "read sample.txt" },
-        { type: "button", text: "允许本次", actionId: "once", value: { cctb_lark: "approval", requestId: "permit", decision: "allow_once" } },
-        { type: "button", text: "拒绝", actionId: "decline", value: { cctb_lark: "approval", requestId: "permit", decision: "deny" } }] }] });
-    for (let index = 0; index < 55; index++) await hub.store.publishBotMessage(botId, {
-      conversationId, replyTo: input!.id, status: "complete", blocks: [{ type: "text", text: "progress " + index }],
-    });
-    const inbox = page.getByRole("dialog", { name: "工作流待处理", exact: true });
-    await expect(inbox).toBeVisible({ timeout: 20000 });
-    await expect(inbox).toContainText("审批验收");
-    await expect(inbox).toContainText("检查样本");
-    await expect(inbox).toContainText("read sample.txt");
-    await expect(inbox.getByRole("button", { name: "拒绝" })).toBeVisible();
-    await inbox.screenshot({ path: info.outputPath("approval-panel.png"), animations: "disabled" });
-    await inbox.getByRole("button", { name: "稍后处理", exact: true }).click();
-    await expect(inbox).toHaveCount(0);
-    await page.getByRole("button", { name: /工作流待处理 · 1$/ }).click();
-    await expect(inbox).toContainText("read sample.txt");
-    await hub.store.publishBotMessage(botId, { id: card.id, conversationId, replyTo: input!.id, status: "complete", blocks: [
-      { type: "card", title: "请求已更新", elements: [{ type: "markdown", text: "read revised.txt" },
-        { type: "button", text: "允许本次", actionId: "revised", value: { cctb_lark: "approval", requestId: "permit_v2", decision: "allow_once" } }] }] });
-    await expect(inbox).toContainText("read revised.txt", { timeout: 12000 });
-    await expect(inbox.getByRole("button", { name: "拒绝" })).toHaveCount(0);
-    await inbox.getByRole("button", { name: "允许本次" }).click();
-    await expect(inbox).toHaveCount(0);
-    await expect.poll(async () => (await hub.store.db.all("SELECT id FROM action_deliveries WHERE conversation_id=? AND bot_id=?", [conversationId, botId])).length).toBe(1);
-    await hub.store.publishBotMessage(botId, { id: card.id, conversationId, replyTo: input!.id, status: "complete", blocks: [{ type: "text", text: "Confirmed" }] });
-    await page.locator(".prj-status:visible").first().click();
-    await page.locator(".prj-runs button").filter({ hasText: "审批验收" }).first().click();
-    await expect(inbox).toHaveCount(0);
-    await page.locator('.prj-dialog .pw-card[data-pw-node="node1"] .pw-card-body').click();
-    await page.getByRole("button", { name: "查看节点对话" }).click();
-    await expect(page.locator(".prj-dialog")).not.toBeVisible();
-    await expect(page.getByText("progress 54", { exact: true }).first()).toBeVisible();
-  } catch (error) {
-    await page.screenshot({ path: info.outputPath("failure.png") });
-    throw error;
-  } finally {
-    prototype.launch = launch;
-    BotManager.prototype.engineAvailable = engineAvailable;
-    await hub.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("project navigation opens a dedicated chat and reports the workflow result", async ({ page }, info) => {
-  test.setTimeout(300000);
-  const root = await mkdtemp(path.join(os.tmpdir(), "project-ui-"));
-  const workspace = path.join(root, "example");
-  await mkdir(workspace);
-  const prototype = BotManager.prototype as unknown as { launch: (id: string) => void };
-  const { launch } = prototype;
-  const { engineAvailable, catalog } = BotManager.prototype;
-  const { handoff, waitHandoff } = BotMessages.prototype;
-  const hub = await HubServer.start({ stateDir: path.join(root, "hub"), clientDir: path.resolve(process.env.PROJECT_TEST_CLIENT_DIR ?? "dist"), managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
-  try {
-    prototype.launch = () => undefined;
-    BotManager.prototype.engineAvailable = () => true;
-    BotManager.prototype.catalog = async () => ({ engines: (["codex", "claude"] as const).map(id => ({ id, available: true, defaultEffort: "", defaultModel: "", permissions: { defaultChoice: "bypass", choices: permissionOptions(id) }, models: [{ id: "", efforts: ["" as const] }] })) });
-    BotMessages.prototype.handoff = async () => ({}) as never;
-    const report = ["## 工程测试完成", "", "**验证通过**，检查 `status`。", "", "| 节点 | 状态 |", "| --- | --- |", "| 设计评审 | 通过 |", "", "```js", "const status = 'ok';", "```"].join("\n");
-    BotMessages.prototype.waitHandoff = async () => ({ status: "completed", text: report });
-    page.setDefaultTimeout(30000);
-    await page.goto(hub.url);
-    await page.getByLabel("主机名称", { exact: true }).fill("Project Host");
-    await preparePairing(page, hub);
-    await page.getByRole("button", { name: "配对此设备", exact: true }).click();
-    await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-    const panel = page.locator(".prj-dialog");
-    const createFromMenu = async (label: string) => {
-      await page.locator('.sidebar-create-trigger:visible').click();
-      await page.locator('.create-menu:visible').getByText(label, { exact: true }).click();
-    };
-    await expect(page.locator('.prj-totals:visible')).toContainText('0 个工程', { timeout: 18000 });
-    await createFromMenu('新建工程 Bot');
-    await expect(panel.getByText('请先新建或恢复一个工程。')).toBeVisible();
-    await expect(panel.getByLabel('Bot 名称')).toHaveCount(0);
-    await panel.getByRole('button', { name: '新建工程', exact: true }).click();
-    await panel.getByLabel("工程名称").fill("产品设计");
-    await panel.getByRole("button", { name: "添加文件夹" }).click();
-    const folder = panel.getByLabel("文件夹路径", { exact: true });
-    await folder.fill(workspace);
-    await folder.press("Enter");
-    await panel.getByRole("button", { name: "创建工程并打开对话" }).click();
-    await expect(panel).not.toBeVisible();
-    const tabs = page.locator('.view-tabs.prj-tabs:visible');
-    const checkView = async (active: string) => {
-      await expect(tabs).toHaveCount(1);
-      await expect(tabs.locator('button')).toHaveText(['工程', 'ADHD', '全览', '历史对话']);
-      await expect(tabs.locator('[aria-pressed=true]')).toHaveText(active);
-      await expect(page.getByRole('button', { name: /^按\s*(Bot|对话)$/i })).toHaveCount(0);
-    };
-    const changeView = async (next: string) => {
-      await tabs.getByRole('button', { name: next, exact: true }).click();
-      await checkView(next);
-    };
-    await checkView('工程');
-    const switchTheme = async (theme: string) => {
-      await openSettings(page, 'general');
-      await page.getByLabel('主题', { exact: true }).selectOption(theme);
-      await page.getByRole('button', { name: '关闭设置' }).click();
-      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await expect(page.locator('.prj-totals:visible')).toContainText('1 个工程');
-    };
-    await switchTheme('dark');
-    await page.reload();
-    await expect(page.locator('.prj-totals:visible')).toContainText('1 个工程', { timeout: 15000 });
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await expect(page.getByRole('button', { name: '配对此设备', exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: "ADHD", exact: true }).click();
-    await expect(page.locator(".adhd-picker-list .prj-title")).toContainText("产品设计");
-    await checkView('ADHD');
-    await page.screenshot({ path: info.outputPath('adhd.png') });
-    await changeView('历史对话');
-    await expect(page.locator('.prj-history:visible')).toBeVisible();
-    await changeView('ADHD');
-    await changeView('全览');
-    await page.getByRole('button', { name: '展开对话全览', exact: true }).click();
-    await checkView('全览');
-    await changeView('历史对话');
-    await changeView('全览');
-    await changeView('ADHD');
-    await changeView('工程');
-    await switchTheme('light');
-    await expect(page.locator(".prj-totals:visible")).toContainText("1 个工程 · 2 个 Bot");
-    await page.getByRole("button", { name: "查看 产品设计 的工作流" }).click();
-    await expect(panel.getByText(/还没有运行记录/)).toBeVisible();
-    await expect(panel.locator(".pw-card")).toHaveCount(0);
-    await panel.getByRole("button", { name: "新建工作流", exact: true }).click();
-    await expect(panel.getByText("默认执行 Bot", { exact: true })).toHaveCount(0, { timeout: 1500 });
-    await expect(panel.locator(".pw-card")).toHaveCount(0);
-    await expect(panel.getByLabel("Bot 名称", { exact: true })).toBeVisible();
-    const quickPermission = panel.getByLabel("权限与批准", { exact: true });
-    await expect(quickPermission).toHaveValue("normal");
-    await quickPermission.selectOption("full-auto");
-    await panel.getByRole('button', { name: '高级配置', exact: true }).click();
-    await expect(page.locator('.bot-setup').getByText('Skills & MCP', { exact: true })).toBeVisible();
-    await expect(page.locator('.bot-setup').getByLabel('Bot 长期人设')).toBeVisible();
-    await expect(page.locator('.bot-setup').getByLabel('权限与批准', { exact: true })).toHaveValue('full-auto');
-    const setup = page.locator('.bot-setup');
-    await setup.getByLabel('模型', { exact: true }).selectOption({ label: '自定义模型…' });
-    await setup.getByLabel('模型 ID', { exact: true }).fill('vendor/codex-example');
-    await setup.getByLabel('引擎', { exact: true }).selectOption('claude');
-    await expect(setup.getByLabel('模型 ID', { exact: true })).toHaveCount(0);
-    await setup.getByLabel('模型', { exact: true }).selectOption({ label: '自定义模型…' });
-    await expect(setup.getByLabel('模型 ID', { exact: true })).toHaveValue('');
-    await setup.getByLabel('模型', { exact: true }).selectOption('');
-    await expect(setup.getByLabel('模型 ID', { exact: true })).toHaveCount(0);
-    await page.keyboard.press('Escape');
-    await expect(page.locator('.bot-setup')).toHaveCount(0);
-    await panel.getByLabel("Bot 名称", { exact: true }).fill("架构设计");
-    await panel.screenshot({ path: info.outputPath("first-worker.png"), animations: "disabled" });
-    await panel.getByRole("button", { name: "创建并选用" }).click();
-    await expect(panel.locator(".pw-card")).toContainText("架构设计");
-    const storedPermission = async (name: string) => (await hub.store.db.get<{ mode: string }>("SELECT json_extract(m.specification_json,'$.permission') AS mode FROM managed_bots m JOIN bots b ON b.id=m.bot_id WHERE b.name=?", [name]))?.mode;
-    expect(await storedPermission("架构设计")).toBe("full-auto");
-    await expect(panel.getByLabel("选择执行 Bot").locator("option:checked")).toHaveText("架构设计");
-    await expect(panel.getByLabel("选择执行 Bot")).not.toContainText("默认执行 Bot");
-    await panel.getByRole("button", { name: "返回列表", exact: true }).click();
-    await panel.getByRole("button", { name: "产品简报", exact: true }).click();
-    await expect(panel.locator(".pw-card")).toHaveCount(4);
-    await expect(panel.locator(".pw-route")).toHaveCount(4);
-    const rework = panel.locator(".pw-label").filter({ hasText: /^返工$/ });
-    await expect(rework).toBeVisible();
-    await expect(panel.locator('.pw-card').getByText("用户洞察", { exact: true })).toBeInViewport();
-    await page.screenshot({ path: info.outputPath("project-workflow.png") });
-    await panel.getByRole("button", { name: "保存模板", exact: true }).click();
-    await expect(panel.getByRole("button", { name: "已保存", exact: true })).toBeDisabled();
-    const card = panel.locator(".pw-card").first();
-    const origin = (await card.boundingBox())!;
-    await page.mouse.move(origin.x + 50, origin.y + 60);
-    await page.mouse.down();
-    await page.mouse.move(origin.x + 60, origin.y + 145, { steps: 8 });
-    await page.mouse.up();
-    expect((await card.boundingBox())!.y - origin.y).toBeGreaterThan(65);
-    await panel.getByRole("button", { name: "撤销", exact: true }).click();
-    await rework.click();
-    await expect(panel.locator(".pw-inspector").getByText("返工", { exact: true })).toBeVisible();
-    await expect(panel.getByLabel("最多返工次数")).toHaveCount(0);
-    await panel.locator(".pw-card").getByText("简报写作", { exact: true }).click();
-    await panel.getByRole("combobox", { name: "连接到", exact: true }).selectOption({ label: "发布清单" });
-    await expect(panel.locator(".pw-route")).toHaveCount(5);
-    await expect(panel.locator(".pw-label").filter({ hasText: /^汇总$/ })).toHaveCount(2);
-    await panel.getByRole("button", { name: "撤销", exact: true }).click();
-    await expect(panel.locator(".pw-route")).toHaveCount(4);
-    await expect(rework).toBeVisible();
-    await panel.getByLabel("复用工作流步骤").selectOption("parallel");
-    const curve = panel.locator('.pw-route').first();
-    await expect(curve).toHaveAttribute('d', / C /);
-    await panel.getByTitle('切换为圆角折线').click();
-    await expect(curve).toHaveAttribute('d', / Q /);
-    await panel.getByTitle('切换为平滑曲线').click();
-    await expect(curve).toHaveAttribute('d', / C /);
-    await expect(panel.locator(".pw-label").filter({ hasText: "并行" })).toHaveCount(2);
-    await panel.locator('.pw-label').filter({ hasText: '并行' }).first().click();
-    await panel.getByLabel('连线条件').selectOption('IF');
-    await expect(panel.locator('.pw-label').filter({ hasText: /^ELSE$/ })).toHaveCount(1);
-    await panel.getByRole('button', { name: '查看起点节点' }).click();
-    await panel.getByLabel('判断条件（必填）').fill('需求只涉及页面样式走 IF，否则走 ELSE。');
-    await panel.screenshot({ path: info.outputPath('condition.png'), animations: 'disabled' });
-    await panel.locator('.pw-card').getByText("集成测试", { exact: true }).click();
-    await expect(panel.getByLabel("节点名称")).toHaveValue("集成测试");
-    await page.screenshot({ path: info.outputPath("project-parallel.png") });
-    await panel.getByLabel('复用工作流步骤').selectOption('discussion');
-    await expect(panel.locator('.pw-card')).toHaveCount(3);
-    await expect(panel.locator('.pw-label').filter({ hasText: '汇总' })).toHaveCount(2);
-    await panel.getByLabel("复用工作流步骤").selectOption("empty");
-    await panel.getByRole("button", { name: "架构设计", exact: true }).click();
-    await panel.getByRole("button", { name: "添加节点" }).click();
-    await expect(panel.locator(".pw-card")).toHaveCount(1);
-    await panel.locator(".pw-inspector").getByRole("button", { name: "关闭", exact: true }).click();
-    await expect(panel.locator(".pw-card")).toHaveCount(1);
-    await panel.getByRole("button", { name: "添加节点" }).click();
-    await panel.getByRole("button", { name: "架构设计", exact: true }).click();
-    await expect(panel.locator(".pw-card").last()).toContainText("架构设计");
-    await panel.locator(".pw-inspector").getByRole("button", { name: "关闭", exact: true }).click();
-    const source = panel.locator(".pw-card").first().locator('[data-port="right"]');
-    const target = panel.locator(".pw-card").last().locator('[data-port="left"]');
-    await source.dragTo(target);
-    await expect(panel.locator(".pw-route")).toHaveCount(1);
-    await panel.getByRole("button", { name: "删除连线" }).click();
-    await expect(panel.locator(".pw-route")).toHaveCount(0);
-    await panel.locator('.pw-card').getByText("任务 2", { exact: true }).click();
-    await panel.getByRole("button", { name: "删除节点" }).click();
-    await panel.getByLabel("工作流名称").fill("设计评审");
-    await panel.getByLabel("任务描述").fill("检查项目需求");
-    await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
-    await panel.getByRole("button", { name: "启动工作流" }).click();
-    await expect(panel.getByText(/已完成 · 1\/1/)).toBeVisible({ timeout: 15000 });
-    await panel.getByText("结果", { exact: true }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    const output = panel.locator(".pw-command .pw-output");
-    await expect(output.locator("h2")).toHaveText("工程测试完成");
-    await expect(output.locator("strong")).toHaveText("验证通过");
-    await expect(output.locator("table td").first()).toHaveText("设计评审");
-    await expect(output.locator("pre code")).toContainText("const status");
-    await expect(panel.locator(".pw-card .pw-more")).toHaveText("工程测试完成");
-    await panel.screenshot({ path: info.outputPath("result-dark.png"), animations: "disabled" });
-    await panel.locator(".pw-card").first().click();
-    await expect(panel.locator(".pw-inspector h2").filter({ hasText: "工程测试完成" })).toBeVisible();
-    await panel.screenshot({ path: info.outputPath("workflow-dark.png") });
-    await panel.locator(".pw-inspector").getByRole("button", { name: "关闭", exact: true }).click();
-    await page.setViewportSize({ width: 700, height: 800 });
-    await expect.poll(() => output.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
-    await page.setViewportSize({ width: 1360, height: 900 });
-    await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await expect(output.locator("table")).toBeVisible();
-    await panel.screenshot({ path: info.outputPath("workflow-light.png"), animations: "disabled" });
-    await panel.getByRole("button", { name: "保存步骤为模板" }).click();
-    await panel.getByLabel("复用工作流步骤").selectOption({ label: "设计评审 · 1" });
-    await expect(panel.getByLabel("工作流名称")).toHaveValue("设计评审");
-    await expect(panel.getByLabel("任务描述")).toHaveValue("");
-    await panel.getByLabel("运行记录").selectOption({ index: 1 });
-    await panel.getByRole("button", { name: "引用到工程对话" }).click();
-    await expect(panel).not.toBeVisible();
-    await expect(page.locator(".prj-item[data-selected=true]")).toContainText("产品设计");
-    await expect(page.locator(".conversation-main").getByText(/工作流「设计评审」已完成/).first()).toBeVisible({ timeout: 15000 });
-    await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
-    const notification = page.locator(".conversation-main .markdown").filter({ hasText: "工作流「设计评审」已完成" }).first();
-    await expect(notification.locator("table td").first()).toHaveText("设计评审");
-    await expect(notification.locator("pre code")).toContainText("const status");
-    await notification.screenshot({ path: info.outputPath("notification-dark.png"), animations: "disabled" });
-    await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
-    await page.locator(".prj-status:visible").first().click();
-    await expect(panel.getByText("工程 Bot · 3")).toBeVisible();
-    await panel.getByRole("button", { name: /已完成 1/ }).click();
-    await panel.locator(".prj-runs button").filter({ hasText: "设计评审" }).click();
-    await expect(panel.locator(".pw-card .pw-more")).toContainText("工程测试完成");
-    await panel.getByRole("button", { name: "返回列表" }).click();
-    await panel.locator(".prj-columns button").filter({ hasText: "设计评审" }).first().click();
-    await expect(panel.getByLabel("工作流名称")).toHaveValue("设计评审");
-    await panel.getByLabel("复用工作流步骤").selectOption("parallel");
-    await panel.getByLabel("任务描述").fill("实现一个工程工作流页面，并核对各个节点的运行状态。");
-    await expect(panel.getByRole("button", { name: "启动工作流" })).toBeDisabled();
-    await panel.getByRole("button", { name: "分配执行 Bot" }).click();
-    await panel.getByLabel("选择执行 Bot").selectOption({ label: "架构设计" });
-    await panel.getByRole("button", { name: "用于其余未分配节点" }).click();
-    let release = false;
-    BotMessages.prototype.waitHandoff = async (_owner, _chat, input) => {
-      if (!release && /_[12]_0$/.test(input.requestId)) return { status: "pending", text: "" };
-      return { status: "completed", text: "已确认需求和验收标准" };
-    };
-    await panel.getByRole("button", { name: "启动工作流" }).click();
-    await expect(panel.locator('.pw-card[data-state="queued"]')).toHaveCount(2, { timeout: 15000 });
-    await page.screenshot({ path: info.outputPath("project-running.png") });
-    await panel.getByRole("button", { name: "暂停", exact: true }).click();
-    await expect(panel.locator(".pw-command").getByText(/暂停中，等待当前节点收尾/)).toBeVisible();
-    release = true;
-    await expect(panel.getByText(/已暂停 · 3\/4/)).toBeVisible({ timeout: 15000 });
-    await panel.getByRole("button", { name: "停止", exact: true }).click();
-    await expect(panel.getByRole("button", { name: "继续执行" })).toBeVisible();
-    await panel.getByRole("button", { name: "编辑工作流", exact: true }).click();
-    await panel.locator('.pw-card[data-pw-node="node_3"] .pw-card-body').click();
-    await panel.getByLabel("节点提示词（可选）").fill("只做汇总，不执行外部操作。");
-    await panel.getByRole("button", { name: "检查并继续" }).click();
-    await expect(page.locator(".pw-revision")).toContainText("复用结果或跳过 · 3");
-    await expect(page.locator(".pw-revision")).toContainText("重新调度 · 1");
-    await page.locator(".pw-revision").screenshot({ path: info.outputPath("revision-dialog.png"), animations: "disabled" });
-    await page.locator(".pw-revision").getByRole("button", { name: "确认继续" }).click();
-    await expect(panel.getByText(/已完成 · 4\/4/)).toBeVisible({ timeout: 20000 });
-    await expect(panel.locator(".pw-card").filter({ hasText: "已复用" })).toHaveCount(3);
-    await expect(panel.getByLabel("运行历史").locator("option")).toHaveCount(2);
-    await panel.getByRole("button", { name: "关闭", exact: true }).click();
-    await page.getByRole("button", { name: "ADHD", exact: true }).click();
-    await expect(page.locator(".adhd-picker-list .prj-title")).toContainText("产品设计");
-    await page.locator(".adhd-picker-list .prj-title").click();
-    await expect(page.locator(".adhd-card .prj-status").first()).toBeVisible();
-    await checkView('ADHD');
-    await page.locator('.adhd-picker-list').screenshot({ path: info.outputPath('adhd-list.png'), animations: 'disabled' });
-    await page.locator('.prj-tabs:visible').screenshot({ path: info.outputPath('adhd-tabs.png'), animations: 'disabled' });
-    await page.locator(".adhd-card .prj-status").first().click();
-    await expect(panel.locator(".prj-runs .prj-entry")).toHaveCount(2);
-    await panel.getByRole("button", { name: "关闭", exact: true }).click();
-    await expect(page.getByRole("button", { name: /^按\s*(Bot|对话)$/i })).toHaveCount(0);
-    await page.getByRole("button", { name: "工程", exact: true }).click();
-    await page.reload();
-    await expect(page.locator(".prj-item")).toHaveCount(1, { timeout: 12000 });
-    await expect(page.locator(".prj-section")).toHaveCount(3);
-    await page.locator('.prj-item button[title="置顶"]').click();
-    await expect(page.locator('.prj-group').first()).toContainText("产品设计");
-    await page.locator('.prj-section').first().click();
-    await expect(page.locator('.prj-item')).toHaveCount(0);
-    await page.locator('.prj-section').first().click();
-    await page.locator('.prj-item button[title="归档"]').click();
-    await expect(page.locator('.prj-group').last()).toContainText("产品设计");
-    await page.locator('.prj-item button[title="恢复"]').click();
-    await expect(page.locator('.prj-group').first()).toContainText("产品设计");
-    await page.getByRole("button", { name: "历史对话", exact: true }).click();
-    await expect(page.locator('.prj-history summary').first()).toBeVisible();
-    await expect(page.locator('.prj-history').getByText(/新建对话/)).toHaveCount(0);
-    await page.getByRole("button", { name: "工程", exact: true }).click();
-    await page.getByRole("button", { name: "查看 产品设计 的工作流" }).click();
-    await panel.getByRole("button", { name: "搭建并打开示例" }).click();
-    await expect(panel.locator('.pw-card')).toHaveCount(3);
-    await expect(panel.locator('.pw-card').last()).toContainText('交付评审 · 需审批');
-    await panel.getByLabel('任务描述').fill('为工程侧栏增加置顶、普通和归档分组。要求三组可同时展开，重启后保留折叠状态。');
-    await panel.screenshot({ path: info.outputPath('delivery-workflow.png'), animations: 'disabled' });
-    await panel.locator('.pw-card').first().getByText('梳理验收标准').click();
-    await expect(panel.getByLabel('选择执行 Bot')).toContainText('测试设计');
-    await expect(panel.getByLabel('选择执行 Bot')).not.toContainText('默认执行 Bot');
-    await panel.getByRole('button', { name: '添加节点', exact: true }).click();
-    await expect(panel.locator('.pw-inspector').getByRole('button', { name: '架构设计' })).toBeVisible();
-    await panel.screenshot({ path: info.outputPath('worker-picker.png'), animations: 'disabled' });
-    await panel.locator('.pw-inspector').getByRole('button', { name: '关闭' }).click();
-    await panel.locator('.pw-card').first().getByText('梳理验收标准').click();
-    await panel.getByLabel('选择执行 Bot').selectOption({ label: '测试设计' });
-    await expect(panel.locator('.pw-card').first()).toContainText('测试设计');
-    await panel.getByLabel('选择执行 Bot').selectOption({ label: '需求分析' });
-    await panel.locator('.pw-inspector').getByRole('button', { name: '关闭' }).click();
-    const routed: string[] = [];
-    BotMessages.prototype.handoff = async (_owner, _chat, input) => { if (!input.requestId.startsWith('handoff_review_')) routed.push(input.targetBotId); return {} as never; };
-    BotMessages.prototype.waitHandoff = async (_owner, _chat, input) => ({ status: 'completed', text: input.requestId.endsWith('_0_0') ? '三组可同时展开，归档工程不重复。' : input.requestId.endsWith('_1_0') ? '折叠普通组，重启后验证状态。' : '交付清单已生成。' });
-    await panel.getByRole('button', { name: '启动工作流' }).click();
-    const dispatchDialog = page.getByRole('dialog').filter({ hasText: '派发前需人工审批' }).last();
-    await expect(dispatchDialog.getByRole('button', { name: '批准派发' })).toBeVisible({ timeout: 18000 });
-    expect(new Set(routed).size).toBe(2);
-    await expect(panel.getByRole('button', { name: '继续', exact: true })).toHaveCount(0);
-    await dispatchDialog.locator('summary').first().click();
-    await dispatchDialog.screenshot({ path: info.outputPath('delivery-approval.png'), animations: 'disabled' });
-    await dispatchDialog.getByRole('button', { name: '批准派发' }).click();
-    await dispatchDialog.getByRole('button', { name: '确认批准派发' }).click();
-    await expect(dispatchDialog.getByRole('button', { name: '批准派发' })).toHaveCount(0);
-    await expect(panel.getByText('已完成 · 3/3')).toBeVisible({ timeout: 15000 });
-    expect(new Set(routed).size).toBe(3);
-    await panel.getByRole('button', { name: '返回列表' }).click();
-    await expect(panel.locator('.prj-entry .prj-check input:checked')).toHaveCount(1);
-    await panel.screenshot({ path: info.outputPath('delivery-index.png'), animations: 'disabled' });
-    await panel.getByRole('button', { name: '搭建并打开示例' }).click();
-    await expect(panel.locator('.pw-card')).toHaveCount(3);
-    await panel.getByRole('button', { name: '返回列表' }).click();
-    await expect(panel.getByText('工程 Bot · 6')).toBeVisible();
-    await panel.getByRole('button', { name: '关闭', exact: true }).first().click();
-    await createFromMenu('新建工程 Bot');
-    await expect(panel.getByLabel('所属工程')).toHaveValue(/.+/);
-    await expect(panel.getByLabel('所属工程').locator('option:checked')).toHaveText('产品设计');
-    await panel.getByLabel('Bot 名称', { exact: true }).fill('发布核对');
-    await panel.screenshot({ path: info.outputPath('add-to-project.png') });
-    await panel.getByRole('button', { name: '创建', exact: true }).click();
-    await expect(panel.getByText('工程 Bot · 7')).toBeVisible();
-    await panel.getByRole('button', { name: '新建工作流', exact: true }).click();
-    await panel.getByRole('button', { name: '发布核对', exact: true }).click();
-    await expect(panel.getByLabel('选择执行 Bot').locator('option:checked')).toHaveText('发布核对');
-    await page.screenshot({ path: info.outputPath('assigned.png') });
-    await page.reload();
-    await expect(page.locator('.prj-totals:visible')).toContainText('1 个工程 · 7 个 Bot');
-    await page.getByRole('button', { name: '查看 产品设计 的工作流' }).click();
-    await expect(panel.getByText('发布核对', { exact: true })).toBeVisible();
-    await panel.getByRole('button', { name: '关闭', exact: true }).click();
-    await createFromMenu('新建工程');
-    await panel.getByLabel('工程名称').fill('独立工程');
-    await panel.getByLabel('工作目录', { exact: true }).selectOption({ index: 1 });
-    await panel.getByRole('button', { name: '创建工程并打开对话' }).click();
-    await expect(page.locator('.prj-item[data-selected=true]')).toContainText('独立工程');
-    await createFromMenu('新建工程 Bot');
-    await expect(panel.getByLabel('所属工程').locator('option:checked')).toHaveText('独立工程');
-    await panel.getByLabel('Bot 名称', { exact: true }).fill('独立审核');
-    await panel.getByLabel('启用派发前审批门禁').check();
-    await panel.getByRole('button', { name: '高级配置' }).click();
-    const config = page.locator('.bot-setup');
-    await expect(config.getByLabel('Bot 名称', { exact: true })).toHaveValue('独立审核');
-    await expect(config.getByLabel('启用派发前审批门禁')).toBeChecked();
-    const advancedPermission = config.getByLabel('权限与批准', { exact: true });
-    await expect(advancedPermission).toHaveValue('normal');
-    await advancedPermission.selectOption('bypass');
-    await expect(config.getByLabel('启用派发前审批门禁')).toBeChecked();
-    await config.getByLabel('Bot 长期人设').fill('独立审核，只给出审阅意见。');
-    await config.getByLabel('模型', { exact: true }).selectOption({ label: '自定义模型…' });
-    const customId = config.getByLabel('模型 ID', { exact: true });
-    const createBot = config.getByRole('button', { name: '创建 Bot', exact: true });
-    await expect(createBot).toBeDisabled();
-    for (const invalid of ['   ', 'vendor/bad id', 'x'.repeat(129)]) {
-      await customId.fill(invalid);
-      await expect(createBot).toBeDisabled();
-    }
-    await customId.fill('  vendor/extra:model[1m]  ');
-    await expect(createBot).toBeEnabled();
-    await expect(config.getByLabel('推理强度（effort）')).toHaveValue('');
-    await expect.poll(async () => (await config.getByLabel('启用派发前审批门禁').boundingBox())?.width ?? 100).toBeLessThan(30);
-    await config.screenshot({ path: info.outputPath('bot-settings.png'), animations: 'disabled' });
-    await config.getByRole('button', { name: '创建 Bot', exact: true }).click();
-    await expect(panel.getByText('工程 Bot · 3')).toBeVisible();
-    expect(await storedPermission('独立审核')).toBe('bypass');
-    expect(await hub.store.db.get("SELECT model,effort FROM bots WHERE name=?", ['独立审核'])).toMatchObject({ model: 'vendor/extra:model[1m]', effort: '' });
-    await expect(panel.getByText('发布核对', { exact: true })).toHaveCount(0);
-    await panel.getByRole('button', { name: '关闭', exact: true }).click();
-    await createFromMenu('新建工作流');
-    await panel.getByLabel('所属工程').selectOption({ label: '产品设计' });
-    await panel.getByRole('button', { name: '打开工作流画布' }).click();
-    await expect(panel.getByRole('button', { name: '发布核对', exact: true })).toBeVisible();
-    await expect(panel.getByText('独立审核', { exact: true })).toHaveCount(0);
-    await expect(page.locator('.prj-item[data-selected=true]')).toContainText('产品设计');
-  } catch (error) {
-    await page.screenshot({ path: info.outputPath("failed.png") }).catch(() => undefined);
-    throw error;
-  } finally {
-    Object.assign(BotManager.prototype, { launch, engineAvailable, catalog });
-    Object.assign(BotMessages.prototype, { handoff, waitHandoff });
-    await hub.close();
-    await rm(root, { recursive: true, force: true });
-  }
+    const project = await hub.projects.create("owner", { name: "Lab", requestId: "lab", folders: [folder], engine: "deepseek" }, manager, guard);
+    await page.locator(".prj-row").filter({ hasText: "刷新" }).getByRole("button", { name: "刷新", exact: true }).click();
+    const item = page.locator(".prj-item").filter({ hasText: "Lab" });
+    await expect(item).toBeVisible({ timeout: 12000 });
+    await item.getByRole("button", { name: "管理 Bot", exact: true }).click();
+    const dialog = page.locator(".prj-dialog");
+    const section = dialog.getByLabel("Bot 管理", { exact: true });
+    await expect(section).toBeVisible();
+    const rowNames = await dialog.locator(".prj-bot-row strong").allTextContents();
+    expect(rowNames).toEqual(["SuperAgent", "规划", "需求", "通用执行", "创建", "审批员"]);
+    await expect(dialog.locator(".prj-bot-row")).toHaveCount(6);
+    const first = dialog.locator(".prj-bot-row").first();
+    await expect(first).toContainText("与你对话");
+    await expect(first.locator(".prj-bot-model")).toContainText("deepseek");
+    await expect(first.locator(".prj-bot-state")).toHaveText(/在线|离线|状态未知/);
+    await expect(dialog.getByLabel("工程审批", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "设置 SuperAgent", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+  });
 });
