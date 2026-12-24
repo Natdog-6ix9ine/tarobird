@@ -9,7 +9,6 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
-  Workflow,
   X,
 } from "lucide-react";
 import {
@@ -133,21 +132,20 @@ function kindLabel(kind: InboxItemKind): string {
       return t("审批");
     case "question":
       return t("提问");
-    case "gate":
-      return t("派发门禁");
     case "review_escalation":
       return t("AI 升级复核");
     case "failed_run":
       return t("运行失败");
     case "result":
       return t("未读结果");
+    default:
+      return t("审批");
   }
 }
 
 function KindIcon({ kind }: { kind: InboxItemKind }) {
   switch (kind) {
     case "approval":
-    case "gate":
       return <ClipboardCheck size={14} aria-hidden="true" />;
     case "review_escalation":
       return <ShieldAlert size={14} aria-hidden="true" />;
@@ -192,16 +190,12 @@ export function NeedsYouInboxDialog({
   directory,
   returnFocus,
   close,
-  canOpenWorkflow,
-  onOpenWorkflow,
   onOpenConversation,
 }: {
   connection: HubConnection;
   directory: InboxSourceDirectory;
   returnFocus?: RefObject<HTMLElement | null>;
   close: () => void;
-  canOpenWorkflow: boolean;
-  onOpenWorkflow: (runId: string, projectId?: string, conversationId?: string) => void;
   onOpenConversation: (conversationId: string) => void;
 }) {
   useLocale();
@@ -289,7 +283,7 @@ export function NeedsYouInboxDialog({
     }
   };
 
-  const handleOpenItem = async (item: InboxItem, target: "auto" | "workflow" | "conversation" = "auto") => {
+  const handleOpenItem = async (item: InboxItem) => {
     if (busyId) return;
     const openAction = item.actions?.find(candidate => candidate.kind === "open" && candidate.endpoint.startsWith("/api/"));
     if (openAction && isOwner && !isReadOnly) {
@@ -298,21 +292,10 @@ export function NeedsYouInboxDialog({
         else void store?.refresh(true);
       }).catch(() => undefined);
     }
-    const { runId, projectId, conversationId } = item.source;
-    const wantsWorkflow = target === "workflow" || (target === "auto" && Boolean(runId) && (canOpenWorkflow || !conversationId));
-    if (wantsWorkflow && runId) {
-      close();
-      onOpenWorkflow(runId, projectId, conversationId);
-      return;
-    }
+    const { conversationId } = item.source;
     if (conversationId) {
       close();
       onOpenConversation(conversationId);
-      return;
-    }
-    if (runId) {
-      close();
-      onOpenWorkflow(runId, projectId, conversationId);
     }
   };
 
@@ -374,9 +357,9 @@ export function NeedsYouInboxDialog({
     }
     if (event.key === "Enter") {
       if (target instanceof HTMLButtonElement || target?.tagName === "SUMMARY") return;
-      if (focusedItem.source.runId || focusedItem.source.conversationId) {
+      if (focusedItem.source.conversationId) {
         event.preventDefault();
-        void handleOpenItem(focusedItem, "auto");
+        void handleOpenItem(focusedItem);
       }
     }
   };
@@ -393,8 +376,7 @@ export function NeedsYouInboxDialog({
     const denyAction = findExecutableInboxAction(item, "deny", access);
     const answerAction = findExecutableInboxAction(item, "answer", access);
     const retryAction = findExecutableInboxAction(item, "retry", access);
-    const showCommandBlock = item.kind === "approval" || item.kind === "gate" || item.kind === "review_escalation";
-    const hasWorkflowTarget = Boolean(item.source.runId) && (canOpenWorkflow || !item.source.conversationId);
+    const showCommandBlock = item.kind === "approval" || item.kind === "review_escalation";
     const hasConversationTarget = Boolean(item.source.conversationId);
 
     return (
@@ -521,20 +503,6 @@ export function NeedsYouInboxDialog({
               <span>{t("重新发起")}</span>
             </button>
           )}
-          {hasWorkflowTarget && (
-            <button
-              type="button"
-              className="nyi-btn nyi-btn-ghost"
-              disabled={isBusy || isFading}
-              onClick={event => {
-                event.stopPropagation();
-                void handleOpenItem(item, "workflow");
-              }}
-            >
-              <Workflow size={13} aria-hidden="true" />
-              <span>{t("打开工作流")}</span>
-            </button>
-          )}
           {hasConversationTarget && (
             <button
               type="button"
@@ -542,7 +510,7 @@ export function NeedsYouInboxDialog({
               disabled={isBusy || isFading}
               onClick={event => {
                 event.stopPropagation();
-                void handleOpenItem(item, "conversation");
+                void handleOpenItem(item);
               }}
             >
               <ExternalLink size={13} aria-hidden="true" />

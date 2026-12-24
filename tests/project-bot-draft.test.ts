@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { parseBotDraft, parseProjectBotDraft } from "../src/client-protocol/bot-draft.js";
 import { projectBotCommandSchema } from "../src/client-protocol/projects.js";
-import { networkWorkflowDraftSchema } from "../src/client-protocol/workflow-draft.js";
 import { projectTurnInstructions } from "../src/gateway/agent-instructions.js";
 
 const base = { name: "Reviewer", engine: "codex", model: "", effort: "" };
@@ -13,10 +12,6 @@ it("defaults only project drafts to normal, regardless of surrounding chat text"
   for (const permission of ["normal", "bypass"]) {
     expect(parseProjectBotDraft(fence({ permission }))).toEqual({ ...base, permission });
     expect(parseBotDraft(fence({ permission }))).toBeNull();
-    const step = { instruction: "Review", bot: { newBot: base } };
-    const workflow = { scope: "network", name: "Review", steps: [step, step] };
-    expect(networkWorkflowDraftSchema.safeParse(workflow).success).toBe(true);
-    expect(networkWorkflowDraftSchema.safeParse({ ...workflow, steps: [step, { ...step, bot: { newBot: { ...base, permission } } }] }).success).toBe(false);
   }
 });
 

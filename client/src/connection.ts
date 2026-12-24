@@ -1,7 +1,7 @@
 import { CHAT_CREATE_BOT, TRUSTED_BOT_COLLABORATION } from "../../src/client-protocol/chat-create-bot.js";
 import { PROJECTS_CAPABILITY } from "../../src/client-protocol/projects.js";
 import { permanentHttpFailure } from "./retry-backoff.js";
-import { AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY, AGENT_WORKFLOW_DIRECTORY_CAPABILITY } from "../../src/client-protocol/agent-handoff.js";
+import { AGENT_HANDOFF_CAPABILITY, UNIFIED_HANDOFF_CAPABILITY } from "../../src/client-protocol/agent-handoff.js";
 import canvasArtifact from "./infinite-canvas-artifact.json";
 import { HOST_BALANCE_RESOURCES_CAPABILITY } from "../../src/client-protocol/host-balance-resources.js";
 import { WORKSPACE_FILES_CAPABILITY, WORKSPACE_FILES_DISPLAY_PATH_CAPABILITY } from "../../src/client-protocol/workspace-files.js";
@@ -139,7 +139,6 @@ function isPermanentPinRejection(error: unknown): boolean {
   return false;
 }
 export class HubConnection {
-  workflowDirectoryAvailable = false;
   state: ConnectionState = { cacheRevision: 0, status: "offline", bots: [], outbox: 0, avatars: [] };
   private navigationGraceTimer?: ReturnType<typeof setTimeout>;
   private outboxVersion = 0;
@@ -736,7 +735,6 @@ export class HubConnection {
           this.update({ canvasAgentAvailable });
           if (!canvasAgentAvailable) this.closeCanvasAgentSessions("canvas_agent_unavailable");
           this.independentSync = ready.serverCapabilities.includes(CONVERSATION_SYNC_CAPABILITY);
-          this.workflowDirectoryAvailable = ready.serverCapabilities.includes(AGENT_WORKFLOW_DIRECTORY_CAPABILITY);
           lineageCapable = ready.serverCapabilities.includes(SYNC_LINEAGE_CAPABILITY);
           this.update({ savedWorkspacesAvailable: ready.serverCapabilities.includes(SAVED_WORKSPACES_CAPABILITY), screenFlightAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_FLIGHT_CAPABILITY), workbenchDesignShareAvailable:ready.serverCapabilities.includes(WORKBENCH_DESIGN_SHARE_CAPABILITY), workbenchDesignCommentsAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_COMMENTS_CAPABILITY), workbenchDesignHistoryAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_HISTORY_CAPABILITY), workbenchSlidesAvailable: ready.serverCapabilities.includes(WORKBENCH_SLIDES_CAPABILITY), screenQualityAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_QUALITY_CAPABILITY), workbenchDesignOpenAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_OPEN_CAPABILITY), workbenchDesignAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_CAPABILITY), workbenchAvailable: ready.serverCapabilities.includes(WORKBENCH_CAPABILITY), workbenchMarkdownAvailable: ready.serverCapabilities.includes(WORKBENCH_MARKDOWN_CAPABILITY), historyAvailable: ready.serverCapabilities.includes(CONVERSATION_HISTORY_CAPABILITY), sideAvailable: ready.serverCapabilities.includes("conversations.side.v1"), engineTasksAvailable: ready.serverCapabilities.includes("conversations.tasks.v1"), botCommsAvailable: ready.serverCapabilities.includes(CONVERSATION_BOT_COMMS_CAPABILITY), piSessionAvailable: ready.serverCapabilities.includes("pi.session.v1"),
             crossHostGroupCreateAvailable: ready.serverCapabilities.includes(CROSS_HOST_GROUP_CREATE_CAPABILITY),

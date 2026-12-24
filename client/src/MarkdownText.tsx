@@ -4,13 +4,7 @@ import { useBotLabels } from "./BotReferences.js";
 import { annotateBotReferences } from "./bot-references.js";
 import { annotateNeedsYouLines } from "./needs-you-inbox.js";
 import { NeedsYouChatLink, renderPendingNeedsYouLines } from "./NeedsYouInbox.js";
-import {
-  annotateWorkflowReferences,
-  renderPendingWorkflowReferences,
-  useBotInteractiveMarkdown,
-  useProjectWorkflowMarkdown,
-  WorkflowRefCard,
-} from "./teamwork/WorkflowRefCard.js";
+import { useBotInteractiveMarkdown } from "./bot-message-markdown.js";
 import { Fragment, memo, useMemo, startTransition, useEffect, useRef, useState, type ReactElement } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
@@ -38,8 +32,6 @@ const components: Components = {
   },
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   span: (props) => {
-    const runId = (props as { "data-workflow-run-id"?: string })["data-workflow-run-id"];
-    if (runId) return <WorkflowRefCard runId={runId} />;
     const needsYouQuery = (props as { "data-needs-you-query"?: string })["data-needs-you-query"];
     if (needsYouQuery) return <NeedsYouChatLink query={needsYouQuery}>{props.children}</NeedsYouChatLink>;
     return <span {...props} />;
@@ -55,8 +47,6 @@ const previewComponents: Components = {
   a: ({ children, className }) => <span className={className?.split(" ").includes("markdown-image-link") ? "markdown-image-label" : "markdown-preview-link"}>{children || t("外部图片")}</span>,
   pre: ({ children }) => <div className="code-block"><pre>{children}</pre></div>,
   span: (props) => {
-    const runId = (props as { "data-workflow-run-id"?: string })["data-workflow-run-id"];
-    if (runId) return <span>{runId}</span>;
     const needsYouQuery = (props as { "data-needs-you-query"?: string })["data-needs-you-query"];
     if (needsYouQuery) return <span>{props.children}</span>;
     return <span {...props} />;
@@ -67,18 +57,15 @@ type Chunk = { fingerprint: string; tree: Root };
 const TreeChunk = memo(function TreeChunk({ chunk, preview }: { chunk: Chunk; preview?: boolean }) {
   useLocale();
   const labels = useBotLabels();
-  const workflowRefs = useProjectWorkflowMarkdown(!preview);
   const botInteractive = useBotInteractiveMarkdown(!preview);
   const tree = useMemo(() => {
     let annotated = annotateBotReferences(chunk.tree, labels);
-    if (workflowRefs) annotated = annotateWorkflowReferences(annotated);
     if (botInteractive) annotated = annotateNeedsYouLines(annotated);
     return annotated;
-  }, [chunk.tree, labels, workflowRefs, botInteractive]);
+  }, [chunk.tree, labels, botInteractive]);
   return <div className="markdown-chunk">{toJsxRuntime(tree, { Fragment, jsx, jsxs, components: preview ? previewComponents : components, ignoreInvalidStyle: true }) as ReactElement}</div>;
 });
 function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) {
-  const workflowRefs = useProjectWorkflowMarkdown(!preview);
   const botInteractive = useBotInteractiveMarkdown(!preview);
   const [initial] = useState(() => cachedMarkdown(text));
   const job = useRef<ReturnType<typeof createMarkdownJob> | null>(null); const previous = useRef<Chunk[]>(initial ?? []);
@@ -110,11 +97,7 @@ function WorkerMarkdown({ text, preview }: { text: string; preview?: boolean }) 
   // If a platform blocks workers, preserve readable escaped content instead of
   // stalling the composer with a synchronous full-document parse.
   if (failed || !chunks.length) {
-    const fallbackBody = botInteractive
-      ? renderPendingNeedsYouLines(text, workflowRefs ? renderPendingWorkflowReferences : undefined)
-      : workflowRefs
-        ? renderPendingWorkflowReferences(text)
-        : text;
+    const fallbackBody = botInteractive ? renderPendingNeedsYouLines(text) : text;
     return <><div className="markdown-pending">{fallbackBody}</div>{failed && <button type="button" className="markdown-retry" title={t("重新加载此消息的排版")} onClick={event => {
     const root = event.currentTarget.closest<HTMLElement>(".markdown");
     if (root) { root.tabIndex = -1; root.addEventListener("blur", () => root.removeAttribute("tabindex"), { once: true }); root.focus({ preventScroll: true }); }

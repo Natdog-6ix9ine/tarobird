@@ -1,5 +1,4 @@
 import { memo } from "react";
-import { WorkflowReportArtifacts } from "./teamwork/WorkflowReportArtifacts.js";
 import type { Message } from "../../src/client-protocol/index.js";
 import { backgroundTaskNotice } from "../../src/client-protocol/background-task.js";
 import type { HubConnection } from "./connection.js";
@@ -35,8 +34,7 @@ export const ConversationMessageContent = memo(function ConversationMessageConte
     {!inline && reference}
     {message.authorType === "bot" && message.replyTo && original?.groupDiscussion?.role !== "input" && !message.forwardedFrom && !bound
       && <BotReplySource message={message} original={original} open={openReply}/>}
-    {message.authorType === "bot" && message.blocks.some(block => block.type === "text" && block.workflowRuns?.length)
-      ? <WorkflowReportArtifacts connection={connection} message={message}>{bubble}</WorkflowReportArtifacts> : bubble(message)}
+    {bubble(message)}
   </>;
   // Queue cancellation and unsupported-worker errors are appended to the input
   // itself. They must remain visible even when its original report is long.

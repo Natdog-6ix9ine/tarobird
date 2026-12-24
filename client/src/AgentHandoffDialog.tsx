@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { agentHandoffDirectorySchema, agentHandoffReceiptSchema, agentHandoffResultSchema, agentHandoffSendSchema, type AgentHandoffPeer, type AgentHandoffResult, type AgentHandoffSend } from "../../src/client-protocol/agent-handoff.js";
 import { CreationDialog } from "./CreationDialog.js";
-import { AgentWorkflowForm } from "./AgentWorkflowForm.js";
 import type { Bot, HubConnection } from "./connection.js";
 import { t, useLocale } from "./i18n.js";
 import { HubHttpError, transientUploadError } from "./http-error.js";
@@ -41,7 +40,6 @@ export function AgentHandoffDialog({ connection, conversationId, bots, initialBo
   const [origin, setOrigin] = useState(restored?.input.sourceBotId ?? initialBot ?? bots[0]?.id ?? "");
   const [choices, setChoices] = useState<AgentHandoffPeer[]>([]), [target, setTarget] = useState(() => restored ? peerKey({ hostId: restored.input.targetHostId, botId: restored.input.targetBotId }) : "");
   const [reading, setReading] = useState(true), [directoryError, setDirectoryError] = useState(false);
-  const [workflow, setWorkflow] = useState(false), [workflowBusy, setWorkflowBusy] = useState(false);
   const [refresh, setRefresh] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [queued, setQueued] = useState<Receipt | undefined>(restored?.receipt);
   const [result, setResult] = useState<AgentHandoffResult>();
@@ -102,9 +100,7 @@ export function AgentHandoffDialog({ connection, conversationId, bots, initialBo
     finally { inFlight.current = false; setBusy(false); }
   };
 
-  return <CreationDialog title={t(unified ? "发起协作" : "跨设备派发")} className="delegation-dialog" showHost={false} busy={busy || workflowBusy} close={close} closeLabel={t("关闭协作操作")}>
-    {unified && <div className="delegation-modes" aria-label={t("协作方式")}><button type="button" aria-pressed={!workflow} disabled={busy || workflowBusy} onClick={() => setWorkflow(false)}>{t("单次派发")}</button><button type="button" aria-pressed={workflow} disabled={busy || workflowBusy} onClick={() => setWorkflow(true)}>{t("工作流")}</button></div>}
-    {workflow ? <AgentWorkflowForm connection={connection} conversationId={conversationId} bots={bots} sourceBotId={sourceBotId} choices={choices} reading={reading} directoryError={directoryError} refresh={() => setRefresh(value => value + 1)} initialText={prompt} onBusy={setWorkflowBusy}/> : <>
+  return <CreationDialog title={t(unified ? "发起协作" : "跨设备派发")} className="delegation-dialog" showHost={false} busy={busy} close={close} closeLabel={t("关闭协作操作")}>
     <div className="delegation-scroll"><form id={form} className="delegation-form" onSubmit={event => { event.preventDefault(); void request(!queued); }}>
       {!queued && <><label>{t("发起 Bot")}<select value={sourceBotId ?? ""} disabled={!!pending.current || busy} onChange={event => setOrigin(event.target.value)}>{bots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}</select></label>
         <label>{t("接收 Bot")}<select value={selected || pending.current ? target : ""} disabled={!!pending.current || busy || reading} onChange={event => setTarget(event.target.value)}><option value="">{t("选择 Bot")}</option>{!selected && pending.current && <option value={target}>{pending.current.targetBotId}</option>}{recipients.map(peer => <option key={peerKey(peer)} value={peerKey(peer)}>{peer.name} · {peer.local ? t("本机") : peer.hostName}{!peer.online ? ` · ${t("离线")}` : ""}</option>)}</select></label>
@@ -118,6 +114,6 @@ export function AgentHandoffDialog({ connection, conversationId, bots, initialBo
       {result && <><p role="status">{result.status === "completed" ? t("已收到回复") : result.status === "failed" ? t("任务失败") : result.status === "cancelled" ? t("任务已取消") : t("任务尚未结束")}</p>{result.text && <div className="delegation-result">{result.text}</div>}</>}
       {error && <p className="error-text" role="alert">{error}</p>}
     </form></div>
-    <div className="delegation-footer"><button form={form} className="primary full" type="submit" disabled={busy || !queued && !valid}>{queued ? t("查看任务结果") : pending.current ? t("重试原任务") : t("派发任务")}</button>{queued && <button type="button" disabled={busy} onClick={reset}>{t("派发另一项任务")}</button>}{!queued && pending.current && <button type="button" disabled={busy} onClick={() => { discardPending(); setError(""); setRefresh(value => value + 1); }}>{t("放弃并重新编辑")}</button>}{back && !pending.current && <button type="button" onClick={back}>{t("本机协作")}</button>}</div></>}
+    <div className="delegation-footer"><button form={form} className="primary full" type="submit" disabled={busy || !queued && !valid}>{queued ? t("查看任务结果") : pending.current ? t("重试原任务") : t("派发任务")}</button>{queued && <button type="button" disabled={busy} onClick={reset}>{t("派发另一项任务")}</button>}{!queued && pending.current && <button type="button" disabled={busy} onClick={() => { discardPending(); setError(""); setRefresh(value => value + 1); }}>{t("放弃并重新编辑")}</button>}{back && !pending.current && <button type="button" onClick={back}>{t("本机协作")}</button>}</div>
   </CreationDialog>;
 }
