@@ -30,11 +30,10 @@ import type { BotDraft, ProjectBotDraft } from "../../src/client-protocol/bot-dr
 import type { Project } from "../../src/client-protocol/projects.js";
 import { changeWorker } from "./teamwork/ProjectWorkers.js";
 
-type ProjectDestination = { project: Project; approval?: boolean; permission: PermissionChoice; created: (updated: Project) => void };
+type ProjectDestination = { project: Project; permission: PermissionChoice; created: (updated: Project) => void };
 const manualModelOption = " custom model ";
 
 export function NewBot({ hostName, localHost = false, connection, close, chat, setup, selecting = false, proposal, destination, general }: { hostName?: string; localHost?: boolean; connection: HubConnection; close: () => void; chat: (bot: Bot) => void; selecting?: boolean; setup?: (bot: Bot, features: IntegrationFeature[]) => void; proposal?: BotDraft | ProjectBotDraft; destination?: ProjectDestination; general?: boolean }) {
-  const [approval, setApproval] = useState(!!destination?.approval);
   const [persona, setPersona] = useState(proposal && "persona" in proposal ? proposal.persona ?? "" : "");
   const heading = destination ? t("新建工程 Bot") : general ? t("新建通用 Bot") : t("新建 Bot");
   useLocale(); const state = useSyncExternalStore((f) => connection.subscribe(f), () => connection.state);
@@ -138,7 +137,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
     try {
       if (destination) {
         const { requestId, name: botName, engine: botEngine, model: botModel, effort: botEffort, capabilityIds: capabilities, permission: botPermission } = pending.current;
-        const updated = await changeWorker(connection, destination.project.id, { action: "create", requestId, name: botName, approval, persona: persona.trim() || undefined,
+        const updated = await changeWorker(connection, destination.project.id, { action: "create", requestId, name: botName, approval: false, persona: persona.trim() || undefined,
           settings: { engine: botEngine, model: botModel, effort: botEffort, capabilityIds: capabilities, permission: botPermission } });
         destination.created(updated);
       } else setCreated(await connection.createBot(pending.current));
@@ -153,7 +152,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   const bot = state.bots.find((b) => b.id === created?.id) ?? created;
   useEffect(() => { if (!bot || bot.online) { setSlowStart(false); return; } const timer = setTimeout(() => setSlowStart(true), 15_000); return () => clearTimeout(timer); }, [bot?.id, bot?.online]);
   return <CreationDialog className={`bot-setup${bot ? "" : " conversation-creation"}`} title={heading} close={close} busy={busy || pathsBusy}>{bot ? <div className="bot-created"><Avatar kind="bot" id={bot.id} name={bot.name} size={64}/><h3>{t("{0} 已创建", bot.name)}</h3><p>{bot.engine} · {bot.model || t("引擎默认")} · {bot.effort || t("引擎默认")}</p><p role="status">{bot.online ? t("Bot 已上线，可以开始对话。") : slowStart ? t("Bot 已创建但尚未上线，可在运行状态中查看详情并重试启动。") : t("Bot 正在启动，进入对话后可以先写消息。")}</p>{recommend && <IntegrationRecommendations connection={connection} disabled={state.status !== "online"} prepare={features => setup!(bot, features)}/>}<button className={recommend ? "full" : "primary full"} onClick={() => chat(bot)}>{general ? t("完成") : selecting ? t("选择 Bot") : recommend ? t("跳过，开始对话") : t("开始对话")}</button></div> : <form className="new-bot-form" aria-busy={busy || undefined} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-    <p className="new-bot-lead">{destination ? <>{t("所属工程")} · {destination.project.name}<br/>{workspace}</> : general ? t("通用 Bot 独立于工程，须复用后才会出现在节点列表。") : t("设置一次，开对话、开群和开话题都能直接选用。")}</p>
+    <p className="new-bot-lead">{destination ? <>{t("所属工程")} · {destination.project.name}<br/>{workspace}</> : general ? t("通用 Bot 独立于工程，复用后才会加入工程 Bot。") : t("设置一次，开对话、开群和开话题都能直接选用。")}</p>
     {/* Engine catalog problems lead the form, outside the disabled fieldset, so their cause and retry are seen first. */}
     {catalogError && <div role="alert" className="error-text new-bot-alert new-bot-catalog"><p>{catalogMessage}</p>{catalogError !== "forbidden" && catalogError !== "unsupported" && <button type="button" disabled={!online} onClick={() => setCatalogAttempt(value => value + 1)}>{t("重新读取")}</button>}</div>}
     {availability.allUnavailable && <div role="alert" className="new-bot-alert new-bot-catalog is-warning"><p>{t(state.engineSettingsAvailable ? "此主机尚未检测到支持的 AI CLI。若已安装，请在下方检查 CLI 路径；否则请先在主机上安装，再重新检测。" : "此主机尚未检测到支持的 AI CLI。请先在主机上安装至少一种引擎，再重新打开此页面。")}</p><button type="button" disabled={busy || catalogLoading || !online || !!pending.current} onClick={redetectCatalog}>{t("重新检测引擎")}</button></div>}
@@ -194,9 +193,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
       {effortAdjusted && <p className="dashboard-notice">{t("已调整为此模型支持的思考强度，请确认。")}</p>}
       {engine === "antigravity" && !model && <p className="new-bot-hint">{t("跟随默认模型时也跟随默认强度；选择具体模型后可调整其支持的档位。")}</p>}
     </div>
-    {destination && <div className="new-bot-block"><label>{t("Bot 长期人设")}<textarea value={persona} maxLength={4000} rows={3} onChange={event => setPersona(event.target.value)} placeholder={t("写这个 Bot 的职责和长期规则。单次任务请写在节点里。")}/></label>
-      <label className="collaboration-check"><input type="checkbox" checked={approval} onChange={event => setApproval(event.target.checked)}/>启用派发前审批门禁</label>
-      {approval && <small className="new-bot-hint">按工程门禁策略执行：自动模式下由审批 Bot 先审并可直接放行或拒绝，高风险项转本人确认。</small>}</div>}
+    {destination && <div className="new-bot-block"><label>{t("Bot 长期人设")}<textarea value={persona} maxLength={4000} rows={3} onChange={event => setPersona(event.target.value)} placeholder={t("写这个 Bot 的职责和长期规则。单次任务请写在对话里。")}/></label></div>}
     {(dispatcherAvailable || options?.permissions) && <div className="new-bot-block" role="group" aria-labelledby={`${cliHelp}-role`}>
       <h3 id={`${cliHelp}-role`} className="new-bot-heading">{dispatcherAvailable && options?.permissions ? t("角色与权限") : dispatcherAvailable ? t("角色") : t("权限")}</h3>
       {dispatcherAvailable && <div className="new-bot-role" data-checked={dispatcher || undefined}>
