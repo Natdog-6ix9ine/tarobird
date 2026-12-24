@@ -12,7 +12,7 @@ import {
   type ProjectRouterRequest, type ProjectRouterRole, type ProjectTask, type Requirement, type RequirementQuestion,
 } from "../client-protocol/project-ledger.js";
 import { isRunActive, nativeRun, runSummarySchema } from "../client-protocol/run.js";
-import { PROJECT_TASK_RULES } from "./project-framework-personas.js";
+import { projectTaskRules } from "./project-framework-personas.js";
 import { ProjectGitError } from "./project-git.js";
 import { approvalButtons, closedLedgerCard, failureText, gitReason, ledgerCard, reviewReason, SENSITIVE_REVIEW, type LedgerCardInput } from "./project-ledger-cards.js";
 import type { ProjectLedgerGit } from "./project-ledger-git.js";
@@ -937,7 +937,10 @@ export class ProjectLedger {
       }
       if (task.kind === "write" || task.kind === "read")
         text += "\n\n报告最后单独一行写「任务结果：完成」或「任务结果：未完成」。有验收标准没满足，或者被卡住没法继续，就写未完成，并说明需要主人决定什么。";
-      if (task.kind !== "create_bot" && task.botId !== project.roles.executor) text += `\n\n执行规则：\n${PROJECT_TASK_RULES}`;
+      if (task.kind !== "create_bot" && task.botId !== project.roles.executor) {
+        const rulesBot = await this.db.get<{ engine: string }>("SELECT engine FROM bots WHERE id=?", [task.botId ?? project.roles.executor]);
+        text += `\n\n执行规则：\n${projectTaskRules(rulesBot?.engine ?? "")}`;
+      }
       if (task.result) text += `\n\n上一次的结果：\n${task.result}`;
       await this.turnTransaction(async events => {
         const fresh = await this.workingTask(task.id);
