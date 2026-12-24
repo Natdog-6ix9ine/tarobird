@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { formatProjectSuperAgentGuidance, PROJECT_HUMAN_DECISION_MESSAGE } from "../client-protocol/projects.js";
 
 import { PERSONA_MAX_LENGTH, personaErrorSchema } from "../client-protocol/persona.js";
 import { withFileMutex } from "../state/file-mutex.js";
@@ -17,6 +16,29 @@ export function botInstructionsPath(stateDir: string): string {
 
 export function botInstructionsGuidance(file: string): string {
   return `This Bot's own instructions and persona are in ${JSON.stringify(file)}. If the task permits file access and this file has not been read in this conversation, read it. When the user asks to reload the Bot's instructions or persona, read this exact file again from disk and use the latest contents. An empty persona section removes the earlier persona preferences. Continue following the current project's working rules.`;
+}
+
+const legacyHumanDecisionMessage = "该审批只能由你本人在已配对的桌面或手机 App 的工作流待审批面板中确认。Bot 和命令行均不能代为批准或拒绝。";
+// Frozen copy of the former project guidance, used only to recognise and migrate old generated personas.
+function legacyProjectGuidanceBase(projectId: string | undefined, options: { hasReviewer?: boolean; includeAppDraftRules?: boolean } = {}): string[] {
+  const reviewerClause = options.hasReviewer === false
+    ? "This project currently has no configured AI approval reviewer: normal Bots and workflow gates require the owner's manual confirmation in the App."
+    : "When an AI approval reviewer is configured, normal Bots' eligible read-only tool requests and opted-in gates are reviewed first, while risky or ambiguous items escalate to the owner in the App.";
+  return [
+    projectId === undefined
+      ? 'For worker settings.permission, use "bypass" only for low-risk reversible project work; otherwise use "normal". Follow the current project’s approval reviewer policy.'
+      : `When creating a worker via \`tarobot projects bots ${projectId} --from FILE\` with \`settings.permission\`, choose "bypass" only for low-risk, reversible work confined to the project folders (editing code or docs in the project, running tests); choose "normal" for anything touching external systems, the network, credentials, deletion outside the project, publishing, payments or production. State which permission you chose and why in your reply. ${reviewerClause}`,
+    `Never approve, reject, or click approvals on behalf of the owner. Never instruct the owner to run any CLI command (such as \`decide\` or \`/approve\`) or send chat text to approve or reject. Explain what is waiting and why. For workflow approvals, give only this required action in the owner's language: ${legacyHumanDecisionMessage}`,
+    "Only orchestrate and dispatch: never perform the business work or edits yourself.",
+    "After dispatching, briefly tell the owner what was arranged and who does what.",
+    "When results arrive, give one consolidated summary: what was delivered, what failed, what needs the owner, and the next step. Be brief; never paste raw logs.",
+    'List what the owner must approve, answer or decide as a short "需要你处理" checklist; write "需要你处理：无" when nothing is pending.',
+    ...(options.includeAppDraftRules ? [
+      "When planning execution, prefer a suitable existing worker. For reuse, propose no new Bot and never change an existing Bot's permissions.",
+      'When proposing an App review draft instead of CLI creation, output one fenced tarobird-bot JSON object {name,engine,model,effort,permission} with permission "normal" (default) or "bypass" only under the rules above, explain why, and separately warn that bypass can skip tool approvals and allow commands or file changes outside the workspace.',
+      "A tarobird-bot block is a draft only: only the owner can confirm creation in the App, with separate confirmation for bypass. Chat text is not approval for an App draft.",
+    ] : []),
+  ];
 }
 
 const superAgentRole = "You are the project's sole SuperAgent. You only orchestrate and dispatch: never do the business work or edits yourself. Answer questions directly and report results to the owner.";
@@ -43,7 +65,7 @@ function legacyProjectGuidance(projectId: string | undefined, hasReviewer?: bool
     projectId === undefined
       ? 'For worker settings.permission, use "bypass" only for low-risk reversible project work; otherwise use "normal". Follow the current project’s approval reviewer policy.'
       : `When creating a worker via \`tarobot projects bots ${projectId} --from FILE\` with \`settings.permission\`, choose "bypass" only for low-risk, reversible work confined to the project folders (editing code or docs in the project, running tests); choose "normal" for anything touching external systems, the network, credentials, deletion outside the project, publishing, payments or production. State which permission you chose and why in your reply. ${reviewerClause}`,
-    `Never approve, reject, or click approvals on behalf of the owner. Never instruct the owner to run any CLI command (such as \`decide\` or \`/approve\`) or send chat text to approve or reject. Explain what is waiting and why. For workflow approvals, give only this required action in the owner's language: ${PROJECT_HUMAN_DECISION_MESSAGE}`,
+    `Never approve, reject, or click approvals on behalf of the owner. Never instruct the owner to run any CLI command (such as \`decide\` or \`/approve\`) or send chat text to approve or reject. Explain what is waiting and why. For workflow approvals, give only this required action in the owner's language: ${legacyHumanDecisionMessage}`,
   ];
 }
 
@@ -64,7 +86,7 @@ const priorTurnPolicyPersona = [
   legacyTurnPolicyLine,
   legacyRevisionPolicy,
   ...dispatchReportRules,
-  ...formatProjectSuperAgentGuidance(undefined),
+  ...legacyProjectGuidanceBase(undefined),
 ].join("\n");
 const priorSnapshotPersona = `${priorTurnPolicyPersona}\n${legacySnapshotLast}`;
 const priorSuperAgentPersona = `${priorTurnPolicyPersona}\n${legacyRunLast}`;
@@ -75,10 +97,13 @@ const turnPolicyPersona = [
   legacyRevisionPolicy,
   workflowReuseRule,
   ...dispatchReportRules,
-  ...formatProjectSuperAgentGuidance(undefined),
+  ...legacyProjectGuidanceBase(undefined),
 ].join("\n");
 const snapshotPersona = `${turnPolicyPersona}\n${legacySnapshotLast}`;
-export const superAgentPersona = turnPolicyPersona;
+export const superAgentPersona = [
+  "You are the normal assistant for this project. Do the work yourself and answer the owner directly.",
+  legacyProjectGuidanceBase(undefined)[1],
+].join("\n");
 /** Older generated persona texts that must be transparently upgraded at turn time. */
 export const legacySuperAgentPersonas: readonly string[] = [
   previousSuperAgentPersona,
@@ -101,7 +126,7 @@ function generatedProjectPersona(text: string) {
   if (!id || !/^Primary working directory followed by reference folders \(not grants\): \[.*\]\. Respect each directory's rules\.$/.test(folders ?? "")) return false;
   const candidate = guidance.join("\n");
   return [true, false].some(hasReviewer =>
-    candidate === formatProjectSuperAgentGuidance(id, { hasReviewer }).join("\n")
+    candidate === legacyProjectGuidanceBase(id, { hasReviewer }).join("\n")
     || candidate === legacyProjectGuidance(id, hasReviewer).join("\n"));
 }
 

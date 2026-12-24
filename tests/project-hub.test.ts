@@ -42,7 +42,6 @@ async function startProjectHub(prefix: string, options: { folders?: string[] } =
       { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
       { id: "natdog/deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
     ] }));
-  vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
   const hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   const token = await ownerToken(hub);
   const call = async (suffix: string, payload?: unknown, status = 200) => {
@@ -110,7 +109,6 @@ it("owns one project chat, respects external folders, edits settings and archive
       { id: "", label: "default", provider: "deepseek", modelId: "deepseek-flash", efforts: [""] },
       { id: "natdog/deepseek-v4.1-flash", label: "deepseek-v4.1-flash", provider: "natdog", modelId: "deepseek-v4.1-flash", efforts: [""] },
     ] }));
-  vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
   const hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   try {
     const token = await ownerToken(hub);

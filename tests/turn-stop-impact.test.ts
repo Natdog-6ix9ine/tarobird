@@ -6,12 +6,9 @@ import { WebSocket } from "ws";
 import { expect, it, vi } from "vitest";
 import type { Message } from "../src/client-protocol/index.js";
 import { nodeFrameReader } from "../src/client-protocol/fragments-node.js";
-import { projectFlowCommandSchema, projectFlowSchema, projectFlowsSchema, type Project } from "../src/client-protocol/projects.js";
 import { deviceProof, hashSecret } from "../src/hub/auth.js";
-import { writeDeviceCapabilitiesInTransaction } from "../src/hub/local-controller.js";
 import { HubServer } from "../src/hub/server.js";
 import { affectedBackgroundTasks, engineForegroundStopAffectsBackground, shouldConfirmTurnStop, stopScopeUnverified, turnStopImpact } from "../client/src/turn-stop.js";
-import { serviceProof } from "./helpers/project-confirmation.js";
 
 const bots = [
   { id: "claude", engine: "claude" as const },
@@ -115,7 +112,7 @@ it("confirms turn stop only when verified affectedBackgroundTasks is non-empty, 
   expect(shouldConfirmTurnStop(affectedBackgroundTasks({ supported: true, foregroundStopScope: "subagents", tasks: [runningSubagent] }))).toBe(true);
 });
 
-it("project SA turn.stop targets only the SA conversation Bot and never pauses or stops project workflows", async () => {
+it("project SA turn.stop targets only the SA conversation Bot and never stops a worker Bot", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sa-stop-workflow-"));
   const hub = await HubServer.start({ stateDir: root, trustedBotCollaboration: true });
   const sockets: WebSocket[] = [];
@@ -143,15 +140,7 @@ it("project SA turn.stop targets only the SA conversation Bot and never pauses o
       JSON.stringify({ requestId: "worker", name: "NodeWorker", engine: "codex", model: "", effort: "", permission: "normal", workspace: "" }),
     ]);
     const saChat = await hub.store.createConversation("owner", ["sa"], "工程主对话", "project-sa");
-    const project: Project = {
-      id: "prj_1", name: "工程", botId: "sa", executorId: "worker", conversationId: saChat.id,
-      engine: "claude", folders: [root], memory: root, pinned: false, archived: false, createdAt: 1,
-      approvalBotId: "reviewer", approvalMode: "auto", workers: [{ id: "reviewer", name: "Reviewer", approval: false }],
-    };
-    const ownerKey = createHash("sha256").update(JSON.stringify("owner")).digest("hex");
-    await hub.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [`projects:v1:${ownerKey}:${project.id}`, JSON.stringify(project)]);
-
-    // Connect both SA and workflow worker instances to observe stop RPCs.
+    // Connect both SA and worker instances to observe stop RPCs.
     const saStops: unknown[] = [], workerStops: unknown[] = [];
     for (const [botId, engine, secret, recorded] of [["sa", "claude", saSecret, saStops], ["worker", "codex", workerSecret, workerStops]] as const) {
       const peer = await openSocket(`${hub.instanceUrl.replace(/^http/, "ws")}/instance`);
@@ -165,21 +154,6 @@ it("project SA turn.stop targets only the SA conversation Bot and never pauses o
         }
       });
     }
-
-    // Start an active workflow in the project.
-    const workflows = (hub as any).agentWorkflows;
-    const botMessages = (hub as any).botMessages;
-    await writeDeviceCapabilitiesInTransaction(hub.store.db, { id: "owner_dev", publicKey: "pk_owner_dev", pairing: true, controller: false, interactiveDecision: true, source: "interactive-pairing" });
-    await hub.store.db.run("INSERT OR IGNORE INTO devices(id,user_id,name,platform,public_key,revoked,created_at,last_seen) VALUES('owner_dev','owner','Owner','web','pk_owner_dev',0,1,1)");
-    const graph = { nodes: [{ id: "step1", title: "节点一", x: 0, y: 0 }], edges: [] };
-    const startCmd = projectFlowCommandSchema.parse({ action: "start", requestId: "wf_start", name: "测试工作流", text: "执行节点任务", graph, steps: [{ instruction: "节点一" }] });
-    const verified = await serviceProof(workflows, startCmd, { deviceId: "owner_dev" });
-    const hostId = botMessages.ownSource().hostId;
-    const flow = projectFlowSchema.parse(await workflows.projectRuns("owner", project, async () => {}, hostId, verified.command, verified.actor));
-    expect(flow.state).toBe("ready");
-
-    const projectRunsSpy = vi.spyOn(workflows, "projectRuns");
-    const interruptSpy = vi.spyOn(botMessages, "interruptHandoff");
 
     // Pair an owner client and send turn.stop on the project SA conversation.
     const key = generateKeyPairSync("ed25519");
@@ -196,11 +170,6 @@ it("project SA turn.stop targets only the SA conversation Bot and never pauses o
     client.send({ type: "turn.stop", conversationId: saChat.id });
     await vi.waitFor(() => expect(saStops).toEqual([{ conversationId: saChat.id, userId: "owner" }]));
     expect(workerStops).toEqual([]);
-    expect(interruptSpy).not.toHaveBeenCalled();
-    expect(projectRunsSpy.mock.calls.filter(call => call[4] && ["pause", "stop"].includes((call[4] as any).action))).toEqual([]);
-
-    const currentFlow = projectFlowsSchema.parse(await workflows.projectRuns("owner", project, async () => {}, hostId)).items.find(item => item.id === flow.id);
-    expect(currentFlow?.state).toBe("ready");
   } finally {
     vi.restoreAllMocks();
     for (const ws of sockets) ws.terminate();

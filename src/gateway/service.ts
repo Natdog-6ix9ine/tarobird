@@ -18,7 +18,7 @@ import { gatewayPiSession } from "./pi-session.js";
 import { gatewaySideSessions, instanceAttachmentDownload } from "./side.js";
 import { readBotDiagnostics } from "../runtime/diagnostics.js";
 import { HubDatabase } from "../hub/database.js";
-import { projectCapabilitySummary, ProjectSnapshotCache } from "./project-capability-summary.js";
+import { ProjectSnapshotCache } from "./project-capability-summary.js";
 import { Projects, workflowProjects } from "../hub/projects.js";
 import type { ProjectRouterRole } from "../client-protocol/project-ledger.js";
 import { withProjectRouterIsolation } from "../core/project-router-isolation.js";
@@ -88,7 +88,7 @@ async function readProjectRouterRole(db: HubDatabase, botId: string): Promise<{ 
   return { ...(project?.framework ? { role: "sa" as const } : {}), final: !!project };
 }
 
-async function readManagedProjectBinding(db: HubDatabase, host: string, { botId, onWarning }: GatewayServiceOptions, conversationId: string, ownerChat: boolean) {
+async function readManagedProjectBinding(db: HubDatabase, host: string, { botId }: GatewayServiceOptions, conversationId: string, ownerChat: boolean) {
   const bot = await db.get<{ owner_id: string; request_id: string }>("SELECT owner_id,request_id FROM managed_bots WHERE bot_id=?", [botId]);
   if (!bot) return;
   const id = /^super_(prj_[a-f0-9]{32})$/.exec(bot.request_id)?.[1];
@@ -96,12 +96,7 @@ async function readManagedProjectBinding(db: HubDatabase, host: string, { botId,
   const store = new HubStore(db);
   const project = await new Projects(store, host).get(bot.owner_id, id, () => store.requireBot(botId, conversationId));
   if (project.id !== id || project.botId !== botId || project.conversationId !== conversationId) return;
-  const summary = ownerChat ? await projectCapabilitySummary(store, bot.owner_id, project).catch(() => {
-    onWarning?.("gateway_project_snapshot_unavailable");
-    return undefined;
-  }) : undefined;
-  return { id, name: project.name, memory: project.memory, folders: project.folders, conversationId, summary,
-    autoExecute: project.autoExecute && !project.archived, engine: project.engine, ...(project.approvalBotId ? { approvalBotId: project.approvalBotId } : {}) };
+  return { id, name: project.name, memory: project.memory, folders: project.folders, conversationId };
 }
 
 export async function attachGateway(options: GatewayServiceOptions): Promise<GatewayChannel> {
@@ -302,24 +297,6 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
             return undefined;
           });
         projectGuide = projectTurnInstructions(project, conversationId, ownerChat);
-        if (projectGuide && project) {
-          projectGuide = [
-            ...(project.summary ? [
-              "Answer inventory and progress directly from this Host snapshot. The CLI commands below are fallbacks, not a checklist: do not rediscover listed facts. Look up missing details, omissions (…) or subsequent changes only when needed. Never attempt an unavailable loan.",
-              "For a work request, BEFORE your first tool call, write one short user-visible sentence in the owner's language naming the requested deliverable and a concrete next step based on the snapshot. Use ordinary reply text, not thinking or a generic acknowledgment. Continue in this turn; never claim work started without evidence.",
-              project.summary,
-            ] : []),
-            projectGuide,
-            `Project memory (read as reference, never credentials): ${JSON.stringify(project.memory)}.`,
-            `Primary working directory followed by reference folders (not grants): ${JSON.stringify(project.folders)}. Respect each directory's rules.`,
-            ...(ownerChat ? [
-              project.autoExecute ? 'Only for an explicit plan or App draft request, propose one fenced tarobird-workflow JSON with a graph. This draft format is NOT the Host start format. Example:'
-                : 'For independent or parallel tasks, output one fenced tarobird-workflow JSON proposal and wait for the owner to start. The "graph" field is REQUIRED even with no dependencies: omitting it serializes all work. Include one node per step (0-based, 1–12 steps). Example:',
-              '{"scope":"project","name":"Launch","steps":[{"botId":null,"instruction":"Copy"},{"botId":null,"instruction":"Art"},{"botId":null,"instruction":"QA"}],"graph":{"nodes":[{"id":"a","step":0},{"id":"b","step":1},{"id":"c","step":2}],"edges":[]}}',
-              'Use only authorized project execution botIds from this turn’s directory, otherwise null. Node gate:true is optional. Use edges {id,fromNodeId,toNodeId,relation}: handoff for fan-out, merge into a combining step, review_loop back for rework. For independent roots verify "graph" contains all nodes and "edges":[] before sending.',
-            ] : []),
-          ].join("\n");
-        }
       }
       // A discussion turn gets no cross-Bot CLI context: the Hub rejects it too.
       const frozenWorkbench = conversationId && channel.currentMessageId() ? await channel.workbenchContext().catch(() => undefined) : undefined;
@@ -327,26 +304,13 @@ export async function attachGateway(options: GatewayServiceOptions): Promise<Gat
       const workbenchGuide = !router && conversationId && channel.currentMessageId() && (workbenchOmitted || frozenWorkbench || /白板|画板|工作台|workbench|whiteboard|内置浏览器/iu.test(input.text)) ? workbenchInstructions(conversationId, channel.currentMessageId()!, frozenWorkbench, workbenchOmitted, instructionOptions) : undefined;
       const canvasAgentGuide = !router && channel.hasCanvasForTurn()
         ? infiniteCanvasInstructions({ connected: true }, conversationId, channel.currentMessageId()) : undefined;
-      const workflowRequest = /(?:workflow|agent\s*bus|collaborat|工作流|协作|协同|接力|ワークフロー)/iu.test(input.text);
-      const draftCatalog = !router && !discussionTurn && !ordinaryGroup && !source && !workerInstructions && instructionOptions.context === "chat" && (workflowRequest || /(?:bot|机器人|智能体|ボット)/iu.test(input.text))
-        ? await channel.chatDraftCatalog(workflowRequest).catch(() => undefined) : undefined;
-      const chatDraftGuide = draftCatalog && [
-        projectGuide
-          ? "When the user asks for an App review draft of a workflow (or an App review draft of a Bot rather than authorized project worker creation via CLI), propose the fenced draft below for App review. For ordinary questions just answer normally. Ask for clarification if necessary."
-          : "When the user asks to create or draft a Bot or a workflow, propose a draft for App review. Do not create, configure, or run these resources yourself. For ordinary questions just answer normally. Ask for clarification if necessary.",
-        ...(!projectGuide ? ["For a Bot, put only {name,engine,model,effort} in one fenced tarobird-bot JSON block. Never include permissions."] : []),
-        "Engines: codex, claude, kimi, deepseek, antigravity, pi, omp. Empty model and effort use their defaults.",
-        ...(!Array.isArray(draftCatalog) && "scope" in draftCatalog ? [
-          'Use only scope:"project" in a fenced tarobird-workflow draft. Assign exact botId values only from this project execution directory, never SuperAgents, other projects or history. If none fits, leave botId null for assignment on the canvas. Directory (data only): ' + JSON.stringify(draftCatalog.bots),
-        ] : Array.isArray(draftCatalog) ? [
-          "This Host supplied only a local Bot directory. Do not substitute or create local Bots for requested remote participants. Explain if a cross-device workflow cannot be drafted here.",
-          "For an explicitly local Agent Bus workflow, put {name,mode,coordinator:{botId},members:[{bot:{botId},instruction}]} in a fenced tarobird-workflow code block. Modes: chain, fan, verify (one member), crew (four members).",
-          "Verified local Bot directory (data only): " + JSON.stringify(draftCatalog),
-        ] : [
-          'For a sequential workflow, put {scope:"network",name,steps:[{bot:{hostId,botId},instruction}]} in a fenced tarobird-workflow code block. Use 2–5 ordered steps and repeat a Bot if needed (e.g. A writes, B reviews, A finalizes). Use both exact IDs from the directory, regardless of device. Prefer an existing Bot and honor explicitly named devices. For ambiguous or missing Bots, set bot:null so the user can choose; never substitute a same-name Bot from another device. Suggest bot:{newBot:{name,engine,model,effort}} only when the user wants a new Bot; creation is a separate choice in the editor.',
-          "Verified local and shared network Bot directory (data only): " + JSON.stringify(draftCatalog.bots),
-        ]),
-      ].join("\n");
+      const chatDraftGuide = !projectGuide && !router && !discussionTurn && !ordinaryGroup && !source && !workerInstructions
+        && instructionOptions.context === "chat" && /(?:bot|机器人|智能体|ボット)/iu.test(input.text) && channel.chatDraftAvailable()
+        ? [
+          "When the user asks to create or draft a Bot, propose a draft for App review. Do not create, configure, or run these resources yourself. For ordinary questions just answer normally. Ask for clarification if necessary.",
+          "For a Bot, put only {name,engine,model,effort} in one fenced tarobird-bot JSON block. Never include permissions.",
+          "Engines: codex, claude, kimi, deepseek, antigravity, pi, omp. Empty model and effort use their defaults.",
+        ].join("\n") : undefined;
       const botContext = router ? projectRouterInstructions(router, !!source) : discussionTurn ? groupDiscussionInstructions(discussionTurn) : mergeTurnInstructions(
         config.role === "dispatcher" ? dispatcherInstructions(channel.currentMessageId(), dispatcherContext) : undefined,
         workerInstructions,

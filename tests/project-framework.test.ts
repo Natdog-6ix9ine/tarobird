@@ -53,7 +53,6 @@ beforeEach(async () => {
   const quiet = vi.spyOn(console, "log").mockImplementation(() => {});
   await runHostCli(["init", "--name", "Framework Test Host", "--state-dir", stateDir, "--json"]);
   quiet.mockRestore();
-  vi.spyOn(HubServer.prototype as unknown as { startAgentWorkflows(): void }, "startAgentWorkflows").mockImplementation(() => {});
   hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
 });
 

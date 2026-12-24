@@ -154,7 +154,6 @@ type ReplyState = { status: string; activeReplies?: number; text: string; files:
 type WaitResult = BotMessageTarget & { messageId: string } & ReplyState & { delivery?: BotMessageDeliveryReceipt; reply?: { kind: "merged_turn"; turnMessageId: string } };
 /** Everything receive() resolved for one send; the delivery paths share it. */
 type DeliveryContext = { p: BotPassport; bot: { id: string; name: string }; target: BotMessageTarget; input: { text: string; attachments: string[] }; delivery: BotMessageDelivery;
-  onQueued?: (message: Message) => Promise<void>;
   key: string; content: string; clientMsgId: string; scope: (admitting?: boolean) => Promise<void>; attachmentGuard: (id: string) => Promise<void>; guard: Guard; validate: Guard };
 
 /** A narrow peer protocol, independent of Agent Bus. All authority is checked
@@ -391,7 +390,6 @@ export class BotMessages {
     if (!this.trustedWorkspace) throw new HubError("agent_handoff_unavailable", 409);
     const sourceGuard = this.handoffGuard(userId, conversationId, input.sourceBotId, guard);
     const local = input.targetHostId === messageHostId(this.auth.publicKey);
-    let handoffProject: { projectId: string; ownerId: string } | undefined;
     await this.store.db.serial(async () => {
       await sourceGuard();
       const projects = await workflowProjects(this.store, userId);
@@ -399,7 +397,6 @@ export class BotMessages {
       if (source && (!dedicatedTitle || source.archived || source.conversationId !== conversationId || !local || !projectHasWorker(source, input.targetBotId))) {
         throw new HubError("project_bot_not_found", 409);
       }
-      if (source) handoffProject = { projectId: source.id, ownerId: userId };
       if (!local) return;
       if (projects.some(item => item.botId === input.targetBotId)) throw new HubError("project_workflow_required", 409);
       if ((!dedicatedTitle && input.sourceBotId === input.targetBotId) || !await this.store.db.get("SELECT 1 FROM bots b JOIN managed_bots m ON m.bot_id=b.id WHERE b.id=? AND m.owner_id=? AND b.deleted_at IS NULL AND COALESCE(b.role,'') NOT IN ('dispatcher','worker')", [input.targetBotId, userId])) throw new HubError("bot_forbidden", 403);
@@ -415,34 +412,11 @@ export class BotMessages {
     const resolved = botMessageTargetSchema.parse(await this.local({ ...target, operation: "resolve", ...(previous ? { conversation: previous } : {}), data: dedicatedTitle && !previous ? { newConversation: dedicatedTitle, origin: "project-node" } : {} }, input.sourceBotId, sourceGuard, true));
     if (previous && resolved.conversationId !== previous) throw new HubError("bot_message_reply_target_mismatch", 502);
     if (resolved.hostId !== input.targetHostId || resolved.botId !== input.targetBotId) throw new HubError("bot_message_reply_target_mismatch", 502);
-    const onQueued = handoffProject && (async (message: Message) => {
-      if (message.conversationId !== resolved.conversationId || message.botSource?.requestId !== input.requestId
-        || message.botSource.botId !== input.sourceBotId) throw new HubError("bot_message_reply_target_mismatch", 502);
-      await this.put(`project-workflow-input:v1:${message.id}`, {
-        ...handoffProject, handoff: { messageId: message.id, requestId: input.requestId },
-      });
-    });
     const result = agentHandoffReceiptSchema.parse(await this.local({ ...target, operation: "send", conversation: resolved.conversationId,
-      data: { text: input.text, attachments: [], delivery: "queue" } }, input.sourceBotId, sourceGuard, true, conversationId, onQueued));
+      data: { text: input.text, attachments: [], delivery: "queue" } }, input.sourceBotId, sourceGuard, true, conversationId));
     if (result.hostId !== resolved.hostId || result.botId !== resolved.botId || result.conversationId !== resolved.conversationId || result.requestId !== input.requestId)
       throw new HubError("bot_message_reply_target_mismatch", 502);
     return result;
-  }
-
-  async recoverProjectInputInTransaction(messageId: string) {
-    const input = await this.store.db.get<{ owner_id: string; conversation_id: string; bot_source_json: string }>(
-      `SELECT c.owner_id,m.conversation_id,m.bot_source_json FROM messages m JOIN conversations c ON c.id=m.conversation_id
-       WHERE m.id=? AND m.bot_source_json IS NOT NULL`, [messageId]);
-    if (!input) return;
-    const source = botSourceSchema.parse(JSON.parse(input.bot_source_json));
-    const project = (await workflowProjects(this.store, input.owner_id)).find(item => item.botId === source.botId);
-    if (!project) return;
-    const binding = { projectId: project.id, ownerId: input.owner_id };
-    const trace = await this.memo<OutgoingTrace>(traceKey(project.conversationId, source.botId, source.requestId));
-    if (!trace || trace.crossHost || trace.sourceBotId !== source.botId || trace.requestId !== source.requestId
-      || trace.targetConversationId !== input.conversation_id || trace.targetMessageId !== messageId
-      || !trace.targetBotId || !projectHasWorker(project, trace.targetBotId)) return binding;
-    return { ...binding, handoff: { messageId, requestId: source.requestId } };
   }
 
   async findHandoffReceipt(userId: string, conversationId: string, sourceBotId: string, requestId: string, guard: Guard) {
@@ -499,7 +473,7 @@ export class BotMessages {
     if (target) await stop(target.botId, target.conversation, target.message);
   }
 
-  async local(raw: unknown, sourceBot: string, guard: Guard, operator = false, handoffConversationId?: string, onQueued?: DeliveryContext["onQueued"]): Promise<unknown> {
+  async local(raw: unknown, sourceBot: string, guard: Guard, operator = false, handoffConversationId?: string): Promise<unknown> {
     let requestId = "invalid";
     try {
       const input = botLocalRequestSchema.parse(raw); requestId = input.requestId;
@@ -567,7 +541,7 @@ export class BotMessages {
       // Local delivery can recheck the source in the same target transaction.
       // Remote delivery checks before exchange; a sent request is uncertain,
       // not automatically cancelled or retransmitted when its source ends.
-      let result = host.publicKey === this.auth.publicKey ? await this.receive(signed, passport.method, passport.path, body, admit, undefined, onQueued) : await this.exchange(host as NetworkHost, signed, body);
+      let result = host.publicKey === this.auth.publicKey ? await this.receive(signed, passport.method, passport.path, body, admit) : await this.exchange(host as NetworkHost, signed, body);
       if (input.operation === "resolve") {
         const parsed = botMessageTargetSchema.safeParse(result);
         if (!parsed.success) throw new HubError("bot_message_reply_invalid", 502);
@@ -630,7 +604,7 @@ export class BotMessages {
       await this.store.db.serial(() => this.allowed(passport, bot.id, peerEpoch));
       return { signed, bot, peerEpoch };
   }
-  async receive(raw: unknown, method: string, path: string, body: Buffer, localAdmission?: Guard, expectedEpoch?: string, onQueued?: DeliveryContext["onQueued"]): Promise<unknown> {
+  async receive(raw: unknown, method: string, path: string, body: Buffer, localAdmission?: Guard, expectedEpoch?: string): Promise<unknown> {
     let p: BotPassport | undefined;
     try {
       const { signed, bot, peerEpoch } = await this.authorizePassport(raw, method, path, expectedEpoch);
@@ -746,7 +720,7 @@ export class BotMessages {
         const content = hashSecret(networkCanonical({ bot: bot.id, conversation: target.conversationId, ...input }));
         // Without `delivery` this stays the legacy path below, unless this
         // request ID already asked to steer: its replay reports that outcome.
-        const context: DeliveryContext = { onQueued, p, bot, target, input, delivery: delivery ?? "queue", key, content, clientMsgId: `bm_${hashSecret(key)}`, scope, attachmentGuard: id => attachmentGuard(id), guard, validate };
+        const context: DeliveryContext = { p, bot, target, input, delivery: delivery ?? "queue", key, content, clientMsgId: `bm_${hashSecret(key)}`, scope, attachmentGuard: id => attachmentGuard(id), guard, validate };
         // A failed lookup keeps the legacy path; it only adds replay of a steer request.
         if (delivery || await this.priorSteerRequest(key).catch(() => false)) return await this.deliver(context);
         try {
@@ -763,7 +737,7 @@ export class BotMessages {
             await this.put(rateKey, [...times, Date.now()]); await this.put(key, { content, at: Date.now() });
           }
           await this.store.db.run("INSERT INTO audit_log(at,actor,kind,detail_json) VALUES(?,?,?,?)", [Date.now(), passport.source.botId, "bot-message.send", JSON.stringify({ ...target, requestId: passport.source.requestId, duplicate: !!old, sourceHost: passport.source.hostId, hops: passport.source.hops })]);
-        }, onQueued);
+        });
         await validate(); return { ...target, requestId: p.source.requestId, messageId: result.message.id, duplicate: result.duplicate, status: "queued" };
         } catch (error) {
           // The same request ID was just created as a steer by a concurrent call: report that record.
@@ -886,7 +860,7 @@ export class BotMessages {
       await this.auditSendInTransaction(c, !!old, reason ? { fallback: reason } : {});
     };
     let result: { message: Message; duplicate: boolean };
-    try { result = reason ? await this.store.sendMessageWithNotice("owner", input, steerFallbackNotice(c.bot.id, reason), admit) : await this.store.sendMessage("owner", input, admit, c.onQueued); }
+    try { result = reason ? await this.store.sendMessageWithNotice("owner", input, steerFallbackNotice(c.bot.id, reason), admit) : await this.store.sendMessage("owner", input, admit); }
     catch (error) {
       // A concurrent call with this request ID created its steer record first: report that one.
       if (error instanceof HubError && error.code === "idempotency_conflict" && await this.priorSteerRequest(c.key)) return this.deliver(c);

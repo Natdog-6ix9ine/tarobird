@@ -45,8 +45,6 @@ beforeEach(async () => {
     catalogStatus: "ready",
   }));
   await mkdir(stateDir, { recursive: true });
-  const workflows = HubServer.prototype as unknown as { startAgentWorkflows?: () => void };
-  if (typeof workflows.startAgentWorkflows === "function") vi.spyOn(workflows, "startAgentWorkflows").mockImplementation(() => {});
   hub = await HubServer.start({ stateDir, managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
 }, 30_000);
 

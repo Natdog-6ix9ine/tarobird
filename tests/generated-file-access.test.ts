@@ -4,11 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import AdmZip from "adm-zip";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { projectFlowCommandSchema, projectFlowsSchema } from "../src/client-protocol/projects.js";
-import { AgentWorkflows } from "../src/hub/agent-workflow.js";
 import { HubAttachments } from "../src/hub/attachments.js";
 import { deviceProof, HubAuth } from "../src/hub/auth.js";
-import { messageHostId, type BotMessages } from "../src/hub/bot-messages.js";
 import { generatedFile } from "../src/hub/generated-files.js";
 import { desktopControllerMarkerKey } from "../src/hub/local-controller.js";
 import { Projects } from "../src/hub/projects.js";
@@ -33,9 +30,7 @@ beforeEach(async () => {
   const store = await HubStore.open(state);
   const auth = await HubAuth.open(store, state);
   const attachments = new HubAttachments(store, state); await attachments.initialize();
-  const messages = { trustedWorkspace: true, handoffGuard: () => validate, handoff: vi.fn(),
-    waitHandoff: async () => ({ status: "completed", text: "Approved" }) } as unknown as BotMessages;
-  host = { store, attachments, auth, projects: new Projects(store, state), agentWorkflows: new AgentWorkflows(store, messages, validate) };
+  host = { store, attachments, auth, projects: new Projects(store, state) };
   await store.db.run("INSERT INTO bots(id,name,secret_hash,engine) VALUES('source','Source','test','codex')");
   await store.db.run("INSERT INTO devices(id,user_id,name,platform,public_key,revoked,created_at,last_seen) VALUES('desktop','owner','Fixture','web','key',0,0,0)");
   await store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [desktopControllerMarkerKey("desktop"), JSON.stringify({ id: "desktop", publicKey: "key" })]);
@@ -47,19 +42,27 @@ afterEach(async () => {
 });
 
 async function workflow() {
-  const project = await host.projects.create("owner", { requestId: "fixture", name: "Fixture", folders: [workspace], engine: "codex" },
+  const project = await host.projects.create("owner", { requestId: "fixture", name: "Fixture", folders: [workspace], engine: "claude" },
     { engineAvailable: () => true, create: async () => ({ id: "source" }) as never }, validate);
-  project.executorId = "worker";
-  const key = messageHostId(host.auth.publicKey);
-  await host.agentWorkflows.projectRuns("owner", project, validate, key, projectFlowCommandSchema.parse({
-    action: "start", requestId: "run", name: "Demo", text: "Test", steps: [{ instruction: "Write" }],
-  }));
-  const nested = path.join(workspace, "notes"); await mkdir(nested);
+  const rootFolder = project.folders[0] ?? workspace;
+  const runId = "flow_0123456789abcdef";
+  const dir = path.join(rootFolder, "workflow-outputs", "demo");
+  await mkdir(path.join(dir, "节点"), { recursive: true });
+  await writeFile(path.join(dir, "最终结果.md"), "Approved");
+  await writeFile(path.join(dir, "运行记录.json"), "{}");
+  await writeFile(path.join(dir, "节点", "01-Write.md"), "written");
+  const nested = path.join(workspace, "notes"); await mkdir(nested, { recursive: true });
   const file = path.join(nested, "report.md"); await writeFile(file, "verified");
-  await host.agentWorkflows.tick(); await host.agentWorkflows.tick();
-  const flow = projectFlowsSchema.parse(await host.agentWorkflows.projectRuns("owner", project, validate, key)).items[0]!;
-  expect(flow.artifacts?.files).toEqual(["notes/report.md"]);
-  return { file, dir: flow.artifacts!.dir!, request: { projectId: project.id, runId: flow.id, revision: flow.revision, target: 0 } };
+  const run = {
+    id: runId, ownerId: "owner", state: "completed", revision: 1, createdAt: 1, finishedAt: 2,
+    text: "Test", config: { name: "Demo", sourceBotId: "source", steps: [{ targetHostId: "local", targetBotId: "source", instruction: "Write" }] },
+    graph: { nodes: [{ id: "n1", title: "Write" }], edges: [] },
+    artifacts: { dir, files: ["notes/report.md"], fileStatuses: ["added"] },
+  };
+  await host.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [
+    `agent-workflow:conversation:${project.conversationId}:${runId}`, JSON.stringify({ run }),
+  ]);
+  return { file, dir, request: { projectId: project.id, runId, revision: 1, target: 0 } };
 }
 
 it("opens only authorized run-relative changes, result, record and directory, without exporting bytes", async () => {

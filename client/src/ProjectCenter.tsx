@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Archive, Bot, ChevronRight, Folder, Pin, Plus } from "lucide-react";
-import { PROJECT_DUPLICATE_ERROR, PROJECT_DUPLICATE_MESSAGE, projectSchema, type Project, type ProjectEdit } from "../../src/client-protocol/projects.js";
+import { projectSchema, type Project, type ProjectEdit } from "../../src/client-protocol/projects.js";
 import { useProjectDirectory } from "./teamwork/ProjectDirectory.js";
 import type { BotCatalog } from "../../src/client-protocol/bots.js";
 import { permissionOptions, type PermissionChoice, type PermissionOption } from "../../src/state/permission-options.js";
@@ -155,7 +155,6 @@ export function projectActionError(reason: unknown): string {
   if (reason instanceof HubHttpError && reason.code === "model_catalog_unavailable") return t("暂时无法读取模型列表，请稍后重试或改选其他引擎。");
   if (reason instanceof HubHttpError && reason.code === "project_bot_conflict") return t("这个 Bot 已加入工程或名称重复，请检查工程 Bot 名单。");
   if (reason instanceof HubHttpError && reason.code === "project_bot_not_found") return t("所选 Bot 已不可用，请重新选择或清除审批 Bot。");
-  if (reason instanceof HubHttpError && reason.code === PROJECT_DUPLICATE_ERROR) return PROJECT_DUPLICATE_MESSAGE;
   return t("操作未确认。请检查连接，再重试原操作。");
 }
 
