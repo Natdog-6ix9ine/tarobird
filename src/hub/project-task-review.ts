@@ -72,6 +72,29 @@ function claudeShellInput(toolName: string, input: Record<string, unknown>): She
   return { ok: true, command };
 }
 
+const codexInputKeys = new Set(["method", "raw", "command", "reason", "itemId", "turnId", "cwd"]);
+const codexRequestKeys = new Set(["kind", "threadId", "turnId", "itemId", "approvalId", "startedAtMs", "environmentId", "reason", "command", "cwd",
+  "commandActions", "proposedExecpolicyAmendment", "availableDecisions"]);
+/** Only the system's own shells: a program of the same name elsewhere could be anything. */
+const codexShell = /^(?:"?(?:[a-z]:\\+Windows\\+System32\\+WindowsPowerShell\\+v1\.0\\+powershell\.exe|[a-z]:\\+Program Files\\+PowerShell\\+7\\+pwsh\.exe)"?(?: -NoProfile)? -Command|(?:\/usr)?\/bin\/(?:ba|z)?sh -l?c) (?:'([^']*)'|([\w./:=@-]+))$/i;
+const consoleEncoding = /^\[Console\]::OutputEncoding\s*=\s*(?:\[System\.Text\.UTF8Encoding\]::new\(\$false\)|\[System\.Text\.Encoding\]::UTF8)\s*[;\n]\s*/i;
+
+/** Codex wraps the command in a shell and may set the output encoding and pass on the exit code. A request for anything else goes to the owner. */
+function codexShellInput(toolName: string, input: Record<string, unknown>): ShellCheck {
+  const unsupported = { ok: false, reason: "This is not a supported one-time shell approval." } as const;
+  const { method, raw, command, cwd } = input;
+  if (toolName !== "Codex command approval" || method !== "item/commandExecution/requestApproval" || typeof command !== "string" || typeof cwd !== "string"
+    || !raw || typeof raw !== "object" || Array.isArray(raw)) return unsupported;
+  const request = raw as Record<string, unknown>;
+  const unknown = (value: Record<string, unknown>, known: Set<string>) => Object.entries(value).some(([key, item]) => item !== null && !known.has(key));
+  if (unknown(input, codexInputKeys) || unknown(request, codexRequestKeys) || request.command !== command || request.cwd !== cwd
+    || (request.kind !== undefined && request.kind !== "command")) return unsupported;
+  const match = codexShell.exec(command);
+  if (!match) return { ok: false, reason: "This command requires an owner decision." };
+  const script = (match[1] ?? match[2]!).replaceAll("\r\n", "\n").trim();
+  return { ok: true, command: script.replace(consoleEncoding, "").replace(/\s*[;\n]\s*exit \$LASTEXITCODE$/i, "").trim() };
+}
+
 function requiresOwner(input: string): boolean {
   // Merging stderr into stdout and showing only some lines of the output change nothing about what the command does.
   const command = input.replace(/\s*\|\s*Select-Object\s+-(?:First|Last)\s+\d{1,5}\s*$/i, "").replace(/\s+2>&1\s*$/, "");
@@ -132,14 +155,16 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     if (!card) return ownerResult("This card is not an active one-time tool approval.");
     const evidence = card.evidence;
     if (!evidence) return ownerResult("The tool approval evidence is incomplete.");
-    if (evidence.secretDetected) return ownerResult("The tool approval may contain sensitive information.");
+    if (evidence.secretDetected) return ownerResult(evidence.secretValue ? "The tool approval may contain sensitive information." : "The tool approval mentions sensitive terms.");
     if (evidence.preTruncated) return ownerResult("The review evidence was truncated.");
     if (!card.value.projectCommand || card.value.projectCommand !== evidence.command) return ownerResult("The card does not match the requested operation.");
     const worker = await resolveWorkerSnapshot(store, owner, task.botId, stateDir);
     if (!worker) return ownerResult(unavailable);
     const shell = worker.engine === "claude"
       ? claudeShellInput(evidence.toolName, evidence.input)
-      : dshShellInput(evidence.toolName, evidence.input);
+      : worker.engine === "codex"
+        ? codexShellInput(evidence.toolName, evidence.input)
+        : dshShellInput(evidence.toolName, evidence.input);
     if (!shell.ok) return ownerResult(shell.reason);
     if (requiresOwner(shell.command)) return ownerResult("This command requires an owner decision.");
 

@@ -225,7 +225,7 @@ it("creates mixed engines per role and reads each needed catalogue once", async 
   const creatorPersona = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.roles!.creator)), "utf8");
   expect(creatorPersona).toContain('"engine":"codex","model":""');
   const executorPersona = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.roles!.executor)), "utf8");
-  expect(executorPersona).toContain("遵循当前引擎的权限和审批方式");
+  expect(executorPersona).toContain("申请在沙箱外把同一条命令原样重跑一次");
   expect(executorPersona).not.toContain("sandbox_permissions");
   expect(executorPersona).not.toContain("运行命令需要批准");
 });
@@ -444,7 +444,8 @@ it("only appends task rules for the engine of the Bot receiving the task", () =>
   expect(claude).not.toContain("sandbox_permissions");
   expect(claude).not.toContain("danger-full-access");
   const codex = projectTaskRules("codex");
-  expect(codex).toContain("遵循当前引擎的权限和审批方式");
+  expect(codex).toContain("申请在沙箱外把同一条命令原样重跑一次");
+  expect(projectTaskRules("kimi")).toContain("遵循当前引擎的权限和审批方式");
   expect(codex).not.toContain("sandbox_permissions");
   expect(codex).not.toContain("运行命令需要批准");
   expect(PROJECT_FRAMEWORK_PERSONAS.executor).toContain(deepseek);

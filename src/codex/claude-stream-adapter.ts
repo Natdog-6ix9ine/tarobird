@@ -1182,6 +1182,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
   private readonly childEnv: NodeJS.ProcessEnv;
   private readonly spawnClaude: SpawnClaude;
   private readonly instructionsPath: string | undefined;
+  private readonly ownInstructionsPath: string | undefined;
   private readonly configPath: string | undefined;
   private readonly workspacePath: string | undefined;
   private readonly idleWorkerTtlMs: number;
@@ -1231,6 +1232,8 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       childEnv?: NodeJS.ProcessEnv;
       spawnFn?: SpawnClaude;
       instructionsPath?: string;
+      /** The Bot's own instructions file. Turns point to it, so reading it needs no approval. */
+      ownInstructionsPath?: string;
       configPath?: string;
       recoveryStatePath?: string;
       /** Per-session cost baselines (see ClaudeSessionUsage); in memory when absent. */
@@ -1270,6 +1273,7 @@ export class ClaudeStreamAdapter implements CodexAdapter {
     this.spawnClaude = options?.spawnFn ?? (spawnEngine as unknown as SpawnClaude);
     this.platform = options?.platform ?? process.platform;
     this.instructionsPath = options?.instructionsPath;
+    this.ownInstructionsPath = options?.ownInstructionsPath;
     this.configPath = options?.configPath;
     this.turnRecovery = new ClaudeTurnRecovery(options?.recoveryStatePath);
     this.sessionUsage = new ClaudeSessionUsage(options?.usageStatePath);
@@ -3640,8 +3644,8 @@ export class ClaudeStreamAdapter implements CodexAdapter {
 
   private readsOwnInstructions(request: EngineApprovalRequest): boolean {
     const file = (request.toolInput as { file_path?: unknown } | null)?.file_path;
-    return Boolean(this.instructionsPath) && request.toolName === "Read" && typeof file === "string" && path.isAbsolute(file)
-      && path.resolve(file) === path.resolve(this.instructionsPath!);
+    return Boolean(this.ownInstructionsPath) && request.toolName === "Read" && typeof file === "string" && path.isAbsolute(file)
+      && path.resolve(file) === path.resolve(this.ownInstructionsPath!);
   }
 
   private async handleControlRequest(worker: ClaudeWorker, parsed: ClaudeStreamEvent): Promise<void> {
@@ -3709,9 +3713,9 @@ export class ClaudeStreamAdapter implements CodexAdapter {
       return;
     }
     // Every turn tells the Bot to read its own instructions file, which lies outside
-    // the working folder. The same text is already in its prompt, so do not ask a person.
+    // the working folder. It holds nothing but the Bot's own rules, so do not ask a person.
     if (!childRequest && this.readsOwnInstructions(request)) {
-      const info = await lstat(this.instructionsPath!).catch(() => undefined);
+      const info = await lstat(this.ownInstructionsPath!).catch(() => undefined);
       if (info?.isFile() && !info.isSymbolicLink()) {
         this.writeJson(worker, { type: "control_response", response: { subtype: "success", request_id: requestId, response: renderPermissionResponse({ behavior: "allow" }, toolInput) } });
         return;

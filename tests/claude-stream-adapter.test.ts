@@ -1169,7 +1169,7 @@ describe("ClaudeStreamAdapter", () => {
     try {
       const { children, spawnFn } = createSpawnHarness();
       const approvalRequest = vi.fn().mockResolvedValue({ behavior: "deny" });
-      const adapter = new ClaudeStreamAdapter("claude", { spawnFn, instructionsPath });
+      const adapter = new ClaudeStreamAdapter("claude", { spawnFn, ownInstructionsPath: instructionsPath });
       const resultPromise = adapter.sendUserMessage("telegram-12345", { text: "Work", files: [], onApprovalRequest: approvalRequest });
       await waitFor(() => children.length === 1 && children[0].stdin.lines.length === 1);
       children[0].stdout.emitData('{"type":"system","subtype":"init","session_id":"session-123"}\n');

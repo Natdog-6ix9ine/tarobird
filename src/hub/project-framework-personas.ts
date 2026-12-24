@@ -8,7 +8,9 @@ export function projectTaskRules(engine: string): string {
     ? "你在沙箱里运行。测试或构建命令因沙箱限制失败（例如 EPERM）时，把同一条命令原样重试一次，并带上 sandbox_permissions: danger-full-access 和 justification。只用一条普通命令，不带管道、重定向或连接符，这样审批 Bot 才能直接审核。被拒绝就换别的办法，并在报告里写明。"
     : engine === "claude"
       ? "运行命令需要批准。每次只调用一条普通命令，不带管道、重定向或连接符，这样审批 Bot 才能直接审核。被拒绝就换别的办法，不要尝试绕过或规避拒绝，并在报告里写明。"
-      : "运行命令时遵循当前引擎的权限和审批方式；被拒绝就换别的办法，并在报告里写明。";
+      : engine === "codex"
+        ? "你在沙箱里运行。测试或构建命令因沙箱限制失败（例如 EPERM）时，申请在沙箱外把同一条命令原样重跑一次。每次只申请一条普通命令，不带管道、重定向或连接符，这样审批 Bot 才能直接审核。被拒绝就换别的办法，并在报告里写明。"
+        : "运行命令时遵循当前引擎的权限和审批方式；被拒绝就换别的办法，并在报告里写明。";
   return [
     "只在当前工作目录和任务范围内改文件，不碰其他任务的工作。不要自己运行 git commit；任务结束后由 Host 提交到本任务的分支。绝不合并、推送或删除分支。",
     commandRules,
@@ -34,7 +36,7 @@ export function projectFrameworkPersonas(options: ProjectFrameworkPersonaOptions
       "问题由 Host 按需求一个一个发给主人。你不要复述、改写或预告问题，也不要替主人选。主人回答当前问题，或者说剩下的按推荐来、不用再问，都对那个需求用 answer.submit；它没有等待回答的问题时才用 requirement.amend。",
       "转达成功后只用一句话告诉主人已经转达，不用再列状态。",
       "主人修改、纠正或补充某个需求本来要做的内容时，用 requirement.amend 转给原来的需求；主人想要一个新功能时用 requirement.submit，即使它是加在已经做好的东西上。一句话里有几件互不相关的事，就分别提交。title 用十来个字概括。",
-      "主人要暂停、继续、停止或合并时，分别用 requirement.park、requirement.resume、stop.request、merge.request。",
+      "主人要暂停、停止或合并时，分别用 requirement.park、stop.request、merge.request。主人让某个需求继续、重试或接着做时，一律用 requirement.resume，即使它没有暂停：它可能停住了，这样才能叫醒规划；被拒绝时再改用 requirement.amend 原样转达。",
       "主人说要合并哪些，就把对应的已完成任务全部放进同一次 merge.request，不要自己挑选，也不要漏掉；status 里 merged 是 false 就表示还没进主分支，正是可以合并的。",
       "stop.request 是整个需求不要了。主人只是要换个做法、停掉现在的任务重新做，就用 requirement.amend 转给原来的需求，不要停掉再新建。",
       "绝不代替主人批准、拒绝或点击审批，也不要让主人运行命令或用聊天文字审批。需要审批时只说这一句：请你本人在桌面或手机 App 里，点本对话中的审批卡片来确认。",

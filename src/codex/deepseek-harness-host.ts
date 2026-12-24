@@ -106,7 +106,8 @@ export interface DeepSeekHarnessSearchMcp {
 }
 
 const WEB_ARGS = ["web", "--no-open", "--host", "127.0.0.1", "--port", "0"];
-const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
+// A failed start is reported at once; this only bounds a slow one, and a busy PC needs well over 15 seconds.
+const DEFAULT_STARTUP_TIMEOUT_MS = 90_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 2_000;
 const DEFAULT_RESTART_DELAY_MS = 500;
 const MAX_RESTART_DELAY_MS = 30_000;
@@ -338,7 +339,7 @@ export class DeepSeekHarnessHost {
     try {
       const baseUrl = await waitForStartupUrl(
         child,
-        this.options.startupTimeoutMs ?? (process.env.TAROBIRD_LIVE_CHECK === "approval" ? 90_000 : DEFAULT_STARTUP_TIMEOUT_MS),
+        this.options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
       );
       if (this.closing || generation !== this.generation) {
         throw new Error("DeepSeek Harness host closed during startup");

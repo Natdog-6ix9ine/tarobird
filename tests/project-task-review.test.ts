@@ -200,6 +200,21 @@ it.each(["npm run build", "npm ci", "node node_modules/vitest/vitest.mjs run"])(
   expect(handoff).toHaveBeenCalledTimes(1);
 });
 
+it("does not take the engine's own session ids for a key", async () => {
+  const ids = { threadId: "01a2a5e9-ac99-7243-b7ac-67f5ec929e40", turnId: "01a2a5e9-cab7-74c0-b756-6b1ee7cb3256", itemId: "call_i90hLTRVohar1qXIpp169Rp7" };
+  await card({ raw: { kind: "command", ...ids }, ...ids });
+  expect(await review()).toEqual({ state: "pending" });
+});
+
+it.each([["Contains a password.", "The tool approval mentions sensitive terms."],
+  ["Use sk-abcdef123456", "The tool approval may contain sensitive information."],
+  ["Thread 01a2a5e9-ac99-7243-b7ac-67f5ec929e40", "The tool approval may contain sensitive information."]])(
+  "tells a sensitive word from a value: %s", async (justification, reason) => {
+    await card({ justification });
+    expect(await review()).toMatchObject({ state: "owner", reason });
+    expect(handoff).not.toHaveBeenCalled();
+  });
+
 it.each(["question", "secret", "truncated", "manual", "no reviewer", "outside worktree"])("skips the reviewer for %s", async reason => {
   if (reason === "question") await card({ question: true });
   if (reason === "secret") await card({ justification: "Contains a password." });
@@ -330,6 +345,58 @@ it("accepts Claude PowerShell as a one-time shell card and optional description"
   await claudeCard({ tool: "PowerShell", command: "npm test" });
   expect(await review()).toEqual({ state: "pending" });
   expect(handoff).toHaveBeenCalledTimes(1);
+});
+
+const powershell = (script: string) => `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '${script}'`;
+
+async function codexCard(command: string, options: { cwd?: string; request?: Record<string, unknown> } = {}) {
+  const cwd = options.cwd ?? worktree, itemId = "call_i90hLTRVohar1qXIpp169Rp7", turnId = "01a2a5e9-cab7-74c0-b756-6b1ee7cb3256";
+  const raw = { kind: "command", threadId: "01a2a5e9-ac99-7243-b7ac-67f5ec929e40", turnId, itemId, environmentId: "local",
+    reason: "The sandbox blocks child processes.", command, cwd, availableDecisions: ["accept", "cancel"], ...options.request };
+  await claudeCard({ tool: "Codex command approval", command, extra: { method: "item/commandExecution/requestApproval", raw, reason: raw.reason, itemId, turnId, cwd } });
+}
+
+it.each([
+  powershell("node --test"),
+  powershell("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\nnode --test\nexit $LASTEXITCODE"),
+  powershell("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; npm test"),
+  "/bin/bash -lc 'npm test'",
+])("lets the approval Bot review Codex command %j", async command => {
+  await setEngine("codex");
+  await codexCard(command);
+  expect(await review()).toEqual({ state: "pending" });
+  expect(handoff).toHaveBeenCalledTimes(1);
+  expect(await review()).toEqual({ state: "pending" });
+  expect((await action()).params.value).toMatchObject({ decision: "allow_once", projectAuto: true });
+});
+
+it.each([
+  powershell("node --test\nRemove-Item out.txt"),
+  powershell("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\nnode --test; git push\nexit $LASTEXITCODE"),
+  powershell("[Console]::OutputEncoding = (whoami)\nnode --test"),
+  powershell("git push"),
+  powershell("node ../run.js"),
+  powershell("exit $LASTEXITCODE"),
+  "C:\\tools\\powershell.exe -Command 'node --test'",
+  `${powershell("node --test")} 'git push'`,
+  "node --test",
+])("sends Codex command %j to the owner", async command => {
+  await setEngine("codex");
+  await codexCard(command);
+  expect(await review()).toEqual({ state: "owner", reason: "This command requires an owner decision." });
+  expect(handoff).not.toHaveBeenCalled();
+});
+
+it("sends a Codex request for more than one command in its own worktree to the owner", async () => {
+  await setEngine("codex");
+  const command = powershell("node --test"), reason = "This is not a supported one-time shell approval.";
+  await codexCard(command, { request: { additionalPermissions: { network: true } } });
+  expect(await review()).toEqual({ state: "owner", reason });
+  await codexCard(command, { request: { command: powershell("git push") } });
+  expect(await review()).toEqual({ state: "owner", reason });
+  await codexCard(command, { cwd: path.dirname(worktree) });
+  expect(await review()).toEqual({ state: "owner", reason: "The command or task context cannot be bound to this task's own worktree." });
+  expect(handoff).not.toHaveBeenCalled();
 });
 
 it("lets the reviewer deny a Claude Bash card and returns its reason and risk to the owner", async () => {

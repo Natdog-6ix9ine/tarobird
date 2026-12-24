@@ -48,6 +48,7 @@ const reviewReasons: Record<string, string> = {
   "This card is not an active one-time tool approval.": "这不是一次性的命令审批，审批 Bot 不能代为决定。",
   "The tool approval evidence is incomplete.": "审批信息不完整。",
   "The tool approval may contain sensitive information.": "内容可能含有密钥等敏感信息。",
+  "The tool approval mentions sensitive terms.": "内容提到了密码、令牌一类的词，请你看一下再决定。",
   "The review evidence was truncated.": "内容太长，审批 Bot 看不到完整信息。",
   "The card does not match the requested operation.": "审批卡片和实际操作对不上。",
   "This is not a supported shell sandbox escalation.": "这类操作不在审批 Bot 的处理范围内。",

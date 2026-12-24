@@ -335,12 +335,15 @@ export class ProjectLedger {
         const { requirementId } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         const requirement = await this.requirement(projectId, requirementId);
         const park = operation === "requirement.park";
-        if (park ? !["planning", "clarifying", "ready"].includes(requirement.status) : requirement.status !== "parked") return conflict("project_requirement_state_conflict");
-        await this.updateRequirement(requirementId, park ? "parked" : requirement.spec === undefined ? "planning" : "ready");
+        const open = ["planning", "clarifying", "ready"].includes(requirement.status);
+        // "Continue" also wakes a requirement that stopped without being parked. One that waits for an answer needs the answer instead.
+        if (park ? !open : requirement.status !== "parked" && (!open
+          || await this.db.get("SELECT 1 FROM sa2_questions WHERE requirement_id=? AND status='asked'", [requirementId]))) return conflict("project_requirement_state_conflict");
+        await this.updateRequirement(requirementId, park ? "parked" : open ? requirement.status : requirement.spec === undefined ? "planning" : "ready");
         if (park) {
           await this.withdraw(requirementId);
           await this.dropReviewNotices(requirementId);
-        } else await this.notice(projectId, `resume_${requirementId}_${rev.revision}`, "planning", "主人恢复了这个需求。请重新查看当前状态，再继续。", requirementId);
+        } else await this.notice(projectId, `resume_${requirementId}_${rev.revision}`, "planning", "主人让这个需求继续。请重新查看当前状态，再推进下一步。", requirementId);
         return changed({ requirement: await this.requirement(projectId, requirementId) });
       }
       case "clarify.request": {
@@ -988,7 +991,7 @@ export class ProjectLedger {
       if (!last) return;
       if (inputs.length > MAX_NUDGES && inputs.slice(0, MAX_NUDGES).every(input => blocksText(JSON.parse(input.blocks_json) as Block[]) === NUDGE)) {
         await this.notice(project.id, `stalled_${last.id}`, "owner",
-          `${requirementLabel(requirement.seq)}「${requirement.title}」停住了：${last.bot_id === project.roles.planning ? "规划" : "需求"} Bot 连续几轮没有推进。你可以补充一句要求让它继续，或者让我停止这个需求。`);
+          `${requirementLabel(requirement.seq)}「${requirement.title}」停住了：${last.bot_id === project.roles.planning ? "规划" : "需求"} Bot 连续几轮没有推进。回复“继续”就会重新开始，也可以补充要求，或者让我停止这个需求。`);
         return;
       }
       await this.sendToBot(project, source, last.conversation_id, last.bot_id, `sa2_nudge_${last.id}`, NUDGE, events);

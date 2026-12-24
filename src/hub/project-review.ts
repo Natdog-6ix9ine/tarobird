@@ -171,6 +171,12 @@ export function withoutOwnPath(json: string, ownPath: string | undefined) {
   return json.replaceAll(escaped(ownPath), "<worktree>").replaceAll(escaped(ownPath.replaceAll("\\", "/")), "<worktree>");
 }
 
+const ENGINE_ID_KEYS = new Set(["threadId", "turnId", "itemId", "approvalId", "sessionId", "requestId", "callId", "toolUseId", "toolCallId"]);
+const ENGINE_ID = /^(?:[a-z]+_)?(?:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|[\da-z]{8,64})$/i;
+
+/** The engine adds its own session and call ids to a card. They look like a key but the Bot does not write them. */
+const withoutEngineIds = (key: string, value: unknown) => ENGINE_ID_KEYS.has(key) && typeof value === "string" && ENGINE_ID.test(value) ? "<id>" : value;
+
 function reviewDetail(elements: CardElement[], ownPath?: string) {
   const markdown = elements.find(element => element.type === "markdown")?.text;
   const request = markdown && parseApprovalInput(markdown);
@@ -183,9 +189,11 @@ function reviewDetail(elements: CardElement[], ownPath?: string) {
   if (!fields.length) return;
   const rawPayload = { toolRequest: { tool: tool.trim(), input } };
   const fullJson = JSON.stringify(rawPayload);
-  if (hasSecretLikeContent(withoutOwnPath(fullJson, ownPath))) {
+  const checked = withoutOwnPath(JSON.stringify(rawPayload, withoutEngineIds), ownPath);
+  if (hasSecretLikeContent(checked)) {
     return {
       secretDetected: true as const,
+      secretValue: hasSecretValue(checked),
       evidenceDigest: sha256(fullJson),
       command: projectApprovalCommand(tool, input),
     };

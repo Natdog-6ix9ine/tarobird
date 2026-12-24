@@ -355,7 +355,7 @@ it("uses task rules for the engine of the Bot receiving each task", async () => 
   expect(claudeText).not.toContain("sandbox_permissions");
   const codexText = await input(codexTask!);
   expect(codexText).toContain("执行规则");
-  expect(codexText).toContain("遵循当前引擎的权限和审批方式");
+  expect(codexText).toContain("申请在沙箱外把同一条命令原样重跑一次");
   expect(codexText).not.toContain("sandbox_permissions");
   expect(codexText).not.toContain("运行命令需要批准");
 });
@@ -585,6 +585,19 @@ it("reminds a router whose turn ended without progress, then tells the owner onc
   }
   expect(inputs.size).toBe(3);
   expect((await ownerNotices()).filter(text => text.includes("停住了"))).toHaveLength(1);
+  const stalled = await latestInput("planner", conversation);
+  await call("sa", home, await ownerText("Continue"), "requirement.resume", { requirementId: submitted.saved.id });
+  await ledger.sweep();
+  expect(await latestInput("planner", conversation)).not.toBe(stalled);
+  expect((await state(submitted.context)).requirements[0]).toMatchObject({ status: "planning" });
+});
+
+it("asks for the answer instead of waking a requirement that waits for its owner", async () => {
+  const submitted = await submit("Waiting");
+  await (await submitted.clarify())("Which one?");
+  await ledger.sweep();
+  await expect(call("sa", home, await ownerText("Continue"), "requirement.resume", { requirementId: submitted.saved.id }))
+    .rejects.toMatchObject({ code: "project_requirement_state_conflict" });
 });
 
 it("hands a finished Bot draft to the owner exactly once and retries a missing draft", async () => {

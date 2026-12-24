@@ -423,6 +423,8 @@ describe("engine adapter construction", () => {
       });
 
       expect((result.bridge as any).adapter).toBeInstanceOf(ClaudeStreamAdapter);
+      // Without this the owner gets an approval card for a file every turn points to.
+      expect((result.bridge as any).adapter.ownInstructionsPath).toBe(path.resolve(path.dirname(configPath), "workspace", "AGENTS.md"));
       // Claude bots no longer isolate CLAUDE_CONFIG_DIR — they share the
       // user's ~/.claude/ so OAuth refresh tokens don't race across instances.
       expect((result.bridge as any).adapter.childEnv.CLAUDE_CONFIG_DIR).toBeUndefined();

@@ -21,6 +21,7 @@ import { DeepSeekHarnessAdapter, type DeepSeekHarnessModelSelection } from "../c
 import { DeepSeekHarnessHost } from "../codex/deepseek-harness-host.js";
 import { createNativeSearchMcpPlanner } from "../runtime/native-search-mcp.js";
 import { resolveSearchRouting } from "../runtime/search-routing.js";
+import { botInstructionsPath } from "../runtime/bot-instructions.js";
 import { resolveSearchMcpServerInvocation } from "../../deepseek-harness-plugin/src/search-mcp-server.js";
 import type { CodexAdapter } from "../codex/adapter.js";
 import { AccessStore } from "../state/access-store.js";
@@ -592,6 +593,7 @@ async function createAdapter(
       configPath,
       recoveryStatePath: path.join(config.stateDir, "claude-turn-recovery.json"),
       usageStatePath: path.join(config.stateDir, "claude-session-usage.json"),
+      ownInstructionsPath: botInstructionsPath(config.stateDir),
       workspacePath,
       enableChromeIntegration: runtimeConfig.claudeChrome,
       nativeSearchMcp,
