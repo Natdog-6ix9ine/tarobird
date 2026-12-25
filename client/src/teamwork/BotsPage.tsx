@@ -410,9 +410,9 @@ function sameApproval(left: ProjectApproval, right: ProjectApproval): boolean {
 
 function approvalModeLabel(mode: ProjectApproval["mode"]): string {
   switch (mode) {
-    case "auto": return t("自动审批");
-    case "suggest": return t("仅建议");
-    case "off": return t("全部由你确认");
+    case "auto": return t("审批员决定");
+    case "suggest": return t("审批员只给建议");
+    case "off": return t("全部由我决定");
   }
 }
 

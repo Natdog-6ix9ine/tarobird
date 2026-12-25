@@ -343,7 +343,7 @@ it("opens a post, saves a default and shows the waiting projects", async () => {
   expect(hub.calls.at(-1)?.body).toEqual({
     action: "default-approval", approval: { mode: "off", policy: "custom rule" }, revision: 2,
   });
-  expect(reviewerRow.querySelector(".bots-post-notice")?.textContent).toContain("已保存：全部由你确认 · custom rule");
+  expect(reviewerRow.querySelector(".bots-post-notice")?.textContent).toContain("已保存：全部由我决定 · custom rule");
 });
 
 it("keeps the input on a conflict and saves again with the new revision", async () => {
