@@ -8,7 +8,6 @@ import type { Conversation } from "../../src/client-protocol/index.js";
 import { reusableBotsSchema } from "../../src/client-protocol/projects.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
-import { HubHttpError } from "./http-error.js";
 import { NewBot } from "./NewBot.js";
 import { ProjectTabs, ProjectTabsSkeleton, ProjectViewContext } from "./ProjectViews.js";
 import { t, useLocale } from "./i18n.js";
@@ -16,6 +15,7 @@ import { projectBots, ProjectBotList } from "./teamwork/ProjectBots.js";
 import { CreateProjectForm } from "./teamwork/ProjectCreateForm.js";
 import { WorkerForm, changeWorker, type WorkerActions } from "./teamwork/ProjectWorkers.js";
 import { ProjectReviewer, type ReviewerActions } from "./teamwork/ProjectReviewer.js";
+import { projectActionError } from "./teamwork/project-errors.js";
 import "./projects.css";
 
 /** `enabled` is the sticky navigation mode (a project Host); `live` gates network work and writes.
@@ -146,16 +146,6 @@ export function AdhdProjectList({ connection, hostName, query, selected, disable
       </button>
     </div>}/>
   </div>;
-}
-
-export function projectActionError(reason: unknown): string {
-  if (reason instanceof HubHttpError && reason.code === "project_role_engine_unsupported") return t("所选引擎不能用于对应的 Bot 角色，请重新选择初始 Bot 的引擎。");
-  if (reason instanceof HubHttpError && reason.code === "bot_engine_unavailable") return t("所选引擎当前不可用，请检查该引擎的 CLI 或设置后重试。");
-  if (reason instanceof HubHttpError && reason.code === "model_unavailable") return t("所选模型不可用，请重新选择模型后重试。");
-  if (reason instanceof HubHttpError && reason.code === "model_catalog_unavailable") return t("暂时无法读取模型列表，请稍后重试或改选其他引擎。");
-  if (reason instanceof HubHttpError && reason.code === "project_bot_conflict") return t("这个 Bot 已加入工程或名称重复，请检查工程 Bot 名单。");
-  if (reason instanceof HubHttpError && reason.code === "project_bot_not_found") return t("所选 Bot 已不可用，请重新选择或清除审批 Bot。");
-  return t("操作未确认。请检查连接，再重试原操作。");
 }
 
 export function ProjectDialog({ center, open, general, configure }: { center: Center; open: (id: string) => void; general: () => void; configure: (id: string) => void }) {

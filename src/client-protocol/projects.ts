@@ -3,9 +3,12 @@ import { idSchema } from "./id.js";
 import { conversationEngineSchema } from "./conversation-engine.js";
 import { createBotSchema } from "./bots.js";
 import { projectFrameworkSchema, projectRolesSchema } from "./project-ledger.js";
+import { PROJECT_APPROVAL_POLICY_MAX_CHARS, projectRoleSettingsSchema } from "./project-role-settings.js";
+import { projectTweaksSchema } from "./project-roles.js";
+
+export { PROJECT_APPROVAL_POLICY_MAX_CHARS };
 
 export const PROJECTS_CAPABILITY = "projects.v1";
-export const PROJECT_APPROVAL_POLICY_MAX_CHARS = 4000;
 export const PROJECT_HUMAN_DECISION_ERROR = "project_human_decision_required";
 export const PROJECT_HUMAN_DECISION_MESSAGE =
   "该审批只能由你本人在已配对的桌面或手机 App 中确认。Bot 和命令行均不能代为批准或拒绝。";
@@ -59,21 +62,16 @@ export const projectBotCommandSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("approval"), botId: idSchema, approval: z.boolean() }),
 ]);
 export type ProjectBotCommand = z.infer<typeof projectBotCommandSchema>;
-const projectRoleBotSchema = z.strictObject({
-  engine: createBotSchema.shape.engine,
-  model: createBotSchema.shape.model.default(""),
-  effort: createBotSchema.shape.effort.default(""),
-}).refine(settings => createBotSchema.safeParse({ ...settings, requestId: "role", name: "role" }).success);
 export const createProjectSchema = z.strictObject({
   requestId: idSchema, name: z.string().trim().min(1).max(72),
   engine: conversationEngineSchema, folders: z.array(directory).min(1).max(12),
   bots: z.strictObject({
-    sa: projectRoleBotSchema.optional(),
-    reviewer: projectRoleBotSchema.optional(),
-    planning: projectRoleBotSchema.optional(),
-    requirement: projectRoleBotSchema.optional(),
-    executor: projectRoleBotSchema.optional(),
-    creator: projectRoleBotSchema.optional(),
+    sa: projectRoleSettingsSchema.optional(),
+    reviewer: projectRoleSettingsSchema.optional(),
+    planning: projectRoleSettingsSchema.optional(),
+    requirement: projectRoleSettingsSchema.optional(),
+    executor: projectRoleSettingsSchema.optional(),
+    creator: projectRoleSettingsSchema.optional(),
   }).optional(),
 });
 export const projectSchema = createProjectSchema.omit({ requestId: true, bots: true }).extend({
@@ -87,6 +85,7 @@ export const projectSchema = createProjectSchema.omit({ requestId: true, bots: t
   observe: projectObserveSchema.optional(),
   framework: projectFrameworkSchema.optional(),
   roles: projectRolesSchema.optional(),
+  tweaks: projectTweaksSchema.optional(),
 });
 export const projectListSchema = z.object({ items: z.array(projectSchema) });
 export const projectEditSchema = z.union([

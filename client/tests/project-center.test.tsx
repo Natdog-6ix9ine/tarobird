@@ -8,7 +8,7 @@ import { setLocale } from "../src/i18n.js";
 import { projectBots, ProjectBotList } from "../src/teamwork/ProjectBots.js";
 import { buildProjectBots, CreateProjectForm } from "../src/teamwork/ProjectCreateForm.js";
 import type { Project } from "../../src/client-protocol/projects.js";
-import { projectActionError } from "../src/ProjectCenter.js";
+import { projectActionError } from "../src/teamwork/project-errors.js";
 import { HubHttpError } from "../src/http-error.js";
 
 vi.mock("@capacitor/core", () => ({ Capacitor: { isNativePlatform: () => false } }));

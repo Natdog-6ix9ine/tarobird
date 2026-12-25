@@ -82,6 +82,10 @@ export type MobileHomeProps = {
   settingsBot: (hostId: string, botId: string) => void;
   create: (kind: MobileCreateKind) => void;
   openProjects?: () => void;
+  /** Project Hosts only: content of the 工程 tab. */
+  projectsPage?: ReactNode;
+  /** Project Hosts only: replaces the content of the Bot tab. */
+  botsPage?: ReactNode;
   selectHost: (hostId: string) => void;
   open: (kind: MobileOpenTarget) => void;
   openPluginContribution?: (pluginId: string, contributionId: string, kind: "workbench-item" | "side-panel", title: string) => void;
