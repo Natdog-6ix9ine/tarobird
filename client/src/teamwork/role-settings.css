@@ -1,0 +1,49 @@
+.role-settings{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.role-settings-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0}
+.role-settings-fields label{display:grid;gap:4px;min-width:0;font-size:13px}
+.role-settings-fields select{box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:7px 8px;font:inherit;font-size:13px;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);text-overflow:ellipsis}
+.role-settings-fields select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.role-settings-fields select:disabled{opacity:.6;cursor:not-allowed}
+.role-settings-fields select[aria-invalid=true]{border-color:var(--danger)}
+.role-settings-status,.role-settings-alert,.role-settings-notice,.role-settings .dashboard-notice{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0;min-width:0;font-size:13px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.role-settings-alert{color:var(--danger)}
+.role-settings-retry{min-height:30px;padding:3px 10px;font:inherit;font-size:13px;color:var(--text);background:transparent;border:1px solid var(--border);border-radius:var(--radius-sm);cursor:pointer}
+.role-settings-retry:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.role-settings-retry:disabled{opacity:.6;cursor:not-allowed}
+
+.role-approval{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;margin:0;padding:0;border:0}
+.role-approval-options{display:grid;gap:8px;min-width:0}
+.role-approval-option{display:grid;gap:2px;min-width:0}
+.role-approval-option label{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;cursor:pointer}
+.role-approval-option input[type=radio]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.role-approval-option input[type=radio]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.role-approval-option small{display:block;margin-left:24px;font-size:12px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.role-approval-rule{display:grid;gap:5px;min-width:0}
+.role-approval-rule label{display:grid;gap:5px;min-width:0;font-size:13px}
+.role-approval-optional{color:var(--muted);font-weight:400}
+.role-approval-rule textarea{box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:8px;font:inherit;line-height:1.45;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);resize:vertical}
+.role-approval-rule textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.role-approval-rule textarea:disabled{opacity:.6;cursor:not-allowed}
+.role-approval-meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;min-width:0}
+.role-approval-count{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.role-approval-count.is-near,.role-approval-limit{font-size:12px;color:var(--danger)}
+
+.role-setup{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;padding:15px;background:var(--surface-alt);border-radius:var(--radius);overflow-wrap:anywhere}
+.role-setup h3{margin:0;font-size:15px}
+.role-setup-lead{margin:0;font-size:13px;line-height:1.45;color:var(--muted)}
+.role-setup-missing,.role-setup-error{margin:0;font-size:13px;line-height:1.45;color:var(--danger)}
+.role-setup-actions{display:flex;justify-content:flex-end;min-width:0}
+.role-setup-submit{min-height:36px;font-size:13px;white-space:normal}
+
+.role-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+@media(max-width:560px){
+  .role-settings-fields{grid-template-columns:minmax(0,1fr)}
+  .role-settings-fields select{min-height:42px}
+  .role-approval-option input[type=radio]{width:18px;height:18px}
+  .role-approval-option small{margin-left:26px}
+  .role-approval-rule textarea{min-height:80px}
+  .role-setup{padding:12px}
+  .role-setup-actions{justify-content:stretch}
+  .role-setup-submit{width:100%;min-height:42px}
+}
