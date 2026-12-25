@@ -11,7 +11,19 @@ import { BotMessages, botReplyText, failedBotReply } from "../src/hub/bot-messag
 import { startHubControl } from "../src/hub/service.js";
 import { runHostCli } from "../src/host-cli/cli.js";
 import { LocalHostClient } from "../src/host-cli/client.js";
-import { projectSchema } from "../src/client-protocol/projects.js";
+import { createProjectSchema, projectSchema } from "../src/client-protocol/projects.js";
+import { DEFAULT_PROJECT_APPROVAL, type ProjectRoleDefaults } from "../src/client-protocol/project-roles.js";
+
+const answer = vi.fn(async () => undefined);
+const roleDefaults = (engine: "deepseek" | "claude" = "deepseek"): ProjectRoleDefaults => ({
+  posts: {
+    sa: { engine, model: "", effort: "" }, planning: { engine, model: "", effort: "" }, requirement: { engine, model: "", effort: "" },
+    executor: { engine, model: "", effort: "" }, reviewer: { engine, model: "", effort: "" },
+  },
+  approval: DEFAULT_PROJECT_APPROVAL,
+});
+const createFixture = (hub: HubServer, owner: string, body: unknown, defaults: ProjectRoleDefaults | null = roleDefaults()) =>
+  hub.projects.create(owner, createProjectSchema.parse(body), defaults, hub["botManager"]!, answer);
 
 it("uses final card output, not the status header or tool logs, for routing", () => {
   const reply = botReplyText([{ type: "card", extra: { nativeRun: { phase: "done" } }, elements: [
@@ -61,7 +73,7 @@ it("loans only the source owner's opted-in worker and stops offering it after re
     const create = async (name: string, requestId: string) => {
       const folder = path.join(root, requestId);
       await mkdir(folder);
-      return projectSchema.parse(await call("", { name, requestId, folders: [folder], engine: "deepseek" }, 201));
+      return createFixture(hub, "owner", { name, requestId, folders: [folder] });
     };
     const source = await create("海棠语言组", "source"), target = await create("小满", "target");
     const sourceBots = `/${source.id}/bots`, targetBots = `/${target.id}/bots`;
@@ -79,7 +91,8 @@ it("loans only the source owner's opted-in worker and stops offering it after re
     expect(await call(targetBots)).toEqual([{ id: botId, name: worker.name, loan }]);
     await hub.store.db.run("INSERT INTO users VALUES('different_owner','Second owner','owner')");
     const guard = async () => {};
-    const foreign = await hub.projects.create("different_owner", { requestId: "foreign", name: "Other owner", engine: "deepseek", folders: [target.folders[0]!] }, hub["botManager"]!, guard);
+    const foreign = await createFixture(hub, "different_owner",
+      { requestId: "foreign", name: "Other owner", folders: [target.folders[0]!] });
     expect(await hub.projects.reusable("different_owner", foreign.id, guard)).toEqual([]);
     await expect(hub.projects.worker("different_owner", foreign, { action: "reuse", botId, approval: false }, hub["botManager"]!, guard))
       .rejects.toMatchObject({ code: "project_bot_not_found", status: 404 });
@@ -119,17 +132,20 @@ it("owns one project chat, respects external folders, edits settings and archive
       return value;
     };
     expect((await fetch(`${hub.url}/api/projects`)).ok).toBe(false);
-    const input = { requestId: "create_1", engine: "deepseek", folders, name: "Sample" };
-    await call("", { ...input, requestId: "wrong_folder", folders: [stateDir] }, 400);
-    await call("", { ...input, requestId: "duplicate", folders: [folders[0], folders[0]] }, 400);
-    const project = projectSchema.parse(await call("", input, 201));
-    expect(await call("", input, 201)).toEqual(project);
+    const defaults = roleDefaults();
+    const create = (body: Record<string, unknown>) => hub.projects.create("owner", createProjectSchema.parse(body), defaults,
+      hub["botManager"]!, answer);
+    const input = { requestId: "create_1", folders, name: "Sample" };
+    await expect(create({ ...input, requestId: "wrong_folder", folders: [stateDir] })).rejects.toMatchObject({ status: 400 });
+    await expect(create({ ...input, requestId: "duplicate", folders: [folders[0], folders[0]] })).rejects.toMatchObject({ status: 400 });
+    const project = projectSchema.parse(await create(input));
+    expect(await create(input)).toEqual(project);
     expect(project.approvalMode).toBe("auto");
     expect(project.autoExecute).toBe(true);
     await call(`/${project.id}`, { autoExecute: "false" }, 400);
     await call(`/${project.id}`, { autoExecute: false, pinned: true }, 400);
     expect(await call(`/${project.id}`, { autoExecute: false })).toEqual({ ...project, autoExecute: false });
-    expect(await call("", input, 201)).toEqual({ ...project, autoExecute: false });
+    expect(await create(input)).toEqual({ ...project, autoExecute: false });
     expect(project.workers).toEqual([{ id: project.approvalBotId, name: "审批员", approval: false }]);
     expect(JSON.parse(await readFile(path.join(stateDir, "bots", project.botId, "config.json"), "utf8")).approvalMode).toBe("bypass");
     expect(JSON.parse(await readFile(path.join(stateDir, "bots", project.approvalBotId!, "config.json"), "utf8")).approvalMode).toBe("normal");
@@ -145,7 +161,7 @@ it("owns one project chat, respects external folders, edits settings and archive
       await runHostCli(["projects", "show", project.id, "--state-dir", stateDir, "--json"]);
       expect(JSON.parse(String(output.mock.lastCall?.[0]))).toMatchObject(project);
     } finally { output.mockRestore(); await closeControl(); }
-    await call("", { ...input, name: "Changed" }, 409);
+    await expect(create({ ...input, name: "Changed" })).rejects.toMatchObject({ code: "idempotency_conflict", status: 409 });
     expect(await call("")).toEqual({ items: [project] });
     expect(project.folders).toEqual(await Promise.all(folders.map(folder => realpath(folder))));
     expect(await readFile(path.join(folders[0]!, "AGENTS.md"), "utf8")).toBe("preserve this file");
@@ -175,7 +191,7 @@ it("owns one project chat, respects external folders, edits settings and archive
       expect(await call(`${base}/bots`, command)).toEqual(configured);
       await call(`${base}/bots`, { ...command, settings }, 409);
     }
-    const other = projectSchema.parse(await call("", { ...input, requestId: "second_project", name: "Other" }, 201));
+    const other = projectSchema.parse(await create({ ...input, requestId: "second_project", name: "Other" }));
     const ownerProjects = (await hub.projects.list("owner", async () => {})).items;
     expect(projectDraftCatalog(ownerProjects, other.botId, other.conversationId)).toEqual({ scope: "project", bots: [] });
     const scopedBots = projectDraftCatalog(ownerProjects, project.botId, project.conversationId)!.bots.map(worker => worker.botId);

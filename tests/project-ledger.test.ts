@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Block, HubEvent } from "../src/client-protocol/index.js";
 import { parseProjectBotDraft } from "../src/client-protocol/bot-draft.js";
 import { type ProjectRouterOperation, type ProjectTask } from "../src/client-protocol/project-ledger.js";
+import { projectCreatorExample, projectTaskRules } from "../src/hub/project-framework-personas.js";
 import { ProjectGitError } from "../src/hub/project-git.js";
 import { ledgerCard } from "../src/hub/project-ledger-cards.js";
 import type { ProjectLedgerGit } from "../src/hub/project-ledger-git.js";
@@ -326,7 +327,7 @@ it("gives a task to a Bot the owner added, never to a role, the approval Bot or 
   expect(general).toMatchObject({ status: "working", botId: "executor" });
   const input = async (task: ProjectTask) => (await store.db.get<{ text: string }>("SELECT blocks_json AS text FROM messages WHERE id=?", [task.inputMessageId!]))!.text;
   expect(await input(own!)).toContain("不要自己运行 git commit");
-  expect(await input(general!)).not.toContain("不要自己运行 git commit");
+  expect(await input(general!)).toContain("不要自己运行 git commit");
   await reply(own!, "complete", "Manual written\n任务结果：完成");
   await ledger.sweep();
   expect((await state(submitted.context)).tasks[0]).toMatchObject({ status: "done", branch: `sa2/${own!.id}` });
@@ -358,6 +359,46 @@ it("uses task rules for the engine of the Bot receiving each task", async () => 
   expect(codexText).toContain("申请在沙箱外把同一条命令原样重跑一次");
   expect(codexText).not.toContain("sandbox_permissions");
   expect(codexText).not.toContain("运行命令需要批准");
+});
+
+it("sends the executor's current engine rules and the creator example with each task", async () => {
+  await store.db.run("UPDATE bots SET engine='claude', model='claude-opus-5-5[1m]' WHERE id='executor'");
+  const input = async (task: ProjectTask) => {
+    const raw = (await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [task.inputMessageId!]))!.blocks_json;
+    return (JSON.parse(raw) as { type: string; text?: string }[]).map(block => block.text ?? "").join("\n");
+  };
+
+  const first = await submit("Write with the changed executor");
+  await dispatch(first, [workItem("write", 1)]);
+  await ledger.sweep();
+  const writeTask = (await state(first.context)).tasks[0]!;
+  expect(writeTask.botId).toBe("executor");
+  const writeText = await input(writeTask);
+  expect(writeText).toContain("执行规则");
+  expect(writeText).toContain(projectTaskRules("claude"));
+  expect(writeText).not.toContain(projectTaskRules("deepseek"));
+
+  const second = await submit("Create a helper Bot");
+  await dispatch(second, [{ ...workItem("read", 2), kind: "create_bot" as "write" }]);
+  await ledger.sweep();
+  const createTask = (await state(second.context)).tasks.find(task => task.kind === "create_bot")!;
+  expect(createTask.botId).toBe("creator");
+  const createText = await input(createTask);
+  // A Bot draft edits no files, so it gets no execution rules; the example follows the executor.
+  expect(createText).not.toContain("执行规则");
+  expect(createText).toContain(projectCreatorExample("claude", "claude-opus-5-5[1m]"));
+  expect(createText).not.toContain(projectCreatorExample("deepseek", ""));
+});
+
+it("keeps the built-in reviewer out of the task workers while approvals are off", async () => {
+  await store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model,effort) VALUES(?,?,?,'deepseek','','')",
+    ["builtin_reviewer", "审批员", "fixture"]);
+  await store.db.run(`UPDATE meta SET value=json_set(value,'$.reviewerId','builtin_reviewer','$.workers',json(?)) WHERE key GLOB 'projects:v1:*'`,
+    [JSON.stringify([{ id: "builtin_reviewer", name: "审批员", approval: false }])]);
+  const submitted = await submit("Plan the work");
+  expect((await state(submitted.context)).workers).toEqual([]);
+  await expect(dispatch(submitted, [{ ...workItem("write"), botId: "builtin_reviewer" }]))
+    .rejects.toMatchObject({ code: "project_task_bot_invalid" });
 });
 
 it("keeps other work out of a Bot-creation requirement until the owner says more", async () => {

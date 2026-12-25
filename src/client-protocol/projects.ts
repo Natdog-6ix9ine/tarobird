@@ -3,7 +3,7 @@ import { idSchema } from "./id.js";
 import { conversationEngineSchema } from "./conversation-engine.js";
 import { createBotSchema } from "./bots.js";
 import { projectFrameworkSchema, projectRolesSchema } from "./project-ledger.js";
-import { PROJECT_APPROVAL_POLICY_MAX_CHARS, projectRoleSettingsSchema } from "./project-role-settings.js";
+import { PROJECT_APPROVAL_POLICY_MAX_CHARS } from "./project-role-settings.js";
 import { projectTweaksSchema } from "./project-roles.js";
 
 export { PROJECT_APPROVAL_POLICY_MAX_CHARS };
@@ -64,17 +64,11 @@ export const projectBotCommandSchema = z.discriminatedUnion("action", [
 export type ProjectBotCommand = z.infer<typeof projectBotCommandSchema>;
 export const createProjectSchema = z.strictObject({
   requestId: idSchema, name: z.string().trim().min(1).max(72),
-  engine: conversationEngineSchema, folders: z.array(directory).min(1).max(12),
-  bots: z.strictObject({
-    sa: projectRoleSettingsSchema.optional(),
-    reviewer: projectRoleSettingsSchema.optional(),
-    planning: projectRoleSettingsSchema.optional(),
-    requirement: projectRoleSettingsSchema.optional(),
-    executor: projectRoleSettingsSchema.optional(),
-    creator: projectRoleSettingsSchema.optional(),
-  }).optional(),
+  folders: z.array(directory).min(1).max(12),
+  tweaks: projectTweaksSchema.optional(),
 });
-export const projectSchema = createProjectSchema.omit({ requestId: true, bots: true }).extend({
+export const projectSchema = createProjectSchema.omit({ requestId: true, tweaks: true }).extend({
+  engine: conversationEngineSchema,
   id: idSchema, botId: idSchema, executorId: idSchema.optional(), conversationId: idSchema, memory: directory,
   pinned: z.boolean(), archived: z.boolean(), autoExecute: z.boolean().optional(), createdAt: z.number().int(),
   workers: z.array(workerSchema).optional(),
