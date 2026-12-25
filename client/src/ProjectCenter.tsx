@@ -11,10 +11,10 @@ import { CreationDialog } from "./CreationDialog.js";
 import { NewBot } from "./NewBot.js";
 import { ProjectTabs, ProjectTabsSkeleton, ProjectViewContext } from "./ProjectViews.js";
 import { t, useLocale } from "./i18n.js";
-import { projectBots, ProjectBotList } from "./teamwork/ProjectBots.js";
+import { projectBots } from "./teamwork/ProjectBots.js";
 import { CreateProjectForm } from "./teamwork/ProjectCreateForm.js";
+import { ProjectSettings } from "./teamwork/ProjectSettings.js";
 import { WorkerForm, changeWorker, type WorkerActions } from "./teamwork/ProjectWorkers.js";
-import { ProjectReviewer, type ReviewerActions } from "./teamwork/ProjectReviewer.js";
 import { projectActionError } from "./teamwork/project-errors.js";
 import "./projects.css";
 
@@ -148,7 +148,7 @@ export function AdhdProjectList({ connection, hostName, query, selected, disable
   </div>;
 }
 
-export function ProjectDialog({ center, open, general, configure }: { center: Center; open: (id: string) => void; general: () => void; configure: (id: string) => void }) {
+export function ProjectDialog({ center, open, general, configure, openBots }: { center: Center; open: (id: string) => void; general: () => void; configure: (id: string) => void; openBots: () => void }) {
   useLocale();
   const navigation = useContext(ProjectViewContext);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -156,9 +156,8 @@ export function ProjectDialog({ center, open, general, configure }: { center: Ce
   const [chosen, setChosen] = useState<string>();
   const [advanced, setAdvanced] = useState<{ id: string; name: string; permission: PermissionChoice; pick?: (id: string) => void }>();
   const [antigravityPermissions, setAntigravityPermissions] = useState<PermissionOption[]>();
-  const picking = center.page === "worker" && !center.current;
-  const project = picking ? choices.find(item => item.id === (chosen ?? center.current?.id)) : center.current;
-  const detail = (center.page === "detail" || (center.page === "worker" && !!project)) && project;
+  const project = center.page === "worker" ? (center.current ?? choices.find(item => item.id === chosen)) : center.current;
+  const detail = (center.page === "detail" && project) || undefined;
   const [catalog, setCatalog] = useState<{ id: string; bots: WorkerActions["reusable"]; failed?: boolean }>();
   const reusable = catalog?.id === project?.id ? catalog?.bots ?? [] : [];
   const enter = (item: Project, page?: "detail") => {
@@ -167,7 +166,7 @@ export function ProjectDialog({ center, open, general, configure }: { center: Ce
     center.setPage(page);
   };
   useEffect(() => {
-    if (!project || project.archived) return;
+    if (!project || project.archived || center.page !== "worker") return;
     const controller = new AbortController();
     if (project.engine === "antigravity") {
       void center.connection.http<BotCatalog>("/api/bots/catalog", { signal: controller.signal }).then(value => {
@@ -178,7 +177,7 @@ export function ProjectDialog({ center, open, general, configure }: { center: Ce
       if (!controller.signal.aborted) setCatalog({ id: project.id, bots: reusableBotsSchema.parse(response) });
     }).catch(() => { if (!controller.signal.aborted) setCatalog({ id: project.id, bots: [], failed: true }); });
     return () => controller.abort();
-  }, [project?.id, project?.archived, center.connection]);
+  }, [project?.id, project?.archived, center.page, center.connection]);
   const perform = async (operation: () => Promise<void>) => {
     if (busy) return;
     if (!center.live) { setError(t("连接恢复后即可操作")); return; }
@@ -189,8 +188,7 @@ export function ProjectDialog({ center, open, general, configure }: { center: Ce
     }
     finally { setBusy(false); }
   };
-  const actions: ReviewerActions = { busy,
-    reusableStatus: catalog?.id !== project?.id ? "loading" : catalog?.failed ? "failed" : "ready",
+  const actions: WorkerActions = { busy,
     engine: project?.engine ?? "codex",
     permissions: project?.engine === "antigravity" && antigravityPermissions ? antigravityPermissions : permissionOptions(project?.engine ?? "codex"),
     advanced: (name, permission, pick) => { if (project) setAdvanced({ id: project.id, name, permission, pick }); },
@@ -198,41 +196,38 @@ export function ProjectDialog({ center, open, general, configure }: { center: Ce
     if (!project || project.archived) return;
     const updated = await changeWorker(center.connection, project.id, command);
     center.updateProject(updated); done?.(updated); center.refresh();
-    if (center.page === "worker") center.setPage("detail");
+    if (center.page === "worker") enter(updated, "detail");
   }) };
-  const title = center.page === "create" ? t("新建工程") : center.page === "list" ? t("工程") : picking ? t("新建或复用 Bot") : [project?.name, t("Bot 管理")].filter(Boolean).join("  /  ");
+  const title = center.page === "create" ? t("新建工程") : center.page === "list" ? t("工程") : center.page === "worker" ? t("新建或复用 Bot") : [project?.name, t("工程设置")].filter(Boolean).join("  /  ");
   return <><CreationDialog title={title}
     close={() => center.setPage(undefined)} busy={busy} closeLabel={t("关闭")} showHost={!detail} className={detail ? "prj-dialog prj-index" : "prj-dialog"}>
     {catalog?.failed && catalog.id === project?.id && <p role="alert">{t("无法读取通用 Bot，仍可新建工程 Bot。")}</p>}
     {detail ? <>
-      {error && <div role="alert">{error}</div>}
-      {center.failed && <div role="alert">{t("暂时无法读取工程。")} <button onClick={center.refresh}>{t("重试")}</button></div>}
       <div className="prj-overview">
-        <ProjectBotList project={project} bots={center.connection.state.bots} configure={configure} disabled={busy}/>
-        {!project.archived && <ProjectReviewer project={project} actions={actions} bots={center.connection.state.bots}/>}
-        {!project.archived && <section className="prj-reviewer prj-bot-add" aria-label={t("添加或复用 Bot")}>
-          <h3>{t("添加或复用 Bot")}</h3>
-          <WorkerForm actions={actions} standalone/>
-          <small>{t("审批设置对新派发的任务生效。")}</small>
-        </section>}
+        <ProjectSettings connection={center.connection} live={center.live} project={detail} bots={center.connection.state.bots}
+          updateProject={center.updateProject} openBotSettings={configure} openBots={openBots}
+          createBot={() => { if (!detail.archived) setAdvanced({ id: detail.id, name: "", permission: "normal" }); }}
+          close={() => center.setPage(undefined)}/>
       </div>
     </> : <div className="prj-scroll">
       {error && <p role="alert">{error}</p>}
-      {picking && <div className="prj-owner">
-        {center.failed ? <p role="alert">{t("暂时无法读取工程。")} <button type="button" onClick={center.refresh}>{t("重试")}</button></p> : !center.loaded ? <p role="status">{t("加载中…")}</p> : !choices.length ? <>
-          <p>{t("请先新建或恢复一个工程。")}</p>
-          <button type="button" onClick={() => center.setPage("create")}>{t("新建工程")}</button>
-          <button type="button" onClick={() => center.setPage("list")}>{t("打开工程列表")}</button>
-        </> : <>
-          <label>{t("所属工程")}<select aria-label={t("所属工程")} value={project?.id ?? ""} disabled={busy} onChange={event => { setChosen(event.target.value); setError(""); }}>
-            <option disabled value="">{t("选择工程")}</option>
-            {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select></label>
-          {project && <><small><Folder size={14}/>{project.folders[0]}</small>
-            <WorkerForm key={project.id} actions={actions} expanded standalone/>
-          </>}
-        </>}
-        <details><summary>{t("其他选项")}</summary><button type="button" disabled={busy} onClick={general}>{t("新建通用 Bot")}</button><p>{t("通用 Bot 独立于工程，复用后才会加入工程 Bot。")}</p></details>
+      {center.page === "worker" && <div className="prj-owner">
+        {!project && center.failed ? <p role="alert">{t("暂时无法读取工程。")} <button type="button" onClick={center.refresh}>{t("重试")}</button></p>
+          : !project && !center.loaded ? <p role="status">{t("加载中…")}</p>
+            : !project && !choices.length ? <>
+              <p>{t("请先新建或恢复一个工程。")}</p>
+              <button type="button" onClick={() => center.setPage("create")}>{t("新建工程")}</button>
+              <button type="button" onClick={() => center.setPage("list")}>{t("打开工程列表")}</button>
+            </> : <>
+              {!center.current && <label>{t("所属工程")}<select aria-label={t("所属工程")} value={project?.id ?? ""} disabled={busy} onChange={event => { setChosen(event.target.value); setError(""); }}>
+                <option disabled value="">{t("选择工程")}</option>
+                {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select></label>}
+              {project && <><small><Folder size={14}/>{project.folders[0]}</small>
+                <WorkerForm key={project.id} actions={actions} expanded standalone/>
+              </>}
+              {!center.current && <details><summary>{t("其他选项")}</summary><button type="button" disabled={busy} onClick={general}>{t("新建通用 Bot")}</button><p>{t("通用 Bot 独立于工程，复用后才会加入工程 Bot。")}</p></details>}
+            </>}
       </div>}
       {center.page === "list" && <ProjectList center={center} open={open}/>}
       {center.page === "create" && <CreateProjectForm center={center} busy={busy} open={id => { if (navigation?.active !== "adhd") navigation?.choose("projects"); open(id); }} perform={perform}/>}

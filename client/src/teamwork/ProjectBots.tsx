@@ -1,10 +1,11 @@
 import { Bot as BotIcon } from "lucide-react";
 import { projectWorkerLabel, type Project, type ProjectBotRole, type ProjectWorker } from "../../../src/client-protocol/projects.js";
 import type { Bot } from "../connection.js";
+import { engineName } from "../EnginePicker.js";
 import { t } from "../i18n.js";
 
-/** The owner's reading order for the built-in Bots (differs from the contract role order). */
-export const PROJECT_ROLE_ORDER: readonly ProjectBotRole[] = ["sa", "planning", "requirement", "executor", "creator", "reviewer"];
+/** The owner's reading order for the five posts the owner sees. */
+const PROJECT_ROLE_ORDER: readonly ProjectBotRole[] = ["sa", "planning", "requirement", "executor", "reviewer"];
 
 export type ProjectBotEntry = {
   id: string;
@@ -35,24 +36,24 @@ export function projectRoleDescription(role: ProjectBotRole): string {
   }
 }
 
-/** All Bots of a project: built-in roles first, then Bots added later.
- * `project.roles` holds the four source-v1 role Bots; old projects without
- * `roles` simply show the Bots they have. */
+/** All visible Bots of a project: the five posts first, then Bots added later.
+ * The hidden creator Bot is never listed. `project.roles` holds the source-v1
+ * role Bots; old projects without `roles` simply show the Bots they have. */
 export function projectBots(project: Project, bots: readonly Bot[]): ProjectBotEntry[] {
   const botById = new Map(bots.map(bot => [bot.id, bot]));
   const workerById = new Map((project.workers ?? []).map(worker => [worker.id, worker]));
+  const hidden = new Set([project.roles?.creator].filter((id): id is string => !!id));
   const ids: Partial<Record<ProjectBotRole, string | undefined>> = {
     sa: project.botId,
     planning: project.roles?.planning,
     requirement: project.roles?.requirement,
     executor: project.roles?.executor ?? (project.roles ? undefined : project.executorId),
-    creator: project.roles?.creator,
-    reviewer: project.approvalBotId,
+    reviewer: project.approvalBotId ?? project.reviewerId,
   };
   const seen = new Set<string>();
   const entries: ProjectBotEntry[] = [];
   const push = (id: string | undefined, role?: ProjectBotRole) => {
-    if (!id || seen.has(id)) return;
+    if (!id || seen.has(id) || hidden.has(id)) return;
     seen.add(id);
     entries.push({ id, role, worker: workerById.get(id), bot: botById.get(id) });
   };
@@ -70,7 +71,7 @@ export function projectBotDisplayName(entry: ProjectBotEntry): string {
 
 function botSummary(bot: Bot | undefined): string {
   if (!bot) return t("状态未知");
-  return [bot.engine, bot.model || t("引擎默认"), bot.effort || t("引擎默认")].join(" · ");
+  return [engineName(bot.engine), bot.model || t("引擎默认模型"), bot.effort].filter(Boolean).join(" · ");
 }
 
 function botState(bot: Bot | undefined): string {

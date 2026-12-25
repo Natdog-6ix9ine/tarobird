@@ -326,8 +326,8 @@ it("opens a post, saves a default and shows the waiting projects", async () => {
   expect(hub.calls.at(-1)?.body).toEqual({
     action: "default", post: "sa", settings: { engine: "claude", model: "sonnet", effort: "high" }, revision: 1,
   });
-  expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("claude · sonnet · high");
-  expect(saRow.querySelector(".bots-post-notice")?.textContent).toContain("已保存：claude · sonnet · high");
+  expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("Claude Code · sonnet · high");
+  expect(saRow.querySelector(".bots-post-notice")?.textContent).toContain("已保存：Claude Code · sonnet · high");
   expect(saRow.querySelector(".bots-post-notice")?.textContent).toContain("1 个工程等当前任务结束后生效：Lab");
   expect(saRow.querySelector(".bots-post-panel")).toBeNull();
 
@@ -391,7 +391,7 @@ it("keeps the input on a conflict and saves again with the new revision", async 
   expect(container.querySelector('[data-testid="role-value"]')?.textContent).toBe("claude/sonnet/high");
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("设置刚刚在别处改过，已读取最新内容，请再确认一次。");
   expect(saRow.querySelector(".bots-post-panel")).toBeTruthy();
-  expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("deepseek · pro · medium");
+  expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("DeepSeek · pro · medium");
   expect(calls[0]?.body).toMatchObject({ action: "default", post: "sa", revision: 1 });
   const reads = http.mock.calls.filter(call => call[0] === "/api/project-roles" && (call[1]?.method ?? "GET") === "GET");
   expect(reads.length).toBeGreaterThanOrEqual(2);
@@ -402,7 +402,7 @@ it("keeps the input on a conflict and saves again with the new revision", async 
     action: "default", post: "sa", settings: { engine: "claude", model: "sonnet", effort: "high" }, revision: 2,
   });
   expect(container.querySelector('[role="alert"]')).toBeNull();
-  expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("claude · sonnet · high");
+  expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("Claude Code · sonnet · high");
 });
 
 it("shows history newest first and asks once before taking a change back", async () => {
@@ -422,10 +422,10 @@ it("shows history newest first and asks once before taking a change back", async
   expect(rows.length).toBe(3);
   expect(rows[0]?.textContent).toContain("默认");
   expect(rows[0]?.textContent).toContain("通用执行");
-  expect(rows[0]?.textContent).toContain("deepseek · flash · high → claude · sonnet · high");
+  expect(rows[0]?.textContent).toContain("DeepSeek · flash · high → Claude Code · sonnet · high");
   expect(rows[1]?.textContent).toContain("撤回");
   expect(rows[2]?.textContent).toContain("Lab");
-  expect(rows[2]?.textContent).toContain("跟随默认 → deepseek · pro · high");
+  expect(rows[2]?.textContent).toContain("跟随默认 → DeepSeek · pro · high");
   expect(rows[2]?.textContent).toContain("已撤回");
   expect(buttonByText(rows[0]!, "撤回")).toBeTruthy();
   expect(buttonByText(rows[1]!, "撤回")).toBeTruthy();

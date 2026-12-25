@@ -7,6 +7,7 @@ import {
 } from "../../../src/client-protocol/project-roles.js";
 import type { Project } from "../../../src/client-protocol/projects.js";
 import type { Bot, HubConnection } from "../connection.js";
+import { engineName } from "../EnginePicker.js";
 import { HubHttpError } from "../http-error.js";
 import { localeIntlTag, t, useLocale } from "../i18n.js";
 import { ApprovalEditor } from "./ApprovalEditor.js";
@@ -14,6 +15,7 @@ import { projectRoleDescription, projectRoleTitle } from "./ProjectBots.js";
 import { useProjectDirectory } from "./ProjectDirectory.js";
 import { projectActionError } from "./project-errors.js";
 import { useProjectRoles, type ProjectRolesCenter } from "./project-roles.js";
+import { approvalModeLabel, settingsLabel } from "./role-labels.js";
 import { ProjectRolesSetup } from "./ProjectRolesSetup.js";
 import { RoleSettingsEditor } from "./RoleSettingsEditor.js";
 import "./bots-page.css";
@@ -215,7 +217,7 @@ function PostRow({ hostId, post, defaults, projects, connection, roles, disabled
       const parts: string[] = [];
       if (postChanged) {
         next = await roles.change({ action: "default", post, settings: draft });
-        parts.push(settingsSummary(draft));
+        parts.push(settingsLabel(draft));
       }
       if (approvalChanged) {
         next = await roles.change({ action: "default-approval", approval: approvalDraft });
@@ -238,7 +240,7 @@ function PostRow({ hostId, post, defaults, projects, connection, roles, disabled
     <button type="button" className="bots-post-toggle" aria-expanded={open} onClick={toggle}>
       <span className="bots-post-name">{projectRoleTitle(post)}</span>
       <span className="bots-post-desc">{projectRoleDescription(post)}</span>
-      <span className="bots-post-summary">{settingsSummary(saved)}</span>
+      <span className="bots-post-summary">{settingsLabel(saved)}</span>
       <span className="bots-post-counts">{t("{0} 个工程使用 · {1} 个有微调", active.length, tweaked)}</span>
     </button>
     {notice && <p className="bots-post-notice" role="status">
@@ -263,7 +265,7 @@ function PostRow({ hostId, post, defaults, projects, connection, roles, disabled
         <ul className="bots-project-list">{active.map(project => <li key={project.id} className="bots-project-row">
           <strong className="bots-project-name">{project.name}</strong>
           <span className="bots-project-setting">{project.posts[post].tweaked
-            ? t("微调：{0}", settingsSummary(project.posts[post].settings))
+            ? t("微调：{0}", settingsLabel(project.posts[post].settings))
             : t("跟随默认")}</span>
           {post === "reviewer" && project.approvalTweaked && <span className="bots-project-approval">{t("审批设置：微调")}</span>}
           {project.posts[post].waiting && <span className="bots-project-waiting">{t("等当前任务结束后生效")}</span>}
@@ -302,7 +304,7 @@ function PersonalBotsGroup({ host, bots, projects, read, retry, disabled, openBo
         return <li key={bot.id} className="bots-personal-row">
           <div className="bots-personal-main">
             <strong className="bots-personal-name">{bot.name}</strong>
-            <span className="bots-personal-model">{bot.engine} · {bot.model || t("引擎默认")}</span>
+            <span className="bots-personal-model">{engineName(bot.engine)} · {bot.model || t("引擎默认模型")}</span>
             <span className="bots-personal-state" data-online={online ? "true" : "false"}>{online ? t("在线") : t("离线")}</span>
             <span className="bots-personal-projects">{worksIn.length ? t("工程：{0}", worksIn.join("、")) : t("未加入工程")}</span>
           </div>
@@ -396,24 +398,12 @@ function postBotIds(projects: readonly Project[], state: ProjectRolesState | und
   return ids;
 }
 
-function settingsSummary(settings: ProjectRoleSettings): string {
-  return [settings.engine, settings.model || t("引擎默认"), settings.effort || t("引擎默认")].join(" · ");
-}
-
 function sameSettings(left: ProjectRoleSettings, right: ProjectRoleSettings): boolean {
   return left.engine === right.engine && left.model === right.model && left.effort === right.effort;
 }
 
 function sameApproval(left: ProjectApproval, right: ProjectApproval): boolean {
   return left.mode === right.mode && left.policy === right.policy;
-}
-
-function approvalModeLabel(mode: ProjectApproval["mode"]): string {
-  switch (mode) {
-    case "auto": return t("审批员决定");
-    case "suggest": return t("审批员只给建议");
-    case "off": return t("全部由我决定");
-  }
 }
 
 function approvalSummary(approval: ProjectApproval): string {
@@ -424,5 +414,5 @@ function approvalSummary(approval: ProjectApproval): string {
 function changeValueText(value: ProjectRoleSettings | ProjectApproval | null, project: boolean): string {
   if (!value) return project ? t("跟随默认") : t("未设置");
   if ("mode" in value) return approvalSummary(value);
-  return settingsSummary(value);
+  return settingsLabel(value);
 }
