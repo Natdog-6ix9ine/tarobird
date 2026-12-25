@@ -25,7 +25,7 @@ export function AppFontPicker({ value, cli, onChange }: { value: AppFont; cli: b
         <input type="radio" name="app-font" value={font} checked={value === font} onChange={() => onChange(font)}/>
         <span className="app-font-card">
           <strong>{labels[font]}</strong>
-          <span aria-hidden="true" style={{ fontFamily: `var(--font-${font})` }}>TaroBird 工作流 Workflow 0123</span>
+          <span aria-hidden="true" style={{ fontFamily: `var(--font-${font})` }}>TaroBird 字体 Font 0123</span>
         </span>
       </label>)}
     </div>
