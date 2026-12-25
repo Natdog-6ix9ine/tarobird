@@ -53,12 +53,12 @@ const ListAvatarSize = createContext(48);
 // callback; the scoped action sheet owns explicit conversation writes.
 // Hidden on desktop by mobile-im.css; the desktop sidebar is untouched.
 
-export type MobileTab = 'messages' | 'bots' | 'me';
+export type MobileTab = 'messages' | 'projects' | 'bots' | 'me';
 export type MobileFilter = 'all' | 'unread' | 'attention' | 'groups';
 type BotScope = { hostId: string; botId: string };
 export type MobileInboxState = { query: string; filter: MobileFilter; botScope?: BotScope; botQuery?: string };
 export type MobileScrollPositions = Record<MobileTab, number>;
-export type MobileCreateKind = 'bot' | 'group' | 'direct' | 'schedule';
+export type MobileCreateKind = 'project' | 'bot' | 'group' | 'direct' | 'schedule';
 export type MobileOpenTarget = 'settings' | 'connection' | 'screen' | 'devices' | 'notifications' | 'files' | 'capabilities' | 'operations' | 'resources' | 'schedules' | 'hosts' | 'archives' | 'plugins';
 type Locale = ReturnType<typeof useLocale>;
 
@@ -81,7 +81,6 @@ export type MobileHomeProps = {
   newChat: (hostId: string, botId: string) => void;
   settingsBot: (hostId: string, botId: string) => void;
   create: (kind: MobileCreateKind) => void;
-  openProjects?: () => void;
   /** Project Hosts only: content of the 工程 tab. */
   projectsPage?: ReactNode;
   /** Project Hosts only: replaces the content of the Bot tab. */
@@ -170,9 +169,10 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   // not the currently visible host's cached Workspace.
   const inbox = props.inbox ?? localInbox;
   const { filter, botScope } = inbox;
-  const query = tab === 'bots' ? inbox.botQuery ?? '' : inbox.query;
+  const projectMode = !!props.projectsPage;
+  const query = tab === 'projects' ? '' : tab === 'bots' ? inbox.botQuery ?? '' : inbox.query;
   const updateInbox = props.updateInbox ?? setLocalInbox;
-  const localScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, me: 0 });
+  const localScroll = useRef<MobileScrollPositions>({ messages: 0, projects: 0, bots: 0, me: 0 });
   const positions = props.scrollPositions ?? localScroll;
   const body = useRef<HTMLDivElement>(null);
   const visible = props.visible ?? true;
@@ -207,7 +207,8 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   const [searchTab, setSearchTab] = useState<MobileTab>();
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const searching = tab !== 'me' && (searchTab === tab || !!query);
+  const searchable = tab === 'messages' || tab === 'bots' && !props.botsPage;
+  const searching = searchable && (searchTab === tab || !!query);
   const focusSearch = useRef(false);
   useLayoutEffect(() => { setSearchTab(undefined); }, [tab]);
   const setQuery = (query: string) => {
@@ -231,9 +232,11 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
     setTab('messages');
   };
   useBackAction(body, () => {
-    if (visible && bulk?.active) { bulk.cancel(); return; }
-    if (visible && searching) { closeSearch(); return; }
-    if (!visible || tab !== 'messages' || !botScope) return false;
+    if (!visible) return false;
+    if (bulk?.active) { bulk.cancel(); return; }
+    if (searching) { closeSearch(); return; }
+    if (tab !== 'messages') { setTab('messages'); return; }
+    if (!botScope) return false;
     setScope(undefined);
   });
   useLayoutEffect(() => {
@@ -261,7 +264,7 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
   const filterUnread = scoped ? scopedRows.reduce((sum, row) => sum + row.unread, 0) : totalUnread;
   const totalAttention = scopedRows.reduce((sum, row) => sum + row.attention.length, 0);
   const title = scoped ? scopeBot ? t('{0} 的对话', scopeBot.name) : t('Bot 已不可用')
-    : tab === 'messages' ? t('消息') : tab === 'bots' ? t('Bot') : t('我的');
+    : tab === 'messages' ? t('消息') : tab === 'projects' ? t('工程') : tab === 'bots' ? t('Bot') : t('我的');
   const noticeHost = scopeHost ?? activeHost;
   const episode = noticeHost && !noticeHost.viewingHistory ? offlineEpisode(noticeHost.connection) : undefined;
   const noticeHidden = useSyncExternalStore(subscribeNoticeDismissals,
@@ -280,15 +283,14 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
             {scoped && hosts.length > 1 && scopeHost && <span className="mh-scope-host">{scopeHost.name}</span>}
           </div>
           {tab !== 'me' && <NeedsYouInboxTrigger compact />}
-          {tab !== 'me' && <button ref={searchTrigger} type="button" className="mh-icon-button" aria-label={searching ? t('关闭搜索') : t('搜索会话或 Bot')} aria-expanded={searching} onClick={() => {
+          {searchable && <button ref={searchTrigger} type="button" className="mh-icon-button" aria-label={searching ? t('关闭搜索') : t('搜索会话或 Bot')} aria-expanded={searching} onClick={() => {
             if (searching) closeSearch();
             else { focusSearch.current = true; setSearchTab(tab); }
           }}>{searching ? <CloseIcon size={22}/> : <SearchIcon size={22}/>}</button>}
           {tab === 'messages' && scopeHost && scopeBot ? (
-            !props.openProjects && <button type="button" className="mh-icon-button" aria-label={t('与 {0} 新建对话', scopeBot.name)} onClick={() => props.newChat(scopeHost.id, scopeBot.id)}><PlusIcon size={22}/></button>
+            <button type="button" className="mh-icon-button" aria-label={t('与 {0} 新建对话', scopeBot.name)} onClick={() => props.newChat(scopeHost.id, scopeBot.id)}><PlusIcon size={22}/></button>
           ) : tab !== 'me' && (
-            <>{props.openProjects && <button className="prj-status" type="button" onClick={props.openProjects}>{t('工程')}</button>}
-            <CreateMenu projectMode={!!props.openProjects} hostName={hosts.length === 1 ? activeHost?.name : undefined} disabled={hosts.length === 0} onCreate={create} /></>
+            <CreateMenu projectMode={projectMode} hostName={hosts.length === 1 ? activeHost?.name : undefined} disabled={hosts.length === 0} onCreate={create} />
           )}
         </div>
         {searching && <SearchField key={tab} inputRef={searchInput} value={query} onChange={setQuery} close={closeSearch} scoped={tab === 'messages' && !!botScope} />}
@@ -306,10 +308,11 @@ const MobileHomeContent = memo(function MobileHome(props: MobileHomeProps) {
       {tab !== 'me' && header}
       <div className="mh-body" key={tab} ref={body} onScroll={(event) => { if (visible) positions.current[tab] = event.currentTarget.scrollTop; }}>
         {tab === 'messages' && <MessagesPane {...pane} />}
-        {tab === 'bots' && <BotsPane {...pane} />}
+        {tab === 'projects' && props.projectsPage}
+        {tab === 'bots' && (props.botsPage ?? <BotsPane {...pane} />)}
         {tab === 'me' && <>{header}<MePane {...pane} /></>}
       </div>
-      {bulk?.active ? <ConversationBulkActions/> : <TabBar tab={tab} setTab={setTab} unread={totalUnread} />}
+      {bulk?.active ? <ConversationBulkActions/> : <TabBar tab={tab} setTab={setTab} unread={totalUnread} projectMode={projectMode} />}
       {visible && actionTarget && actionHost && <MobileConversationActions key={`${actionTarget.hostId}\0${actionTarget.conversationId}`} host={actionHost} conversationId={actionTarget.conversationId} returnFocus={actionTrigger} close={() => setActionTarget(undefined)}/>}
     </div></ListAvatarSize.Provider>
   );
@@ -379,7 +382,7 @@ type PaneProps = MobileHomeProps & {
 };
 
 function MessagesPane({
-  hosts, registeredHostCount, rows, hiddenConversations, activeHost, needle, query, filter, locale, select, newChat, settingsBot, create, open, searchHistory, botScope, botCounts, browseBot, openActions, groupByHost = false, showDisconnectedBots = false, visible: paneVisible = true, openProjects,
+  hosts, registeredHostCount, rows, hiddenConversations, activeHost, needle, query, filter, locale, select, newChat, settingsBot, create, open, searchHistory, botScope, botCounts, browseBot, openActions, groupByHost = false, showDisconnectedBots = false, visible: paneVisible = true, projectsPage,
 }: PaneProps) {
   useHostFolderUpdates(hosts);
   const crossHostOrder = useCrossHostFolderOrder();
@@ -459,7 +462,7 @@ function MessagesPane({
             {bots.map(({ host, bot }) => (
               <li key={`${host.id}\u0000${bot.id}`}>
                 <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}>
-                  <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={multiHost} onBrowse={browseBot} onNew={openProjects ? undefined : newChat} onSettings={settingsBot} />
+                  <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={multiHost} onBrowse={browseBot} onNew={projectsPage ? undefined : newChat} onSettings={settingsBot} />
                 </AvatarProvider>
               </li>
             ))}
@@ -499,7 +502,7 @@ function MessagesPane({
       {visible.length === 0 && bots.length === 0 && (
         <EmptyState
           text={emptyText}
-          action={!openProjects && rows.length === 0 && scopeAvailable && (!hiddenConversations || connectedBotAvailable) ? { label: t('新建对话'), onClick: () => botScope ? newChat(botScope.hostId, botScope.botId) : create('direct') } : undefined}
+          action={!projectsPage && rows.length === 0 && scopeAvailable && (!hiddenConversations || connectedBotAvailable) ? { label: t('新建对话'), onClick: () => botScope ? newChat(botScope.hostId, botScope.botId) : create('direct') } : undefined}
         />
       )}
     </>
@@ -633,7 +636,7 @@ function BotRow({ host, bot, count, showHost, onBrowse, onNew, onSettings }: {
   );
 }
 
-function BotsPane({ hosts, activeHostId, needle, browseBot, botCounts, newChat, settingsBot, open, showDisconnectedBots = false, changeShowDisconnectedBots, openProjects }: PaneProps) {
+function BotsPane({ hosts, activeHostId, needle, browseBot, botCounts, newChat, settingsBot, open, showDisconnectedBots = false, changeShowDisconnectedBots, projectsPage }: PaneProps) {
   if (hosts.length === 0) {
     return <EmptyState text={t('还没有可用的主机')} action={{ label: t('主机管理'), onClick: () => open('hosts') }} />;
   }
@@ -662,7 +665,7 @@ function BotsPane({ hosts, activeHostId, needle, browseBot, botCounts, newChat, 
                 {bots.map((bot) => (
                   <li key={bot.id}>
                     <AvatarProvider connection={host.connection} conversations={host.conversations} directory={host.bots}>
-                      <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={hosts.length > 1} onBrowse={browseBot} onNew={openProjects ? undefined : newChat} onSettings={settingsBot} />
+                      <BotRow host={host} bot={bot} count={botCounts.get(botScopeKey(host.id, bot.id)) ?? 0} showHost={hosts.length > 1} onBrowse={browseBot} onNew={projectsPage ? undefined : newChat} onSettings={settingsBot} />
                     </AvatarProvider>
                   </li>
                 ))}
@@ -932,9 +935,11 @@ function CreateMenu({ hostName, disabled, onCreate, projectMode }: {
   };
 
   const items: Array<{ kind: MobileCreateKind; label: string; icon: ReactNode }> = [
-    ...projectMode ? [] : [{ kind: 'direct' as const, label: t('新建对话'), icon: <MessageIcon size={18} /> }],
+    ...projectMode
+      ? [{ kind: 'project' as const, label: t('新建工程'), icon: <FolderIcon size={18} /> }]
+      : [{ kind: 'direct' as const, label: t('新建对话'), icon: <MessageIcon size={18} /> }],
+    { kind: 'bot', label: t('新建 Bot'), icon: <BotIcon size={18} /> },
     { kind: 'group', label: t('新建群聊'), icon: <UsersIcon size={18} /> },
-    { kind: 'bot', label: projectMode ? t('新建工程 Bot') : t('新建 Bot'), icon: <BotIcon size={18} /> },
     { kind: 'schedule', label: t('新建定时任务'), icon: <CalendarClock size={18} /> },
   ];
   const scope = hostName ? t('在 {0} 上新建', hostName) : '';
@@ -985,14 +990,15 @@ function CreateMenu({ hostName, disabled, onCreate, projectMode }: {
   );
 }
 
-function TabBar({ tab, setTab, unread }: { tab: MobileTab; setTab: (value: MobileTab) => void; unread: number }) {
+function TabBar({ tab, setTab, unread, projectMode }: { tab: MobileTab; setTab: (value: MobileTab) => void; unread: number; projectMode: boolean }) {
   const items: Array<{ id: MobileTab; label: string; icon: ReactNode }> = [
     { id: 'messages', label: t('消息'), icon: <MessageTabIcon size={22} /> },
+    ...projectMode ? [{ id: 'projects' as const, label: t('工程'), icon: <FolderIcon size={22}/> }] : [],
     { id: 'bots', label: t('Bot'), icon: <BotIcon size={22} /> },
     { id: 'me', label: t('我的'), icon: <UserIcon size={22} /> },
   ];
   return (
-    <nav className="mh-tabbar" aria-label={t('主导航')}>
+    <nav className="mh-tabbar" aria-label={t('主导航')} data-count={items.length}>
       {items.map((item) => {
         const badge = item.id === 'messages' && unread > 0;
         return (

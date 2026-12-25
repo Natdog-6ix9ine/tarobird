@@ -28,7 +28,7 @@ async function pair(page: Page, hub: HubServer) {
   await preparePairing(page, hub);
   await page.getByRole("button", { name: "配对此设备", exact: true }).click();
   await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-  await expect(page.locator(".prj-list:visible")).toBeVisible({ timeout: 18000 });
+  await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18000 });
 }
 
 async function withHub(run: (hub: HubServer, folder: string) => Promise<void>) {
@@ -54,7 +54,7 @@ async function withHub(run: (hub: HubServer, folder: string) => Promise<void>) {
 }
 
 async function createProjectThroughUi(page: Page, folder: string, name: string) {
-  const newButton = page.locator(".prj-list").getByRole("button", { name: "新建工程", exact: true });
+  const newButton = page.locator(".prj-add:visible");
   await expect(newButton).toBeVisible({ timeout: 12000 });
   await newButton.click();
   const dialog = page.locator(".prj-dialog");
@@ -80,15 +80,8 @@ async function createProjectThroughUi(page: Page, folder: string, name: string) 
 async function openProjectSettings(page: Page, name: string) {
   const item = page.locator(".prj-item").filter({ hasText: name }).first();
   await expect(item).toBeVisible({ timeout: 15000 });
-  const direct = item.getByRole("button", { name: /^(管理 Bot|工程设置)$/ });
-  if (await direct.count()) { await direct.first().click(); return; }
-  const more = item.getByRole("button", { name: /更多|⋯|…|操作/ });
-  if (await more.count()) {
-    await more.first().click();
-    await page.getByRole("menuitem", { name: "工程设置", exact: true }).click();
-    return;
-  }
-  throw new Error("no project settings entry on the project row");
+  await item.locator(".prj-more").click();
+  await page.locator(".prj-item-menu:visible").getByRole("button", { name: "工程设置", exact: true }).click();
 }
 
 test("creation form uses the defaults and sends only name, folders and requestId", async ({ page }) => {

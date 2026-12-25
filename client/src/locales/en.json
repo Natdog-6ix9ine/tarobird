@@ -7991,5 +7991,8 @@
   "选择要添加的 Bot": "Choose a Bot to add",
   "文件夹": "Folders",
   "记忆文件夹": "Memory folder",
-  "修改所有工程的默认设置": "Change the default settings for all projects"
+  "修改所有工程的默认设置": "Change the default settings for all projects",
+  "工程操作": "Project actions",
+  "工程操作：{0}": "Project actions: {0}",
+  "更多": "More"
 }

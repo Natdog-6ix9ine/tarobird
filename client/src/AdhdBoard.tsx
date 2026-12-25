@@ -5,7 +5,7 @@ import { AgentBusPanel } from "./AgentBusPanel.js";
 import { AgentBusList, type AgentBusNavigation } from "./AgentBusList.js";
 import { busMemberStatus } from "./agent-bus-view.js";
 import type { AgentBusRun, AgentBusWorkspace } from "../../src/client-protocol/agent-bus.js";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { ArrowLeft, Globe, Network, Check, Maximize2, Plus, MessageCircleQuestion, Minimize2, PanelsTopLeft, Search, ShieldCheck, X } from "lucide-react";
 import type { ConnectedHost } from "./host-connections.js";
 import type { HostDirectory, WorkspaceProps } from "./HostApp.js";
@@ -19,7 +19,7 @@ import { Sidebar } from "./Sidebar.js";
 import { AdhdWorkspaceTools, type AdhdToolActions } from "./AdhdWorkspaceTools.js";
 import { BrandName } from "./BrandScenes.js";
 import { InboxActions } from "./SidebarControls.js";
-import { ProjectTabs, ProjectTabsSkeleton, projectNavigationMode, supportsProjects, type ProjectSection } from "./ProjectViews.js";
+import { ProjectNav, ProjectTabsSkeleton, ProjectViewContext, projectNavigationMode, supportsProjects, type ProjectSection } from "./ProjectViews.js";
 import type { ConversationSelection } from "./ConversationList.js";
 import { t, useLocale, formatList } from "./i18n.js";
 import { isElectron } from "./desktop-bridge.js";
@@ -337,23 +337,30 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
   if (selectedBusHost) retainedBusHost.current = selectedBusHost;
   const busHost = selectedBusHost ?? (retainedBusHost.current && retainedBusHost.current.host.registrationId === busSelection?.registrationId ? { ...retainedBusHost.current, blocked: true } : undefined);
   const toolHost = toolHosts.find(host => host.host.id === focusedPane?.hostId && host.host.registrationId === focusedPane.registrationId) ?? toolHosts.find(host => host.host.id === activeHostId) ?? toolHosts[0];
-  return <><div ref={shellRoot} className={`adhd-shell${browserOpen ? " has-browser-dock" : ""}`} data-side-window={browserLayout} data-adhd-mode="true" data-adhd-device={phoneBoard ? "phone" : undefined} hidden={compact} inert={compact}>
-
-    <Sidebar shown active={!compact}><div className="brand"><BrandName/><span className="adhd-selection-count">{t("已选 {0}", count)}</span></div>
-      {sidebarControls}
-      <label className="search-box adhd-picker-search"><Search size={16}/><input ref={search} aria-label={projectHosts.length ? t("搜索工程") : t("筛选面板对话")} placeholder={projectHosts.length ? t("搜索工程") : t("搜索对话或 Bot")} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button className="icon-button" aria-label={t("清除筛选")} onClick={() => setQuery("")}><X size={14}/></button>}</label>
-
-      <button className="adhd-skip" tabIndex={0} onClick={() => (grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .composer textarea:not(:disabled)") ?? grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .adhd-grip") ?? search.current)?.focus()}>{t("跳到对话面板")}</button>
-      {projectHosts.length ? <ProjectTabs blocked={locked || saving || !!pendingLeave} reason={locked ? blockedTip : undefined}
-        leave={view => view === "overview" ? leave(true) : leave(false, view)}/> : navigationPending ? <ProjectTabsSkeleton/> :
-        <InboxActions leave={leave} blocked={locked || saving || !!pendingLeave} reason={locked ? blockedTip : undefined}/>}
-      <div className="adhd-picker-list">{projectHosts.length ? projectHosts.map(({ host, connection }) => {
+  const projectViews = useContext(ProjectViewContext);
+  const pickerSearch = <label className="search-box adhd-picker-search"><Search size={16}/><input ref={search} aria-label={projectHosts.length ? t("搜索工程") : t("筛选面板对话")} placeholder={projectHosts.length ? t("搜索工程") : t("搜索对话或 Bot")} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button className="icon-button" aria-label={t("清除筛选")} onClick={() => setQuery("")}><X size={14}/></button>}</label>;
+  const skipButton = <button className="adhd-skip" tabIndex={0} onClick={() => (grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .composer textarea:not(:disabled)") ?? grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .adhd-grip") ?? search.current)?.focus()}>{t("跳到对话面板")}</button>;
+  const projectPicker = projectHosts.length ? (
+    <ProjectNav active="adhd" blocked={locked || saving || !!pendingLeave} reason={locked ? blockedTip : undefined}
+      onBots={() => leave(false, "bots")} onProjects={() => leave(false, "projects")}
+      onNewProject={tools.createProject ? () => guard(() => tools.createProject!(activeHostId)) : undefined}
+      onHistory={() => leave(false, "history")} onOverview={() => leave(true)} onAdhd={() => {}}
+      adhd overview={projectViews?.overview ?? false}>
+      {pickerSearch}{skipButton}
+      <div className="adhd-picker-list">{projectHosts.map(({ host, connection }) => {
         const ref = (conversationId: string) => ({ hostId: host.id, registrationId: host.registrationId, conversationId });
         return <AdhdProjectList key={host.registrationId} connection={connection!} hostName={host.name} query={searchText}
           selected={new Set(board.panes.filter(pane => pane.hostId === host.id && pane.registrationId === host.registrationId).map(pane => pane.conversationId))}
           disabled={id => { const key = adhdPaneKey(ref(id)); return !ready || !!busy[key] || !!pendingLeave || !selected.has(key) && count >= panelLimit; }}
           toggle={id => { const key = adhdPaneKey(ref(id)); if (selected.has(key)) remove(key); else add(ref(id)); }}/>;
-      }) : renderConversations({ query: searchText, visible: !compact,
+      })}</div>
+    </ProjectNav>
+  ) : null;
+  const chatPicker = !projectHosts.length ? (
+    <>
+      {pickerSearch}{skipButton}
+      {navigationPending ? <ProjectTabsSkeleton/> : <InboxActions leave={leave} blocked={locked || saving || !!pendingLeave} reason={locked ? blockedTip : undefined}/>}
+      <div className="adhd-picker-list">{renderConversations({ query: searchText, visible: !compact,
         renderGroups: scopedHosts => <AgentBusList hosts={scopedHosts} visible={!compact} selected={busSelection} open={selectBus} create={() => { const target = scopedHosts.find(host => host.host.id === toolHost?.host.id) ?? scopedHosts.find(host => host.connection && !host.blocked && host.host.state === "ready"); if (target) { if (busSelection?.registrationId === target.host.registrationId && !busSelection.workspaceId) setBusOpen(true); else selectBus(target); } }}/>, focused: board.panes.find(pane => adhdPaneKey(pane) === focused), select: pane => ready && add(pane), selection: (hostId, registrationId) => ({
         selected: new Set(board.panes.filter(pane => pane.hostId === hostId && pane.registrationId === registrationId).map(pane => pane.conversationId)), ready,
         key: conversationId => adhdPaneKey({ hostId, registrationId, conversationId }),
@@ -369,6 +376,13 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
         reason: conversationId => { const key = adhdPaneKey({ hostId, registrationId, conversationId }); return busy[key] ? blockedTip : !selected.has(key) && count >= panelLimit ? t("最多同时打开 {0} 个对话。请先移除一个面板。", panelLimit) : undefined; },
         toggle: conversationId => { const pane = { hostId, registrationId, conversationId }, key = adhdPaneKey(pane); if (selected.has(key)) remove(key); else add(pane); },
       }) })}</div>
+    </>
+  ) : null;
+  return <><div ref={shellRoot} className={`adhd-shell${browserOpen ? " has-browser-dock" : ""}`} data-side-window={browserLayout} data-adhd-mode="true" data-adhd-device={phoneBoard ? "phone" : undefined} hidden={compact} inert={compact}>
+
+    <Sidebar shown active={!compact}><div className="brand"><BrandName/><span className="adhd-selection-count">{t("已选 {0}", count)}</span></div>
+      {sidebarControls}
+      {projectPicker}{chatPicker}
       {toolHost && <AdhdWorkspaceTools key={toolHost.host.registrationId} host={toolHost} hosts={toolHosts} connection={toolHost.connection!} preferences={preferences} updatePreferences={updatePreferences} actions={{ manageHosts: (beforeLeave, hostKey, options) => guard(() => tools.manageHosts(beforeLeave, hostKey, options)), manageConnections: beforeLeave => guard(() => tools.manageConnections(beforeLeave)), createBot: hostId => guard(() => tools.createBot(hostId)) }} navigate={(conversationId, title) => add({ hostId: toolHost.host.id, registrationId: toolHost.host.registrationId, conversationId }, undefined, true, title)}/>}
       {!toolHost && <div className="sidebar-footer"><button onClick={() => guard(() => tools.manageHosts(undefined, undefined, { entry: "shortcut" }))}>{t("网络与连接")}</button></div>}
     </Sidebar>

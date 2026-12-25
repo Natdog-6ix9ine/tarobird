@@ -23,21 +23,14 @@ async function pair(page: Page, hub: HubServer) {
   await preparePairing(page, hub);
   await page.getByRole("button", { name: "配对此设备", exact: true }).click();
   await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-  await expect(page.locator(".prj-list:visible")).toBeVisible({ timeout: 18000 });
+  await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18000 });
 }
 
 async function openProjectSettings(page: Page, name: string) {
   const item = page.locator(".prj-item").filter({ hasText: name }).first();
   await expect(item).toBeVisible({ timeout: 15000 });
-  const direct = item.getByRole("button", { name: /^(管理 Bot|工程设置)$/ });
-  if (await direct.count()) { await direct.first().click(); return; }
-  const more = item.getByRole("button", { name: /更多|⋯|…|操作/ });
-  if (await more.count()) {
-    await more.first().click();
-    await page.getByRole("menuitem", { name: "工程设置", exact: true }).click();
-    return;
-  }
-  throw new Error("no project settings entry on the project row");
+  await item.locator(".prj-more").click();
+  await page.locator(".prj-item-menu:visible").getByRole("button", { name: "工程设置", exact: true }).click();
 }
 
 test("an older project keeps today's approval form and saves card policy without a dispatch gate", async ({ page }) => {
@@ -69,7 +62,7 @@ test("an older project keeps today's approval form and saves card policy without
     await store.db.run("UPDATE meta SET value=? WHERE key=?", [JSON.stringify(legacy), key]);
     const reviewerId = project.approvalBotId!;
     await page.reload();
-    await expect(page.locator(".prj-list:visible")).toBeVisible({ timeout: 18000 });
+    await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18000 });
     await openProjectSettings(page, "工程甲");
     const dialog = page.locator(".prj-dialog");
     await expect(dialog.getByLabel("岗位", { exact: true })).toHaveCount(0);
