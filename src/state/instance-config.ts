@@ -619,7 +619,7 @@ export async function loadInstanceConfig(stateDir: string): Promise<InstanceConf
 
 export async function updateInstanceConfig<T = void>(
   stateDir: string,
-  updater: (config: Record<string, unknown>) => T,
+  updater: (config: Record<string, unknown>) => T | Promise<T>,
 ): Promise<T> {
   const configPath = instanceConfigPath(stateDir);
   return await withFileMutex(configPath, async () => {
@@ -668,7 +668,7 @@ export async function updateInstanceConfig<T = void>(
       config = { approvalMode: "normal" };
       console.error(`Corrupt ${configPath}; backed up and recovering with normal approvals.`);
     }
-    const result = updater(config);
+    const result = await updater(config);
     const tempPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
     try {
       await writeFile(tempPath, JSON.stringify(config, null, 2) + "\n", {
