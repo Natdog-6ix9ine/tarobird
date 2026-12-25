@@ -5,6 +5,7 @@ import path from "node:path";
 import type { InboxItem } from "../../src/client-protocol/inbox.js";
 import { BotManager } from "../../src/hub/bot-manager.js";
 import { HubServer } from "../../src/hub/server.js";
+import { roleDefaults } from "../../tests/helpers/role-defaults.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 if (process.env.PROJECT_TEST_CHROME) {
@@ -35,7 +36,8 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
     // Create a project (SA chat) + a second target conversation for failed-run navigation.
     const created = await hub.projects.create(
       "owner",
-      { name: "核心服务", requestId: "prj_nyi", folders: [folder], engine: "claude" },
+      { name: "核心服务", requestId: "prj_nyi", folders: [folder] },
+      roleDefaults("claude"),
       manager,
       guard,
     );
@@ -307,7 +309,8 @@ test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Ente
     await mkdir(folder);
     const created = await hub.projects.create(
       "owner",
-      { name: "支付网关", requestId: "prj_kbd", folders: [folder], engine: "claude" },
+      { name: "支付网关", requestId: "prj_kbd", folders: [folder] },
+      roleDefaults("claude"),
       manager,
       guard,
     );

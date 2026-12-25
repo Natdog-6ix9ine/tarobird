@@ -7,6 +7,7 @@ import type { Block } from "../../src/client-protocol/index.js";
 import type { RunSummary } from "../../src/client-protocol/run.js";
 import { HubServer } from "../../src/hub/server.js";
 import { BotManager } from "../../src/hub/bot-manager.js";
+import { roleDefaults } from "../../tests/helpers/role-defaults.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 const text = (content: string, id?: string) => ({ type: "markdown" as const, text: content, ...(id && { id }) });
@@ -50,7 +51,7 @@ test("project SA: live progress settles to the whole answer, preserving artifact
     await expect(page.locator(".prj-totals:visible")).toBeVisible({ timeout: 18000 });
     const folder = path.join(root, "sample");
     await mkdir(folder);
-    const { botId, conversationId } = await hub.projects.create("owner", { name: "销售分析", requestId: "demo_sales", folders: [folder], engine: "codex" }, hub["botManager"]!, async () => {});
+    const { botId, conversationId } = await hub.projects.create("owner", { name: "销售分析", requestId: "demo_sales", folders: [folder] }, roleDefaults("codex"), hub["botManager"]!, async () => {});
     await hub.store.botStatus(botId, { online: 1 });
     const { message: question } = await hub.store.sendMessage("owner", { conversationId, clientMsgId: "sales", text: "汇总今天的销售额，附上明细。", attachments: [] });
     const publish = (blocks: Block[], id?: string, status: "streaming" | "complete" | "error" = "complete") =>

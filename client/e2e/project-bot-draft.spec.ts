@@ -5,6 +5,7 @@ import path from "node:path";
 import { BotManager } from "../../src/hub/bot-manager.js";
 import { HubServer } from "../../src/hub/server.js";
 import { permissionOptions } from "../../src/state/permission-options.js";
+import { roleDefaults } from "../../tests/helpers/role-defaults.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 if (process.env.PROJECT_TEST_CHROME) test.use({ launchOptions: { executablePath: process.env.PROJECT_TEST_CHROME } });
@@ -26,13 +27,7 @@ test("only the project SA can prefill bypass; the owner must confirm it separate
     })) as unknown as typeof engineCatalog;
     const manager = hub["botManager"]!, guard = async () => {};
     await mkdir(folder);
-    const defaults = {
-      posts: Object.fromEntries(["sa", "planning", "requirement", "executor", "reviewer"].map(role =>
-        [role, { engine: "claude", model: "", effort: "" }])),
-      approval: { mode: "auto", policy: "" },
-    };
-    const create = hub.projects.create as unknown as (...args: unknown[]) => Promise<import("../../src/client-protocol/projects.js").Project>;
-    const project = await create.call(hub.projects, "owner", { name: "DraftLab", requestId: "lab", folders: [folder] }, defaults, manager, guard);
+    const project = await hub.projects.create("owner", { name: "DraftLab", requestId: "lab", folders: [folder] }, roleDefaults("claude"), manager, guard);
     const existing = await hub.projects.worker("owner", project, { action: "create", requestId: "old", name: "Existing", approval: false }, manager, guard);
     const other = await hub.store.createConversation("owner", [project.botId], "Ordinary", "other", { workspacePath: folder });
     const publish = (conversationId: string, name: string, permission?: string) => hub.store.publishBotMessage(project.botId, {

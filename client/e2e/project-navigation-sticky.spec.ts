@@ -5,6 +5,7 @@ import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { BotManager } from "../../src/hub/bot-manager.js";
 import { PROJECTS_CAPABILITY } from "../../src/client-protocol/projects.js";
+import { roleDefaults } from "../../tests/helpers/role-defaults.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 if (process.env.PROJECT_TEST_CHROME) test.use({ launchOptions: { executablePath: process.env.PROJECT_TEST_CHROME } });
@@ -64,7 +65,7 @@ async function withHub(run: (hub: HubServer, create: (name: string) => Promise<u
     prototype.launch = () => undefined;
     BotManager.prototype.engineAvailable = () => true;
     const folder = path.join(root, "sample"); await mkdir(folder);
-    await run(hub, name => hub.projects.create("owner", { name, requestId: `project_${name}`, folders: [folder], engine: "codex" }, hub["botManager"]!, async () => {}));
+    await run(hub, name => hub.projects.create("owner", { name, requestId: `project_${name}`, folders: [folder] }, roleDefaults("codex"), hub["botManager"]!, async () => {}));
   } finally {
     prototype.launch = launch; BotManager.prototype.engineAvailable = engineAvailable;
     await hub.close(); await rm(root, { recursive: true, force: true });

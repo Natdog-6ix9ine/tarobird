@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { BotManager } from "../../src/hub/bot-manager.js";
+import { roleDefaults } from "../../tests/helpers/role-defaults.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 if (process.env.PROJECT_TEST_CHROME) test.use({ launchOptions: { executablePath: process.env.PROJECT_TEST_CHROME } });
@@ -16,17 +17,6 @@ const catalog = {
     { id: "deepseek", available: true, models: [{ id: "", efforts: [""] }, { id: "deepseek-v4.1-flash", efforts: ["high", "max"] }], defaultModel: "deepseek-v4.1-flash", defaultEffort: "high" },
   ],
 };
-const defaults = {
-  posts: {
-    sa: { engine: "claude", model: "", effort: "" },
-    planning: { engine: "claude", model: "", effort: "" },
-    requirement: { engine: "claude", model: "", effort: "" },
-    executor: { engine: "claude", model: "", effort: "" },
-    reviewer: { engine: "claude", model: "", effort: "" },
-  },
-  approval: { mode: "auto", policy: "" },
-};
-
 async function pair(page: Page, hub: HubServer) {
   await page.goto(hub.url);
   await page.getByLabel("主机名称", { exact: true }).fill("Local");
@@ -65,10 +55,7 @@ test("an older project keeps today's approval form and saves card policy without
     BotManager.prototype.engineCatalog = (async (id: string) => catalog.engines.find(item => item.id === id)!) as unknown as typeof engineCatalog;
     const manager = hub["botManager"]!, guard = async () => {};
     await pair(page, hub);
-    const create = hub.projects.create as unknown as (...args: unknown[]) => Promise<{
-      id: string; approvalBotId?: string; approvalMode?: string; tweaks?: unknown; workers?: { id: string; name: string }[];
-    }>;
-    const project = await create.call(hub.projects, "owner", { name: "工程甲", requestId: "reviewer", folders: [folder] }, defaults, manager, guard);
+    const project = await hub.projects.create("owner", { name: "工程甲", requestId: "reviewer", folders: [folder] }, roleDefaults("claude"), manager, guard);
     // Make the project an older one without the defaults field, as stored before this change.
     const ownerKey = `projects:v1:${createHash("sha256").update(JSON.stringify("owner")).digest("hex")}`;
     const key = `${ownerKey}:${project.id}`;

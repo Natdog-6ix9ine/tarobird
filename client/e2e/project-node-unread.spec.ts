@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HubServer } from '../../src/hub/server.js';
 import { createServer } from './fixtures/vite.js';
+import { roleDefaults } from '../../tests/helpers/role-defaults.js';
 import { preparePairing } from './fixtures/pairing-invite.js';
 import { waitForClientOnline } from './fixtures/mobile.js';
 
@@ -25,7 +26,7 @@ test('old project node chats stay out of the app badge; only the SuperAgent chat
     manager['launch'] = () => undefined;
     manager.engineAvailable = () => true;
     const guard = async () => {};
-    const project = await hub.projects.create('owner', { name: '旧工程', requestId: 'project', folders: [folder], engine: 'claude' }, manager, guard);
+    const project = await hub.projects.create('owner', { name: '旧工程', requestId: 'project', folders: [folder] }, roleDefaults('claude'), manager, guard);
     const team = await hub.projects.worker('owner', project, { action: 'create', requestId: 'worker', name: '执行员', approval: false }, manager, guard);
     const workerId = team.workers!.find(item => item.name === '执行员')!.id;
     const first = await hub.store.createConversation('owner', [workerId], '旧节点 1', 'node_chat_1', { origin: 'project-node' });
