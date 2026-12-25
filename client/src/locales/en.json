@@ -7915,5 +7915,9 @@
   "未设置审批 Bot 时，所有工具权限请求均由你本人在待审批面板中人工确认。": "Without a reviewer Bot, you confirm every tool permission request yourself in the approvals panel.",
   "策略变更受版本号保护：对新派发的任务生效，已在进行中的审批若遇到策略或权限变更会自动升级为人工确认，不会静默提升已启动任务的权限。": "Policy changes are versioned: they apply to newly dispatched tasks, and in-flight approvals automatically escalate to manual confirmation when policy or permissions change, so running tasks never silently gain permissions.",
   "借自「{0}」工程。保留原工作目录和权限，结果保存在本工程。": "Borrowed from the \"{0}\" project. Keeps its working directory and permissions; results stay in this project.",
-  "通用 Bot 保留原工作目录，复用后成为本工程的工程 Bot。": "A general Bot keeps its working directory and becomes a project Bot of this project when reused."
+  "通用 Bot 保留原工作目录，复用后成为本工程的工程 Bot。": "A general Bot keeps its working directory and becomes a project Bot of this project when reused.",
+  "工程设置": "Project settings",
+  "工程操作": "Project actions",
+  "工程操作：{0}": "Project actions: {0}",
+  "更多": "More"
 }

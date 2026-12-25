@@ -43,8 +43,9 @@ test("only the project SA can prefill bypass; the owner must confirm it separate
     await preparePairing(page, hub);
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
-    const tabs = page.locator(".prj-tabs:visible");
-    await tabs.getByRole("button", { name: "历史对话" }).click({ timeout: 18000 });
+    const tabs = page.locator(".prj-nav:visible");
+    await tabs.locator(".prj-more-toggle").click({ timeout: 18000 });
+    await tabs.getByRole("button", { name: "历史对话" }).click();
     await page.locator(".prj-history summary").filter({ hasText: "SuperAgent" }).click();
     await page.getByRole("button", { name: "Ordinary", exact: true }).click();
     const review = page.getByRole("button", { name: "审阅 Bot 草案", exact: true });

@@ -23,7 +23,7 @@ import { PluginsModal } from "./PluginsPanel.js";
 import { getPluginRegistry, resolvePluginScopeId } from "./plugin-registry.js";
 import { useLocale } from "./i18n.js";
 
-export type AdhdToolActions = { manageHosts: OpenNetwork; manageConnections: OpenNetwork; createBot: (hostId: string) => void };
+export type AdhdToolActions = { manageHosts: OpenNetwork; manageConnections: OpenNetwork; createBot: (hostId: string) => void; createProject?: (hostId: string) => void };
 type Props = {
   host: AdhdHost; hosts?: readonly AdhdHost[]; connection: HubConnection; preferences: Preferences; updatePreferences: (value: Preferences) => void;
   actions: AdhdToolActions; navigate: (id: string, createdTitle?: string) => void;

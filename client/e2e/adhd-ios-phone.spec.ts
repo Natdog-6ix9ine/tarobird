@@ -8,7 +8,7 @@ import { hashSecret } from "../../src/hub/auth.js";
 import { attachGateway } from "../../src/gateway/service.js";
 import { createCoreServiceRuntime } from "../../src/core/runtime.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
-import { adhdEntry, openAdhdBoard } from "./fixtures/adhd-entry.js";
+import { adhdEntry, openAdhdBoard, revealAdhdEntry } from "./fixtures/adhd-entry.js";
 
 // An unfolded iPhone (Duo) runs the desktop layout. Browsers cannot be native
 // iOS, so the board-state chunks answer their platform checks as iOS. Native
@@ -96,6 +96,7 @@ test('ordinary iPhone rotation keeps ADHD hidden; expanding and reducing height 
       if (width === 390 || width === 932) await page.screenshot({ path: info.outputPath(`ordinary-phone-${width}-${height}.png`) });
     }
     await page.setViewportSize({ width: 956, height: 669 });
+    await revealAdhdEntry(page);
     await expect(entry).toBeVisible();
     await openBoard(page, ['重构重试逻辑']);
     await page.setViewportSize({ width: 956, height: 440 });

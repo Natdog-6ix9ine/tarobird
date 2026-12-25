@@ -14,7 +14,7 @@ async function pair(page: Page, hub: HubServer) {
   await preparePairing(page, hub);
   await page.getByRole("button", { name: "配对此设备", exact: true }).click();
   await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-  await expect(page.locator(".prj-totals:visible")).toContainText("0 个工程", { timeout: 18000 });
+  await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18000 });
 }
 
 test("reviewer settings save card policy without a dispatch gate and clearing keeps the worker", async ({ page }) => {
@@ -33,8 +33,11 @@ test("reviewer settings save card policy without a dispatch gate and clearing ke
     await pair(page, hub);
     const project = await hub.projects.create("owner", { name: "工程甲", requestId: "reviewer", folders: [folder], engine: "claude" }, manager, guard);
     const reviewerId = project.approvalBotId!;
-    await page.locator(".prj-row").filter({ hasText: "刷新" }).getByRole("button", { name: "刷新", exact: true }).click();
-    await page.locator(".prj-item").filter({ hasText: "工程甲" }).getByRole("button", { name: "管理 Bot", exact: true }).click();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const item = page.locator(".prj-item").filter({ hasText: "工程甲" });
+    await expect(item).toBeVisible({ timeout: 12000 });
+    await item.locator(".prj-more").click();
+    await page.locator(".prj-item-menu:visible").getByRole("button", { name: "工程设置", exact: true }).click();
     const dialog = page.locator(".prj-dialog");
     const panel = dialog.getByLabel("工程审批", { exact: true });
     await expect(panel).toBeVisible();

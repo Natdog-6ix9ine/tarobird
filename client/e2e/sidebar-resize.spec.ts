@@ -91,9 +91,10 @@ test('Direct and group topic previews fill resized rows while unread badges stay
       await page.evaluate(palette => { document.documentElement.dataset.palette = palette; }, palette);
       await checkRows();
     }
+    await sidebar(page).getByRole('button', { name: '更多', exact: true }).click();
     await sidebar(page).getByRole('button', { name: '全览', exact: true }).click();
     await expect(sidebar(page).locator('.conversation-overview')).toBeVisible();
-    await sidebar(page).getByRole('button', { name: '全览', exact: true }).click();
+    await sidebar(page).getByRole('button', { name: '工程', exact: true }).click();
     await expect(sidebar(page).locator('.conversation-inbox')).toBeVisible();
     expect(await sidebar(page).locator('.conversation-list').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await expect(selected).toHaveAttribute('aria-current', 'page');

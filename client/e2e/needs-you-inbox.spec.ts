@@ -168,7 +168,7 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
     await preparePairing(page, hub);
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-    await expect(page.locator(".prj-totals:visible")).toContainText("1 个工程", { timeout: 18_000 });
+    await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18_000 });
 
     // Open project SA conversation
     await page.locator(".prj-item .prj-title").filter({ hasText: "核心服务" }).first().click();
@@ -393,7 +393,7 @@ test("Needs You inbox: SA chat link focuses target item, ↑↓ + 2 denies, Ente
     await preparePairing(page, hub);
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-    await expect(page.locator(".prj-totals:visible")).toContainText("1 个工程", { timeout: 18_000 });
+    await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18_000 });
     await page.locator(".prj-item .prj-title").filter({ hasText: "支付网关" }).first().click();
 
     // Clicking the SA checklist item under "需要你处理：" opens the inbox and focuses "deny_target"!

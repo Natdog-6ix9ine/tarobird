@@ -47,7 +47,7 @@ test("project SA: live progress settles to the whole answer, preserving artifact
     await preparePairing(page, hub);
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
-    await expect(page.locator(".prj-totals:visible")).toBeVisible({ timeout: 18000 });
+    await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18000 });
     const folder = path.join(root, "sample");
     await mkdir(folder);
     const { botId, conversationId } = await hub.projects.create("owner", { name: "销售分析", requestId: "demo_sales", folders: [folder], engine: "codex" }, hub["botManager"]!, async () => {});

@@ -28,7 +28,7 @@ async function pair(page: Page, hub: HubServer) {
   await preparePairing(page, hub);
   await page.getByRole("button", { name: "配对此设备", exact: true }).click();
   await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-  await expect(page.locator(".prj-totals:visible")).toContainText("0 个工程", { timeout: 18000 });
+  await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18000 });
 }
 
 async function withHub(run: (hub: HubServer, folder: string) => Promise<void>) {
@@ -60,7 +60,7 @@ test("creation form warns when the default engine cannot serve locked roles and 
       ? route.fulfill({ json: { items: [{ id: "lab", name: "Lab", path: folder, exists: true, createdAt: 1, lastUsedAt: 1 }] } })
       : route.continue());
     await pair(page, hub);
-    await page.locator(".prj-list").getByRole("button", { name: "新建工程", exact: true }).click();
+    await page.locator(".prj-add:visible").click();
     const dialog = page.locator(".prj-dialog");
     await expect(dialog.getByRole("heading", { name: "新建工程" })).toBeVisible();
     const engineSelect = dialog.getByLabel("默认引擎", { exact: true });
@@ -96,10 +96,11 @@ test("Bot management lists the built-in Bots and opens settings from 设置", as
     await pair(page, hub);
     const manager = hub["botManager"]!, guard = async () => {};
     const project = await hub.projects.create("owner", { name: "Lab", requestId: "lab", folders: [folder], engine: "claude" }, manager, guard);
-    await page.locator(".prj-row").filter({ hasText: "刷新" }).getByRole("button", { name: "刷新", exact: true }).click();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     const item = page.locator(".prj-item").filter({ hasText: "Lab" });
     await expect(item).toBeVisible({ timeout: 12000 });
-    await item.getByRole("button", { name: "管理 Bot", exact: true }).click();
+    await item.locator(".prj-more").click();
+    await page.locator(".prj-item-menu:visible").getByRole("button", { name: "工程设置", exact: true }).click();
     const dialog = page.locator(".prj-dialog");
     const section = dialog.getByLabel("Bot 管理", { exact: true });
     await expect(section).toBeVisible();

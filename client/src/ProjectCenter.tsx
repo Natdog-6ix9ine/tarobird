@@ -1,5 +1,5 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Archive, Bot, ChevronRight, Folder, Pin, Plus } from "lucide-react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Archive, ChevronRight, Folder, MoreHorizontal, Pin, Settings } from "lucide-react";
 import { projectSchema, type Project, type ProjectEdit } from "../../src/client-protocol/projects.js";
 import { useProjectDirectory } from "./teamwork/ProjectDirectory.js";
 import type { BotCatalog } from "../../src/client-protocol/bots.js";
@@ -8,10 +8,12 @@ import type { Conversation } from "../../src/client-protocol/index.js";
 import { reusableBotsSchema } from "../../src/client-protocol/projects.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
+import { DesktopMenu } from "./DesktopMenu.js";
 import { NewBot } from "./NewBot.js";
-import { ProjectTabs, ProjectTabsSkeleton, ProjectViewContext } from "./ProjectViews.js";
+import { ProjectNav, ProjectTabsSkeleton, ProjectViewContext } from "./ProjectViews.js";
 import { t, useLocale } from "./i18n.js";
-import { projectBots, ProjectBotList } from "./teamwork/ProjectBots.js";
+import { useNeedsYouInboxStore } from "./needs-you-inbox.js";
+import { ProjectBotList } from "./teamwork/ProjectBots.js";
 import { CreateProjectForm } from "./teamwork/ProjectCreateForm.js";
 import { WorkerForm, changeWorker, type WorkerActions } from "./teamwork/ProjectWorkers.js";
 import { ProjectReviewer, type ReviewerActions } from "./teamwork/ProjectReviewer.js";
@@ -22,7 +24,7 @@ import "./projects.css";
  * Offline, the last directory stays visible and nothing switches back to the legacy sidebar. */
 export function useProjects(connection: HubConnection, enabled: boolean, selected: string, live = enabled) {
   const { directory, items, loaded, failed } = useProjectDirectory(connection, enabled);
-  const [page, setPage] = useState<"list" | "create" | "detail" | "worker">();
+  const [page, setPage] = useState<"create" | "detail" | "worker">();
   const current = items.find(item => item.conversationId === selected);
   const refresh = () => { if (live) void directory?.refresh(); };
   const updateProject = (project: Project) => directory?.accept(project);
@@ -38,7 +40,10 @@ type Center = ReturnType<typeof useProjects>;
 function ProjectGroups({ items, render }: { items: Project[]; render: (item: Project) => ReactNode }) {
   const storageKey = "tarobird.project-groups.v1";
   const [folded, setFolded] = useState<string[]>(() => {
-    try { return (localStorage.getItem(storageKey) ?? "").split(",").filter(Boolean); } catch { return []; }
+    try {
+      const saved = localStorage.getItem(storageKey);
+      return saved === null ? ["archive"] : saved.split(",").filter(Boolean);
+    } catch { return ["archive"]; }
   });
   const groups = [
     { id: "pinned", title: t("置顶"), items: items.filter(item => item.pinned && !item.archived) },
@@ -51,16 +56,42 @@ function ProjectGroups({ items, render }: { items: Project[]; render: (item: Pro
       <button type="button" className="prj-section" aria-expanded={!collapsed} onClick={() => {
         const next = collapsed ? folded.filter(id => id !== group.id) : [...folded, group.id];
         setFolded(next); try { localStorage.setItem(storageKey, next.join(",")); } catch {}
-      }}><ChevronRight size={14}/>{group.title}<small>{group.items.length}</small></button>
+      }}><ChevronRight size={14} aria-hidden="true"/>{group.title}<small>{group.items.length}</small></button>
       {!collapsed && group.items.map(render)}
     </section>;
   })}</>;
 }
 
-function ProjectList({ center, open }: { center: Center; open: (id: string) => void }) {
+type ProjectEditAction = (item: Project, changes: ProjectEdit) => Promise<void>;
+
+function ProjectRow({ item, center, open, working, edit, attention }: {
+  item: Project; center: Center; open: (id: string) => void; working: boolean; edit: ProjectEditAction; attention: number;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const archived = item.archived;
+  const label = `${item.name}${item.folders.length ? `\n${item.folders.join("\n")}` : ""}`;
+  const action = (run: () => void) => () => { setMenuOpen(false); run(); };
+  return <div className="prj-row prj-item" data-selected={item.id === center.current?.id}>
+    <button type="button" className="prj-title" title={label} disabled={archived} onClick={() => open(item.conversationId)}>
+      {archived ? <Archive size={15} aria-hidden="true"/> : item.pinned ? <Pin size={15} aria-hidden="true"/> : <Folder size={15} aria-hidden="true"/>}
+      <span className="prj-name">{item.name}</span>
+    </button>
+    {attention > 0 && <span className="prj-attention" title={t("{0} 项待你处理", attention)} aria-label={t("{0} 项待你处理", attention)}>{attention}</span>}
+    <button ref={triggerRef} type="button" className="icon-button prj-more" aria-label={t("工程操作：{0}", item.name)} title={t("工程操作：{0}", item.name)} aria-haspopup="true" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined} onClick={() => setMenuOpen(value => !value)}><MoreHorizontal size={16} aria-hidden="true"/></button>
+    <DesktopMenu id={menuId} label={t("工程操作")} open={menuOpen} close={() => setMenuOpen(false)} trigger={triggerRef} placement="down-end" className="prj-item-menu">
+      {!archived && <button onClick={action(() => { open(item.conversationId); center.setPage("detail"); })}><Settings size={15} aria-hidden="true"/><span className="desktop-menu-label">{t("工程设置")}</span></button>}
+      {!archived && <button disabled={working || !center.live} onClick={action(() => { void edit(item, { pinned: !item.pinned }); })}><Pin size={15} aria-hidden="true"/><span className="desktop-menu-label">{item.pinned ? t("取消置顶") : t("置顶")}</span></button>}
+      <button disabled={working || !center.live} onClick={action(() => { void edit(item, { archived: !archived }); })}><span className="desktop-menu-label">{archived ? t("恢复") : t("归档")}</span></button>
+    </DesktopMenu>
+  </div>;
+}
+
+export function ProjectList({ center, open }: { center: Center; open: (id: string) => void }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const edit = async (item: Project, changes: ProjectEdit) => {
+  const edit: ProjectEditAction = async (item, changes) => {
     if (working) return;
     if (!center.live) { setError(t("连接恢复后即可操作")); return; }
     setWorking(true); setError("");
@@ -70,26 +101,23 @@ function ProjectList({ center, open }: { center: Center; open: (id: string) => v
     } catch { setError(t("未能更新工程。请检查连接后重试。")); }
     finally { setWorking(false); }
   };
+  // Marks come from the active decisions the inbox already provides; the directory
+  // has no per-project unread count, so no invented unread total is shown.
+  const canReadInbox = center.enabled && center.live
+    && typeof (center.connection as { subscribe?: unknown }).subscribe === "function"
+    && typeof (center.connection as { subscribeInboxChanged?: unknown }).subscribeInboxChanged === "function";
+  const inbox = useNeedsYouInboxStore(center.connection, canReadInbox);
+  const attention = new Map<string, number>();
+  if (canReadInbox) for (const entry of inbox.view.flatActive) {
+    const project = center.items.find(item => entry.source.projectId ? item.id === entry.source.projectId
+      : !!entry.source.conversationId && item.conversationId === entry.source.conversationId);
+    if (project) attention.set(project.id, (attention.get(project.id) ?? 0) + 1);
+  }
   const visible = center.items;
-  const botIds = new Map<string, boolean>();
-  for (const item of visible) for (const entry of projectBots(item, center.connection.state.bots)) botIds.set(entry.id, !!entry.bot?.online);
-  const online = [...botIds.values()].filter(Boolean).length;
-  return <div className="prj-list">
-    <div className="prj-row"><button type="button" onClick={() => center.setPage("create")}><Plus size={15}/>{t("新建工程")}</button>
-      <button type="button" onClick={() => center.refresh()}>{t("刷新")}</button></div>
-    {center.loaded && <div className="prj-totals"><Bot size={15}/>{t("{0} 个工程 · {1} 个 Bot · {2} 在线", visible.length, botIds.size, online)}</div>}
-    {center.failed && <p role="alert">{t("暂时无法读取工程。")}</p>}
-    {error && <p role="alert">{error}</p>}
-    <ProjectGroups items={visible} render={item => {
-      const archived = item.archived;
-      return <div className="prj-row prj-item" key={item.id} data-selected={item.id === center.current?.id}>
-      <button type="button" className="prj-title" title={item.folders.join("\n")} disabled={archived} onClick={() => open(item.conversationId)}>
-        {archived ? <Archive size={15}/> : item.pinned ? <Pin size={15}/> : <Folder size={15}/>}<span>{item.name}<small>{item.folders[0]}</small></span>
-      </button>
-      {!archived && <button type="button" className="prj-manage" onClick={() => { open(item.conversationId); center.refresh(); center.setPage("detail"); }}><Bot size={14} aria-hidden="true"/>{t("管理 Bot")}</button>}
-      {!archived && <button type="button" disabled={working || !center.live} aria-pressed={item.pinned} title={item.pinned ? t("取消置顶") : t("置顶")} onClick={() => void edit(item, { pinned: !item.pinned })}><Pin size={14}/></button>}
-      <button type="button" disabled={working || !center.live} title={archived ? t("恢复") : t("归档")} onClick={() => void edit(item, { archived: !archived })}>{archived ? t("恢复") : <Archive size={14}/>}</button>
-    </div>; }}/>
+  return <div className="prj-list" data-loaded={center.loaded ? "true" : "false"} aria-busy={!center.loaded && !center.failed || undefined}>
+    {center.failed && <p role="alert" className="prj-error">{t("暂时无法读取工程。")} <button type="button" onClick={() => center.refresh()}>{t("重试")}</button></p>}
+    {error && <p role="alert" className="prj-error">{error}</p>}
+    <ProjectGroups items={visible} render={item => <ProjectRow key={item.id} item={item} center={center} open={open} working={working} edit={edit} attention={attention.get(item.id) ?? 0}/>} />
   </div>;
 }
 
@@ -117,18 +145,25 @@ export function ProjectNavigation({ center, chats, open, children, adhd, pending
   const navigation = useContext(ProjectViewContext);
   if (!center.enabled && pending) return <><ProjectTabsSkeleton/>{pending === "show" ? children : <div className="prj-list prj-pending" aria-busy="true"/>}</>;
   if (!center.enabled) return <>{children}</>;
-  return <>
-    <ProjectTabs blocked={!adhd || adhd.disabled} reason={t("请先完成各对话的发送、上传或录音。")}/>
-    {navigation?.active === "overview" ? children : navigation?.active === "history" ? <BotHistory center={center} chats={chats} open={open}/> : <ProjectList center={center} open={open}/>}
-  </>;
-}
-
-export function ProjectStatus({ center }: { center: Center }) {
-  if (!center.current) return null;
-  const count = projectBots(center.current, center.connection.state.bots).length;
-  return <button type="button" className="prj-status" aria-live="polite" onClick={() => { center.refresh(); center.setPage("detail"); }}>
-    <Bot size={15}/>{t("工程 Bot")}{center.loaded && ` ${count}`}
-  </button>;
+  const active = navigation?.active ?? "projects";
+  const choose = (view: Parameters<NonNullable<typeof navigation>["choose"]>[0]) => navigation?.choose(view);
+  const openProject = (id: string) => { if (active !== "projects") choose("projects"); open(id); };
+  const content = active === "overview" ? children
+    : active === "history" ? <BotHistory center={center} chats={chats} open={open}/>
+    : <ProjectList center={center} open={openProject}/>;
+  return <ProjectNav
+    active={active}
+    adhdBlocked={adhd?.disabled}
+    reason={t("请先完成各对话的发送、上传或录音。")}
+    onBots={() => choose("bots")}
+    onProjects={() => choose("projects")}
+    onNewProject={() => center.setPage("create")}
+    onHistory={() => choose("history")}
+    onOverview={() => { choose("overview"); }}
+    onAdhd={() => adhd?.open()}
+    adhd={!!adhd}
+    overview={!!navigation?.overview}
+  >{content}</ProjectNav>;
 }
 
 export function AdhdProjectList({ connection, hostName, query, selected, disabled, toggle }: {

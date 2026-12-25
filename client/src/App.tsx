@@ -129,8 +129,9 @@ import { groupMessageRetryAddress, unknownGroupReplyMode } from "./group-reply-g
 import { automaticComposer, groupReplyModeFromView, sendGroupComposerMessage, type GroupReplyMode } from "./group-composer-send.js";
 import { DesktopMenu, DesktopMenuPortalContext } from "./DesktopMenu.js";
 import { NewBot } from "./NewBot.js";
-import { ProjectDialog, ProjectNavigation, ProjectStatus, useProjects } from "./ProjectCenter.js";
-import { projectNavigationMode, supportsProjects } from "./ProjectViews.js";
+import { ProjectDialog, ProjectList, ProjectNavigation, useProjects } from "./ProjectCenter.js";
+import { projectNavigationMode, ProjectViewContext, supportsProjects } from "./ProjectViews.js";
+import { BotsPage } from "./teamwork/BotsPage.js";
 import { FolderPlus } from "lucide-react";
 import { ComposerSkillHighlight } from "./ComposerSkillHighlight.js";
 import { skillQuery } from "./composer-skill-query.js";
@@ -340,7 +341,10 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   const [settings, setSettings] = useState(false); const [settingsSection, setSettingsSection] = useState<"general" | "notifications" | "connection" | "screen" | "devices" | "pairing" | "workbench">("general"); const [sidebar, setSidebar] = useState(() => matchMedia("(max-width:760px)").matches);
   const [mobileTab, setMobileTab] = useState<MobileTab>("messages");
   const [localMobileInbox, setLocalMobileInbox] = useState<MobileInboxState>({ query: "", filter: "all" });
-  const localMobileScroll = useRef<MobileScrollPositions>({ messages: 0, bots: 0, me: 0 });
+  const localMobileScroll = useRef<MobileScrollPositions>({ messages: 0, projects: 0, bots: 0, me: 0 });
+  const projectViews = useContext(ProjectViewContext);
+  const pendingProjectSettings = useRef<string | undefined>(undefined);
+  const botsOpen = projectViews?.active === "bots" && projects.enabled && !!shell?.bots;
   const mobileInbox = shell?.mobileInbox ?? localMobileInbox;
   const updateMobileInbox = shell?.updateMobileInbox ?? setLocalMobileInbox;
   const mobileScroll = shell?.mobileScrollPositions ?? localMobileScroll;
@@ -999,6 +1003,8 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     else if (action.kind === "bot-settings" && action.botId) { setSidebar(true); setMobileTab("bots"); showBotSettings([action.botId], null); }
     else if (action.kind === "home") { setSidebar(true); setMobileTab("me"); }
     else if (action.kind === "schedule") setScheduledTasks("create");
+    else if (action.kind === "project") { setSidebar(true); projects.setPage("create"); }
+    else if (action.kind === "project-settings" && action.projectId) { setSidebar(true); pendingProjectSettings.current = action.projectId; }
     else if (action.kind === "bot") openBotCreation();
     else if (action.kind === "direct" || action.kind === "group") setNewChat({ kind: action.kind, ...(action.botId ? { botId: action.botId } : {}) });
     shell?.consumed(action.serial);
@@ -2086,6 +2092,19 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     projects.refresh(); projects.setPage("worker");
   };
   const openProject = (id: string) => { projects.setPage(undefined); selectChat(id); };
+  useEffect(() => {
+    const id = pendingProjectSettings.current;
+    if (!id || !projects.enabled) return;
+    const item = projects.items.find(project => project.id === id);
+    if (!item) return;
+    pendingProjectSettings.current = undefined;
+    projectViews?.choose("projects");
+    setSelected(item.conversationId);
+    if (!pane) shell?.selection(item.conversationId);
+    closeSearch();
+    if (phone) setMobileTab("projects");
+    projects.setPage("detail");
+  }, [projects.items, projects.enabled]);
   // Desktop group composer: one selector naming who will reply (zero stays explicit).
   const recipientNames = recipients.map(id => recipientOptions.find(option => option.id === id)?.label ?? labels.get(id) ?? id);
   const defaultAllReplies = replyMode?.mode === "parallel";
@@ -2528,18 +2547,40 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   );
   const searchButton = !phone && current && <button ref={conversationSearchTrigger} className="icon-button conversation-search-trigger" aria-label={t("搜索当前对话")} title={t("搜索当前对话") + " (⌘F / Ctrl+F)"} aria-keyshortcuts="Meta+F Control+F" onClick={searchCurrentConversation}><Search size={18}/></button>;
   const connectionButton = <button className={`connection-pill ${state.status}`} title={state.route?.url} aria-label={t("打开连接设置")} onClick={(event) => { event.currentTarget.focus(); setSettingsFromMenu(false); setSettingsSection("connection"); setSettings(true); }}>{state.status === "online" ? <Wifi size={14}/> : <WifiOff size={14}/>}<span>{connectionSummary}</span></button>;
-  const moreButton = (phone || current) && <button ref={chatMoreTrigger} className="icon-button mobile-chat-more" aria-label={t("更多聊天操作")} aria-expanded={phone ? undefined : menu === "chat"} aria-controls={!phone && menu === "chat" ? `${menuId}-chat` : undefined} onClick={(event) => { event.currentTarget.focus(); history.refresh(); if (phone) setChatActions(true); else toggleMenu("chat"); }}><MoreHorizontal size={phone ? 24 : 18}/></button>;
+  const projectChat = projects.enabled && !!projects.current;
+  const desktopProjectChat = projectChat && !phone && !pane;
+  const moreButton = (phone || current) && <button ref={chatMoreTrigger} className="icon-button mobile-chat-more" aria-label={t("更多聊天操作")} title={desktopProjectChat && workspaceBadgeCount > 0 ? t("更多聊天操作") : undefined} aria-expanded={phone ? undefined : menu === "chat"} aria-controls={!phone && menu === "chat" ? `${menuId}-chat` : undefined} onClick={(event) => { event.currentTarget.focus(); history.refresh(); if (phone) setChatActions(true); else toggleMenu("chat"); }}><MoreHorizontal size={phone ? 24 : 18}/>{desktopProjectChat && workspaceBadgeCount > 0 && <span className={`project-more-badge${workspaceNeedsApproval > 0 ? " is-alert" : ""}`} aria-hidden="true">{workspaceBadgeCount}</span>}</button>;
   // Desktop header (owner-approved mockups 25a-c): the three right panels share one icon-only slider, then plugins, then tools.
   // Every icon is 18px with 18px between glyphs; dividers sit 14px from the glyphs (from the slider's edge on its side).
   const groupedActions = !phone && !pane;
   const needsYouButton = !pane && inboxEligible && <NeedsYouInboxTrigger compact={phone} triggerRef={needsYouTriggerRef}/>;
   const panelSlider = groupedActions && (workbenchButton || filesButton || workspaceButton) ? <span className="header-panel-slider" role="group" aria-label={t("右侧面板")}>{workbenchButton}{filesButton}{workspaceButton}</span> : null;
   const pluginGroup = groupedActions && ((pinnedPluginButtons && pinnedPluginButtons.length > 0) || pluginMenu) ? <span className="header-action-group header-plugin-group">{pinnedPluginButtons}{pluginMenu}</span> : null;
+  const projectPanelItems = desktopProjectChat ? <>
+    {workbenchEligible && <button type="button" onClick={() => { closeMenu(); if (workbenchVisible) { designOpener.revoke(); setRightMode("side"); } else void openWorkbench().catch(reportWorkbenchOpenError); }}><Monitor size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("工作台")}</span></button>}
+    {filesEligible && <button type="button" onClick={() => { closeMenu(); if (filesVisible) setRightMode("side"); else { setFilesFocus(undefined); openFiles(); } }}><FolderOpen size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("文件")}</span></button>}
+    {workspaceEligible && <button type="button" onClick={() => { closeMenu(); toggleWorkspace(); }}><Layers size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("会话工作区")}</span></button>}
+    {screenButton && <button type="button" onClick={() => { closeMenu(); if (screenVisible) closeScreen(); else openScreen(); }}><MonitorPlay size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("查看屏幕")}</span></button>}
+    {terminalEligible && <button type="button" onClick={() => { closeMenu(); if (terminalVisible) setRightMode("side"); else { setDetails(false); closeSearch(); setRightMode("terminal"); } }}><TerminalIcon size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("终端")}</span></button>}
+    <button type="button" onClick={() => { closeMenu(); setSettingsFromMenu(false); setSettingsSection("connection"); setSettings(true); }}><Wifi size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("连接状态")}</span></button>
+    {(sidePanelPlugins.length > 0 || workbenchItemPlugins.length > 0) && <>
+      <p className="desktop-menu-heading"><span>{t("已装插件")}</span></p>
+      {sidePanelPlugins.map(({ plugin, contribution }) => {
+        const label = pluginLabel(contribution);
+        return <button type="button" key={pluginEntryKey(plugin.manifest.id, contribution.id)} onClick={() => { closeMenu(); toggleSidePanelPlugin(plugin.manifest.id, contribution.id, label); }}><PluginGlyph icon={contribution.icon ?? plugin.manifest.icon} size={16}/><span className="desktop-menu-label">{label}</span></button>;
+      })}
+      {workbenchItemPlugins.map(({ plugin, contribution }) => {
+        const label = pluginLabel(contribution);
+        return <button type="button" key={pluginEntryKey(plugin.manifest.id, contribution.id)} disabled={!workbenchEligible} onClick={() => { closeMenu(); openPluginContribution(plugin.manifest.id, contribution.id, "workbench-item", label); }}><PluginGlyph icon={contribution.icon ?? plugin.manifest.icon} size={16}/><span className="desktop-menu-label">{label}</span><span className="desktop-menu-value">{t("在工作台打开")}</span></button>;
+      })}
+      <button type="button" onClick={() => { closeMenu(); setPluginsOpen(true); }}><Store size={16} aria-hidden="true"/><span className="desktop-menu-label">{t("插件市场…")}</span></button>
+    </>}
+  </> : null;
   return <RunChangesEntryContext.Provider value={openRunChangesInFiles}><WorkbenchEntryContext.Provider value={workbenchEntry}><NativeInputContext.Provider value={nativeContext}><DesktopMenuPortalContext.Provider value={!!pane}><RuntimeHostActiveContext.Provider value={visible}><RuntimeHostContext.Provider value={shell?.host.name ?? pane?.host.name}><AvatarProvider connection={connection} conversations={conversations} directory={botDirectory}><BotReferences bots={botDirectory}><NeedsYouInboxContext.Provider value={needsYouContextValue}><div ref={backRoot} data-side-window={sideWindowLayout} data-workspace-rail={workspaceVisible || undefined} data-side-chat={side.shown && sideEligible || undefined} data-details-panel={!phone && details && current && chatVisible && !searching || undefined} data-widget-owner={widgetOwner} className={`app-shell ${sideVisible || screenVisible || pluginSideVisible || terminalVisible || (workbenchVisible || filesVisible) && !phone ? "has-side-panel" : ""} ${workbenchVisible && workbenchExpanded ? "workbench-expanded" : ""} ${workbenchVisible && phone ? "workbench-phone" : ""} ${pane ? "conversation-pane" : ""} ${sidebar ? "mobile-home-open" : "mobile-chat-open"}`}>{!pane && !phone && <><Sidebar shown={sidebar} active={visible && !phone}><div className="brand"><BrandName/>{shell?.openAgentBus && !projects.enabled && <button className="agent-bus-entry" aria-label={t("打开 Agent Bus")} title="Agent Bus" disabled={paneBusy || shell.adhdBlocked} onClick={shell.openAgentBus}><AgentBusIcon size={17}/></button>}<button ref={createTrigger} className="icon-button sidebar-create-trigger" aria-label={t("新建")} title={t("新建")} aria-expanded={menu === "create"} aria-controls={menu === "create" ? `${menuId}-create` : undefined} onClick={() => toggleMenu("create")}><Plus size={20}/></button><DesktopMenu id={`${menuId}-create`} label={t("新建")} open={menu === "create"} close={closeMenu} trigger={createTrigger} placement="down-end" className="create-menu">{([
     ["direct", MessageSquarePlus, t("新建对话"), t("为已有 Bot 开一个独立对话"), () => shell ? shell.create("direct") : setNewChat({ kind: "direct", ...(choosableBot ? { botId: choosableBot.id } : {}) })],
     ...(projects.enabled ? [
       ["project", FolderPlus, t("新建工程"), t("选择工作空间，创建 SuperAgent"), () => projects.setPage("create")],
-      ["bot", BotIcon, t("新建工程 Bot"), t("加入工程，作为工程 Bot 使用"), openBotCreation],
+      ["bot", BotIcon, t("新建 Bot"), t("加入工程，作为工程 Bot 使用"), openBotCreation],
     ] as const : [["bot", BotIcon, t("新建 Bot"), t("独立的工作区、人设与记忆"), () => shell ? shell.create("bot") : setNewBot(true)]] as const),
     ["group", Users, t("新建群聊"), t("多个 Bot 同群，按话题分开讨论"), () => shell ? shell.create("group") : setNewChat({ kind: "group", ...(activeBot ? { botId: activeBot.id } : {}) })],
     ["schedule", CalendarClock, t("新建定时任务"), t("让 Bot 按计划自动完成工作"), () => shell ? shell.create("schedule") : setScheduledTasks("create")],
@@ -2559,35 +2600,45 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     select={(hostId, id, messageId) => { if (shell) shell.mobileSelect(hostId, { kind: "select", conversationId: id, messageId }); else { setFocusTarget(messageId ? { conversationId: id, messageId } : undefined); setSelected(id); closeSearch(); setSidebar(false); } }}
     newChat={(hostId, botId) => { if (shell) shell.mobileSelect(hostId, { kind: "direct", botId }); else setNewChat({ kind: "direct", botId }); }}
     settingsBot={(hostId, botId) => { if (shell && hostId !== shell.host.id) shell.mobileSelect(hostId, { kind: "bot-settings", botId }); else showBotSettings([botId], document.activeElement as HTMLElement | null); }}
-    create={(kind) => { if (kind === "bot" && projects.enabled) openBotCreation(); else if (shell) shell.create(kind); else if (kind === "bot") setNewBot(true); else if (kind === "schedule") setScheduledTasks("create"); else setNewChat({ kind }); }}
-    openProjects={projects.enabled ? () => { projects.refresh(); projects.setPage("list"); } : undefined}
+    create={(kind) => {
+      if (kind === "project") { if (projects.enabled) { projects.refresh(); projects.setPage("create"); } }
+      else if (kind === "bot" && projects.enabled) openBotCreation();
+      else if (shell) shell.create(kind);
+      else if (kind === "bot") setNewBot(true);
+      else if (kind === "schedule") setScheduledTasks("create");
+      else setNewChat({ kind });
+    }}
     selectHost={(hostId) => shell?.mobileSelect(hostId, { kind: "home" })}
     open={(kind) => { if (kind === "plugins") setPluginsOpen(true); else if (kind === "settings" || kind === "notifications" || kind === "devices" || kind === "connection" || kind === "screen") { setSettingsFromMenu(false); setSettingsSection(kind === "notifications" ? "notifications" : kind === "devices" ? "devices" : kind === "connection" ? "connection" : kind === "screen" ? "screen" : "general"); setSettings(true); } else if (kind === "files") setFileCenter(true); else if (kind === "capabilities") { setDetailBot(undefined); setCapabilities(true); } else if (kind === "schedules") setScheduledTasks("list"); else if (kind === "operations") setOperations(true); else if (kind === "resources") setResourcesOpen(true); else if (kind === "archives") setArchives(true); else if (kind === "hosts") shell?.manageHosts(undefined, connection.identity.hubPublicKey, { entry: "shortcut" }); }}
     openPluginContribution={pluginRuntimeAvailable ? openPluginContribution : undefined}
-    searchHistory={(text) => { setSearchConversation(undefined); setQuery(text); setSearchBot(""); setSearchFrom(""); setSearchTo(""); setSearchFiles(false); setSidebar(false); setFocusTarget(undefined); historySearch.start(new URLSearchParams({ q: text }).toString(), ""); }}/></Suspense>}
+    searchHistory={(text) => { setSearchConversation(undefined); setQuery(text); setSearchBot(""); setSearchFrom(""); setSearchTo(""); setSearchFiles(false); setSidebar(false); setFocusTarget(undefined); historySearch.start(new URLSearchParams({ q: text }).toString(), ""); }}
+    projectsPage={projects.enabled ? <div className="mobile-projects-page"><ProjectList center={projects} open={id => { openProject(id); setMobileTab("messages"); }}/></div> : undefined}
+    botsPage={projects.enabled && shell?.bots ? <div className="mobile-bots-page"><BotsPage {...shell.bots} close={() => setMobileTab("messages")}/></div> : undefined}/></Suspense>}
   {projects.enabled && projects.page && <ProjectDialog key={`${projects.page}:${projects.page === "worker" ? "choose" : projects.current?.id}`} center={projects} open={openProject}
-    general={() => { projects.setPage(undefined); setNewBot(true); }} configure={id => { projects.setPage(undefined); showBotSettings([id], null); }}/>}
-  <main ref={attachmentDrop.ref} className={`conversation-main${attachmentDrop.hover ? " is-file-drop-target" : ""}`} {...attachmentDrop.events}>{searching ? <header className="conversation-header history-search-header">
+    general={() => { projects.setPage(undefined); setNewBot(true); }} configure={id => { projects.setPage(undefined); showBotSettings([id], null); }} openBots={() => projectViews?.choose("bots")}/>}
+  {botsOpen && <main className="conversation-main bots-main"><BotsPage {...shell!.bots!} close={() => projectViews?.choose("projects")}/></main>}
+  <main ref={attachmentDrop.ref} hidden={botsOpen || undefined} className={`conversation-main${attachmentDrop.hover ? " is-file-drop-target" : ""}`} {...attachmentDrop.events}>{searching ? <header className="conversation-header history-search-header">
     {phone ? <button className="icon-button" aria-label={t("打开会话列表")} onClick={exitHistorySearch}><ChevronLeft size={24}/></button> : <Search className="history-search-symbol" size={20} aria-hidden="true"/>}
     {pane?.headerLeading}<div className="header-title"><h1>{searchConversation ? t("搜索当前对话") : t("搜索历史消息")}</h1><span title={searchScope}>{searchScope}</span></div>{side.shown && sideButton}{pane?.headerTrailing}
   </header> : <header className="conversation-header"><button className="icon-button mobile-menu" aria-label={t("打开会话列表")} onClick={openMobileHome}><ChevronLeft size={24}/></button>{!phone && group && current?.parentId && <button className="icon-button header-group-back" aria-label={t("返回群组「{0}」", group.title)} title={t("返回群组「{0}」", group.title)} onClick={() => selectChat(group.id)}><ArrowLeft size={18}/></button>}{pane?.headerLeading}<div className="header-title">
     <div className="header-heading-row"><h1 aria-label={current?.title}>{current ? <button ref={detailTrigger} className="chat-identity" aria-label={t("查看对话详情")} aria-expanded={details} onClick={() => setDetails(value => !value)}><ConversationAvatar conversation={current} size={30}/><span title={current.title}>{current.title}</span><ChevronDown size={14}/></button> : t("欢迎回来")}</h1>
       {pane?.headerMeta}
-      <ProjectStatus center={projects}/>
-      {!phone && directBotName && <span className="header-bot-name" title={directBotName}><BotName id={directBotId!} name={directBotName} compact/></span>}
-      {current?.workspacePath && <span className="header-workspace-name" title={current.workspacePath}><Folder size={12} aria-hidden="true"/><span>{workspaceDisplayName(current.workspacePath)}</span></span>}
+      {projectChat && phone && <button type="button" className="prj-status" aria-label={t("工程设置")} title={t("工程设置")} onClick={() => projects.setPage("detail")}>{t("工程设置")}</button>}
+      {!phone && directBotName && !projectChat && <span className="header-bot-name" title={directBotName}><BotName id={directBotId!} name={directBotName} compact/></span>}
+      {!projectChat && current?.workspacePath && <span className="header-workspace-name" title={current.workspacePath}><Folder size={12} aria-hidden="true"/><span>{workspaceDisplayName(current.workspacePath)}</span></span>}
       {current && <ReplyActivity group={!!group} names={streamingBots} offline={live && !!directBotId && state.bots.some(bot => bot.id === directBotId && !bot.online)}/>}
     </div>
   </div>{shell?.multiHost && phoneQuota ? <button type="button" className="header-host-source header-host-usage" aria-label={`${t("运行于 {0}", shell.host.name)}${t("，")}${quotaMarkLabel(phoneQuota.left, phoneQuota.stale, phoneQuota.observedAt, locale)}`} onClick={openQuotaDetails}><HostSourceBadge name={shell.host.name} header/><QuotaBattery left={phoneQuota.left} stale={phoneQuota.stale} height={11}/></button>
-    : shell?.multiHost ? <HostSourceBadge name={shell.host.name} header/> : phoneQuota ? <QuotaMark left={phoneQuota.left} stale={phoneQuota.stale} observedAt={phoneQuota.observedAt} onOpen={openQuotaDetails}/> : null}{!phone && visible && searchResults === undefined && group && current && <TopicSwitcher compact={!!pane} connection={connection} key={`topic:${current.id}`} group={group} current={current} conversations={conversations} activity={activity} select={selectChat} create={() => setNewChat({ kind: "topic", group })}/>}{groupedActions ? <div className="header-actions">{needsYouButton}{needsYouButton && (panelSlider || pluginGroup) && <span className="header-divider" aria-hidden="true"/>}{panelSlider}{panelSlider && <span className="header-divider" aria-hidden="true"/>}{pluginGroup}{pluginGroup && <span className="header-divider" aria-hidden="true"/>}<span className="header-action-group">{terminalButton}{screenButton}{sideButton}{searchButton}{connectionButton}{moreButton}</span></div> : <>{needsYouButton}{sideButton}{rightPanelSwitcher}{terminalButton}{pinnedPluginButtons}{pluginMenu}{screenButton}{workspaceButton}{searchButton}{connectionButton}{moreButton}</>}
+    : shell?.multiHost ? <HostSourceBadge name={shell.host.name} header/> : phoneQuota ? <QuotaMark left={phoneQuota.left} stale={phoneQuota.stale} observedAt={phoneQuota.observedAt} onOpen={openQuotaDetails}/> : null}{!phone && visible && searchResults === undefined && group && current && <TopicSwitcher compact={!!pane} connection={connection} key={`topic:${current.id}`} group={group} current={current} conversations={conversations} activity={activity} select={selectChat} create={() => setNewChat({ kind: "topic", group })}/>}{desktopProjectChat ? <div className="header-actions project-header-actions">{needsYouButton}{searchButton}<button type="button" className="icon-button project-settings-trigger" aria-label={t("工程设置")} title={t("工程设置")} onClick={() => projects.setPage("detail")}><Settings size={18} aria-hidden="true"/></button>{moreButton}</div> : groupedActions ? <div className="header-actions">{needsYouButton}{needsYouButton && (panelSlider || pluginGroup) && <span className="header-divider" aria-hidden="true"/>}{panelSlider}{panelSlider && <span className="header-divider" aria-hidden="true"/>}{pluginGroup}{pluginGroup && <span className="header-divider" aria-hidden="true"/>}<span className="header-action-group">{terminalButton}{screenButton}{sideButton}{searchButton}{connectionButton}{moreButton}</span></div> : <>{needsYouButton}{sideButton}{rightPanelSwitcher}{terminalButton}{pinnedPluginButtons}{pluginMenu}{screenButton}{workspaceButton}{searchButton}{connectionButton}{moreButton}</>}
       {pane?.headerTrailing}{!phone && current && <DesktopMenu id={`${menuId}-chat`} label={t("聊天操作")} open={menu === "chat"} close={closeMenu} trigger={chatMoreTrigger} placement="down-end" className="chat-menu">
+        {projectPanelItems}{projectPanelItems && <hr/>}
         {!pane&&isMobileScreenApp()&&<button className="screen-mobile-entry" onClick={()=>{closeMenu();openScreen();}}><MonitorPlay size={16}/><span className="desktop-menu-label">{t("查看屏幕")}</span></button>}
         {!pane&&isMobileScreenApp()&&<button className="screen-mobile-entry" onClick={()=>{closeMenu();setSettingsFromMenu(true);setSettingsSection("screen");setSettings(true);}}><MonitorCog size={16}/><span className="desktop-menu-label">{t("屏幕控制设置")}</span></button>}
         {current.botIds.length === 1 && !current.archived && !group?.archived && searchResults === undefined && state.engineTasksAvailable && <button onClick={() => { closeMenu(); setTaskListRequest({ conversationId: selected, id: Date.now() }); }}><ListOrdered size={16}/><span className="desktop-menu-label">{t("子代理与后台任务")}</span></button>}
         {canOpenPromptQueue && <button onClick={() => { closeMenu(); openPromptQueue(); }}><ListOrdered size={16}/><span className="desktop-menu-label">{t("待执行消息")}</span></button>}
         {immediateAvailable && <button aria-label={t("立即发送")} disabled={!draft.trim() || steeringBusy || sending} onClick={() => report(sendImmediately())}><ArrowUp size={16}/><span className="desktop-menu-text"><span>{t("立即发送")}</span><small>{t("由 CLI 后台继续工具或中断当前输出，再读入消息")}</small></span></button>}
         {canQueueNextTurn && <button aria-label={t("作为下一轮发送")} disabled={!draft.trim() || steeringBusy || sending} onClick={() => report(send(true))}><ListOrdered size={16}/><span className="desktop-menu-text"><span>{t("作为下一轮发送")}</span><small>{t("等待当前任务结束后再处理")}</small></span></button>}
-        <button onClick={() => setConversationFiles(current)}><FolderOpen size={16}/><span className="desktop-menu-label">{t("文件")}</span></button>
+        <button onClick={() => setConversationFiles(current)}><FolderOpen size={16}/><span className="desktop-menu-label">{desktopProjectChat ? t("对话文件") : t("文件")}</span></button>
         <button onClick={() => setDetails(true)}><Settings size={16}/><span className="desktop-menu-label">{t("对话详情")}</span></button>
         {!current.parentId && !current.archived && <button disabled={state.status !== "online" || !state.foldersAvailable} title={state.status !== "online" || !state.foldersAvailable ? t("连接恢复或主机升级后可编辑分组") : undefined} onClick={() => setMovingConversation(current.id)}><FolderInput size={16}/><span className="desktop-menu-label">{t("移至分组")}</span></button>}
         {current.parentId && !current.archived && <><button disabled={!canRename || group?.archived} onClick={() => setRenameId(current.id)}><Pencil size={16}/><span className="desktop-menu-label">{t("重命名话题")}</span></button><button className="text-danger" disabled={!canRename || group?.archived} onClick={() => setRemoveTopicId(current.id)}><Trash2 size={16}/><span className="desktop-menu-label">{t("删除话题")}</span></button></>}
@@ -2718,7 +2769,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     onDeletionClose={onDeletionClose}
   />;
 })}</ReplyWidthContext.Provider></MessageOverlayContext.Provider></TurnStopContext.Provider></div><div ref={queuedRows} style={{ display: "flow-root" }}>{attentionQueued.map((q) => <div className="queued-message" key={q.id}><span><ReferencePreview text={q.text}/></span><small>{q.error ? q.expired ? q.error : t("发送失败：{0}", q.error) : q.blocked ? t("等待前一条消息处理") : t("等待发送")}</small>{q.error && <>{current?.type === "group" && q.copyable && <button onClick={() => { clearTimeout(copiedTimer.current); setCopied(undefined); let write: Promise<void>; try { write = writeClipboardText(q.text); } catch (error) { write = Promise.reject(error); } write.then(() => { setCopied(q.id); copiedTimer.current = setTimeout(() => setCopied(undefined), 3000); }, () => setError(t("无法写入剪贴板，请检查权限后重试。"))); }}>{copied === q.id ? t("已复制") : t("复制文字")}</button>}{!q.expired && <button disabled={retryBlocked} title={retryBlocked ? t("对话已归档，恢复后可重新发送。") : undefined} onClick={() => { if (retryBlocked) return; report(connection.retryFailed(q.id)); }}>{t("重试")}</button>}<button onClick={() => report(connection.discardFailed(q.id))}>{t("移除待发送项")}</button></>}</div>)}</div>{pane && <span ref={readTail} aria-hidden="true" style={{ display: "block", height: 1 }}/>}</div>
-    : projects.enabled ? <div className="prj-welcome"><h2>{t("选择工程")}</h2><p>{t("选择工程后，从 SuperAgent 对话开始。")}</p><button className="primary" onClick={() => projects.setPage("list")}>{t("打开工程列表")}</button></div> : <WelcomeHome hasBots={state.status !== "online" || state.bots.length > 0} newChat={() => setNewChat({ kind: "direct", ...(choosableBot ? { botId: choosableBot.id } : {}) })} newBot={() => shell ? shell.create("bot") : setNewBot(true)} newGroup={() => setNewChat({ kind: "group", ...(choosableBot ? { botId: choosableBot.id } : {}) })}/>}
+    : projects.enabled ? <div className="prj-welcome"><h2>{t("选择工程")}</h2><p>{t("选择工程后，从 SuperAgent 对话开始。")}</p></div> : <WelcomeHome hasBots={state.status !== "online" || state.bots.length > 0} newChat={() => setNewChat({ kind: "direct", ...(choosableBot ? { botId: choosableBot.id } : {}) })} newBot={() => shell ? shell.create("bot") : setNewBot(true)} newGroup={() => setNewChat({ kind: "group", ...(choosableBot ? { botId: choosableBot.id } : {}) })}/>}
     {railEnabled && !searchResults && selected && railItems.length >= 2 && <MessageRail items={railItems} scrollRef={scroll} anchorIndex={railPosition.index} atBottom={railPosition.atBottom} onJump={jumpToRailItem} onWheelDirection={(deltaY) => { if (deltaY < 0) readHistory(); else if (deltaY > 0) readTowardLatest(); }}/>}
     {deletion.toolbar}
     {!searchResults && selected && (current?.archived || group?.archived) && <div className="archived-notice"><span>{!current?.botIds.length || current.botIds.some(id => state.deletedBots?.some(bot => bot.id === id)) ? t("Bot 已删除，此对话仅保留历史记录。") : t("已归档，历史记录仍可查看。恢复后可继续讨论。")}</span><button onClick={() => { if (group?.archived) setSelected(group.id); setManage(true); }}>{current?.parentId && !group?.archived ? t("管理话题") : t("管理对话")}</button></div>}

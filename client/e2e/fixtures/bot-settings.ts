@@ -1,7 +1,10 @@
 import { expect, type Page } from '@playwright/test';
 
 export async function openHistoryChat(page: Page, title: string) {
-  await page.locator(".prj-tabs:visible").getByRole("button", { name: "历史对话", exact: true }).click();
+  const nav = page.locator(".prj-nav:visible");
+  const more = nav.locator(".prj-more-toggle");
+  if (await more.count() && await more.getAttribute("aria-expanded") !== "true") await more.click();
+  await nav.getByRole("button", { name: "历史对话", exact: true }).click();
   const group = page.locator(".prj-history:visible details").filter({ has: page.getByText(title, { exact: true }) });
   if (!await group.evaluate(node => node.hasAttribute("open"))) await group.locator("summary").click();
   await group.getByRole("button", { name: title, exact: true }).click();
