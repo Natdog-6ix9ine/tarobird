@@ -20,7 +20,7 @@ if (process.argv[2] !== "models") process.exit(2);
 process.stdout.write("gemini-3.8-flash-high\\tGemini 3.8 Flash (High)\\n");
 `);
   await chmod(agy, 0o755);
-  const hub = await HubServer.start({ stateDir: root, clientDir: clientDir(), managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath, CLAUDE_EXECUTABLE: process.execPath, KIMI_EXECUTABLE: missing, DSH_EXECUTABLE: missing, ANTIGRAVITY_EXECUTABLE: agy } } });
+  const hub = await HubServer.start({ stateDir: root, clientDir: clientDir(), trustedBotCollaboration: false, managedBots: { entrypoint: path.resolve("../tests/fixtures/managed-bot-worker.mjs"), env: { ...process.env, CODEX_EXECUTABLE: process.execPath, CLAUDE_EXECUTABLE: process.execPath, KIMI_EXECUTABLE: missing, DSH_EXECUTABLE: missing, ANTIGRAVITY_EXECUTABLE: agy } } });
   try {
     await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");

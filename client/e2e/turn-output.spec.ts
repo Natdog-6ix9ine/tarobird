@@ -63,7 +63,8 @@ test("project SA: live progress settles to the whole answer, preserving artifact
     const view = page.locator(".message-scroll:visible");
     const row = view.locator(`[data-message-id="${primary.id}"]`);
     const trigger = row.locator(".native-run-heading .run-process-trigger");
-    await expect(row.getByText("正在汇总华东数据。", { exact: true })).toBeVisible({ timeout: 10000 });
+    // Background work starts folded. A group opened by hand would stay outside the finished run.
+    await expect(row.locator(".background-group-heading")).toContainText("1 个后台任务", { timeout: 10000 });
     await expect(row.locator(".native-run-prose")).toContainText("正在检查各区");
     await expect(row.locator(".run-plan-card")).toBeVisible();
     await expect(view.locator(".message-avatar,.profile-avatar")).toHaveCount(0);
@@ -81,7 +82,7 @@ test("project SA: live progress settles to the whole answer, preserving artifact
     await publish([{ type: "file", attachmentId, ...file }]);
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
     await expect(trigger).toHaveAccessibleName("查看运行过程");
-    await expect(trigger).toHaveText("已完成 · 8s");
+    await expect(trigger).toHaveText("已完成 · 1 个动作 · 8s");
     await expect(row.locator(".native-run-prose")).toContainText("销售额共 32 万元。");
     await expect(row.locator(".native-run-prose")).toContainText("华南 12 万元。");
     await expect(row.locator(".run-plan-card,.run-inline-details,.background-task-row,.run-intermediate")).toHaveCount(0);
@@ -94,6 +95,7 @@ test("project SA: live progress settles to the whole answer, preserving artifact
     await expect(row.locator(".run-intermediate")).toContainText("正在检查各区");
     await expect(row.locator(".run-plan-card")).toBeVisible();
     await expect(row.locator(".native-run-prose")).toContainText("华南 12 万元。");
+    await row.locator(".background-group-heading").click();
     await row.locator(".background-task-row").click();
     await expect(row.getByText("华东核对记录。", { exact: true })).toBeVisible();
     await shot("expanded");
