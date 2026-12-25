@@ -146,6 +146,8 @@ export class DeepSeekHarnessHost {
   private generation = 0;
   private restartRequired = false;
   private closing = false;
+  private inFlight = 0;
+  private releasing: Promise<void> | undefined;
   private appTools: DeepSeekAppTools | undefined;
 
   constructor(options: DeepSeekHarnessHostOptions) {
@@ -165,6 +167,35 @@ export class DeepSeekHarnessHost {
   }
 
   async request(method: string, payload: unknown, signal?: AbortSignal): Promise<unknown> {
+    return await this.track(() => this.send(method, payload, signal));
+  }
+
+  private async track<T>(work: () => Promise<T>): Promise<T> {
+    this.inFlight += 1;
+    try { return await work(); }
+    finally { this.inFlight -= 1; }
+  }
+
+  /** Ends an unused dsh process without planning a restart; the next connect starts a new one and reports it as
+   * a host restart. False when the process is in use, starting or already gone. The state changes before the first await. */
+  release(): boolean {
+    const { child, protocol } = this;
+    if (this.closing || !child || !protocol || this.inFlight || this.restartTimer || this.restartRequired) return false;
+    this.generation += 1;
+    this.child = undefined;
+    this.protocol = undefined;
+    this.readyPromise = undefined;
+    this.restartRequired = true;
+    this.appTools?.close(); this.appTools = undefined;
+    const releasing = (async () => {
+      await protocol.close().catch(() => {});
+      await stopChild(child, this.options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS).catch(() => {});
+    })().finally(() => { if (this.releasing === releasing) this.releasing = undefined; });
+    this.releasing = releasing;
+    return true;
+  }
+
+  private async send(method: string, payload: unknown, signal?: AbortSignal): Promise<unknown> {
     await this.ensureReady(false);
     const protocol = this.requireProtocol();
     const router = method === "session.prompt" ? currentProjectRouterIsolation() : undefined;
@@ -187,8 +218,10 @@ export class DeepSeekHarnessHost {
   }
 
   async installAppTools(input: DeepSeekAppToolBinding): Promise<boolean> {
-    await this.ensureReady(false);
-    return await this.appTools?.install(input) ?? false;
+    return await this.track(async () => {
+      await this.ensureReady(false);
+      return await this.appTools?.install(input) ?? false;
+    });
   }
 
   async cancelPrompt(sessionId: string, sourceRpcId: string) {
@@ -233,6 +266,7 @@ export class DeepSeekHarnessHost {
     this.restartRequired = false;
     this.appTools?.close(); this.appTools = undefined;
     await protocol?.close().catch(() => {});
+    await this.releasing;
     if (child) {
       await stopChild(child, this.options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
     }
@@ -266,6 +300,8 @@ export class DeepSeekHarnessHost {
   }
 
   private async startGeneration(generation: number, isRestart: boolean): Promise<void> {
+    // The released process still holds its sessions until it has ended.
+    await this.releasing;
     const prepared = await prepareDeepSeekHarnessHome({
       sharedHome: this.options.sharedHome,
       stateDir: this.options.stateDir,

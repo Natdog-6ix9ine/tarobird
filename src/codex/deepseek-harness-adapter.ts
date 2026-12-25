@@ -53,6 +53,8 @@ import type { DeepSeekAppToolBinding } from "./deepseek-app-tools.js";
 
 export const DEEPSEEK_HARNESS_TURN_TIMEOUT_MS = 6 * 60 * 60_000;
 export const DEEPSEEK_HARNESS_INACTIVITY_TIMEOUT_MS = ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS;
+/** How long the native process stays without any work before it ends. */
+export const DEEPSEEK_HARNESS_IDLE_HOST_TTL_MS = 10 * 60_000;
 export const DEEPSEEK_GOAL_FINAL_TURN_TIMEOUT_MS = 60_000;
 export const DEEPSEEK_SESSION_APPROVAL_GRANT_LIMIT = 128;
 export const DEEPSEEK_SUBAGENT_REMOVAL_FALLBACK_MS = 1_000;
@@ -76,6 +78,8 @@ export interface DeepSeekHarnessGateway {
     error: { code: string; message: string; details?: unknown },
     signal?: AbortSignal,
   ): Promise<{ accepted: boolean; reason?: string }>;
+  /** Ends the native process while nothing uses it; the next connect starts it again. False when that is not possible now. */
+  release?(): boolean;
   close(): Promise<void>;
 }
 
@@ -116,6 +120,8 @@ export interface DeepSeekHarnessAdapterOptions {
   subagentRemovalFallbackMs?: number;
   turnTimeoutMs?: number | null;
   inactivityTimeoutMs?: number | null;
+  /** 0 keeps the native process for the lifetime of the adapter. */
+  idleHostTtlMs?: number;
 }
 
 type Usage = {
@@ -384,6 +390,8 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   private transportRecoveryBarrier: TransportRecoveryBarrier | undefined;
   private recoveringTransport = false;
   private destroyed = false;
+  private lastActivityAt = Date.now();
+  private readonly idleSweepTimer: ReturnType<typeof setInterval> | undefined;
 
   private readonly searchMcpEnabled: boolean;
 
@@ -409,6 +417,29 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
     this.inactivityTimeoutMs = options.inactivityTimeoutMs === undefined
       ? DEEPSEEK_HARNESS_INACTIVITY_TIMEOUT_MS
       : options.inactivityTimeoutMs;
+    const idleHostTtlMs = options.idleHostTtlMs ?? DEEPSEEK_HARNESS_IDLE_HOST_TTL_MS;
+    if (idleHostTtlMs > 0 && this.gateway.release) {
+      this.idleSweepTimer = setInterval(() => this.releaseIdleHost(idleHostTtlMs), Math.min(idleHostTtlMs, 60_000));
+      this.idleSweepTimer.unref?.();
+    }
+  }
+
+  /** Every Bot owns a dsh process of about 250 MB. One that nothing uses ends, and the next message starts it again. */
+  private releaseIdleHost(ttlMs: number): void {
+    if (this.destroyed || !this.connectPromise || Date.now() - this.lastActivityAt < ttlMs || this.hasNativeWork() || !this.gateway.release?.()) return;
+    this.connectPromise = undefined;
+    // A new process knows none of the sessions and none of their settings.
+    this.knownSessionWorkspaces.clear();
+    this.configuredSessions.clear();
+  }
+
+  private hasNativeWork(): boolean {
+    return this.recoveringTransport || this.transportRecoveryBarrier !== undefined || this.bufferedFrames.length > 0
+      || [this.activeSessionClaims, this.pendingTurns, this.goalWatchers, this.goalClearOperations, this.turnRouting,
+        this.goalUsageProbes, this.goalBudgetPausePromises, this.eventChains, this.quotaAborts].some((entries) => entries.size > 0)
+      || [...this.subagentByChildId.values()].some((sub) => sub.status === "running")
+      || [...this.jobsBySession.values()].some((jobs) => [...jobs.values()].some(isLiveJob))
+      || [...this.projectionValues.values()].some((values) => parseGoalProjection(values.goal)?.goal.phase === "active");
   }
 
   async createSession(_chatId: number): Promise<{ sessionId: string }> {
@@ -491,6 +522,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       return await pending.promise;
     } finally {
       this.activeSessionClaims.delete(sessionId);
+      this.lastActivityAt = Date.now();
     }
   }
 
@@ -1202,6 +1234,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
       return;
     }
     this.destroyed = true;
+    clearInterval(this.idleSweepTimer);
     for (const abort of [...this.quotaAborts]) {
       abort.abort();
     }
@@ -1247,6 +1280,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
 
   private async ensureOperational(signal?: AbortSignal): Promise<void> {
     this.assertUsable();
+    this.lastActivityAt = Date.now();
     if (signal) {
       const connecting = this.ensureConnected();
       void connecting.catch(() => {});
@@ -1312,6 +1346,7 @@ export class DeepSeekHarnessAdapter implements CodexAdapter {
   }
 
   private enqueueFrameNow(frame: DeepSeekHarnessServerRequest): Promise<void> {
+    this.lastActivityAt = Date.now();
     const sessionId = typeof frame.payload.sessionId === "string"
       ? frame.payload.sessionId
       : "__host__";

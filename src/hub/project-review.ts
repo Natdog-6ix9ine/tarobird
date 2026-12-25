@@ -50,6 +50,8 @@ export type DurableCardDecision = ({ runId: string; nodeIndex: number; round: nu
   clientActionId?: string;
   actionDeliveryId?: string;
   reviewRequestId: string;
+  /** The reviewer was asked a second time because its first answer had no usable form. */
+  reviewRepeated?: boolean;
   startedAt: number;
   submittedAt?: number;
   updatedAt: number;

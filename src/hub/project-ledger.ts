@@ -1100,7 +1100,10 @@ export class ProjectLedger {
   private async finish({ task, outcome, detail }: Ended) {
     await this.db.transaction(async () => {
       const fresh = await this.workingTask(task.id);
-      if (fresh?.inputMessageId === task.inputMessageId) await this.finishTask(fresh!, outcome !== "done" && fresh!.stopRequested ? "cancelled" : outcome, detail);
+      if (fresh?.inputMessageId !== task.inputMessageId) return;
+      // The owner's stop also wins over work that ended at the same moment. Only a merge that already moved the branch stays done.
+      const stopped = fresh!.stopRequested && !(task.kind === "merge" && outcome === "done");
+      await this.finishTask(fresh!, stopped ? "cancelled" : outcome, detail);
     });
   }
 

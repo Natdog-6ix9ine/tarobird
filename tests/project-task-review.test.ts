@@ -323,6 +323,37 @@ it("recovers a reserved review without a handoff trace using the same request ID
   expect(await store.pendingActions(task.botId)).toEqual([]);
 });
 
+it("asks the reviewer once more when its verdict lacks a field, then uses the second verdict", async () => {
+  const incomplete = JSON.stringify({ risk_level: "low", user_authorization: "high", rationale: "Local project check." });
+  await review();
+  response = { status: "completed", text: incomplete };
+  expect(await review()).toEqual({ state: "pending" });
+  expect(handoff).toHaveBeenCalledTimes(2);
+  expect(handoff.mock.calls[1]![2].requestId).not.toBe(handoff.mock.calls[0]![2].requestId);
+  expect(handoff.mock.calls[1]![2].text).toContain("all four fields");
+  expect(await store.pendingActions(task.botId)).toEqual([]);
+  response = { status: "completed", text: allow };
+  await review();
+  expect(waitHandoff.mock.calls.at(-1)![2].requestId).toBe(handoff.mock.calls[1]![2].requestId);
+  expect(await store.pendingActions(task.botId)).toHaveLength(1);
+});
+
+it("sends the card to the owner after a second unusable verdict or one that leans against the command", async () => {
+  await review();
+  response = { status: "completed", text: "The command looks fine." };
+  expect(await review()).toEqual({ state: "pending" });
+  expect(await review()).toMatchObject({ state: "owner", reason: "No usable approval verdict was received." });
+  expect(handoff).toHaveBeenCalledTimes(2);
+  expect(await store.pendingActions(task.botId)).toEqual([]);
+});
+
+it.each(['{"risk_level":"high","user_authorization":"high","rationale":"x"}', "I would deny this."])("never asks again after %s", async text => {
+  await review();
+  response = { status: "completed", text };
+  expect(await review()).toMatchObject({ state: "owner", reason: "No usable approval verdict was received." });
+  expect(handoff).toHaveBeenCalledTimes(1);
+});
+
 it("cancels an expired allow that was never offered", async () => {
   await review();
   await review();

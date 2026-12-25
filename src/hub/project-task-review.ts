@@ -116,6 +116,10 @@ function withinWorktree(worktree: string, cwd: unknown): boolean {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+/** A reply that already leans against the command goes to the owner and is never asked again. */
+const leansAgainst = /\b(?:deny|escalate)\b|"risk_level"\s*:\s*"(?:high|critical)"/i;
+const REPEAT_NOTE = "\n\nYour previous reply was not usable. Judge the action again and return exactly one raw JSON object with all four fields: risk_level, user_authorization, outcome, rationale.";
+
 const active = new WeakMap<HubStore, Set<string>>();
 
 export async function reviewTaskCard(input: TaskReviewInput): Promise<TaskReviewResult> {
@@ -234,9 +238,9 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
   };
   const identity = { sourceBotId: project.botId, requestId: saved.reviewRequestId };
   const guardHandoff = async () => { await guard(); };
-  const requestReview = async (text: string) => {
+  const requestReview = async (text: string, requestId = saved.reviewRequestId) => {
     await ensureUpgradedReviewerPersona(stateDir, saved.reviewerId);
-    await messages.handoff(owner, project.conversationId, { ...identity, targetBotId: saved.reviewerId, targetHostId: host, text },
+    await messages.handoff(owner, project.conversationId, { ...identity, requestId, targetBotId: saved.reviewerId, targetHostId: host, text },
       guardHandoff, "Task tool approval");
     return pending;
   };
@@ -259,7 +263,21 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
     const checked = await inspectHandoffActivity(store, owner, project.conversationId, project.botId, saved.reviewRequestId, messages, guardHandoff, saved.reviewerId);
     if (!checked.ok) return defer(checked.reason);
     const parsed = response.status === "completed" && !response.truncated ? parseProjectVerdict(response.text) : undefined;
-    if (!parsed) return defer("No usable approval verdict was received.");
+    if (!parsed) {
+      const unusable = "No usable approval verdict was received.";
+      if (saved.reviewRepeated || response.status !== "completed" || response.truncated || leansAgainst.test(response.text)) return defer(unusable);
+      const worker = await db.serial(() => resolveWorkerSnapshot(store, owner, task.botId, stateDir));
+      if (!worker || worker.digest !== saved.workerDigest || !card.evidence || card.evidence.secretDetected) return defer(stale);
+      const prompt = taskPrompt(input, saved.task.worktree, worker.permission, worker.engine, card.evidence);
+      if ("state" in prompt) return defer(prompt.reason);
+      const requestId = `${saved.reviewRequestId}_2`;
+      const repeated = await db.transaction(async () => {
+        if ((await current())?.state !== "pending_review") return false;
+        await writeDurableCardDecisionInTransaction(db, { ...saved, reviewRequestId: requestId, reviewRepeated: true, updatedAt: now });
+        return true;
+      });
+      return repeated ? await requestReview(prompt.text + REPEAT_NOTE, requestId) : defer(stale);
+    }
     // "Reads no credentials" is a normal reason. Such a text is not repeated to the owner, but the decision stands.
     const verdict = hasSecretLikeContent(withoutOwnPath(JSON.stringify(parsed.reason), saved.task.worktree))
       ? { ...parsed, reason: "The approval Bot's explanation is hidden because it mentions sensitive terms." } : parsed;

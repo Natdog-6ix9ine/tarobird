@@ -682,6 +682,26 @@ it("cancels queued work but waits for terminal evidence on a running stop", asyn
   expect(stopped.tasks.map(task => task.status)).toEqual(Array(5).fill("cancelled"));
 });
 
+it("lets a stop win over a write task that finishes at the same moment", async () => {
+  const submitted = await submit("Stop race");
+  await dispatch(submitted, [workItem("write")]);
+  await ledger.sweep();
+  const [running] = (await state(submitted.context)).tasks;
+  let stop!: Awaited<ReturnType<typeof ownerText>>;
+  vi.mocked(git.commit).mockImplementationOnce(async () => {
+    stop = await ownerText("Stop this requirement");
+    await call("sa", home, stop, "stop.request", { requirementId: submitted.saved.id });
+    return { commits: ["a".repeat(40)], changedFiles: ["a.txt"] } as never;
+  });
+  await reply(running!, "complete", "Finished anyway");
+  await ledger.sweep();
+  await ledger.sweep();
+  const after = await state(stop);
+  expect(after.tasks[0]?.status).toBe("cancelled");
+  expect(after.requirements[0]?.status).toBe("cancelled");
+  expect((await ownerNotices()).join("\n")).not.toContain("任务完成");
+});
+
 it("keeps an undeliverable result through restart and publishes it once after unarchiving", async () => {
   const submitted = await submit("Archive work");
   await dispatch(submitted, [workItem("read")]);

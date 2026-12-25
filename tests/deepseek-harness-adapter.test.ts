@@ -205,6 +205,7 @@ function createAdapter(gateway = new FakeGateway(), options: {
   turnTimeoutMs?: number | null;
   inactivityTimeoutMs?: number | null;
   backgroundReviewGraceMs?: number;
+  idleHostTtlMs?: number;
 } = {}) {
   const adapter = new DeepSeekHarnessAdapter({
     gateway,
@@ -217,6 +218,7 @@ function createAdapter(gateway = new FakeGateway(), options: {
     configPath: options.configPath,
     goalStatePath: options.goalStatePath,
     turnSettleDelayMs: 1,
+    idleHostTtlMs: options.idleHostTtlMs,
     backgroundReviewGraceMs: options.backgroundReviewGraceMs ?? 50,
     ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
     ...(options.inactivityTimeoutMs !== undefined ? { inactivityTimeoutMs: options.inactivityTimeoutMs } : {}),
@@ -268,6 +270,34 @@ it("sends dsh native gestures only for authored and enabled skills", async () =>
     await turn;
     expect(prompt.content[0]!.text).toContain("<user_message>\n/echo-proof /second hi $hidden $missing\n$quoted\n</user_message>");
   } finally { await adapter.destroy(); await rm(root, { recursive: true, force: true }); }
+});
+
+describe("idle dsh process", () => {
+  it("is released only without work, and the next turn attaches and configures the session again", async () => {
+    const gateway = new FakeGateway();
+    const release = vi.fn(() => true);
+    Object.assign(gateway, { release });
+    const { adapter } = createAdapter(gateway, { idleHostTtlMs: 20 });
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 80));
+    const turn = async (number: number, seq: number, busy: () => Promise<void>) => {
+      const before = gateway.calls.filter((call) => call.method === "session.prompt").length;
+      const sent = adapter.sendUserMessage("session-1", { text: "hello", files: [] });
+      await vi.waitFor(() => expect(gateway.calls.filter((call) => call.method === "session.prompt")).toHaveLength(before + 1));
+      await busy();
+      await finishTurn(gateway, "session-1", number, seq, "done");
+      expect((await sent).text).toBe("done");
+    };
+    await wait();
+    expect(release).not.toHaveBeenCalled();
+    await turn(1, 1, async () => { await wait(); expect(release).not.toHaveBeenCalled(); });
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+    await wait();
+    expect(release).toHaveBeenCalledTimes(1);
+    await turn(2, 20, async () => {});
+    expect(gateway.calls.filter((call) => call.method === "session.create")).toHaveLength(2);
+    expect(gateway.calls.filter((call) => call.method === "commands/execute")).toHaveLength(2);
+    await adapter.destroy();
+  });
 });
 
 describe("DeepSeek Harness search instructions", () => {

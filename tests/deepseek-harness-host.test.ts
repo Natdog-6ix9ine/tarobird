@@ -1057,6 +1057,57 @@ describe("DeepSeekHarnessHost", () => {
     await host.close();
   });
 
+  it("ends an unused process without a restart and starts it again for the next request", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-release-"));
+    roots.push(root);
+    const sharedHome = path.join(root, "shared");
+    await mkdir(path.join(sharedHome, "profiles"), { recursive: true });
+    await writeFile(path.join(sharedHome, "settings.yaml"), "{}\n", "utf8");
+    await writeFile(path.join(sharedHome, ".credentials.yaml"), "{}\n", "utf8");
+    const children = [new FakeChild(), new FakeChild()];
+    const protocols = [new FakeProtocol(), new FakeProtocol()];
+    let spawnIndex = 0;
+    let protocolIndex = 0;
+    const onDisconnect = vi.fn();
+    const onReconnect = vi.fn();
+    const handlers = { onMuxFrame: () => {}, onHostFrame: () => {}, onDisconnect, onReconnect };
+    const host = new DeepSeekHarnessHost({
+      executable: "dsh", sharedHome, stateDir: path.join(root, "instance"), workspacePath: "/workspace",
+      spawnDsh: () => children[spawnIndex++]!, protocolFactory: () => protocols[protocolIndex++]!,
+      startupTimeoutMs: 1_000, restartDelayMs: 1,
+    });
+    expect(host.release()).toBe(false);
+    const connecting = host.connect(handlers);
+    await vi.waitFor(() => expect(spawnIndex).toBe(1));
+    children[0]!.stdout.emitData("dsh web: http://127.0.0.1:43123\n");
+    await connecting;
+
+    let answer!: (value: unknown) => void;
+    vi.spyOn(protocols[0]!, "request").mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const running = host.request("session.prompt", {});
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+    expect(host.release()).toBe(false);
+    answer({});
+    await running;
+
+    expect(host.release()).toBe(true);
+    expect(host.release()).toBe(false);
+    await vi.waitFor(() => expect(children[0]!.killCalls.length).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(spawnIndex).toBe(1);
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    const again = host.connect(handlers);
+    await vi.waitFor(() => expect(spawnIndex).toBe(2));
+    children[1]!.stdout.emitData("dsh web: http://127.0.0.1:43124\n");
+    await again;
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(onReconnect).toHaveBeenCalledWith({ reason: "host-restart" });
+    await host.request("session.list", {});
+    expect(protocols[1]!.requests).toEqual([{ method: "session.list", payload: {} }]);
+    await host.close();
+  });
+
   it("backs off exponentially when the replacement dsh keeps failing to start", async () => {
     // A permanently failing spawn used to retry every restartDelayMs forever.
     const root = await mkdtemp(path.join(os.tmpdir(), "deepseek-harness-backoff-"));
