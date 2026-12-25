@@ -85,6 +85,9 @@ export const projectSchema = createProjectSchema.omit({ requestId: true, bots: t
   observe: projectObserveSchema.optional(),
   framework: projectFrameworkSchema.optional(),
   roles: projectRolesSchema.optional(),
+  /** The built-in reviewer; stays known while approvals are off and approvalBotId is absent. */
+  reviewerId: idSchema.optional(),
+  /** Present, possibly empty, on every project that follows the post defaults. */
   tweaks: projectTweaksSchema.optional(),
 });
 export const projectListSchema = z.object({ items: z.array(projectSchema) });
