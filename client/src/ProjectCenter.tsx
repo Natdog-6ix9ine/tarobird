@@ -1,11 +1,8 @@
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Archive, ChevronRight, Folder, MoreHorizontal, Pin, Settings } from "lucide-react";
-import { projectSchema, type Project, type ProjectEdit } from "../../src/client-protocol/projects.js";
+import { type Project, type ProjectEdit } from "../../src/client-protocol/projects.js";
 import { useProjectDirectory } from "./teamwork/ProjectDirectory.js";
-import type { BotCatalog } from "../../src/client-protocol/bots.js";
-import { permissionOptions, type PermissionChoice, type PermissionOption } from "../../src/state/permission-options.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
-import { reusableBotsSchema } from "../../src/client-protocol/projects.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
 import { DesktopMenu } from "./DesktopMenu.js";
@@ -13,9 +10,9 @@ import { NewBot } from "./NewBot.js";
 import { ProjectNav, ProjectTabsSkeleton, ProjectViewContext } from "./ProjectViews.js";
 import { t, useLocale } from "./i18n.js";
 import { useNeedsYouInboxStore } from "./needs-you-inbox.js";
+import { InboxActions } from "./SidebarControls.js";
 import { CreateProjectForm } from "./teamwork/ProjectCreateForm.js";
 import { ProjectSettings } from "./teamwork/ProjectSettings.js";
-import { WorkerForm, changeWorker, type WorkerActions } from "./teamwork/ProjectWorkers.js";
 import { projectActionError } from "./teamwork/project-errors.js";
 import "./projects.css";
 
@@ -23,7 +20,7 @@ import "./projects.css";
  * Offline, the last directory stays visible and nothing switches back to the legacy sidebar. */
 export function useProjects(connection: HubConnection, enabled: boolean, selected: string, live = enabled) {
   const { directory, items, loaded, failed } = useProjectDirectory(connection, enabled);
-  const [page, setPage] = useState<"create" | "detail" | "worker">();
+  const [page, setPage] = useState<"create" | "detail">();
   const current = items.find(item => item.conversationId === selected);
   const refresh = () => { if (live) void directory?.refresh(); };
   const updateProject = (project: Project) => directory?.accept(project);
@@ -143,7 +140,7 @@ function BotHistory({ center, chats, open }: { center: Center; chats: Conversati
 export function ProjectNavigation({ center, chats, open, children, adhd, pending }: { center: Center; chats: Conversation[]; open: (id: string) => void; children: ReactNode; adhd?: NavigationAction; pending?: PendingNavigation }) {
   const navigation = useContext(ProjectViewContext);
   if (!center.enabled && pending) return <><ProjectTabsSkeleton/>{pending === "show" ? children : <div className="prj-list prj-pending" aria-busy="true"/>}</>;
-  if (!center.enabled) return <>{children}</>;
+  if (!center.enabled) return <><InboxActions adhd={adhd?.open} blocked={adhd?.disabled}/>{children}</>;
   const active = navigation?.active ?? "projects";
   const choose = (view: Parameters<NonNullable<typeof navigation>["choose"]>[0]) => navigation?.choose(view);
   const openProject = (id: string) => { if (active !== "projects") choose("projects"); open(id); };
@@ -182,36 +179,13 @@ export function AdhdProjectList({ connection, hostName, query, selected, disable
   </div>;
 }
 
-export function ProjectDialog({ center, open, general, configure, openBots }: { center: Center; open: (id: string) => void; general: () => void; configure: (id: string) => void; openBots: () => void }) {
+export function ProjectDialog({ center, open, configure, openBots }: { center: Center; open: (id: string) => void; configure: (id: string) => void; openBots: () => void }) {
   useLocale();
   const navigation = useContext(ProjectViewContext);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const choices = center.items.filter(item => !item.archived);
-  const [chosen, setChosen] = useState<string>();
-  const [advanced, setAdvanced] = useState<{ id: string; name: string; permission: PermissionChoice; pick?: (id: string) => void }>();
-  const [antigravityPermissions, setAntigravityPermissions] = useState<PermissionOption[]>();
-  const project = center.page === "worker" ? (center.current ?? choices.find(item => item.id === chosen)) : center.current;
+  const [advanced, setAdvanced] = useState<string>();
+  const project = center.current;
   const detail = (center.page === "detail" && project) || undefined;
-  const [catalog, setCatalog] = useState<{ id: string; bots: WorkerActions["reusable"]; failed?: boolean }>();
-  const reusable = catalog?.id === project?.id ? catalog?.bots ?? [] : [];
-  const enter = (item: Project, page?: "detail") => {
-    if (navigation?.active !== "adhd") navigation?.choose("projects");
-    open(item.conversationId);
-    center.setPage(page);
-  };
-  useEffect(() => {
-    if (!project || project.archived || center.page !== "worker") return;
-    const controller = new AbortController();
-    if (project.engine === "antigravity") {
-      void center.connection.http<BotCatalog>("/api/bots/catalog", { signal: controller.signal }).then(value => {
-        if (!controller.signal.aborted) setAntigravityPermissions(value.engines.find(item => item.id === "antigravity")?.permissions?.choices);
-      }).catch(() => { if (!controller.signal.aborted) setAntigravityPermissions(undefined); });
-    }
-    void center.connection.http(`/api/projects/${project.id}/bots`, { signal: controller.signal }).then(response => {
-      if (!controller.signal.aborted) setCatalog({ id: project.id, bots: reusableBotsSchema.parse(response) });
-    }).catch(() => { if (!controller.signal.aborted) setCatalog({ id: project.id, bots: [], failed: true }); });
-    return () => controller.abort();
-  }, [project?.id, project?.archived, center.page, center.connection]);
   const perform = async (operation: () => Promise<void>) => {
     if (busy) return;
     if (!center.live) { setError(t("连接恢复后即可操作")); return; }
@@ -222,56 +196,23 @@ export function ProjectDialog({ center, open, general, configure, openBots }: { 
     }
     finally { setBusy(false); }
   };
-  const actions: WorkerActions = { busy,
-    engine: project?.engine ?? "codex",
-    permissions: project?.engine === "antigravity" && antigravityPermissions ? antigravityPermissions : permissionOptions(project?.engine ?? "codex"),
-    advanced: (name, permission, pick) => { if (project) setAdvanced({ id: project.id, name, permission, pick }); },
-    reusable: reusable.filter(item => !project?.workers?.some(bot => bot.id === item.id)), change: (command, done) => perform(async () => {
-    if (!project || project.archived) return;
-    const updated = await changeWorker(center.connection, project.id, command);
-    center.updateProject(updated); done?.(updated); center.refresh();
-    if (center.page === "worker") enter(updated, "detail");
-  }) };
-  const title = center.page === "create" ? t("新建工程") : center.page === "worker" ? t("新建或复用 Bot") : [project?.name, t("工程设置")].filter(Boolean).join("  /  ");
+  const title = center.page === "create" ? t("新建工程") : [project?.name, t("工程设置")].filter(Boolean).join("  /  ");
   return <><CreationDialog title={title}
     close={() => center.setPage(undefined)} busy={busy} closeLabel={t("关闭")} showHost={!detail} className={detail ? "prj-dialog prj-index" : "prj-dialog"}>
-    {catalog?.failed && catalog.id === project?.id && <p role="alert">{t("无法读取通用 Bot，仍可新建工程 Bot。")}</p>}
     {detail ? <>
       <div className="prj-overview">
         <ProjectSettings connection={center.connection} live={center.live} project={detail} bots={center.connection.state.bots}
           updateProject={center.updateProject} openBotSettings={configure} openBots={openBots}
-          createBot={() => { if (!detail.archived) setAdvanced({ id: detail.id, name: "", permission: "normal" }); }}
+          createBot={() => { if (!detail.archived) setAdvanced(detail.id); }}
           close={() => center.setPage(undefined)}/>
       </div>
     </> : <div className="prj-scroll">
       {error && <p role="alert">{error}</p>}
-      {center.page === "worker" && <div className="prj-owner">
-        {!project && center.failed ? <p role="alert">{t("暂时无法读取工程。")} <button type="button" onClick={center.refresh}>{t("重试")}</button></p>
-          : !project && !center.loaded ? <p role="status">{t("加载中…")}</p>
-            : !project && !choices.length ? <>
-              <p>{t("请先新建或恢复一个工程。")}</p>
-              <button type="button" onClick={() => center.setPage("create")}>{t("新建工程")}</button>
-            </> : <>
-              {!center.current && <label>{t("所属工程")}<select aria-label={t("所属工程")} value={project?.id ?? ""} disabled={busy} onChange={event => { setChosen(event.target.value); setError(""); }}>
-                <option disabled value="">{t("选择工程")}</option>
-                {choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </select></label>}
-              {project && <><small><Folder size={14}/>{project.folders[0]}</small>
-                <WorkerForm key={project.id} actions={actions} expanded standalone/>
-              </>}
-              {!center.current && <details><summary>{t("其他选项")}</summary><button type="button" disabled={busy} onClick={general}>{t("新建通用 Bot")}</button><p>{t("通用 Bot 独立于工程，复用后才会加入工程 Bot。")}</p></details>}
-            </>}
-      </div>}
       {center.page === "create" && <CreateProjectForm center={center} busy={busy} open={id => { if (navigation?.active !== "adhd") navigation?.choose("projects"); open(id); }} perform={perform}/>}
     </div>}
   </CreationDialog>
-  {advanced && project && project.id === advanced.id && <NewBot connection={center.connection} close={() => setAdvanced(undefined)} chat={() => {}}
-    proposal={{ name: advanced.name, engine: project.engine, model: "", effort: "" }}
-    destination={{ project, permission: advanced.permission, created: updated => {
-      const added = updated.workers?.find(worker => !project.workers?.some(previous => previous.id === worker.id));
-      center.updateProject(updated); center.refresh(); setAdvanced(undefined);
-      if (center.page === "worker") enter(updated, "detail");
-      else if (added) advanced.pick?.(added.id);
-    } }}/>}
+  {advanced && project?.id === advanced && <NewBot connection={center.connection} close={() => setAdvanced(undefined)} chat={() => {}}
+    proposal={{ name: "", engine: project.engine, model: "", effort: "" }}
+    destination={{ project, permission: "normal", created: updated => { center.updateProject(updated); center.refresh(); setAdvanced(undefined); } }}/>}
   </>;
 }

@@ -182,7 +182,7 @@ test("Needs You inbox: pending approval (key 1 allows & fades), failed run navig
     await expect(page).toHaveTitle("(3) TaroBird");
 
     // 2. SA "需要你处理：…" line links to the inbox (while "需要你处理：无" stays plain text).
-    const saLinks = saBubble.locator(".nyi-chat-link");
+    const saLinks = page.locator(".conversation-main .message.bot").locator(".nyi-chat-link");
     await expect(saLinks).toHaveCount(1);
     await expect(saLinks.first()).toContainText("审批「清理旧发布目录」");
 

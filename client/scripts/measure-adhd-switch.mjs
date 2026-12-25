@@ -25,7 +25,7 @@ async function seed(index) {
   const folder = path.join(root, `sample-${index}`);
   await mkdir(folder);
   const { conversationId, botId } = await hub.projects.create("owner", { name: `工程 ${index}`, requestId: `bench_${index}`,
-    folders: [folder] }, roleDefaults("codex"), hub.botManager, async () => {});
+    folders: [folder] }, roleDefaults("claude"), hub.botManager, async () => {});
   for (let turn = 0; turn < turns; turn++) {
     const { message } = await hub.store.sendMessage("owner", { conversationId, clientMsgId: `query_${index}_${turn}`, text: `请核对第 ${turn} 次变更。`, attachments: [] });
     const paragraph = index % 2 ? "本轮检查涵盖渲染管线、滚动锚点、缓存淘汰和网络恢复。首先验证高亮代码的缩进与复制结果，再确认离线期间积压的通知按照时间顺序抵达。最后请记录复现步骤与性能瓶颈。"

@@ -76,6 +76,8 @@ export class BotManager {
   private restartTasks = new Set<Promise<RestartResult>>();
   private launchPreparer?: (botId: string) => Promise<void>;
   private readonly launching = new Map<string, Promise<ChildProcess | undefined>>();
+  /** Whether each worker really started; observed from the moment of the fork, because launch() returns later. */
+  private readonly spawnResults = new WeakMap<ChildProcess, Promise<boolean>>();
   /** Bots whose last launch was refused because the engine path settings were unreadable. */
   private settingsBlocked = new Set<string>();
   /** Engine model lists shared by every catalog reader of this Hub. */
@@ -496,6 +498,9 @@ export class BotManager {
     const stateDir = path.join(this.directory, "bots", botId);
     const child = fork(this.options.entrypoint, ["gateway", "run", "--state-dir", stateDir, "--bot-id", botId, "--hub-url", this.instanceUrl().replace(/^http/, "ws") + "/instance", ...(this.trustedBusParticipants.has(botId) ? ["--trusted-local-bus"] : [])], { env: { ...env, TAROBOT_CLI_ENTRYPOINT: this.options.entrypoint, TAROBOT_NODE_EXECUTABLE: process.execPath, TAROBOT_HOST_DIR: this.directory, TAROBOT_INSTANCE: botId, TAROBOT_STATE_DIR: stateDir }, execArgv: [], ...{ windowsHide: true }, stdio: ["ignore", "ignore", "pipe", "ipc"] });
     this.children.set(botId, child);
+    this.spawnResults.set(child, new Promise(resolve => {
+      child.once("spawn", () => resolve(true)); child.once("error", () => resolve(false)); child.once("exit", () => resolve(false));
+    }));
     const log = new RedactedLogTail(this.logs.get(botId)?.text()); this.logs.set(botId, log);
     child.stderr?.on("data", (chunk: Buffer) => log.write(chunk));
     child.stderr?.once("close", () => log.end());
@@ -586,11 +591,7 @@ export class BotManager {
     // launch() already logged the reason and re-armed its retry. A damaged
     // settings file is the owner's to repair; it is not a stopping Hub.
     if (!launched) return { ok: false, error: !this.stopping && !this.draining && this.settingsBlocked.has(botId) ? "engine_settings_unavailable" : "hub_stopping" };
-    return new Promise((resolve) => {
-      const spawned = () => { launched.off("error", failed); resolve({ ok: true, result: { text: "已启动 Bot，正在连接。" } }); };
-      const failed = () => { launched.off("spawn", spawned); resolve({ ok: false, error: "operation_failed" }); };
-      launched.once("spawn", spawned); launched.once("error", failed);
-    });
+    return await this.spawnResults.get(launched) ? { ok: true, result: { text: "已启动 Bot，正在连接。" } } : { ok: false, error: "operation_failed" };
   }
   delete(userId: string, botId: string, expectedName: string, validate?: TransactionGuard) {
     idSchema.parse(botId);

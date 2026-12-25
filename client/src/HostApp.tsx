@@ -475,6 +475,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     if (id !== activeRef.current && value.kind === "select" && value.conversationId) rememberListRow(id, value.conversationId);
     else listAnchor.current = undefined;
     selectHost(id);
+    if (value.kind === "select" && value.conversationId) setProjectSection(old => old === "bots" ? "projects" : old);
     if (inboxFilter && value.kind === "select" && value.conversationId !== undefined) {
       const conversationId = value.conversationId;
       const data = unreadDirectoryFor(id);
@@ -489,7 +490,6 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
   };
   const conversationsArchived = (id: string, ids: string[]) => setCommands(old => ({ ...old, [id]: { kind: "archive-selection", conversationIds: ids, serial: ++sequence.current } }));
   const exitBoard = (pane?: AdhdPaneRef, overview?: boolean, section?: ProjectSection) => {
-    if (section) setProjectSection(section);
     const showOverview = !section && overview === true;
     setPreferences(old => !!old.sidebarOverview === showOverview ? old : { ...old, sidebarOverview: showOverview });
 
@@ -502,6 +502,8 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     setAdhd(false);
     if (target) command(target.hostId, { kind: "select", conversationId: target.conversationId });
     else if (selected[activeId]) command(activeId, { kind: "select", conversationId: selected[activeId] });
+    // After the command: selecting a chat leaves the Bot page.
+    if (section) setProjectSection(section);
   };
   useEffect(() => {
     let alive = true;
@@ -727,6 +729,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
         event.preventDefault(); return;
       }
       selectHost(entry.host.id); setFilter("");
+      setProjectSection(old => old === "bots" ? "projects" : old);
       setCommands((old) => ({ ...old, [entry.host.id]: { serial: ++sequence.current, kind: "select", conversationId: target.conversationId, messageId: target.messageId } }));
       event.preventDefault();
     };

@@ -344,7 +344,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   const localMobileScroll = useRef<MobileScrollPositions>({ messages: 0, projects: 0, bots: 0, me: 0 });
   const projectViews = useContext(ProjectViewContext);
   const pendingProjectSettings = useRef<string | undefined>(undefined);
-  const botsOpen = projectViews?.active === "bots" && projects.enabled && !!shell?.bots;
+  const botsOpen = !phone && projectViews?.active === "bots" && projects.enabled && !!shell?.bots;
   const mobileInbox = shell?.mobileInbox ?? localMobileInbox;
   const updateMobileInbox = shell?.updateMobileInbox ?? setLocalMobileInbox;
   const mobileScroll = shell?.mobileScrollPositions ?? localMobileScroll;
@@ -359,7 +359,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   const [menu, setMenu] = useState<"create" | "workspace" | "chat" | "recipients" | "plugins">();
   const closeMenu = () => setMenu(undefined), toggleMenu = (kind: NonNullable<typeof menu>) => setMenu((open) => open === kind ? undefined : kind);
   const menuId = useId(), createTrigger = useRef<HTMLButtonElement>(null), workspaceTrigger = useRef<HTMLButtonElement>(null), recipientTrigger = useRef<HTMLButtonElement>(null);
-  const chatVisible = visible && (!phone || !sidebar); const [scheduledTasks, setScheduledTasks] = useState<"create" | "list">(); const [newBot, setNewBot] = useState(false); const [newChat, setNewChat] = useState<ConversationCreation>();
+  const chatVisible = visible && !botsOpen && (!phone || !sidebar); const [scheduledTasks, setScheduledTasks] = useState<"create" | "list">(); const [newBot, setNewBot] = useState(false); const [newChat, setNewChat] = useState<ConversationCreation>();
   const { messages, deletedClientMsgIds, readRevision: historyRevision, ready: messagesReady, failed: messageReadFailed, retry: retryMessageRead } = useConversationMessages(connection, selected, chatVisible, true);
   const [individualBackgroundRecords, setIndividualBackgroundRecords] = useState(false);
   const backgroundGroups = useMemo(() => groupBackgroundTasks(messages, state.runGroupsAvailable !== false && !individualBackgroundRecords), [messages, state.runGroupsAvailable, individualBackgroundRecords]);
@@ -1005,7 +1005,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     else if (action.kind === "schedule") setScheduledTasks("create");
     else if (action.kind === "project") { setSidebar(true); projects.setPage("create"); }
     else if (action.kind === "project-settings" && action.projectId) { setSidebar(true); pendingProjectSettings.current = action.projectId; }
-    else if (action.kind === "bot") openBotCreation();
+    else if (action.kind === "bot") setNewBot(true);
     else if (action.kind === "direct" || action.kind === "group") setNewChat({ kind: action.kind, ...(action.botId ? { botId: action.botId } : {}) });
     shell?.consumed(action.serial);
     if (action.kind === "select" && !phone) pendingComposerFocus.current = action.conversationId;
@@ -2087,10 +2087,14 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   const searchScope = searchConversation ? t("搜索范围：{0} · {1}", hostName, conversations.find(c => c.id === searchConversation.id)?.title ?? searchConversation.title) : t("搜索范围：{0} · 全部对话", hostName);
   useEffect(() => { setDetailBot(undefined); }, [selected]);
   const selectChat = (id: string) => { setFocusTarget(undefined); setSelected(id); closeSearch(); setSidebar(false); };
-  const openBotCreation = () => {
-    if (!projects.enabled) return setNewBot(true);
-    projects.refresh(); projects.setPage("worker");
-  };
+  // Opening a chat or a search from anywhere leaves the Bot page, which would cover it.
+  const beforeBots = useRef({ selected, focusTarget, searching: searchResults !== undefined });
+  useEffect(() => {
+    const before = beforeBots.current, searching = searchResults !== undefined;
+    beforeBots.current = { selected, focusTarget, searching };
+    if (!visible || !botsOpen) return;
+    if (before.selected && selected !== before.selected || focusTarget && focusTarget !== before.focusTarget || searching && !before.searching) projectViews?.choose("projects");
+  }, [selected, focusTarget, searchResults !== undefined]);
   const openProject = (id: string) => { projects.setPage(undefined); selectChat(id); };
   useEffect(() => {
     const id = pendingProjectSettings.current;
@@ -2581,7 +2585,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     ["direct", MessageSquarePlus, t("新建对话"), t("为已有 Bot 开一个独立对话"), () => shell ? shell.create("direct") : setNewChat({ kind: "direct", ...(choosableBot ? { botId: choosableBot.id } : {}) })],
     ...(projects.enabled ? [
       ["project", FolderPlus, t("新建工程"), t("选择工作空间，创建 SuperAgent"), () => projects.setPage("create")],
-      ["bot", BotIcon, t("新建 Bot"), t("加入工程，作为工程 Bot 使用"), openBotCreation],
+      ["bot", BotIcon, t("新建 Bot"), t("可以加入任意工程"), () => setNewBot(true)],
     ] as const : [["bot", BotIcon, t("新建 Bot"), t("独立的工作区、人设与记忆"), () => shell ? shell.create("bot") : setNewBot(true)]] as const),
     ["group", Users, t("新建群聊"), t("多个 Bot 同群，按话题分开讨论"), () => shell ? shell.create("group") : setNewChat({ kind: "group", ...(activeBot ? { botId: activeBot.id } : {}) })],
     ["schedule", CalendarClock, t("新建定时任务"), t("让 Bot 按计划自动完成工作"), () => shell ? shell.create("schedule") : setScheduledTasks("create")],
@@ -2603,7 +2607,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     settingsBot={(hostId, botId) => { if (shell && hostId !== shell.host.id) shell.mobileSelect(hostId, { kind: "bot-settings", botId }); else showBotSettings([botId], document.activeElement as HTMLElement | null); }}
     create={(kind) => {
       if (kind === "project") { if (projects.enabled) { projects.refresh(); projects.setPage("create"); } }
-      else if (kind === "bot" && projects.enabled) openBotCreation();
+      else if (kind === "bot" && projects.enabled) setNewBot(true);
       else if (shell) shell.create(kind);
       else if (kind === "bot") setNewBot(true);
       else if (kind === "schedule") setScheduledTasks("create");
@@ -2615,8 +2619,8 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
     searchHistory={(text) => { setSearchConversation(undefined); setQuery(text); setSearchBot(""); setSearchFrom(""); setSearchTo(""); setSearchFiles(false); setSidebar(false); setFocusTarget(undefined); historySearch.start(new URLSearchParams({ q: text }).toString(), ""); }}
     projectsPage={projects.enabled ? <div className="mobile-projects-page"><ProjectList center={projects} open={id => { openProject(id); setMobileTab("messages"); }}/></div> : undefined}
     botsPage={projects.enabled && shell?.bots ? <div className="mobile-bots-page"><BotsPage {...shell.bots} close={() => setMobileTab("messages")}/></div> : undefined}/></Suspense>}
-  {projects.enabled && projects.page && <ProjectDialog key={`${projects.page}:${projects.page === "worker" ? "choose" : projects.current?.id}`} center={projects} open={openProject}
-    general={() => { projects.setPage(undefined); setNewBot(true); }} configure={id => { projects.setPage(undefined); showBotSettings([id], null); }} openBots={() => projectViews?.choose("bots")}/>}
+  {projects.enabled && projects.page && <ProjectDialog key={`${projects.page}:${projects.current?.id}`} center={projects} open={openProject}
+    configure={id => { projects.setPage(undefined); showBotSettings([id], null); }} openBots={() => { if (phone) { setSidebar(true); setMobileTab("bots"); } else projectViews?.choose("bots"); }}/>}
   {botsOpen && <main className="conversation-main bots-main"><BotsPage {...shell!.bots!} close={() => projectViews?.choose("projects")}/></main>}
   <main ref={attachmentDrop.ref} hidden={botsOpen || undefined} className={`conversation-main${attachmentDrop.hover ? " is-file-drop-target" : ""}`} {...attachmentDrop.events}>{searching ? <header className="conversation-header history-search-header">
     {phone ? <button className="icon-button" aria-label={t("打开会话列表")} onClick={exitHistorySearch}><ChevronLeft size={24}/></button> : <Search className="history-search-symbol" size={20} aria-hidden="true"/>}
@@ -2840,7 +2844,7 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   {details && current && chatVisible && !searching && <ConversationDetails historySource={conversations.find(value => value.id === current.historyOrigin?.sourceConversationId)} openHistorySource={id => { setDetails(false); selectChat(id); }} key={`details:${current.id}`} suspended={manage || !!conversationFiles || fileCenter || capabilities || operations || resourcesOpen || settings} phone={phone} browseBot={phone ? browseBotConversations : undefined} returnFocus={detailTrigger} connection={connection} conversation={current} group={group} groupMembers={groupMembers} bots={state.bots} hostName={hostName} connectionSummary={connectionSummary} close={() => setDetails(false)} newChat={botId => { setDetails(false); setNewChat({ kind: "direct", botId }); }} open={(destination, botId) => { setDetailBot(botId); if (destination === "manage") setManage(true); else if (destination === "conversation-files") setConversationFiles(current); else if (destination === "files") setFileCenter(true); else if (destination === "capabilities") setCapabilities(true); else if (destination === "operations") { const bot = state.bots.find(value => value.id === botId); setOperationBot(bot ? { botId: bot.id, name: labels.get(bot.id) ?? bot.name, view: "dashboard" } : undefined); setOperations(true); } else { setSettingsSection("connection"); setSettings(true); } }}/>}
   {phone && !discussionComposer && menu === "recipients" && <CreationDialog title={t("回复的 Bot")} closeLabel={t("关闭回复选择")} close={closeMenu} returnFocus={recipientTrigger}><div className="mobile-chat-action-list">{recipientOptions.map(member => <button key={member.id} role="checkbox" aria-label={member.label} aria-checked={recipients.includes(member.id)} onClick={() => setRecipients(old => old.includes(member.id) ? old.filter(id => id !== member.id) : [...old, member.id])}><span className="recipient-check" aria-hidden="true">{recipients.includes(member.id) && <Check size={14}/>}</span>{member.bot ? <Avatar kind="bot" id={member.botId} name={member.name} size={26}/> : <BotIcon size={26} aria-hidden="true"/>}{member.bot && !member.source ? <BotName id={member.botId} name={member.name} bot={member.bot}/> : <span>{member.label}</span>}</button>)}{unavailableRecipients && <button type="button" onClick={() => setRecipients([])}>{t("清除回复选择")}</button>}</div><button className="primary full" onClick={closeMenu}>{t("完成")}</button></CreationDialog>}
   {attachments.input}{attachments.sheet}
-  {delegation && current && <DelegationDialog key={current.id} connection={connection} conversationId={current.id} bots={state.bots} members={current.botIds} initialBot={recipients.length === 1 && current.botIds.includes(recipients[0]!) ? recipients[0] : current.botIds[0]} initialMode={delegation} prompt={draft} changePrompt={changeDraft} close={() => setDelegation(undefined)} createBot={() => { setDelegation(undefined); openBotCreation(); }} send={async (text, botId, clientMsgId) => {
+  {delegation && current && <DelegationDialog key={current.id} connection={connection} conversationId={current.id} bots={state.bots} members={current.botIds} initialBot={recipients.length === 1 && current.botIds.includes(recipients[0]!) ? recipients[0] : current.botIds[0]} initialMode={delegation} prompt={draft} changePrompt={changeDraft} close={() => setDelegation(undefined)} createBot={() => { setDelegation(undefined); setNewBot(true); }} send={async (text, botId, clientMsgId) => {
     const revision = draftRevision.current, sentDraft = draft;
     await connection.send({ v: 1, type: "message.send", conversationId: current.id, clientMsgId, text, attachments: [], mentions: wireRecipients([botId]) });
     // The wire command adds /ask, /fan, etc.; the saved draft contains only the prompt.
@@ -2922,8 +2926,8 @@ export function Workspace({ connection, forget, shell, pane, viewingRetiredHisto
   {(newBot || activeBotProposal) && <NewBot general={projects.enabled} destination={activeBotProposal && projects.current ? {
     project: projects.current, permission: "permission" in activeBotProposal.draft ? activeBotProposal.draft.permission : "normal",
     created: updated => { setChatBotReview(undefined); projects.updateProject(updated); projects.refresh(); projects.setPage("detail"); }
-  } : undefined} key={activeBotProposal ? `chat-${selected}-${activeBotProposal.messageId}` : "new-bot"} proposal={activeBotProposal?.draft} hostName={shell?.host.name} localHost={(shell?.localHost ?? pane?.localHost)} setup={(bot, features) => { setNewBot(false); setChatBotReview(undefined); setCapabilityHelp({ bot, request: { botId: bot.id, kind: "integrations", features } }); }} connection={connection} close={() => { setNewBot(false); setChatBotReview(undefined); }} chat={(bot) => { setNewBot(false); setChatBotReview(undefined); if (projects.enabled) return openBotCreation(); report(connection.createConversation({ v: 1, type: "conversation.create", conversationType: "direct", botIds: [bot.id], title: t("与 {0} 的新对话", bot.name), clientActionId: `first_${bot.id}` }).then((conversation) => { if (pane) pane.navigate(conversation.id, undefined, conversation.title); else setSelected(conversation.id); setSidebar(false); closeSearch(); if (!phone) pendingComposerFocus.current = conversation.id; })); }}/>}
-  {scheduledTasks && visible && <ScheduledTasks connection={connection} bots={state.bots} conversations={listedChats} initialBot={activeBot?.id} startCreating={scheduledTasks === "create"} close={() => setScheduledTasks(undefined)} newBot={() => { setScheduledTasks(undefined); if (projects.enabled || !shell) openBotCreation(); else shell.create("bot"); }} openConversation={id => { setScheduledTasks(undefined); selectChat(id); }}/> }
+  } : undefined} key={activeBotProposal ? `chat-${selected}-${activeBotProposal.messageId}` : "new-bot"} proposal={activeBotProposal?.draft} hostName={shell?.host.name} localHost={(shell?.localHost ?? pane?.localHost)} setup={(bot, features) => { setNewBot(false); setChatBotReview(undefined); setCapabilityHelp({ bot, request: { botId: bot.id, kind: "integrations", features } }); }} connection={connection} close={() => { setNewBot(false); setChatBotReview(undefined); }} chat={(bot) => { setNewBot(false); setChatBotReview(undefined); if (projects.enabled) return; report(connection.createConversation({ v: 1, type: "conversation.create", conversationType: "direct", botIds: [bot.id], title: t("与 {0} 的新对话", bot.name), clientActionId: `first_${bot.id}` }).then((conversation) => { if (pane) pane.navigate(conversation.id, undefined, conversation.title); else setSelected(conversation.id); setSidebar(false); closeSearch(); if (!phone) pendingComposerFocus.current = conversation.id; })); }}/>}
+  {scheduledTasks && visible && <ScheduledTasks connection={connection} bots={state.bots} conversations={listedChats} initialBot={activeBot?.id} startCreating={scheduledTasks === "create"} close={() => setScheduledTasks(undefined)} newBot={() => { setScheduledTasks(undefined); if (projects.enabled || !shell) setNewBot(true); else shell.create("bot"); }} openConversation={id => { setScheduledTasks(undefined); selectChat(id); }}/> }
   {needsYouOpen && inboxEligible && (
     <NeedsYouInboxDialog
       connection={connection}

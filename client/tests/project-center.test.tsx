@@ -706,7 +706,7 @@ it("shows ProjectSettings on the detail page and opens the Bots page from the de
     connection, updateProject: noop, refresh: noop,
   } as unknown as Parameters<typeof ProjectDialog>[0]["center"];
   await act(async () => root.render(createElement(ProjectDialog, {
-    center, open: noop, general: noop, configure: noop, openBots,
+    center, open: noop, configure: noop, openBots,
   })));
   await flush();
   expect(container.querySelector('[aria-label="岗位"]')).not.toBeNull();
@@ -716,7 +716,7 @@ it("shows ProjectSettings on the detail page and opens the Bots page from the de
   expect(setPage).toHaveBeenCalledWith(undefined);
 });
 
-it("shows the creation form on the create page and chooses a project before adding a worker Bot", async () => {
+it("shows the creation form on the create page", async () => {
   const backend = rolesBackend(makeRolesState({ projects: [] }), {
     other: (url, _init, method) => {
       if (url.startsWith("/api/workspaces") && method === "GET") return { items: [] };
@@ -724,30 +724,16 @@ it("shows the creation form on the create page and chooses a project before addi
     },
   });
   const connection = connectionFor(backend.http);
-  let page: "detail" | "create" | "worker" | undefined = "create";
-  const setPage = vi.fn(value => { page = value; });
+  const setPage = vi.fn();
   const center = {
     page: "create", setPage, current: undefined, items: [modernProject], live: true, loaded: true, failed: false,
     connection, updateProject: noop, refresh: noop,
   } as unknown as Parameters<typeof ProjectDialog>[0]["center"];
   await act(async () => root.render(createElement(ProjectDialog, {
-    center, open: noop, general: noop, configure: noop, openBots: noop,
+    center, open: noop, configure: noop, openBots: noop,
   })));
   await flush();
   expect(container.querySelector('[aria-label="使用默认的 Bot 设置"]')).not.toBeNull();
-
-  const workerCenter = { ...center, page: "worker", current: undefined, setPage } as unknown as typeof center;
-  await act(async () => root.render(createElement(ProjectDialog, {
-    center: workerCenter, open: noop, general: noop, configure: noop, openBots: noop,
-  })));
-  await flush();
-  const chooser = byLabel<HTMLSelectElement>("所属工程");
-  expect(chooser).not.toBeNull();
-  expect(byLabel("Bot 名称")).toBeNull();
-  await setValue(chooser, "prj_lab");
-  await flush();
-  expect(byLabel("Bot 名称")).not.toBeNull();
-  expect(container.textContent).toContain(folder);
 });
 
 it("uses specific Chinese messages for project action failures", () => {

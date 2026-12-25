@@ -51,7 +51,7 @@ test("project SA: live progress settles to the whole answer, preserving artifact
     await expect(page.locator(".prj-list[data-loaded=true]:visible")).toBeVisible({ timeout: 18000 });
     const folder = path.join(root, "sample");
     await mkdir(folder);
-    const { botId, conversationId } = await hub.projects.create("owner", { name: "销售分析", requestId: "demo_sales", folders: [folder] }, roleDefaults("codex"), hub["botManager"]!, async () => {});
+    const { botId, conversationId } = await hub.projects.create("owner", { name: "销售分析", requestId: "demo_sales", folders: [folder] }, roleDefaults("claude"), hub["botManager"]!, async () => {});
     await hub.store.botStatus(botId, { online: 1 });
     const { message: question } = await hub.store.sendMessage("owner", { conversationId, clientMsgId: "sales", text: "汇总今天的销售额，附上明细。", attachments: [] });
     const publish = (blocks: Block[], id?: string, status: "streaming" | "complete" | "error" = "complete") =>

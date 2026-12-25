@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
 import { BotManager } from "../../src/hub/bot-manager.js";
+import { roleDefaults } from "../../tests/helpers/role-defaults.js";
 import { preparePairing } from "./fixtures/pairing-invite.js";
 
 if (process.env.PROJECT_TEST_CHROME) test.use({ launchOptions: { executablePath: process.env.PROJECT_TEST_CHROME } });
@@ -126,5 +127,35 @@ test("project settings shows the five posts, approval, added Bots and the read-o
     await expect(projectSection).toContainText("记忆文件夹");
     await dialog.getByRole("button", { name: "修改所有工程的默认设置", exact: true }).click();
     await expect(dialog).toHaveCount(0);
+  });
+});
+
+test("the Bot page steps aside for a chat and for the settings of a project", async ({ page }) => {
+  await withHub(async (hub, folder) => {
+    await page.route("**/api/bots/catalog*", route => route.fulfill({ json: catalog }));
+    const manager = hub["botManager"]!, guard = async () => {};
+    const defaults = roleDefaults("claude");
+    for (const name of ["Alpha", "Beta"]) await hub.projects.create("owner", { name, requestId: name, folders: [folder] }, defaults, manager, guard);
+    await pair(page, hub);
+    const bots = page.locator(".bots-page:visible"), openBots = page.locator(".prj-nav:visible").getByRole("button", { name: "Bot", exact: true });
+    const row = (name: string) => page.locator(".prj-item:visible").filter({ hasText: name }).locator(".prj-title");
+
+    await row("Alpha").click();
+    await openBots.click();
+    await expect(bots).toBeVisible({ timeout: 12000 });
+    // The chat that was open already, then another one.
+    await row("Alpha").click();
+    await expect(bots).toHaveCount(0);
+    await openBots.click();
+    await expect(bots).toBeVisible();
+    await row("Beta").click();
+    await expect(bots).toHaveCount(0);
+
+    await openBots.click();
+    await bots.getByRole("button", { name: "新建 Bot", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "新建 Bot", exact: true });
+    await expect(dialog.getByText("可以加入任意工程", { exact: false })).toBeVisible();
+    await dialog.getByRole("button", { name: "关闭新建对话", exact: true }).click();
+    await expect(bots).toBeVisible();
   });
 });

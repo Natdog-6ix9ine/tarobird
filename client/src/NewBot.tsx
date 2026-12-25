@@ -35,7 +35,7 @@ const manualModelOption = " custom model ";
 
 export function NewBot({ hostName, localHost = false, connection, close, chat, setup, selecting = false, proposal, destination, general }: { hostName?: string; localHost?: boolean; connection: HubConnection; close: () => void; chat: (bot: Bot) => void; selecting?: boolean; setup?: (bot: Bot, features: IntegrationFeature[]) => void; proposal?: BotDraft | ProjectBotDraft; destination?: ProjectDestination; general?: boolean }) {
   const [persona, setPersona] = useState(proposal && "persona" in proposal ? proposal.persona ?? "" : "");
-  const heading = destination ? t("新建工程 Bot") : general ? t("新建通用 Bot") : t("新建 Bot");
+  const heading = destination ? t("新建工程 Bot") : t("新建 Bot");
   useLocale(); const state = useSyncExternalStore((f) => connection.subscribe(f), () => connection.state);
   const [firstBot] = useState(() => !state.bots.length && !state.deletedBots?.length);
   const recommend = localHost && firstBot && !!setup;
@@ -44,7 +44,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   const [engine, setEngine] = useState<CreateBotInput["engine"]>(proposal?.engine ?? "codex"), [model, setModel] = useState(proposal?.model ?? ""), [effort, setEffort] = useState<CreateBotInput["effort"]>(proposal?.effort ?? ""); const [workspace, setWorkspace] = useState(destination?.project.folders[0] ?? "");
   const [customId, setCustomId] = useState<string>();
   const [capabilityIds, setCapabilityIds] = useState<string[]>([]);
-  const [permission, setPermission] = useState<PermissionChoice>(destination?.permission ?? "bypass");
+  const [permission, setPermission] = useState<PermissionChoice>(destination?.permission ?? (general ? "normal" : "bypass"));
   const projectDraft = !!proposal && "permission" in proposal;
   const [bypassConfirmed, setBypassConfirmed] = useState(false);
   const [slowStart, setSlowStart] = useState(false);
@@ -80,7 +80,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   // Following a DSH default that does not exist is known to be refused; keep the choice, ask for a model.
   const defaultUnavailable = deepSeekDefaultUnavailable(engine, options?.catalogStatus, options?.models), followsUnavailableDefault = defaultUnavailable && selectedModel?.id === "";
   const validSelection = custom ? customValid : !!selectedModel && levels.includes(displayedEffort) && !followsUnavailableDefault;
-  const changeEngine = (id: CreateBotInput["engine"], source = catalog) => { const next = source?.engines.find((e) => e.id === id); setEngine(id); setCustomId(undefined); if (id === "pi" || id === "omp") setDispatcher(false); setModel(next?.defaultModel ?? ""); setEffort(effortValueSchema.safeParse(next?.defaultEffort ?? "").data ?? ""); setEffortAdjusted(false); setPermission(destination ? "normal" : next?.permissions?.defaultChoice ?? "bypass"); };
+  const changeEngine = (id: CreateBotInput["engine"], source = catalog) => { const next = source?.engines.find((e) => e.id === id); setEngine(id); setCustomId(undefined); if (id === "pi" || id === "omp") setDispatcher(false); setModel(next?.defaultModel ?? ""); setEffort(effortValueSchema.safeParse(next?.defaultEffort ?? "").data ?? ""); setEffortAdjusted(false); setPermission(destination || general ? "normal" : next?.permissions?.defaultChoice ?? "bypass"); };
   // A failed catalog read says why: only a missing endpoint means "update the
   // Hub". A dropped connection retries by itself once online; other failures
   // offer an explicit retry instead of requiring the dialog to be reopened.
@@ -152,7 +152,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   const bot = state.bots.find((b) => b.id === created?.id) ?? created;
   useEffect(() => { if (!bot || bot.online) { setSlowStart(false); return; } const timer = setTimeout(() => setSlowStart(true), 15_000); return () => clearTimeout(timer); }, [bot?.id, bot?.online]);
   return <CreationDialog className={`bot-setup${bot ? "" : " conversation-creation"}`} title={heading} close={close} busy={busy || pathsBusy}>{bot ? <div className="bot-created"><Avatar kind="bot" id={bot.id} name={bot.name} size={64}/><h3>{t("{0} 已创建", bot.name)}</h3><p>{bot.engine} · {bot.model || t("引擎默认")} · {bot.effort || t("引擎默认")}</p><p role="status">{bot.online ? t("Bot 已上线，可以开始对话。") : slowStart ? t("Bot 已创建但尚未上线，可在运行状态中查看详情并重试启动。") : t("Bot 正在启动，进入对话后可以先写消息。")}</p>{recommend && <IntegrationRecommendations connection={connection} disabled={state.status !== "online"} prepare={features => setup!(bot, features)}/>}<button className={recommend ? "full" : "primary full"} onClick={() => chat(bot)}>{general ? t("完成") : selecting ? t("选择 Bot") : recommend ? t("跳过，开始对话") : t("开始对话")}</button></div> : <form className="new-bot-form" aria-busy={busy || undefined} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-    <p className="new-bot-lead">{destination ? <>{t("所属工程")} · {destination.project.name}<br/>{workspace}</> : general ? t("通用 Bot 独立于工程，复用后才会加入工程 Bot。") : t("设置一次，开对话、开群和开话题都能直接选用。")}</p>
+    <p className="new-bot-lead">{destination ? <>{t("所属工程")} · {destination.project.name}<br/>{workspace}</> : general ? t("创建后在 Bot 页的「我的 Bot」里，可以加入任意工程。") : t("设置一次，开对话、开群和开话题都能直接选用。")}</p>
     {/* Engine catalog problems lead the form, outside the disabled fieldset, so their cause and retry are seen first. */}
     {catalogError && <div role="alert" className="error-text new-bot-alert new-bot-catalog"><p>{catalogMessage}</p>{catalogError !== "forbidden" && catalogError !== "unsupported" && <button type="button" disabled={!online} onClick={() => setCatalogAttempt(value => value + 1)}>{t("重新读取")}</button>}</div>}
     {availability.allUnavailable && <div role="alert" className="new-bot-alert new-bot-catalog is-warning"><p>{t(state.engineSettingsAvailable ? "此主机尚未检测到支持的 AI CLI。若已安装，请在下方检查 CLI 路径；否则请先在主机上安装，再重新检测。" : "此主机尚未检测到支持的 AI CLI。请先在主机上安装至少一种引擎，再重新打开此页面。")}</p><button type="button" disabled={busy || catalogLoading || !online || !!pending.current} onClick={redetectCatalog}>{t("重新检测引擎")}</button></div>}
@@ -201,7 +201,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
         <p id={`${cliHelp}-dispatcher`} className="new-bot-hint">{t("superagent：你只说目标，它拆分任务，调用本机已装的 CLI 去做。只能在创建时选择。")}<strong className="new-bot-role-advice">{t("刚开始建议先建普通 Bot，这里不勾选。")}</strong></p>
         {dispatcher && <div className="new-bot-role-details"><p className="new-bot-hint">{t("不需要另外建 Bot；过程不占对话列表，只在需要你决定或验收时提醒你。")}</p><p className="new-bot-hint">{t("上面的引擎、模型和推理强度是它自己思考用的；派出去的每张工单可以各自选择。")}</p><details><summary>{t("幕僚长设置")}</summary><DispatcherSettingsFields value={dispatch} change={setDispatch} engines={targets} loading={!catalog}/></details></div>}
       </div>}
-      {permissions && choices && <PermissionSelect value={permission} choices={choices} defaultChoice={destination ? "normal" : permissions.defaultChoice} project={!!destination} change={setPermission}/>}
+      {permissions && choices && <PermissionSelect value={permission} choices={choices} defaultChoice={destination || general ? "normal" : permissions.defaultChoice} project={!!destination} change={setPermission}/>}
     </div>}
     {engine === "codex" && !dispatcher && <CreationCapabilities connection={connection} ids={capabilityIds} change={setCapabilityIds}/>}
     {!selecting && !destination && <details><summary>{t("高级设置")}</summary><label>{t("工作区（可选）")}<input value={workspace} placeholder={t("留空，自动创建独立工作区")} onChange={(e) => setWorkspace(e.target.value)} onBlur={() => { if ((engine === "pi" || engine === "omp" || engine === "deepseek") && !pending.current) reloadCatalog(); }}/></label>{savedWorkspaces.items.some(item => item.exists !== false) && <div className="workspace-quick-chips">{savedWorkspaces.items.filter(item => item.exists !== false).map(item => <button key={item.id} type="button" className={`workspace-chip${workspace.trim() === item.path ? " is-selected" : ""}`} title={item.path} onClick={() => { setWorkspace(item.path); if ((engine === "pi" || engine === "omp" || engine === "deepseek") && !pending.current) reloadCatalog(); }}><Folder size={13} aria-hidden="true"/><span>{item.name || workspaceDisplayName(item.path)}</span></button>)}</div>}<p className="new-bot-hint">{t("填写运行 Bot 的主机上的文件夹路径；主机在 VPS 时，请填写 VPS 路径。")}</p></details>}</fieldset>

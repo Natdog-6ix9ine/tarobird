@@ -65,7 +65,7 @@ async function withHub(run: (hub: HubServer, create: (name: string) => Promise<u
     prototype.launch = () => undefined;
     BotManager.prototype.engineAvailable = () => true;
     const folder = path.join(root, "sample"); await mkdir(folder);
-    await run(hub, name => hub.projects.create("owner", { name, requestId: `project_${name}`, folders: [folder] }, roleDefaults("codex"), hub["botManager"]!, async () => {}));
+    await run(hub, name => hub.projects.create("owner", { name, requestId: `project_${name}`, folders: [folder] }, roleDefaults("claude"), hub["botManager"]!, async () => {}));
   } finally {
     prototype.launch = launch; BotManager.prototype.engineAvailable = engineAvailable;
     await hub.close(); await rm(root, { recursive: true, force: true });

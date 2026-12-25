@@ -268,7 +268,7 @@ describe("end-to-end post-startup CLI discovery without restarting Host", () => 
     expect(doctorAgy?.executable?.toLowerCase()).toBe(agyExe.toLowerCase());
 
     // 4. Launching a Bot worker passes canonical PATH containing %LOCALAPPDATA%\agy\bin (and no duplicate Path key).
-    (manager as unknown as { launch(botId: string): unknown }).launch("bot_agy_post_startup");
+    await (manager as unknown as { launch(botId: string): Promise<unknown> }).launch("bot_agy_post_startup");
     expect(fixture.forkCalls).toHaveLength(1);
     const workerEnv = fixture.forkCalls[0]!.env!;
     expect(Object.keys(workerEnv).filter(key => key.toUpperCase() === "PATH")).toEqual(["PATH"]);
@@ -315,7 +315,7 @@ describe("end-to-end post-startup CLI discovery without restarting Host", () => 
     expect(settingsState.searchPaths.map(norm)).toContain(norm("D:\\CustomVendor\\agy-cli\\bin"));
 
     // 4. Spawned Bot worker inherits the expanded registry directory in canonical PATH.
-    (manager as unknown as { launch(botId: string): unknown }).launch("bot_agy_registry");
+    await (manager as unknown as { launch(botId: string): Promise<unknown> }).launch("bot_agy_registry");
     expect(fixture.forkCalls).toHaveLength(1);
     const workerEnv = fixture.forkCalls[0]!.env!;
     expect(Object.keys(workerEnv).filter(key => key.toUpperCase() === "PATH")).toEqual(["PATH"]);
