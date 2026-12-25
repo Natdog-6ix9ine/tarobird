@@ -375,6 +375,13 @@ export class Projects {
         if (workers.some(item => item.name === shared.name)) throw new HubError("project_bot_conflict", 409);
         const source = shared.loan && await requireProjectLoan(this.store, owner, shared.id, shared.loan);
         workers.push({ ...shared, approval: input.approval || !!source?.approval, shared: true });
+      } else if (input.action === "remove") {
+        await requireOwnerDecision();
+        const builtIn = [current.botId, current.executorId, projectReviewerId(current), ...Object.values(current.roles ?? {})];
+        if (builtIn.includes(input.botId) || !workers.some(item => item.id === input.botId)) {
+          throw new HubError("project_bot_not_found", 404);
+        }
+        return this.write(owner, { ...current, workers: workers.filter(item => item.id !== input.botId) });
       } else {
         if (input.botId === projectReviewerId(current)) throw new HubError("project_reviewer_cannot_execute", 409);
         const index = workers.findIndex(item => item.id === input.botId);

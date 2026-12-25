@@ -17,6 +17,7 @@ import { deviceProof } from "../src/hub/auth.js";
 import { currentProjectRouterIsolation } from "../src/core/project-router-isolation.js";
 import { HOST_CLI_HELP } from "../src/host-cli/cli.js";
 import { botInstructionsPath, superAgentPersona } from "../src/runtime/bot-instructions.js";
+import { roleDefaults } from "./helpers/role-defaults.js";
 
 it("gives an old project SuperAgent only the project identity, memory, folders and Bot management", () => {
   const project = {
@@ -70,7 +71,7 @@ it("scopes every old-project SuperAgent turn to its project, not another chat wi
     ] }));
   let gateway: Awaited<ReturnType<typeof attachGateway>> | undefined;
   try {
-    const project = await hub.projects.create("owner", { requestId: "scope", name: 'Design "A"', engine: "deepseek", folders: [workspace] }, manager, async () => {});
+    const project = await hub.projects.create("owner", { requestId: "scope", name: 'Design "A"', folders: [workspace] }, roleDefaults(), manager, async () => {});
     const { botId, conversationId, id } = project;
     // This guide belongs to projects created before the source framework.
     await hub.store.db.run("UPDATE meta SET value=json_remove(value,'$.framework','$.roles') WHERE key GLOB 'projects:v1:*'");
@@ -167,7 +168,7 @@ it("gives source-framework routers only their role note and the ledger tool, and
     ] }));
   const gateways: Awaited<ReturnType<typeof attachGateway>>[] = [];
   try {
-    const project = await hub.projects.create("owner", { requestId: "router", name: "Router", engine: "deepseek", folders: [workspace] }, manager, async () => {});
+    const project = await hub.projects.create("owner", { requestId: "router", name: "Router", folders: [workspace] }, roleDefaults(), manager, async () => {});
     vi.stubEnv("TAROBOT_HOST_DIR", host);
     const attach = async (botId: string) => {
       const stateDir = path.join(host, "bots", botId), file = botInstructionsPath(stateDir);

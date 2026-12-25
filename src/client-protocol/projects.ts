@@ -60,6 +60,8 @@ export const projectBotCommandSchema = z.discriminatedUnion("action", [
     borrowable: z.boolean().optional(),
     persona: z.string().trim().max(4000).refine(value => !value.includes("<!-- TaroBot persona:")).optional() }),
   z.strictObject({ action: z.literal("approval"), botId: idSchema, approval: z.boolean() }),
+  /** Takes an added Bot out of the project; the Bot itself and its running tasks stay. */
+  z.strictObject({ action: z.literal("remove"), botId: idSchema }),
 ]);
 export type ProjectBotCommand = z.infer<typeof projectBotCommandSchema>;
 export const createProjectSchema = z.strictObject({

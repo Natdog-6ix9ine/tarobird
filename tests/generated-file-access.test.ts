@@ -12,6 +12,7 @@ import { Projects } from "../src/hub/projects.js";
 import { HubServer } from "../src/hub/server.js";
 import { HubStore } from "../src/hub/store.js";
 import { safeGeneratedFile } from "../src/runtime/generated-file-policy.js";
+import { roleDefaults } from "./helpers/role-defaults.js";
 
 const session = { userId: "owner", deviceId: "desktop" };
 const validate = async () => {};
@@ -42,7 +43,7 @@ afterEach(async () => {
 });
 
 async function workflow() {
-  const project = await host.projects.create("owner", { requestId: "fixture", name: "Fixture", folders: [workspace], engine: "claude" },
+  const project = await host.projects.create("owner", { requestId: "fixture", name: "Fixture", folders: [workspace] }, roleDefaults("claude"),
     { engineAvailable: () => true, create: async () => ({ id: "source" }) as never }, validate);
   const rootFolder = project.folders[0] ?? workspace;
   const runId = "flow_0123456789abcdef";

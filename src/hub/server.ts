@@ -47,6 +47,10 @@ import { networkCanonical, networkHostRoutes } from "../client-protocol/private-
 import { collectWorkspaceRoutes } from "../client-protocol/routes.js";
 import { BotMessages, messageHostId } from "./bot-messages.js";
 import { Projects, workflowProjects } from "./projects.js";
+import { ProjectRoles, readProjectRoleDefaults } from "./project-roles.js";
+import { createRoleSettingsCheck } from "./project-role-check.js";
+import { BotRoleApplier } from "./bot-role-applier.js";
+import { projectRolesCommandSchema } from "../client-protocol/project-roles.js";
 import { LEDGER_MESSAGE_PREFIX, ProjectLedger, type LedgerTaskCard } from "./project-ledger.js";
 import { projectLedgerGit } from "./project-ledger-git.js";
 import { reviewTaskCard, type TaskReviewResult } from "./project-task-review.js";
@@ -314,6 +318,8 @@ export class HubServer {
   private readonly httpTasks = new Set<Promise<unknown>>();
   private readonly connections = new Set<Socket>();
   private botManager?: BotManager;
+  private projectRoles?: ProjectRoles;
+  private roleApplier?: BotRoleApplier;
   private hostDrainControl: Promise<void> = Promise.resolve();
   private hostDrainLease?: { id: string; expiresAt: number; timer: ReturnType<typeof setTimeout> };
   private controllerEnrollment: Promise<void> = Promise.resolve();
@@ -956,7 +962,21 @@ export class HubServer {
         const running = hub;
         hub.botManager = new BotManager(store, options.stateDir, { ...options.managedBots, trustedLocalBus: hub.botMessages.trustedWorkspace, engineSettings: hub.engineSettings }, () => running.instanceUrl, (id) => running.broadcastBotStatus(id), options.onWarning);
         hub.dispatch.workers = hub.botManager;
+        const database = store;
+        hub.roleApplier = new BotRoleApplier({
+          stateDir: options.stateDir, store, bots: hub.botManager,
+          callBot: (id, method, params) => running.callBot(id, method, params, BOT_MODEL_SETTINGS_RPC_TIMEOUT_MS),
+          announce: id => running.broadcastBotStatus(id),
+          conversationChanged: async id => {
+            const row = await database.db.serial(() => database.db.get<{ owner_id: string }>("SELECT owner_id FROM conversations WHERE id=?", [id]));
+            if (!row) return;
+            const conversation = await database.conversationForMember(row.owner_id, id);
+            await running.broadcastConversation(conversation, client => client.conversationIds.has(id));
+          },
+        });
+        hub.projectRoles = new ProjectRoles({ store, check: createRoleSettingsCheck(hub.botManager), applier: hub.roleApplier });
         await hub.botManager.restore();
+        hub.trackTask(hub.projectRoles.resume().catch(() => options.onWarning?.("project_roles_resume_failed")));
       }
       hub.pushWorker.start();
       hub.dispatch.start();
@@ -1008,6 +1028,7 @@ export class HubServer {
     await errors.run("asr-setup.close", () => this.asrSetup.close());
     await errors.run("workspace-diff.cancel", () => this.workspaceDiff.close());
     await errors.run("previews.stop", () => this.linkPreviews.stop());
+    await errors.run("role-settings.close", () => this.roleApplier?.close());
     await errors.run("workers.close", () => this.botManager?.close());
     await errors.run("engine-settings.close", () => this.engineSettings.close());
     await errors.run("host-terminal.close", () => this.hostTerminal.dispose());
@@ -3263,6 +3284,15 @@ export class HubServer {
         await reply(200, { ok: true, clientActionId });
         return;
       }
+      if (route === "/api/project-roles" && (req.method === "GET" || req.method === "POST")) {
+        await requireOwner();
+        if (!this.projectRoles) throw new HubError("bot_creation_unavailable", 503);
+        if (req.method === "GET") { await reply(200, await this.projectRoles.state(userId, validateResourceInQueue)); return; }
+        const body = await this.jsonBody(req);
+        await reply(200, await this.projectRoles.command(userId, projectRolesCommandSchema.parse(body), validateResourceInQueue,
+          { deviceId: session.deviceId, botProvenance: requestHasBotProvenance(req.headers, url, body) }));
+        return;
+      }
       const projectRoute = /^\/api\/projects(?:\/(prj_[a-f0-9]{32})(\/bots)?)?$/.exec(route);
       if (projectRoute && (req.method === "GET" || req.method === "POST")) {
         await requireOwner();
@@ -3271,7 +3301,9 @@ export class HubServer {
           if (req.method === "GET") { await reply(200, await this.projects.list(userId, validateResourceInQueue)); return; }
           if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
           const input = createProjectSchema.parse(await this.jsonBody(req, 128 * 1024));
-          const project = await this.projects.create(userId, input, this.botManager, validateResourceInQueue);
+          const defaults = await this.store.db.serial(() => readProjectRoleDefaults(this.store, userId));
+          const project = await this.projects.create(userId, input, defaults, this.botManager, validateResourceInQueue);
+          if (defaults) await this.projectRoles?.projectCreated(userId, project.id, defaults);
           const conversation = await this.store.conversationForMember(userId, project.conversationId);
           await this.broadcastConversation(conversation, client => client.session?.userId === userId, () => ({}), true);
           await reply(201, project); return;
@@ -4329,7 +4361,10 @@ export class HubServer {
           if (!result.ok) throw new HubError(result.error, 409);
           const { engine, model: value, effort } = result.settings;
           await this.store.botStatus(botId, { engine, model: value, effort }); await this.broadcastBotStatus(botId);
-          if (req.method === "PUT") await this.store.audit("bot.model_updated", session.deviceId, { botId, model: value, effort });
+          if (req.method === "PUT") {
+            await this.store.audit("bot.model_updated", session.deviceId, { botId, model: value, effort });
+            await this.projectRoles?.recordBotSettings(userId, botId, { engine, model: value, effort });
+          }
           await reply(200, result.settings);
         });
         this.effortOperations.set(botId, operation);
@@ -4350,7 +4385,10 @@ export class HubServer {
           const { engine, model, effort: value } = result.settings;
           await this.store.botStatus(botId, { engine, model, effort: value });
           await this.broadcastBotStatus(botId);
-          if (req.method === "PUT") await this.store.audit("bot.effort_updated", session.deviceId, { botId, effort: value });
+          if (req.method === "PUT") {
+            await this.store.audit("bot.effort_updated", session.deviceId, { botId, effort: value });
+            await this.projectRoles?.recordBotSettings(userId, botId, { engine, model, effort: value });
+          }
           await reply(200, result.settings);
         });
         this.effortOperations.set(botId, operation);

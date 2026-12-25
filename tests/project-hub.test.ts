@@ -12,16 +12,10 @@ import { startHubControl } from "../src/hub/service.js";
 import { runHostCli } from "../src/host-cli/cli.js";
 import { LocalHostClient } from "../src/host-cli/client.js";
 import { createProjectSchema, projectSchema } from "../src/client-protocol/projects.js";
-import { DEFAULT_PROJECT_APPROVAL, type ProjectRoleDefaults } from "../src/client-protocol/project-roles.js";
+import { projectRolesStateSchema, type ProjectRoleDefaults } from "../src/client-protocol/project-roles.js";
+import { roleDefaults } from "./helpers/role-defaults.js";
 
 const answer = vi.fn(async () => undefined);
-const roleDefaults = (engine: "deepseek" | "claude" = "deepseek"): ProjectRoleDefaults => ({
-  posts: {
-    sa: { engine, model: "", effort: "" }, planning: { engine, model: "", effort: "" }, requirement: { engine, model: "", effort: "" },
-    executor: { engine, model: "", effort: "" }, reviewer: { engine, model: "", effort: "" },
-  },
-  approval: DEFAULT_PROJECT_APPROVAL,
-});
 const createFixture = (hub: HubServer, owner: string, body: unknown, defaults: ProjectRoleDefaults | null = roleDefaults()) =>
   hub.projects.create(owner, createProjectSchema.parse(body), defaults, hub["botManager"]!, answer);
 
@@ -101,6 +95,76 @@ it("loans only the source owner's opted-in worker and stops offering it after re
     await call(sourceBots, { ...share, borrowable: false });
     await call(targetBots, reuse, 403);
     expect(projectDraftCatalog((await hub.projects.list("owner", guard)).items, target.botId, target.conversationId)?.bots).toEqual([]);
+  } finally {
+    await hub.close();
+    vi.restoreAllMocks();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it("takes an added Bot out of the project, but never a built-in one", async () => {
+  const env = await startProjectHub("project-remove-");
+  const { root, hub, call } = env;
+  try {
+    const folder = path.join(root, "work"); await mkdir(folder);
+    const project = await createFixture(hub, "owner", { name: "Remove", requestId: "remove", folders: [folder] });
+    const bots = `/${project.id}/bots`;
+    const added = projectSchema.parse(await call(bots, { action: "create", name: "翻译员", requestId: "translate", approval: false }));
+    const worker = added.workers!.find(item => item.name === "翻译员")!;
+    for (const id of [project.botId, project.reviewerId!, ...Object.values(project.roles!), "missing"]) await call(bots, { action: "remove", botId: id }, 404);
+    await expect(hub.projects.worker("owner", added, { action: "remove", botId: worker.id }, hub["botManager"]!, async () => {},
+      { deviceId: "project_fixture", botProvenance: true })).rejects.toMatchObject({ status: 403 });
+
+    const removed = projectSchema.parse(await call(bots, { action: "remove", botId: worker.id }));
+    expect(removed.workers).toEqual(project.workers);
+    expect((await hub.store.bots("owner")).some(bot => bot.id === worker.id)).toBe(true);
+    await call(bots, { action: "remove", botId: worker.id }, 404);
+    // It is an ordinary Bot again and can be added back.
+    expect(await call(bots)).toContainEqual({ id: worker.id, name: "翻译员" });
+    expect(projectSchema.parse(await call(bots, { action: "reuse", botId: worker.id, approval: false })).workers!.map(item => item.id)).toContain(worker.id);
+  } finally {
+    await hub.close();
+    vi.restoreAllMocks();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it("sets the defaults, creates a project from them and records later changes over HTTP", async () => {
+  const { root, hub, token, call } = await startProjectHub("project-roles-http-");
+  const request = async (route: string, method: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const response = await fetch(hub.url + route, { method, body: JSON.stringify(body), headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers } });
+    return { status: response.status, value: await response.json() as { error?: string } };
+  };
+  const roles = async (body?: unknown) => {
+    const { status, value } = await request("/api/project-roles", body ? "POST" : "GET", body);
+    expect(status, JSON.stringify(value)).toBe(200);
+    return projectRolesStateSchema.parse(value);
+  };
+  try {
+    const folder = path.join(root, "work"); await mkdir(folder);
+    const create = { requestId: "http", name: "HTTP", folders: [folder] };
+    const before = await roles();
+    expect(before.defaults).toBeNull();
+    await call("", create, 409);
+
+    const flash = { engine: "deepseek" as const, model: "natdog/deepseek-v4.1-flash", effort: "" };
+    const setup = await roles({ action: "setup", revision: before.revision, settings: flash });
+    expect(setup.defaults?.posts.planning).toEqual(flash);
+    expect((await request("/api/project-roles", "POST", { action: "setup", revision: before.revision, settings: flash })).status).toBe(409);
+    const project = projectSchema.parse(await call("", create, 201));
+    expect(project.tweaks).toEqual({});
+    expect((await roles()).projects.find(item => item.id === project.id)!.posts.executor).toMatchObject({ botId: project.roles!.executor, settings: flash, tweaked: false });
+
+    const changed = { ...flash, model: "" };
+    vi.spyOn(hub as unknown as { callBot: (id: string, method: string) => Promise<unknown> }, "callBot")
+      .mockImplementation(async () => ({ ok: true, settings: { ...changed, revision: "b".repeat(64), scope: "bot", choices: [], customEfforts: [], activeTurns: 0 } }));
+    const saved = await request(`/api/bots/${project.roles!.executor}/model`, "PUT", { revision: "a".repeat(64), model: "", effort: "" });
+    expect(saved.status, JSON.stringify(saved.value)).toBe(200);
+    const state = await roles();
+    expect(state.projects.find(item => item.id === project.id)!.posts.executor.tweaked).toBe(true);
+    expect(state.history.length).toBeGreaterThan(setup.history.length);
+    const restored = await roles({ action: "tweak", revision: state.revision, projectId: project.id, post: "executor", settings: null });
+    expect(restored.projects.find(item => item.id === project.id)!.posts.executor).toMatchObject({ settings: flash, tweaked: false });
   } finally {
     await hub.close();
     vi.restoreAllMocks();

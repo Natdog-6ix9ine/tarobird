@@ -2,31 +2,19 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { projectSchema, type Project, type ProjectBotRole } from "../src/client-protocol/projects.js";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { projectSchema, type Project } from "../src/client-protocol/projects.js";
 import {
   PROJECT_ROLE_HISTORY_LIMIT, projectRolesStateSchema,
   type ProjectApproval, type ProjectRolesCommand, type ProjectRolesState, type ProjectTweaks,
 } from "../src/client-protocol/project-roles.js";
 import type { ProjectRoleSettings } from "../src/client-protocol/project-role-settings.js";
-import { defaultPermission, type PermissionChoice } from "../src/state/permission-options.js";
-import type { InstanceEngine } from "../src/state/instance-config.js";
+import { defaultPermission } from "../src/state/permission-options.js";
 import { writeDeviceCapabilitiesInTransaction } from "../src/hub/local-controller.js";
 import type { DesiredBotSettings, ProjectRoleApplier } from "../src/hub/project-role-applier.js";
 import type { CheckRoleSettings, RoleSettingsRequest } from "../src/hub/project-role-check.js";
 import { ProjectRoles, readProjectRoleDefaults, type OwnerAction } from "../src/hub/project-roles.js";
 import { HubStore } from "../src/hub/store.js";
-
-// T2 exports projectPermission from projects.ts; until that lands, keep this test runnable and use the real export once present.
-vi.mock("../src/hub/projects.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../src/hub/projects.js")>();
-  const fallback = (role: ProjectBotRole, engine: InstanceEngine): PermissionChoice =>
-    role === "sa" ? defaultPermission(engine) : role === "executor" && engine === "claude" ? "claude-accept-edits" : "normal";
-  return {
-    ...actual,
-    projectPermission: (actual as { projectPermission?: (role: ProjectBotRole, engine: InstanceEngine) => PermissionChoice }).projectPermission ?? fallback,
-  };
-});
 
 const OWNER = "owner";
 const DEVICE = "owner_device";
@@ -355,6 +343,31 @@ it("reverts default and project changes, refusing missing entries and rechecking
   checkImpl = async () => { throw Object.assign(new Error("model_unavailable"), { code: "model_unavailable", status: 409 }); };
   await expectHubError(run({ action: "revert", revision: 8, changeId: oldChangeId }), "model_unavailable", 409);
   expect((await state()).defaults!.posts.requirement).toEqual(ds("old-model"));
+});
+
+it("brings a project up to defaults that changed while it was being created", async () => {
+  await setup(ds("base"));
+  const used = (await readProjectRoleDefaults(store, OWNER))!;
+  await run({ action: "default", revision: 1, post: "sa", settings: claude() });
+  await run({ action: "default", revision: 2, post: "executor", settings: ds("newer") });
+  await run({ action: "default", revision: 3, post: "planning", settings: ds("newer") });
+  await run({ action: "default-approval", revision: 4, approval: approval("off") });
+  await seedProject("late", { tweaks: { planning: ds("own") } });
+  applier.calls.length = 0;
+
+  await roles.projectCreated(OWNER, "late", used);
+
+  expect(applier.calls.map(call => call.botId).sort()).toEqual(["creator", "executor", "sa"].map(role => botOf("late", role)));
+  expect(applier.callsFor(botOf("late", "sa"))[0]!.desired).toMatchObject({ ...claude(), conversationId: "chat_late" });
+  expect(applier.callsFor(botOf("late", "executor"))[0]!.desired).toMatchObject(ds("newer"));
+  const stored = await storedProject("late");
+  expect(stored.engine).toBe("claude");
+  expect(stored.approvalBotId).toBeUndefined();
+  expect((await state()).revision).toBe(5);
+
+  applier.calls.length = 0;
+  await roles.projectCreated(OWNER, "late", (await readProjectRoleDefaults(store, OWNER))!);
+  expect(applier.calls).toEqual([]);
 });
 
 it("keeps a failed hand-over pending, shows it waiting, and retries on the next command and resume", async () => {

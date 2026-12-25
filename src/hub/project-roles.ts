@@ -317,6 +317,35 @@ export class ProjectRoles {
     return filled;
   }
 
+  /** Creating a project takes a while. Bring it up to the defaults that were changed in the meantime; `used` are the ones it was created with. */
+  async projectCreated(owner: string, projectId: string, used: ProjectRoleDefaults): Promise<void> {
+    const changed = await this.store.db.transaction(async () => {
+      const record = await readRoleRecord(this.store, owner);
+      const defaults = record.defaults;
+      if (!defaults) return false;
+      const project = (await workflowProjects(this.store, owner)).find(item => item.id === projectId);
+      if (!project?.tweaks) return false;
+      const ctx: TxContext = { record, projects: [project], at: this.now(), changedProjects: new Map(), affectedBots: new Set(), recordDirty: false };
+      const ids = postBotIds(project);
+      for (const post of PROJECT_POSTS) {
+        if (project.tweaks[post] || sameSettings(used.posts[post], defaults.posts[post])) continue;
+        if (post === "sa" && project.engine !== defaults.posts.sa.engine) editProject(ctx, project).engine = defaults.posts.sa.engine;
+        markAffected(ctx, ids[post]);
+        if (post === "executor") markAffected(ctx, project.roles?.creator);
+      }
+      if (!project.tweaks.approval && !sameApproval(used.approval, defaults.approval)) {
+        const mapped = mappedApprovalProject(ctx.changedProjects.get(project.id) ?? project, defaults.approval);
+        if (mapped.changed) ctx.changedProjects.set(project.id, mapped.project);
+      }
+      for (const item of ctx.changedProjects.values()) {
+        await this.store.db.run("UPDATE meta SET value=? WHERE key=?", [JSON.stringify(item), projectKey(owner, item.id)]);
+      }
+      if (ctx.recordDirty) await writeRoleRecord(this.store, owner, record);
+      return ctx.recordDirty;
+    });
+    if (changed) await this.handover(owner);
+  }
+
   /** After a Host start: hand over settings that were stored but not yet given to the applier. */
   async resume(): Promise<void> {
     const owners = await this.store.db.serial(() => this.store.db.all<{ id: string }>("SELECT id FROM users WHERE role='owner'"));

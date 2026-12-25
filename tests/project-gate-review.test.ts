@@ -11,6 +11,7 @@ import { HubServer } from "../src/hub/server.js";
 import { botInstructionsPath } from "../src/runtime/bot-instructions.js";
 import { readValidatedConfigFile, type InstanceEngine } from "../src/state/instance-config.js";
 import { currentPermission } from "../src/state/permission-options.js";
+import { roleDefaults } from "./helpers/role-defaults.js";
 
 const guard = async () => {};
 let root: string, workspace: string, stateDir: string;
@@ -53,7 +54,7 @@ it("creates the built-in Bots on the chosen engine with limited executor, review
   const engines: InstanceEngine[] = ["claude", "deepseek"];
   const manager = hub!["botManager"]!;
   for (const engine of engines) {
-    const project = await hub!.projects.create("owner", { requestId: `sa_${engine}`, name: `Proj ${engine}`, engine, folders: [workspace] }, manager, guard);
+    const project = await hub!.projects.create("owner", { requestId: `sa_${engine}`, name: `Proj ${engine}`, folders: [workspace] }, roleDefaults(engine), manager, guard);
     expect(project.framework).toBe("source-v1");
     const saConfig = await readValidatedConfigFile(path.join(stateDir, "bots", project.botId, "config.json"), { forExecution: true });
     expect(saConfig).toMatchObject({ engine, ...(engine === "deepseek" ? { model: "deepseek-v4.1-flash" } : {}) });
@@ -78,7 +79,7 @@ it("creates the built-in Bots on the chosen engine with limited executor, review
     expect(turnGuide).toContain("Never approve, reject, or click approvals on behalf of the owner");
 
     // Idempotent project creation retry does not duplicate workers or change IDs.
-    const retried = await hub!.projects.create("owner", { requestId: `sa_${engine}`, name: `Proj ${engine}`, engine, folders: [workspace] }, manager, guard);
+    const retried = await hub!.projects.create("owner", { requestId: `sa_${engine}`, name: `Proj ${engine}`, folders: [workspace] }, roleDefaults(engine), manager, guard);
     expect(retried).toEqual(project);
   }
 
@@ -99,7 +100,7 @@ it("creates the built-in Bots on the chosen engine with limited executor, review
 
 it("leaves pre-existing saved projects without an auto-provisioned reviewer untouched", async () => {
   const manager = hub!["botManager"]!;
-  const created = await hub!.projects.create("owner", { requestId: "legacy_seed", name: "Legacy", engine: "claude", folders: [workspace] }, manager, guard);
+  const created = await hub!.projects.create("owner", { requestId: "legacy_seed", name: "Legacy", folders: [workspace] }, roleDefaults("claude"), manager, guard);
   const legacy: Project = { ...created, workers: undefined, approvalBotId: undefined, approvalMode: undefined };
   await hub!.store.db.run("UPDATE meta SET value=? WHERE key GLOB ?", [JSON.stringify(legacy), `*:${created.id}`]);
   const loaded = await hub!.projects.get("owner", created.id, guard);
