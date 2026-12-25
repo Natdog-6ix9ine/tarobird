@@ -13,7 +13,7 @@ import {
 } from "../client-protocol/project-ledger.js";
 import { isRunActive, nativeRun, runSummarySchema } from "../client-protocol/run.js";
 import { botReplyText } from "./bot-messages.js";
-import { projectTaskRules } from "./project-framework-personas.js";
+import { projectCreatorExample, projectTaskRules } from "./project-framework-personas.js";
 import { ProjectGitError } from "./project-git.js";
 import { approvalButtons, closedLedgerCard, failureText, gitReason, ledgerCard, reviewReason, SENSITIVE_REVIEW, type LedgerCardInput } from "./project-ledger-cards.js";
 import type { ProjectLedgerGit } from "./project-ledger-git.js";
@@ -22,7 +22,7 @@ import { HubError, HubStore, newId } from "./store.js";
 
 const definition = z.object({ id: idSchema, botId: idSchema, conversationId: idSchema, framework: z.literal(PROJECT_FRAMEWORK),
   roles: projectRolesSchema, folders: z.array(z.string()).min(1), memory: z.string(), archived: z.boolean().default(false),
-  workers: z.array(z.object({ id: idSchema, name: z.string() })).default([]), approvalBotId: idSchema.optional() });
+  workers: z.array(z.object({ id: idSchema, name: z.string() })).default([]), approvalBotId: idSchema.optional(), reviewerId: idSchema.optional() });
 export type SourceProject = z.infer<typeof definition> & { ownerId: string };
 type Source = { hostId: string; hostName: string };
 export type ProjectMergeApproval = { id: string; taskIds: string[]; originalText: string; ownerMessageId: string; createdAt: number; acceptedAt?: number; cancelledAt?: number };
@@ -180,7 +180,7 @@ export class ProjectLedger {
     const row = await this.db.get<{ value: string }>(`SELECT m.value FROM meta m JOIN sa2_projects p ON p.project_id=?
       WHERE m.key GLOB 'projects:v1:*' AND json_extract(m.value,'$.id')=p.project_id`, [projectId]);
     const project = row ? definition.safeParse(JSON.parse(row.value)).data : undefined;
-    const taken = new Set([project?.botId, project?.approvalBotId, ...Object.values(project?.roles ?? {})]);
+    const taken = new Set([project?.botId, project?.approvalBotId, project?.reviewerId, ...Object.values(project?.roles ?? {})]);
     const workers = [];
     for (const { id, name } of project?.workers ?? []) {
       if (!taken.has(id) && await this.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL AND COALESCE(role,'') NOT IN ('worker','dispatcher')", [id])) workers.push({ id, name });
@@ -942,7 +942,10 @@ export class ProjectLedger {
       }
       if (task.kind === "write" || task.kind === "read")
         text += "\n\n报告最后单独一行写「任务结果：完成」或「任务结果：未完成」。有验收标准没满足，或者被卡住没法继续，就写未完成，并说明需要主人决定什么。";
-      if (task.kind !== "create_bot" && task.botId !== project.roles.executor) {
+      if (task.kind === "create_bot") {
+        const executor = await this.db.get<{ engine: string; model: string }>("SELECT engine,model FROM bots WHERE id=?", [project.roles.executor]);
+        text += `\n\n${projectCreatorExample(executor?.engine ?? "", executor?.model ?? "")}`;
+      } else {
         const rulesBot = await this.db.get<{ engine: string }>("SELECT engine FROM bots WHERE id=?", [task.botId ?? project.roles.executor]);
         text += `\n\n执行规则：\n${projectTaskRules(rulesBot?.engine ?? "")}`;
       }

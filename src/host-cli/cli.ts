@@ -229,6 +229,8 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
     parallel 为并行回复：不 @ 时全员各自回复用户，@ 时仅点名 Bot；designated 为指定 Bot 回复
   groups directory                        列出已共享的远程 Bot
   projects list | show PROJECT | create --from FILE | edit PROJECT --from FILE
+    create 的 JSON 为 {requestId, name, folders, tweaks?}；各岗位的默认引擎、模型等在 App 的 Bot 页设置。
+    tweaks 只写本工程与默认不同的岗位（微调），例如 {"executor":{"engine":"claude","model":"","effort":""}}。
   projects bots PROJECT [--from FILE]   列出可复用 Bot，或传入 Bot 命令
     approval 可启用派发门禁；关闭门禁、更换审批 Bot 或修改审批策略，须由本人在 App 的工程设置中操作。
   handoff directory CONVERSATION          列出当前设备和已共享设备上的接收 Bot

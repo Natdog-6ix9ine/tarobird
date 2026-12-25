@@ -1,21 +1,22 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { antigravityEffortChoices, type AntigravityModel } from "../codex/antigravity-models.js";
-import { findDeepSeekModel } from "../codex/deepseek-models.js";
-import { createBotSchema, type CreateBotInput } from "../client-protocol/bots.js";
+import type { CreateBotInput } from "../client-protocol/bots.js";
 import { PROJECT_FRAMEWORK } from "../client-protocol/project-ledger.js";
+import type { ProjectRoleSettings } from "../client-protocol/project-role-settings.js";
+import { projectTweaksSchema, type ProjectRoleDefaults, type ProjectTweaks } from "../client-protocol/project-roles.js";
 import {
-  PROJECT_BOT_ROLES, PROJECT_HUMAN_DECISION_ERROR, projectRoleAllowsEngine, projectSchema, projectWorkerLabel,
+  PROJECT_BOT_ROLES, PROJECT_HUMAN_DECISION_ERROR, projectSchema, projectWorkerLabel,
   type CreateProject, type Project, type ProjectBotCommand, type ProjectBotRole, type ProjectEdit, type ProjectWorker,
 } from "../client-protocol/projects.js";
 import { replaceBotPersona, withBotInstructions, writeBotInstructions } from "../runtime/bot-instructions.js";
 import { defaultPermission } from "../state/permission-options.js";
-import { getEngineEffortValidationError, readValidatedConfigFile, type InstanceEngine } from "../state/instance-config.js";
+import { readValidatedConfigFile, type InstanceEngine } from "../state/instance-config.js";
 import type { BotManager } from "./bot-manager.js";
 import { REVIEWER_BOT_PERSONA } from "./guardian-policy.js";
 import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controller.js";
 import { projectFrameworkPersonas } from "./project-framework-personas.js";
+import { createRoleSettingsCheck } from "./project-role-check.js";
 import { resolveExistingWorkspaceDirectory } from "./saved-workspaces.js";
 import { HubError, type HubStore, type TransactionGuard } from "./store.js";
 
@@ -25,11 +26,8 @@ const keyOf = (owner: string, id: string) => prefix(owner) + id;
 type WorkerCreation = Extract<ProjectBotCommand, { action: "create" }>;
 const workerRequest = (project: Project, input: WorkerCreation) => `worker_${hash([project.id, input.requestId])}`;
 const parse = (value: string) => ({ autoExecute: false, ...projectSchema.parse(JSON.parse(value)) });
-const FRAMEWORK_MODEL = "deepseek-v4.1-flash";
 type EngineCatalog = Awaited<ReturnType<BotManager["engineCatalog"]>>;
 type ProjectBotManager = Pick<BotManager, "create" | "engineAvailable"> & Partial<Pick<BotManager, "engineCatalog" | "runCreationBatch">>;
-type RoleBotSettings = NonNullable<NonNullable<CreateProject["bots"]>["sa"]>;
-type RoleSettings = { engine: InstanceEngine; model: string; effort: RoleBotSettings["effort"] };
 const ROLE_DEFS = [
   { role: "sa", requestId: "super_", name: (projectName: string) => `${projectName} · SuperAgent` },
   { role: "reviewer", requestId: "reviewer_", name: () => "审批员" },
@@ -39,7 +37,7 @@ const ROLE_DEFS = [
   { role: "creator", requestId: "creator_", name: () => "创建" },
 ] as const;
 
-const projectPermission = (role: ProjectBotRole, engine: InstanceEngine) =>
+export const projectPermission = (role: ProjectBotRole, engine: InstanceEngine) =>
   role === "sa" ? defaultPermission(engine) : role === "executor" && engine === "claude" ? "claude-accept-edits" : "normal";
 
 export async function workflowProjects(store: HubStore, owner: string) {
@@ -51,8 +49,13 @@ export function projectHasWorker(project: Project, id: string) {
   return id !== project.botId && (id === project.executorId || !!project.workers?.some(worker => worker.id === id));
 }
 
+/** The built-in reviewer or, on old projects, the Bot the owner picked as reviewer. */
+export function projectReviewerId(project: Pick<Project, "reviewerId" | "approvalBotId">) {
+  return project.reviewerId ?? project.approvalBotId;
+}
+
 export function projectHasExecutionWorker(project: Project, id: string) {
-  return id !== project.approvalBotId && projectHasWorker(project, id);
+  return id !== projectReviewerId(project) && projectHasWorker(project, id);
 }
 
 export function loanSourceWorker(source: Project, botId: string) {
@@ -73,7 +76,7 @@ export async function requireProjectLoan(store: HubStore, owner: string, botId: 
 export function projectDraftCatalog(items: Project[], botId: string, conversationId: string) {
   const project = items.find(item => item.botId === botId || item.conversationId === conversationId);
   if (!project) return;
-  const bots = (project.workers ?? []).filter(worker => worker.id !== project.approvalBotId &&
+  const bots = (project.workers ?? []).filter(worker => worker.id !== projectReviewerId(project) &&
     (!worker.loan || items.some(source => source.id === worker.loan!.projectId && loanSourceWorker(source, worker.id))))
     .map(worker => ({ botId: worker.id, name: projectWorkerLabel(worker) }));
   if (project.executorId && !bots.some(worker => worker.botId === project.executorId)) {
@@ -121,20 +124,24 @@ export class Projects {
     });
   }
 
-  async create(owner: string, input: CreateProject, manager: ProjectBotManager, guard: TransactionGuard) {
+  async create(owner: string, input: CreateProject, defaults: ProjectRoleDefaults | null, manager: ProjectBotManager, guard: TransactionGuard) {
+    if (!defaults) throw new HubError("project_roles_not_set", 409);
     const id = `prj_${hash([owner, input.requestId]).slice(0, 32)}`;
     const key = keyOf(owner, id), receipt = `project-request:${id}`;
-    const normalizedBots = Object.fromEntries(PROJECT_BOT_ROLES.map(role => {
-      const entry = input.bots?.[role];
-      return [role, entry ? { engine: entry.engine, model: entry.model ?? "", effort: entry.effort ?? "" } : { engine: input.engine, model: "", effort: "" }];
-    }));
-    const fingerprint = hash({ requestId: input.requestId, name: input.name, engine: input.engine, folders: input.folders, bots: normalizedBots });
-    // Projects created before role engines existed stored the raw request fingerprint.
-    const legacyFingerprint = hash(input);
+    const parsedTweaks = projectTweaksSchema.parse(input.tweaks ?? {});
+    const tweaks: ProjectTweaks = {
+      ...(parsedTweaks.sa ? { sa: parsedTweaks.sa } : {}),
+      ...(parsedTweaks.planning ? { planning: parsedTweaks.planning } : {}),
+      ...(parsedTweaks.requirement ? { requirement: parsedTweaks.requirement } : {}),
+      ...(parsedTweaks.executor ? { executor: parsedTweaks.executor } : {}),
+      ...(parsedTweaks.reviewer ? { reviewer: parsedTweaks.reviewer } : {}),
+      ...(parsedTweaks.approval ? { approval: parsedTweaks.approval } : {}),
+    };
+    const fingerprint = hash({ requestId: input.requestId, name: input.name, folders: input.folders, tweaks });
     const previous = await this.store.db.transaction(async () => {
       await this.authorize(owner, guard);
       const saved = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [receipt]);
-      if (saved && saved.value !== fingerprint && saved.value !== legacyFingerprint) throw new HubError("idempotency_conflict", 409);
+      if (saved && saved.value !== fingerprint) throw new HubError("idempotency_conflict", 409);
       if (!saved) await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [receipt, fingerprint]);
       const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
       return row && parse(row.value);
@@ -148,62 +155,26 @@ export class Projects {
     }
     if (new Set(folders.map(folder => process.platform === "win32" ? folder.toLowerCase() : folder)).size !== folders.length) throw new HubError("project_duplicate_folder", 400);
 
-    const requested = {} as Record<ProjectBotRole, RoleSettings>;
-    for (const role of PROJECT_BOT_ROLES) {
-      requested[role] = normalizedBots[role] as RoleSettings;
-      if (!projectRoleAllowsEngine(role, requested[role].engine)) throw new HubError("project_role_engine_unsupported", 409);
-    }
-    const engines = [...new Set(PROJECT_BOT_ROLES.map(role => requested[role].engine))];
-    for (const engine of engines) if (!manager.engineAvailable(engine)) throw new HubError("bot_engine_unavailable", 409);
-
-    const needCatalog = new Set<InstanceEngine>();
-    for (const role of PROJECT_BOT_ROLES) {
-      const { engine, model, effort } = requested[role];
-      if (engine === "deepseek" || model || (effort && (engine === "kimi" || engine === "pi" || engine === "omp" || engine === "antigravity"))) needCatalog.add(engine);
-    }
+    const effective = (post: Exclude<ProjectBotRole, "creator">) => tweaks[post] ?? defaults.posts[post];
+    const executor = effective("executor");
+    const requested: Record<ProjectBotRole, ProjectRoleSettings> = {
+      sa: effective("sa"), reviewer: effective("reviewer"), planning: effective("planning"),
+      requirement: effective("requirement"), executor, creator: executor,
+    };
     const catalogs: Partial<Record<InstanceEngine, EngineCatalog>> = {};
-    if (manager.engineCatalog) {
-      await Promise.all([...needCatalog].map(async engine => {
-        let catalog = await manager.engineCatalog!(engine, undefined, { refresh: engine === "deepseek", patient: true }, true);
-        if (catalog.stale) catalog = await manager.engineCatalog!(engine, undefined, { after: catalog.readAt }, true);
-        // A cold engine can exceed its startup limit once; the second read finds it warm.
-        if (catalog.available && catalog.catalogStatus === "unavailable") catalog = await manager.engineCatalog!(engine, undefined, { refresh: true, patient: true }, true);
-        if (!catalog.available) throw new HubError("bot_engine_unavailable", 409);
-        catalogs[engine] = catalog;
-      }));
-    }
+    const checked = await createRoleSettingsCheck(manager.engineCatalog ? {
+      engineAvailable: engine => manager.engineAvailable(engine),
+      engineCatalog: async (...args) => {
+        const catalog = await manager.engineCatalog!(...args);
+        catalogs[args[0]] = catalog;
+        return catalog;
+      },
+    } : { engineAvailable: engine => manager.engineAvailable(engine) })(PROJECT_BOT_ROLES.map(role => ({ role, settings: requested[role] })));
+    const resolved = Object.fromEntries(PROJECT_BOT_ROLES.map((role, index) => [role, checked[index]!])) as Record<ProjectBotRole, ProjectRoleSettings>;
 
-    const resolved = {} as Record<ProjectBotRole, RoleSettings>;
-    for (const role of PROJECT_BOT_ROLES) {
-      const { engine, model, effort } = requested[role];
-      const catalog = catalogs[engine];
-      let nextModel = model;
-      const incompatible = getEngineEffortValidationError(engine, effort || undefined, model || undefined);
-      if (incompatible) throw new HubError("bot_effort_incompatible");
-      if (engine === "deepseek") {
-        if (catalog) {
-          if (catalog.catalogStatus === "unavailable") throw new HubError("model_catalog_unavailable", 409);
-          const selected = model
-            ? findDeepSeekModel(catalog.models, model)
-            : (findDeepSeekModel(catalog.models, FRAMEWORK_MODEL)
-              ?? catalog.models.find(item => item.modelId === FRAMEWORK_MODEL && item.provider === "natdog"));
-          if (!selected?.provider || !selected.modelId || !selected.id) throw new HubError("model_unavailable", 409);
-          if (!selected.efforts.includes(effort)) throw new HubError("bot_effort_incompatible");
-          // Store the catalog's canonical id: on dsh the natdog route is "natdog/deepseek-v4.1-flash".
-          if (!model) nextModel = selected.id;
-        } else if (!model) nextModel = FRAMEWORK_MODEL;
-      } else {
-        if (catalog?.catalogStatus === "unavailable") throw new HubError("model_catalog_unavailable", 409);
-        if (model && catalog && !catalog.models.some(item => item.id === model)) throw new HubError("model_unavailable", 409);
-        if (catalog && engine === "kimi" && catalog.models.find(item => item.id === model)?.efforts.includes(effort) === false) throw new HubError("bot_effort_incompatible");
-        if (catalog && (engine === "pi" || engine === "omp")) {
-          const listed = catalog.models.find(item => item.id === model);
-          if (effort && !listed?.efforts.includes(effort)) throw new HubError("bot_effort_incompatible");
-        }
-        if (catalog && engine === "antigravity" && !antigravityEffortChoices(catalog.models as AntigravityModel[], model).includes(effort)) throw new HubError("bot_effort_incompatible");
-      }
-      resolved[role] = { engine, model: nextModel, effort };
-    }
+    // Keep the checked settings, so a tweak names the model its Bot really runs.
+    const checkedTweaks: ProjectTweaks = { ...tweaks };
+    for (const post of ["sa", "planning", "requirement", "executor", "reviewer"] as const) if (tweaks[post]) checkedTweaks[post] = resolved[post];
 
     const root = await ensureDirectory(await ensureDirectory(hostRoot, "projects"), id);
     const memory = await ensureDirectory(root, "memory");
@@ -212,35 +183,9 @@ export class Projects {
       await writeFile(path.join(memory, `${name}.md`), name === "PROJECT" ? `# ${input.name}\n` : "# Decisions\n", { flag: "wx", mode: 0o600 })
         .catch(error => { if (error.code !== "EEXIST") throw error; });
     }
-    const preExistingLegacy = async (requestId: string, expectedName: string, desired: RoleSettings, allowLegacy: boolean, permission?: string) => {
-      if (!allowLegacy) return;
-      const botId = `client_${createHash("sha256").update(`${owner}:${requestId}`).digest("hex").slice(0, 24)}`;
-      const row = await this.store.db.serial(() =>
-        this.store.db.get<{ specification_json: string }>(
-          "SELECT m.specification_json FROM managed_bots m JOIN bots b ON b.id=m.bot_id WHERE m.bot_id=? AND m.owner_id=? AND m.request_id=? AND b.deleted_at IS NULL",
-          [botId, owner, requestId],
-        ),
-      );
-      if (!row) return;
-      let parsed: ReturnType<typeof createBotSchema.safeParse>;
-      try { parsed = createBotSchema.safeParse(JSON.parse(row.specification_json)); } catch { return; }
-      if (!parsed.success || parsed.data.name !== expectedName) return;
-      const spec = parsed.data;
-      if (spec.engine !== desired.engine || spec.model !== "" || spec.effort !== "" || (spec.workspace ?? "") !== "") return;
-      if (permission !== undefined && spec.permission !== undefined && spec.permission !== permission) return;
-      return spec;
-    };
-    const inputs = await Promise.all(ROLE_DEFS.map(async ({ role, requestId: prefixId, name }) => {
-      const desired = resolved[role];
-      const requestId = `${prefixId}${id}`;
-      const botInput = {
-        requestId, name: name(input.name), engine: desired.engine, model: desired.model, effort: desired.effort,
-        permission: projectPermission(role, desired.engine), workspace: "",
-      };
-      if (role !== "sa" && role !== "reviewer") return botInput;
-      const legacy = await preExistingLegacy(requestId, name(input.name), desired, !requested[role].model && !requested[role].effort,
-        role === "reviewer" ? "normal" : undefined);
-      return legacy ?? botInput;
+    const inputs = ROLE_DEFS.map(({ role, requestId, name }) => ({
+      requestId: `${requestId}${id}`, name: name(input.name), ...resolved[role],
+      permission: projectPermission(role, resolved[role].engine), workspace: "",
     }));
     const createAll = async () => {
       const settled = await Promise.allSettled(inputs.map(input => manager.create(owner, input, guard, { projectWorker: true, catalogs })));
@@ -250,12 +195,11 @@ export class Projects {
     };
     const created = manager.runCreationBatch ? await manager.runCreationBatch(createAll) : await createAll();
     const [bot, reviewer, rolePlanning, roleRequirement, roleExecutor, roleCreator] = created;
-    const hasReviewer = reviewer!.id !== bot!.id;
     const roleBots = { planning: rolePlanning!, requirement: roleRequirement!, executor: roleExecutor!, creator: roleCreator! };
-    const personas = projectFrameworkPersonas({ engine: resolved.executor.engine, model: resolved.executor.model });
+    const personas = projectFrameworkPersonas();
     const instructions = new Map<string, string>();
     instructions.set(bot!.id, personas.sa);
-    if (hasReviewer) instructions.set(reviewer!.id, REVIEWER_BOT_PERSONA);
+    instructions.set(reviewer!.id, REVIEWER_BOT_PERSONA);
     instructions.set(roleBots.planning.id, personas.planning);
     instructions.set(roleBots.requirement.id, personas.requirement);
     instructions.set(roleBots.executor.id, personas.executor);
@@ -264,6 +208,11 @@ export class Projects {
       withBotInstructions(path.join(hostRoot, "bots", botId), async (file, document) => {
         if (!document.trim()) await writeBotInstructions(file, replaceBotPersona(document, persona));
       })));
+    const approval = tweaks.approval ?? defaults.approval;
+    const approvalFields = approval.mode === "off" ? {} : {
+      approvalBotId: reviewer!.id, approvalMode: approval.mode, gateApprovalMode: approval.mode,
+      ...(approval.policy ? { approvalPolicy: approval.policy } : {}),
+    };
     return this.store.db.transaction(async () => {
       await this.authorize(owner, guard);
       const row = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [key]);
@@ -271,11 +220,12 @@ export class Projects {
       const conversation = await this.store.createConversationInTransaction(owner, [bot!.id], input.name, `chat_${id}`,
         { type: "direct", bindDefaultEngine: true, workspacePath: folders[0] });
       if (conversation.botIds.length !== 1 || conversation.botIds[0] !== bot!.id || conversation.workspacePath !== folders[0]) throw new HubError("idempotency_conflict", 409);
-      const project = projectSchema.parse({ id, name: input.name, engine: input.engine, folders, memory, botId: bot!.id,
+      const project = projectSchema.parse({ id, name: input.name, engine: resolved.sa.engine, folders, memory, botId: bot!.id,
         conversationId: conversation.id, createdAt: Date.now(), pinned: false, archived: false, autoExecute: true, policyGeneration: 1,
         framework: PROJECT_FRAMEWORK,
         roles: { planning: roleBots.planning.id, requirement: roleBots.requirement.id, executor: roleBots.executor.id, creator: roleBots.creator.id },
-        ...(hasReviewer ? { workers: [{ id: reviewer!.id, name: "审批员", approval: false }], approvalBotId: reviewer!.id, approvalMode: "auto", gateApprovalMode: "auto" } : {}) });
+        workers: [{ id: reviewer!.id, name: "审批员", approval: false }],
+        reviewerId: reviewer!.id, tweaks: checkedTweaks, ...approvalFields });
       await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [key, JSON.stringify(project)]);
       return project;
     });
@@ -302,6 +252,8 @@ export class Projects {
     for (const item of await workflowProjects(this.store, owner)) {
       reserved.add(item.botId);
       if (item.executorId) reserved.add(item.executorId);
+      const reviewer = projectReviewerId(item);
+      if (reviewer) reserved.add(reviewer);
       for (const roleBotId of Object.values(item.roles ?? {})) reserved.add(roleBotId);
       for (const worker of item.workers ?? []) {
         if (worker.shared && item.id !== project.id) continue;
@@ -324,6 +276,7 @@ export class Projects {
   }
 
   private async attachWorker(project: Project, workers: ProjectWorker[], input: WorkerCreation, botId: string) {
+    if (botId === projectReviewerId(project)) throw new HubError("project_reviewer_cannot_execute", 409);
     const requestId = workerRequest(project, input);
     const receipt = await this.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [requestId]);
     if (receipt?.value === hash(input)) return;
@@ -365,6 +318,7 @@ export class Projects {
         if (!device || device.role !== "owner") throw new HubError(PROJECT_HUMAN_DECISION_ERROR, 403);
       };
       if (input.action === "reviewer") {
+        if (current.tweaks !== undefined) throw new HubError("project_roles_conflict", 409);
         await requireOwnerDecision();
         const id = input.botId;
         if (id) {
@@ -412,6 +366,7 @@ export class Projects {
         }
         worker.borrowable = input.borrowable;
       } else if (input.action === "reuse") {
+        if (input.botId === projectReviewerId(current)) throw new HubError("project_bot_not_found", 404);
         const existing = workers.find(item => item.id === input.botId && item.shared);
         if (existing?.loan) await requireProjectLoan(this.store, owner, input.botId, existing.loan);
         if (existing) return current;
@@ -421,7 +376,7 @@ export class Projects {
         const source = shared.loan && await requireProjectLoan(this.store, owner, shared.id, shared.loan);
         workers.push({ ...shared, approval: input.approval || !!source?.approval, shared: true });
       } else {
-        if (input.botId === current.approvalBotId) throw new HubError("project_reviewer_cannot_execute", 409);
+        if (input.botId === projectReviewerId(current)) throw new HubError("project_reviewer_cannot_execute", 409);
         const index = workers.findIndex(item => item.id === input.botId);
         if (index < 0 && current.executorId !== input.botId) throw new HubError("project_bot_not_found", 404);
         const previousApproval = index >= 0 ? workers[index]!.approval : false;

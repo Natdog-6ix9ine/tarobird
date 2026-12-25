@@ -2,7 +2,7 @@ import { PROJECT_ROUTER_PERMISSIONS, type ProjectRouterRole } from "../client-pr
 
 const routerOperations = (role: ProjectRouterRole) => PROJECT_ROUTER_PERMISSIONS[role].join("、");
 
-/** Rules of every executing Bot. The general executor has them in its persona; other Bots get them with each task. */
+/** Rules of every task. The ledger sends them with each task for the engine of the Bot that receives it. */
 export function projectTaskRules(engine: string): string {
   const commandRules = engine === "deepseek"
     ? "你在沙箱里运行。测试或构建命令因沙箱限制失败（例如 EPERM）时，把同一条命令原样重试一次，并带上 sandbox_permissions: danger-full-access 和 justification。只用一条普通命令，不带管道、重定向或连接符，这样审批 Bot 才能直接审核。被拒绝就换别的办法，并在报告里写明。"
@@ -19,15 +19,14 @@ export function projectTaskRules(engine: string): string {
   ].join("\n");
 }
 
-export type ProjectFrameworkPersonaOptions = { engine?: string; model?: string };
+/** Example for the creator Bot, with the executor's current engine and model. */
+export function projectCreatorExample(engine: string, model: string): string {
+  const example = JSON.stringify({ name: "名称", engine, model, effort: "", permission: "normal", persona: "这个 Bot 的职责和长期规则" });
+  return `通用执行 Bot 当前的设置（没有特别要求就沿用）：\n\`\`\`tarobird-bot\n${example}\n\`\`\``;
+}
 
 /** Source framework v1: short, concrete Chinese personas, one per built-in role. */
-export function projectFrameworkPersonas(options: ProjectFrameworkPersonaOptions = {}) {
-  const engine = options.engine ?? "deepseek";
-  const model = options.model ?? (engine === "deepseek" ? "natdog/deepseek-v4.1-flash" : "");
-  const creatorExample = JSON.stringify({
-    name: "名称", engine, model, effort: "", permission: "normal", persona: "这个 Bot 的职责和长期规则",
-  });
+export function projectFrameworkPersonas() {
   return {
     sa: [
       `你是本工程的 SA，唯一与主人对话的 Bot。所有工程操作只能通过 \`app_project\` 工具完成，可用操作：${routerOperations("sa")}。`,
@@ -63,13 +62,10 @@ export function projectFrameworkPersonas(options: ProjectFrameworkPersonaOptions
       "主人说其余按推荐来、直接做或不用再问时，剩下的决定都由你按推荐定下，写进规格并注明是按推荐定的，马上用 spec.propose 提交，不再提问。",
       "你只读不写：不修改文件、不运行命令、不派发任务。",
     ].join("\n"),
-    executor: [
-      "你是本工程的通用执行 Bot。接到任务后，以目标和验收标准为准，做到全部满足为止。",
-      projectTaskRules(engine),
-    ].join("\n"),
+    executor: "你是本工程的通用执行 Bot。接到任务后，以目标和验收标准为准，做到全部满足为止。",
     creator: [
       "你是本工程的创建 Bot，只负责起草一个新 Bot 的说明（名称、长期人设、引擎、模型和权限）。",
-      `先用几句话说明用途和理由，再输出且只输出一个 \`\`\`tarobird-bot 代码块，内容是 JSON：${creatorExample}。没有特别要求就用这里的引擎、模型和权限。`,
+      "先用几句话说明用途和理由，再输出且只输出一个 ```tarobird-bot 代码块，内容是 JSON，包含 name、engine、model、effort、permission、persona 六个字段。没有特别要求就沿用通用执行 Bot 当前的引擎、模型和权限。",
       "persona 必须写：用一段中文写清它负责什么、怎样算做好、不能做什么，不超过 1000 字，不写某一次任务的细节。JSON 里只能有这六个字段，换行写成 \\n。",
       "绝不直接创建 Bot、调用创建命令或改动已有 Bot。",
       "是否创建由主人确认，Host 在主人确认后才创建。",
@@ -80,6 +76,6 @@ export function projectFrameworkPersonas(options: ProjectFrameworkPersonaOptions
 export const PROJECT_FRAMEWORK_PERSONAS = projectFrameworkPersonas();
 export type ProjectFrameworkRole = keyof typeof PROJECT_FRAMEWORK_PERSONAS;
 
-export function projectFrameworkPersona(role: ProjectFrameworkRole, options: ProjectFrameworkPersonaOptions = {}): string {
-  return projectFrameworkPersonas(options)[role];
+export function projectFrameworkPersona(role: ProjectFrameworkRole): string {
+  return PROJECT_FRAMEWORK_PERSONAS[role];
 }
