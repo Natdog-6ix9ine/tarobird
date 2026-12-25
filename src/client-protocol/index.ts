@@ -104,7 +104,7 @@ export const groupDiscussionMessageSchema = z.object({
 }).strict();
 export const messageSchema = z.object({ historyContext: historyContextSchema.optional(), groupDiscussion: groupDiscussionMessageSchema.optional(), botSource: botSourceSchema.optional(), id: idSchema, conversationId: idSchema, authorId: idSchema, authorType: z.enum(["user", "bot", "system"]), mentions: z.array(idSchema).max(64).optional(), groupRecipientKeys: groupRecipientKeysSchema.optional(), blocks: z.array(blockSchema), status: z.enum(["pending", "streaming", "complete", "error", "deleted"]), version: z.number().int().nonnegative(), clientMsgId: idSchema.optional(), replyTo: idSchema.optional(), forwardedFrom: forwardingSchema.optional(), previewUrl: linkUrlSchema.nullable().optional(), previewStyle: linkPreviewStyleSchema.optional(), linkPreview: linkPreviewSchema.optional(), createdAt: z.number().int() });
 export type Message = z.infer<typeof messageSchema>;
-/** Server-owned conversation kind. `project-node` marks a project workflow's
+/** Server-owned conversation kind. `project-node` marks a project node's
  * machine execution chat: it never raises global unread badges or pushes, while
  * its approvals, questions and failures relay into the SuperAgent chat. */
 export const conversationOriginSchema = z.enum(["project-node"]);

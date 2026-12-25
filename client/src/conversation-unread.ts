@@ -16,7 +16,7 @@ export type UnreadHostMatch = {
 /** The desktop sidebar's filters beside 全部: unread messages, or questions a Bot is waiting on the owner to answer. */
 export type InboxFilter = 'unread' | 'pending';
 
-/** Machine-owned project workflow node chats stay out of global unread badges
+/** Machine-owned project node chats stay out of global unread badges
  * and the Unread filter: their approvals, questions and failures relay into
  * the project SuperAgent chat, which counts and notifies normally. */
 export const isProjectNodeConversation = (chat: Pick<Conversation, 'origin'>): boolean => chat.origin === 'project-node';
@@ -40,7 +40,7 @@ function liveUnreadConversations(all: readonly Conversation[], activity: Readonl
  * Archived history retains its unread state for restoration but has no badge.
  * A topic is visible only with its live root; stale activity has no target.
  * Hidden ticket conversations count only while the device lists them or while
- * they wait for the owner. Project workflow node chats never count here. */
+ * they wait for the owner. Project node chats never count here. */
 export function conversationUnreadTotal(all: readonly Conversation[], activity: Readonly<Record<string, ConversationActivity>>): number {
   let count = 0;
   for (const chat of liveUnreadConversations(all, activity)) {
