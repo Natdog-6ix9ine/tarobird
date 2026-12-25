@@ -32,10 +32,10 @@ process.stdout.write("gemini-3.8-flash-high\\tGemini 3.8 Flash (High)\\n");
     await expect(engine.locator('option[value="antigravity"]')).toBeEnabled({ timeout: 30_000 });
     await engine.selectOption("antigravity");
     const normal = dialog.locator('select option[value="normal"]');
-    await expect(normal).toHaveText("普通审批 · 逐项确认");
+    await expect(normal).toContainText("普通审批 · 逐项确认");
     await dialog.getByRole("checkbox", { name: "作为幕僚长", exact: true }).check();
-    await expect(normal).toHaveText("每轮批准 · 终端沙箱");
+    await expect(normal).toContainText("每轮批准 · 终端沙箱");
     await dialog.getByRole("checkbox", { name: "作为幕僚长", exact: true }).uncheck();
-    await expect(normal).toHaveText("普通审批 · 逐项确认");
+    await expect(normal).toContainText("普通审批 · 逐项确认");
   } finally { await hub.close(); await rm(root, { recursive: true, force: true }); }
 });

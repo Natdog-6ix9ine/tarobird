@@ -7890,5 +7890,10 @@
   "工程操作：{0}": "Project actions: {0}",
   "更多": "More",
   "可以加入任意工程": "Can join any project",
-  "创建后在 Bot 页的「我的 Bot」里，可以加入任意工程。": "Find it under “My Bots” on the Bot page. It can join any project."
+  "创建后在 Bot 页的「我的 Bot」里，可以加入任意工程。": "Find it under “My Bots” on the Bot page. It can join any project.",
+  "还没有工程": "No projects yet",
+  "选好文件夹，就可以把要做的事告诉 SuperAgent。": "Pick a folder, then tell SuperAgent what you want done.",
+  "新建第一个工程": "Create your first project",
+  "想在「{0}」里做什么？": "What do you want to do in “{0}”?",
+  "直接告诉 SuperAgent 要做的事。它会先弄清需求，再安排规划和执行，需要你决定时会来问你。": "Just tell SuperAgent what you want. It clarifies the request, arranges planning and execution, and asks you when a decision is yours."
 }

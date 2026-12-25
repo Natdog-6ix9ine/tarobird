@@ -5,7 +5,7 @@ import { useProjectDirectory } from "./teamwork/ProjectDirectory.js";
 import type { Conversation } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { CreationDialog } from "./CreationDialog.js";
-import { DesktopMenu } from "./DesktopMenu.js";
+import { DesktopMenu, DesktopMenuPortalContext } from "./DesktopMenu.js";
 import { NewBot } from "./NewBot.js";
 import { ProjectNav, ProjectTabsSkeleton, ProjectViewContext } from "./ProjectViews.js";
 import { t, useLocale } from "./i18n.js";
@@ -45,7 +45,7 @@ function ProjectGroups({ items, render }: { items: Project[]; render: (item: Pro
     { id: "pinned", title: t("置顶"), items: items.filter(item => item.pinned && !item.archived) },
     { id: "regular", title: t("普通"), items: items.filter(item => !item.pinned && !item.archived) },
     { id: "archive", title: t("归档"), items: items.filter(item => item.archived) },
-  ];
+  ].filter(group => group.id === "regular" || group.items.length);
   return <>{groups.map(group => {
     const collapsed = folded.includes(group.id);
     return <section className="prj-group" key={group.id}>
@@ -76,15 +76,15 @@ function ProjectRow({ item, center, open, working, edit, attention }: {
     </button>
     {attention > 0 && <span className="prj-attention" title={t("{0} 项待你处理", attention)} aria-label={t("{0} 项待你处理", attention)}>{attention}</span>}
     <button ref={triggerRef} type="button" className="icon-button prj-more" aria-label={t("工程操作：{0}", item.name)} title={t("工程操作：{0}", item.name)} aria-haspopup="true" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined} onClick={() => setMenuOpen(value => !value)}><MoreHorizontal size={16} aria-hidden="true"/></button>
-    <DesktopMenu id={menuId} label={t("工程操作")} open={menuOpen} close={() => setMenuOpen(false)} trigger={triggerRef} placement="down-end" className="prj-item-menu">
+    <DesktopMenuPortalContext.Provider value={true}><DesktopMenu id={menuId} label={t("工程操作")} open={menuOpen} close={() => setMenuOpen(false)} trigger={triggerRef} placement="down-end" className="prj-item-menu">
       {!archived && <button onClick={action(() => { open(item.conversationId); center.setPage("detail"); })}><Settings size={15} aria-hidden="true"/><span className="desktop-menu-label">{t("工程设置")}</span></button>}
       {!archived && <button disabled={working || !center.live} onClick={action(() => { void edit(item, { pinned: !item.pinned }); })}><Pin size={15} aria-hidden="true"/><span className="desktop-menu-label">{item.pinned ? t("取消置顶") : t("置顶")}</span></button>}
-      <button disabled={working || !center.live} onClick={action(() => { void edit(item, { archived: !archived }); })}><span className="desktop-menu-label">{archived ? t("恢复") : t("归档")}</span></button>
-    </DesktopMenu>
+      <button disabled={working || !center.live} onClick={action(() => { void edit(item, { archived: !archived }); })}><Archive size={15} aria-hidden="true"/><span className="desktop-menu-label">{archived ? t("恢复") : t("归档")}</span></button>
+    </DesktopMenu></DesktopMenuPortalContext.Provider>
   </div>;
 }
 
-export function ProjectList({ center, open }: { center: Center; open: (id: string) => void }) {
+export function ProjectList({ center, open, create }: { center: Center; open: (id: string) => void; /** Shown when there are no projects yet. */ create?: () => void }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const edit: ProjectEditAction = async (item, changes) => {
@@ -113,7 +113,10 @@ export function ProjectList({ center, open }: { center: Center; open: (id: strin
   return <div className="prj-list" data-loaded={center.loaded ? "true" : "false"} aria-busy={!center.loaded && !center.failed || undefined}>
     {center.failed && <p role="alert" className="prj-error">{t("暂时无法读取工程。")} <button type="button" onClick={() => center.refresh()}>{t("重试")}</button></p>}
     {error && <p role="alert" className="prj-error">{error}</p>}
-    <ProjectGroups items={visible} render={item => <ProjectRow key={item.id} item={item} center={center} open={open} working={working} edit={edit} attention={attention.get(item.id) ?? 0}/>} />
+    {center.loaded && !visible.length ? <div className="prj-empty"><p>{t("还没有工程")}</p>{create && <>
+      <small>{t("选好文件夹，就可以把要做的事告诉 SuperAgent。")}</small>
+      <button type="button" className="primary" onClick={create}>{t("新建第一个工程")}</button></>}</div>
+      : <ProjectGroups items={visible} render={item => <ProjectRow key={item.id} item={item} center={center} open={open} working={working} edit={edit} attention={attention.get(item.id) ?? 0}/>} />}
   </div>;
 }
 

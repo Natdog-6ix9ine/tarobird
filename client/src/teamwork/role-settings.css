@@ -28,7 +28,7 @@
 .role-approval-count{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .role-approval-count.is-near,.role-approval-limit{font-size:12px;color:var(--danger)}
 
-.role-setup{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;padding:15px;background:var(--surface-alt);border-radius:var(--radius);overflow-wrap:anywhere}
+.role-setup{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;padding:15px;background:var(--raised);border:1px solid var(--border);border-radius:var(--radius);overflow-wrap:anywhere}
 .role-setup h3{margin:0;font-size:15px}
 .role-setup-lead{margin:0;font-size:13px;line-height:1.45;color:var(--muted)}
 .role-setup-missing,.role-setup-error{margin:0;font-size:13px;line-height:1.45;color:var(--danger)}

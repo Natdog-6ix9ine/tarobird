@@ -195,6 +195,27 @@ export function ProjectSettings({ connection, live, project, bots, updateProject
   const reusableAvailable = reusableItems.filter(item => !project.workers?.some(worker => worker.id === item.id));
   const posts = PROJECT_POSTS.map(post => ({ post, state: roleProject?.posts[post] }));
 
+  const approval = roleProject && <div className="prj-settings-approval" role="group" aria-label={t("审批")} data-tweaked={roleProject.approvalTweaked}>
+    <div className="prj-settings-head">
+      <div className="prj-settings-name"><small>{t("审批方式")}</small><span className="prj-settings-value">{approvalModeLabel(roleProject.approval.mode)}</span>
+        {roleProject.approval.policy.trim() && <small className="prj-settings-policy">{roleProject.approval.policy.trim()}</small>}
+      </div>
+      <span className="prj-settings-tag" data-tweaked={roleProject.approvalTweaked}>{roleProject.approvalTweaked ? t("微调") : t("跟随默认")}</span>
+      {!editingApproval && <div className="prj-settings-actions">
+        {roleProject.approvalTweaked && <button type="button" disabled={disabled} aria-label={t("恢复默认审批")} onClick={() => void restoreApproval()}>{t("恢复默认")}</button>}
+        <button type="button" disabled={disabled} aria-label={t("修改审批")} onClick={() => setEditingApproval({ ...roleProject.approval })}>{t("修改")}</button>
+      </div>}
+    </div>
+    {editingApproval && <div className="prj-settings-editor">
+      <ApprovalEditor value={editingApproval} onChange={setEditingApproval} disabled={disabled}/>
+      <div className="prj-settings-actions">
+        <button type="button" className="primary" disabled={disabled} onClick={() => void saveApproval()}>{t("保存")}</button>
+        <button type="button" disabled={busy} onClick={() => setEditingApproval(undefined)}>{t("取消")}</button>
+        {roleProject.approvalTweaked && <button type="button" disabled={disabled} onClick={() => void restoreApproval()}>{t("恢复默认")}</button>}
+      </div>
+    </div>}
+  </div>;
+
   return <div className="prj-settings">
     {reason && <p role="status" className="prj-settings-reason">{reason}</p>}
     {error && <p role="alert" className="prj-settings-error">{error}</p>}
@@ -213,49 +234,28 @@ export function ProjectSettings({ connection, live, project, bots, updateProject
             const editing = editingPost?.post === post;
             return <li key={post} className="prj-settings-row" data-post={post}>
               <div className="prj-settings-head">
-                <div className="prj-settings-name"><strong>{title}</strong><small>{projectRoleDescription(post)}</small></div>
+                <div className="prj-settings-name"><strong>{title}</strong><small>{projectRoleDescription(post)}</small>
+                  {!editing && <span className="prj-settings-value">{settingsLabel(state.settings)}</span>}
+                </div>
                 <span className="prj-settings-tag" data-tweaked={state.tweaked}>{state.tweaked ? t("微调") : t("跟随默认")}</span>
+                {!editing && <div className="prj-settings-actions">
+                  {state.tweaked && <button type="button" disabled={disabled} aria-label={t("恢复默认 {0}", title)} onClick={() => void restorePost(post)}>{t("恢复默认")}</button>}
+                  <button type="button" disabled={disabled} aria-label={t("修改 {0}", title)} onClick={() => setEditingPost({ post, value: state.settings })}>{t("修改")}</button>
+                </div>}
               </div>
               {state.waiting && <p role="status" className="prj-settings-waiting">{t("等当前任务结束后生效")}</p>}
-              {editing ? <div className="prj-settings-editor">
+              {editing && <div className="prj-settings-editor">
                 <RoleSettingsEditor connection={connection} posts={[post]} value={editingPost.value} onChange={value => setEditingPost({ post, value })} disabled={disabled}/>
                 <div className="prj-settings-actions">
                   <button type="button" className="primary" disabled={disabled || !editingPost.value} onClick={() => void savePost(post)}>{t("保存")}</button>
                   <button type="button" disabled={busy} onClick={() => setEditingPost(undefined)}>{t("取消")}</button>
                   {state.tweaked && <button type="button" disabled={disabled} onClick={() => void restorePost(post)}>{t("恢复默认")}</button>}
                 </div>
-              </div> : <>
-                <p className="prj-settings-value">{settingsLabel(state.settings)}</p>
-                <div className="prj-settings-actions">
-                  <button type="button" disabled={disabled} aria-label={t("修改 {0}", title)} onClick={() => setEditingPost({ post, value: state.settings })}>{t("修改")}</button>
-                  {state.tweaked && <button type="button" disabled={disabled} aria-label={t("恢复默认 {0}", title)} onClick={() => void restorePost(post)}>{t("恢复默认")}</button>}
-                </div>
-              </>}
+              </div>}
+              {post === "reviewer" && approval}
             </li>;
           })}
         </ul>
-      </section>
-      <section className="prj-settings-section" aria-label={t("审批")}>
-        <h3>{t("审批")}</h3>
-        <div className="prj-settings-row prj-settings-approval" data-tweaked={roleProject.approvalTweaked}>
-          <div className="prj-settings-head">
-            <div className="prj-settings-name"><strong>{approvalModeLabel(roleProject.approval.mode)}</strong>
-              {roleProject.approval.policy.trim() && <small className="prj-settings-policy">{roleProject.approval.policy.trim()}</small>}
-            </div>
-            <span className="prj-settings-tag" data-tweaked={roleProject.approvalTweaked}>{roleProject.approvalTweaked ? t("微调") : t("跟随默认")}</span>
-          </div>
-          {editingApproval ? <div className="prj-settings-editor">
-            <ApprovalEditor value={editingApproval} onChange={setEditingApproval} disabled={disabled}/>
-            <div className="prj-settings-actions">
-              <button type="button" className="primary" disabled={disabled} onClick={() => void saveApproval()}>{t("保存")}</button>
-              <button type="button" disabled={busy} onClick={() => setEditingApproval(undefined)}>{t("取消")}</button>
-              {roleProject.approvalTweaked && <button type="button" disabled={disabled} onClick={() => void restoreApproval()}>{t("恢复默认")}</button>}
-            </div>
-          </div> : <div className="prj-settings-actions">
-            <button type="button" disabled={disabled} aria-label={t("修改审批")} onClick={() => setEditingApproval({ ...roleProject.approval })}>{t("修改")}</button>
-            {roleProject.approvalTweaked && <button type="button" disabled={disabled} aria-label={t("恢复默认审批")} onClick={() => void restoreApproval()}>{t("恢复默认")}</button>}
-          </div>}
-        </div>
       </section>
       <section className="prj-settings-section" aria-label={t("加入的 Bot")}>
         <h3>{t("加入的 Bot")}</h3>

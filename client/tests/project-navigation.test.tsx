@@ -54,6 +54,8 @@ beforeEach(() => {
   vi.stubGlobal("Node", dom.Node);
   vi.stubGlobal("HTMLElement", dom.HTMLElement);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("innerWidth", 1280);
+  vi.stubGlobal("innerHeight", 800);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   dom.window.HTMLElement.prototype.focus = function () {
     Object.defineProperty(dom.document, "activeElement", { value: this, configurable: true });
@@ -133,21 +135,21 @@ describe("project list", () => {
     const trigger = container.querySelector<HTMLButtonElement>(".prj-more")!;
     expect(trigger.getAttribute("aria-label")).toBe("工程操作：核心服务");
     await click(trigger);
-    const menu = container.querySelector<HTMLElement>('[role="group"][aria-label="工程操作"]')!;
+    const menu = dom.document.querySelector<HTMLElement>('[role="group"][aria-label="工程操作"]')!;
     expect(menu).not.toBeNull();
     expect([...menu.querySelectorAll("button")].map(item => item.textContent)).toEqual(["工程设置", "置顶", "归档"]);
 
     menu.querySelector<HTMLButtonElement>("button")!.focus();
     await keydown(menu.querySelector<HTMLButtonElement>("button")!, "Escape");
-    expect(container.querySelector('[role="group"][aria-label="工程操作"]')).toBeNull();
+    expect(dom.document.querySelector('[role="group"][aria-label="工程操作"]')).toBeNull();
     expect(dom.document.activeElement).toBe(trigger);
 
     await click(trigger);
-    const settings = button("工程设置", container.querySelector('[role="group"][aria-label="工程操作"]')!)!;
+    const settings = button("工程设置", dom.document.querySelector('[role="group"][aria-label="工程操作"]')!)!;
     await click(settings);
     expect(open).toHaveBeenCalledWith("conv-a");
     expect(value.setPage).toHaveBeenCalledWith("detail");
-    expect(container.querySelector('[role="group"][aria-label="工程操作"]')).toBeNull();
+    expect(dom.document.querySelector('[role="group"][aria-label="工程操作"]')).toBeNull();
   });
 
   it("pins through the API, disables writes offline and reports failures with retry", async () => {
@@ -155,23 +157,23 @@ describe("project list", () => {
     const value = center([item]);
     await render(<ProjectList center={value} open={() => {}}/>);
     await click(container.querySelector(".prj-more")!);
-    await click(button("置顶", container.querySelector('[role="group"][aria-label="工程操作"]')!)!);
+    await click(button("置顶", dom.document.querySelector('[role="group"][aria-label="工程操作"]')!)!);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(value.connection.http).toHaveBeenCalledWith("/api/projects/a", { method: "POST", body: JSON.stringify({ pinned: true }) });
     expect(value.refresh).toHaveBeenCalled();
 
     value.connection.http.mockRejectedValueOnce(new Error("offline"));
     await click(container.querySelector(".prj-more")!);
-    await click(button("归档", container.querySelector('[role="group"][aria-label="工程操作"]')!)!);
+    await click(button("归档", dom.document.querySelector('[role="group"][aria-label="工程操作"]')!)!);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(container.querySelector(".prj-error")?.textContent).toContain("未能更新工程");
-    expect(container.querySelector('[role="group"][aria-label="工程操作"]')).toBeNull();
+    expect(dom.document.querySelector('[role="group"][aria-label="工程操作"]')).toBeNull();
 
     await act(async () => { root!.unmount(); root = undefined; });
     const offline = center([item], { live: false });
     await render(<ProjectList center={offline} open={() => {}}/>);
     await click(container.querySelector(".prj-more")!);
-    const menu = container.querySelector('[role="group"][aria-label="工程操作"]')!;
+    const menu = dom.document.querySelector('[role="group"][aria-label="工程操作"]')!;
     expect(button("置顶", menu)?.hasAttribute("disabled")).toBe(true);
     expect(button("归档", menu)?.hasAttribute("disabled")).toBe(true);
   });

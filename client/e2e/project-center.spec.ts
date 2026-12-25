@@ -119,7 +119,7 @@ test("project settings shows the five posts, approval, added Bots and the read-o
     const titles = await posts.locator(".prj-settings-row[data-post] strong").allTextContents();
     expect(titles).toEqual(["SuperAgent", "规划", "需求", "通用执行", "审批员"]);
     expect(titles).not.toContain("创建");
-    await expect(posts.locator(".prj-settings-tag")).toHaveText(["跟随默认", "跟随默认", "跟随默认", "跟随默认", "跟随默认"]);
+    await expect(posts.locator(".prj-settings-tag")).toHaveText(Array(6).fill("跟随默认"));
     await expect(dialog.getByLabel("审批", { exact: true })).toContainText("审批员决定");
     await expect(dialog.getByLabel("加入的 Bot", { exact: true })).toBeVisible();
     const projectSection = dialog.getByLabel("工程", { exact: true });
