@@ -18,6 +18,13 @@ export async function changeWorker(connection: HubConnection, id: string, comman
   return projectSchema.parse(await connection.http(`/api/projects/${id}/bots`, { method: "POST", body: JSON.stringify(command) }));
 }
 
+/** Takes a Bot added to the project out of the project; the Bot itself stays. */
+export async function removeWorker(connection: HubConnection, projectId: string, botId: string) {
+  return projectSchema.parse(await connection.http(`/api/projects/${projectId}/bots`, {
+    method: "POST", body: JSON.stringify({ action: "remove", botId }),
+  }));
+}
+
 export function WorkerForm({ actions, pick, expanded, standalone }: { actions: WorkerActions; pick?: (id: string) => void; expanded?: boolean; standalone?: boolean }) {
   const [reuse, setReuse] = useState("");
   const [name, setName] = useState("");

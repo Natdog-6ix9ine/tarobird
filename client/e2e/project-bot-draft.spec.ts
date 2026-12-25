@@ -14,15 +14,25 @@ test("only the project SA can prefill bypass; the owner must confirm it separate
   const root = await mkdtemp(path.join(os.tmpdir(), "project-bot-draft-"));
   const stateDir = path.join(root, "hub"), folder = path.join(root, "work");
   const prototype = BotManager.prototype as unknown as { launch(id: string): void };
-  const { launch } = prototype, { engineAvailable } = BotManager.prototype;
+  const { launch } = prototype, { engineAvailable, engineCatalog } = BotManager.prototype;
   const hub = await HubServer.start({ stateDir, clientDir: path.resolve(process.env.PROJECT_TEST_CLIENT_DIR ?? "dist"),
     managedBots: { entrypoint: path.join(root, "unused.mjs"), env: { PATH: "" } } });
   try {
     prototype.launch = () => {};
     BotManager.prototype.engineAvailable = () => true;
+    BotManager.prototype.engineCatalog = (async (id: string) => ({
+      id, available: true, models: [{ id: "", efforts: [""] }, { id: "gpt-5", efforts: ["low", "medium", "high"] }],
+      defaultModel: "", defaultEffort: "",
+    })) as unknown as typeof engineCatalog;
     const manager = hub["botManager"]!, guard = async () => {};
     await mkdir(folder);
-    const project = await hub.projects.create("owner", { name: "DraftLab", requestId: "lab", folders: [folder], engine: "claude" }, manager, guard);
+    const defaults = {
+      posts: Object.fromEntries(["sa", "planning", "requirement", "executor", "reviewer"].map(role =>
+        [role, { engine: "claude", model: "", effort: "" }])),
+      approval: { mode: "auto", policy: "" },
+    };
+    const create = hub.projects.create as unknown as (...args: unknown[]) => Promise<import("../../src/client-protocol/projects.js").Project>;
+    const project = await create.call(hub.projects, "owner", { name: "DraftLab", requestId: "lab", folders: [folder] }, defaults, manager, guard);
     const existing = await hub.projects.worker("owner", project, { action: "create", requestId: "old", name: "Existing", approval: false }, manager, guard);
     const other = await hub.store.createConversation("owner", [project.botId], "Ordinary", "other", { workspacePath: folder });
     const publish = (conversationId: string, name: string, permission?: string) => hub.store.publishBotMessage(project.botId, {
@@ -43,14 +53,22 @@ test("only the project SA can prefill bypass; the owner must confirm it separate
     await preparePairing(page, hub);
     await page.getByRole("button", { name: "配对此设备", exact: true }).click();
     await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
+    await expect(page.locator(".prj-list:visible")).toBeVisible({ timeout: 18000 });
     const tabs = page.locator(".prj-tabs:visible");
-    await tabs.getByRole("button", { name: "历史对话" }).click({ timeout: 18000 });
+    if (await tabs.count()) {
+      await tabs.getByRole("button", { name: "历史对话" }).click({ timeout: 18000 });
+    } else {
+      await page.getByRole("button", { name: "更多", exact: true }).click();
+      await page.getByRole("button", { name: "历史对话", exact: true }).click();
+    }
     await page.locator(".prj-history summary").filter({ hasText: "SuperAgent" }).click();
     await page.getByRole("button", { name: "Ordinary", exact: true }).click();
     const review = page.getByRole("button", { name: "审阅 Bot 草案", exact: true });
     await expect(page.locator("article").filter({ hasText: "NotInProject" })).toBeVisible();
     await expect(review).toHaveCount(0);
-    await tabs.getByRole("button", { name: "工程", exact: true }).click();
+    if (await tabs.count()) {
+      await tabs.getByRole("button", { name: "工程", exact: true }).click();
+    }
     await page.locator(".prj-title").filter({ hasText: "DraftLab" }).first().click();
     await expect(review).toHaveCount(2);
     const permission = page.getByLabel("权限与批准", { exact: true });
@@ -92,6 +110,7 @@ test("only the project SA can prefill bypass; the owner must confirm it separate
   } finally {
     prototype.launch = launch;
     BotManager.prototype.engineAvailable = engineAvailable;
+    BotManager.prototype.engineCatalog = engineCatalog;
     await hub.close();
     await rm(root, { recursive: true, force: true });
   }

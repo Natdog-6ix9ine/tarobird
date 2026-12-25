@@ -28,7 +28,7 @@ async function pair(page: Page, hub: HubServer) {
   await preparePairing(page, hub);
   await page.getByRole("button", { name: "配对此设备", exact: true }).click();
   await hub.auth.approveLocalDesktop(await page.getByLabel("配对码", { exact: true }).innerText());
-  await expect(page.locator(".prj-totals:visible")).toContainText("0 个工程", { timeout: 18000 });
+  await expect(page.locator(".prj-list:visible")).toBeVisible({ timeout: 18000 });
 }
 
 async function withHub(run: (hub: HubServer, folder: string) => Promise<void>) {
@@ -53,65 +53,85 @@ async function withHub(run: (hub: HubServer, folder: string) => Promise<void>) {
   }
 }
 
-test("creation form warns when the default engine cannot serve locked roles and sends the shown settings", async ({ page }) => {
+async function createProjectThroughUi(page: Page, folder: string, name: string) {
+  const newButton = page.locator(".prj-list").getByRole("button", { name: "新建工程", exact: true });
+  await expect(newButton).toBeVisible({ timeout: 12000 });
+  await newButton.click();
+  const dialog = page.locator(".prj-dialog");
+  await expect(dialog.getByLabel("工程名称", { exact: true })).toBeVisible();
+  const setup = dialog.getByRole("button", { name: "开始使用", exact: true });
+  const defaults = dialog.locator('[aria-label="使用默认的 Bot 设置"]');
+  await expect.poll(async () => (await setup.count()) + (await defaults.count()), { timeout: 12000 }).toBeGreaterThan(0);
+  if (await setup.count()) {
+    await expect(setup).toBeEnabled({ timeout: 12000 });
+    await setup.click();
+  }
+  await expect(defaults).toBeVisible({ timeout: 12000 });
+  await dialog.getByLabel("工程名称", { exact: true }).fill(name);
+  await dialog.getByLabel("工作目录", { exact: true }).selectOption(folder);
+  const responsePromise = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/api/projects"));
+  await dialog.getByRole("button", { name: "创建工程并打开对话", exact: true }).click();
+  const response = await responsePromise;
+  expect(response.status(), await response.text()).toBe(201);
+  await expect(dialog).toHaveCount(0, { timeout: 18000 });
+  return response;
+}
+
+async function openProjectSettings(page: Page, name: string) {
+  const item = page.locator(".prj-item").filter({ hasText: name }).first();
+  await expect(item).toBeVisible({ timeout: 15000 });
+  const direct = item.getByRole("button", { name: /^(管理 Bot|工程设置)$/ });
+  if (await direct.count()) { await direct.first().click(); return; }
+  const more = item.getByRole("button", { name: /更多|⋯|…|操作/ });
+  if (await more.count()) {
+    await more.first().click();
+    await page.getByRole("menuitem", { name: "工程设置", exact: true }).click();
+    return;
+  }
+  throw new Error("no project settings entry on the project row");
+}
+
+test("creation form uses the defaults and sends only name, folders and requestId", async ({ page }) => {
   await withHub(async (hub, folder) => {
     await page.route("**/api/bots/catalog*", route => route.fulfill({ json: catalog }));
     await page.route("**/api/workspaces", route => route.request().method() === "GET"
       ? route.fulfill({ json: { items: [{ id: "lab", name: "Lab", path: folder, exists: true, createdAt: 1, lastUsedAt: 1 }] } })
       : route.continue());
     await pair(page, hub);
-    await page.locator(".prj-list").getByRole("button", { name: "新建工程", exact: true }).click();
-    const dialog = page.locator(".prj-dialog");
-    await expect(dialog.getByRole("heading", { name: "新建工程" })).toBeVisible();
-    const engineSelect = dialog.getByLabel("默认引擎", { exact: true });
-    await expect(engineSelect).toHaveValue("claude");
-    await expect(dialog.locator(".prj-role-warning")).toHaveCount(0);
-    await engineSelect.selectOption("codex");
-    await expect(dialog.locator(".prj-role-warning")).toHaveCount(4);
-    await expect(dialog.getByRole("button", { name: "创建工程并打开对话", exact: true })).toBeDisabled();
-
-    await dialog.getByLabel("工程名称", { exact: true }).fill("Lab");
-    await dialog.getByLabel("工作目录", { exact: true }).selectOption(folder);
-    await expect(dialog.getByRole("button", { name: "创建工程并打开对话", exact: true })).toBeDisabled();
-
-    await engineSelect.selectOption("claude");
-    await expect(dialog.locator(".prj-role-warning")).toHaveCount(0);
-    const responsePromise = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/api/projects"));
-    await dialog.getByRole("button", { name: "创建工程并打开对话", exact: true }).click();
-    const response = await responsePromise;
-    expect(response.status(), await response.text()).toBe(201);
-    const body = response.request().postDataJSON() as { name: string; folders: string[]; engine: string; bots?: Record<string, unknown> };
-    expect(body).toEqual(expect.objectContaining({ name: "Lab", folders: [folder], engine: "claude" }));
-    // What the form shows is what the Host gets: every Bot, on the chosen engine and model.
-    const shown = { engine: "claude", model: "sonnet", effort: "high" };
-    expect(body.bots).toEqual({ sa: shown, reviewer: shown, planning: shown, requirement: shown, executor: shown, creator: shown });
+    const response = await createProjectThroughUi(page, folder, "Lab");
+    const body = response.request().postDataJSON() as { requestId: string; name: string; folders: string[]; engine?: unknown; bots?: unknown; tweaks?: unknown };
+    expect(body).toEqual({ requestId: expect.any(String), name: "Lab", folders: [folder] });
+    expect(body).not.toHaveProperty("engine");
+    expect(body).not.toHaveProperty("bots");
+    expect(body).not.toHaveProperty("tweaks");
     const created = await response.json() as { id: string };
     await expect.poll(async () => (await hub.projects.get("owner", created.id, async () => {})).name).toBe("Lab");
-    await expect(dialog).toHaveCount(0);
   });
 });
 
-test("Bot management lists the built-in Bots and opens settings from 设置", async ({ page }) => {
+test("project settings shows the five posts, approval, added Bots and the read-only project paths", async ({ page }) => {
   await withHub(async (hub, folder) => {
+    await page.route("**/api/bots/catalog*", route => route.fulfill({ json: catalog }));
+    await page.route("**/api/workspaces", route => route.request().method() === "GET"
+      ? route.fulfill({ json: { items: [{ id: "lab", name: "Lab", path: folder, exists: true, createdAt: 1, lastUsedAt: 1 }] } })
+      : route.continue());
     await pair(page, hub);
-    const manager = hub["botManager"]!, guard = async () => {};
-    const project = await hub.projects.create("owner", { name: "Lab", requestId: "lab", folders: [folder], engine: "claude" }, manager, guard);
-    await page.locator(".prj-row").filter({ hasText: "刷新" }).getByRole("button", { name: "刷新", exact: true }).click();
-    const item = page.locator(".prj-item").filter({ hasText: "Lab" });
-    await expect(item).toBeVisible({ timeout: 12000 });
-    await item.getByRole("button", { name: "管理 Bot", exact: true }).click();
+    await createProjectThroughUi(page, folder, "Lab");
+    await openProjectSettings(page, "Lab");
     const dialog = page.locator(".prj-dialog");
-    const section = dialog.getByLabel("Bot 管理", { exact: true });
-    await expect(section).toBeVisible();
-    const rowNames = await dialog.locator(".prj-bot-row strong").allTextContents();
-    expect(rowNames).toEqual(["SuperAgent", "规划", "需求", "通用执行", "创建", "审批员"]);
-    await expect(dialog.locator(".prj-bot-row")).toHaveCount(6);
-    const first = dialog.locator(".prj-bot-row").first();
-    await expect(first).toContainText("与你对话");
-    await expect(first.locator(".prj-bot-model")).toContainText(/claude/i);
-    await expect(first.locator(".prj-bot-state")).toHaveText(/在线|离线|状态未知/);
-    await expect(dialog.getByLabel("工程审批", { exact: true })).toBeVisible();
-    await dialog.getByRole("button", { name: "设置 SuperAgent", exact: true }).click();
+    const posts = dialog.getByLabel("岗位", { exact: true });
+    await expect(posts).toBeVisible();
+    await expect(posts.locator(".prj-settings-row[data-post]")).toHaveCount(5);
+    const titles = await posts.locator(".prj-settings-row[data-post] strong").allTextContents();
+    expect(titles).toEqual(["SuperAgent", "规划", "需求", "通用执行", "审批员"]);
+    expect(titles).not.toContain("创建");
+    await expect(posts.locator(".prj-settings-tag")).toHaveText(["跟随默认", "跟随默认", "跟随默认", "跟随默认", "跟随默认"]);
+    await expect(dialog.getByLabel("审批", { exact: true })).toContainText("审批员决定");
+    await expect(dialog.getByLabel("加入的 Bot", { exact: true })).toBeVisible();
+    const projectSection = dialog.getByLabel("工程", { exact: true });
+    await expect(projectSection).toContainText(folder);
+    await expect(projectSection).toContainText("记忆文件夹");
+    await dialog.getByRole("button", { name: "修改所有工程的默认设置", exact: true }).click();
     await expect(dialog).toHaveCount(0);
   });
 });
