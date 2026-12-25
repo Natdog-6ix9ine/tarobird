@@ -4,7 +4,7 @@ import { mkdir, open as openHandle, readFile, rename, unlink, writeFile } from "
 import { createBridgeDependencies, resolveClaudeExecutable } from "../core/engine-factory.js";
 import { resolveBridgeConfig } from "../config.js";
 import { loadInstanceConfig, resolveInstanceWorkspacePath, withInstanceConfigPath, type InstanceEngine } from "../state/instance-config.js";
-import { applyPermission, inheritedPermission } from "../state/permission-options.js";
+import { applyPermission, currentPermission, inheritedPermission } from "../state/permission-options.js";
 import { withFileMutex } from "../state/file-mutex.js";
 import { publishExclusive } from "../state/publish-exclusive.js";
 import { resolveEngineExecutable } from "../runtime/engine-process.js";
@@ -12,6 +12,34 @@ import { conversationEngineSchema, legacyConversationEngineSchema } from "../cli
 import { appAgentInstructions } from "./agent-instructions.js";
 import { modelCatalog } from "../runtime/model-catalog.js";
 import { antigravitySupportsAcp } from "../codex/antigravity-acp-support.js";
+
+/** Save the settings of a Bot's old engine for chats that stay on that engine
+ * after the Bot itself moves to another one. An existing file is never replaced. */
+export async function seedConversationEngineConfig(
+  stateDir: string,
+  engine: InstanceEngine,
+  settings: { config: Record<string, unknown>; model?: string; effort?: string },
+): Promise<void> {
+  const directory = path.join(stateDir, "conversation-engines", engine);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, "config.json");
+  const initial: Record<string, unknown> = {
+    engine,
+    ...(engine === "antigravity" && settings.config.antigravityRuntime === "acp" ? { antigravityRuntime: "acp" } : {}),
+    ...(engine === "codex" ? { codexRuntime: settings.config.codexRuntime === "process" ? "process" : "app-server" } : {}),
+    _permissionsInitialized: true,
+  };
+  const model = typeof settings.model === "string" ? settings.model.trim() : "";
+  if (model) initial.model = model;
+  const effort = typeof settings.effort === "string" ? settings.effort.trim() : "";
+  if (effort) initial.effort = effort;
+  applyPermission(initial, engine, currentPermission(engine, settings.config));
+  try {
+    await publishExclusive(file, JSON.stringify(initial, null, 2) + "\n");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
 
 export function createConversationEngines(stateDir: string, env: NodeJS.ProcessEnv) {
   const workers = new Map<string, Promise<Awaited<ReturnType<typeof open>>>>();

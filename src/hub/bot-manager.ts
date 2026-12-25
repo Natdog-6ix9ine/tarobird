@@ -74,6 +74,8 @@ export class BotManager {
   private restartPending = new Map<string, Promise<RestartResult>>();
   private restartQueued = new WeakSet<ChildProcess>();
   private restartTasks = new Set<Promise<RestartResult>>();
+  private launchPreparer?: (botId: string) => Promise<void>;
+  private readonly launching = new Map<string, Promise<ChildProcess | undefined>>();
   /** Bots whose last launch was refused because the engine path settings were unreadable. */
   private settingsBlocked = new Set<string>();
   /** Engine model lists shared by every catalog reader of this Hub. */
@@ -83,6 +85,9 @@ export class BotManager {
   constructor(readonly store: HubStore, readonly directory: string, readonly options: BotManagerOptions, readonly instanceUrl: () => string, readonly changed: (id: string) => Promise<void>, readonly warn?: (line: string) => void) {
     this.engineSettings = options.engineSettings ?? new HubEngineSettings(directory, () => options.env ?? process.env);
   }
+  /** Runs before every worker launch (including after a Host start), while no worker of that Bot is running. */
+  setLaunchPreparer(preparer: (botId: string) => Promise<void>): void { this.launchPreparer = preparer; }
+  isRunning(botId: string): boolean { return this.children.has(botId) || this.launching.has(botId); }
   private get baseEnv(): NodeJS.ProcessEnv { return this.options.env ?? process.env; }
   private get env(): NodeJS.ProcessEnv {
     // HubEngineSettings.read() already turns an unreadable settings file into HubError 503.
@@ -171,7 +176,7 @@ export class BotManager {
         const cfg = await loadInstanceConfig(stateDir).catch(() => undefined);
         const ws = cfg ? resolveInstanceWorkspacePath(cfg) ?? path.resolve(path.join(stateDir, "workspace")) : undefined;
         if (ws) await this.store.botStatus(row.bot_id, { workspacePath: path.resolve(ws) }).catch(() => undefined);
-        this.launch(row.bot_id);
+        await this.launch(row.bot_id);
       } catch { await this.store.audit("bot.start_failed", null, { botId: row.bot_id }); }
     }
   }
@@ -283,14 +288,15 @@ export class BotManager {
           await this.changed(botId);
           if (this.children.has(botId) || this.timers.has(botId)) return;
           this.setTrustedBusParticipant(row!);
-          this.failures.delete(botId); this.launch(botId);
+          this.failures.delete(botId); await this.launch(botId);
         };
         await this.store.db.transaction(register);
         await activate();
-      } else if (!this.children.has(botId) && !this.timers.has(botId)) {
+      } else if (!this.children.has(botId) && !this.timers.has(botId) && !this.launching.has(botId)) {
         this.setTrustedBusParticipant(row);
         await this.prepare(row);
-        await this.store.db.serial(async () => { await authorize(); this.failures.delete(botId); this.launch(botId); });
+        await this.store.db.serial(async () => { await authorize(); this.failures.delete(botId); });
+        await this.launch(botId);
       }
       return botId;
   }
@@ -459,7 +465,22 @@ export class BotManager {
   private setTrustedBusParticipant(row: Managed): void {
     if (this.options.trustedLocalBus && !createBotSchema.parse(JSON.parse(row.specification_json)).role) this.trustedBusParticipants.add(row.bot_id);
   }
-  private launch(botId: string): ChildProcess | undefined {
+  private launch(botId: string): Promise<ChildProcess | undefined> {
+    const pending = this.launching.get(botId);
+    if (pending) return pending;
+    const work = Promise.resolve().then(() => this.launchPrepared(botId)).finally(() => { if (this.launching.get(botId) === work) this.launching.delete(botId); });
+    this.launching.set(botId, work);
+    return work;
+  }
+  private async launchPrepared(botId: string): Promise<ChildProcess | undefined> {
+    if (this.stopping || this.draining || this.deleted.has(botId) || this.children.has(botId)) return;
+    if (this.launchPreparer) {
+      try { await this.launchPreparer(botId); }
+      catch (error) {
+        // Stored settings are applied best effort; a failure must never prevent the Bot from starting.
+        console.error(`[bot ${botId}] failed to prepare launch: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     if (this.stopping || this.draining || this.deleted.has(botId) || this.children.has(botId)) return;
     let env: NodeJS.ProcessEnv;
     try { env = this.env; this.settingsBlocked.delete(botId); }
@@ -469,7 +490,7 @@ export class BotManager {
       // or silently launch a different executable. Existing workers keep running.
       const previous = this.logs.get(botId)?.text() ?? "", notice = "Engine path settings are unavailable. Check the host settings file before restarting this Bot.\n";
       const log = new RedactedLogTail(previous); if (!previous.endsWith(notice)) log.write(notice); this.logs.set(botId, log);
-      const timer = setTimeout(() => { this.timers.delete(botId); this.launch(botId); }, 60_000); timer.unref(); this.timers.set(botId, timer);
+      const timer = setTimeout(() => { this.timers.delete(botId); void this.launch(botId); }, 60_000); timer.unref(); this.timers.set(botId, timer);
       return;
     }
     const stateDir = path.join(this.directory, "bots", botId);
@@ -491,7 +512,7 @@ export class BotManager {
       const detail = { botId, exitCode: code ?? -1, recentFailures: attempts, restartPaused: false, retryAfterMs };
       void this.store.audit("bot.worker_stopped", null, detail).catch(() => undefined);
       appendServiceLifecycleEventSync(path.join(this.directory, "bots", botId), { type: "process.exit", instanceName: botId, outcome: code === 75 ? "success" : "error", detail: log.text().slice(-2048), metadata: detail });
-      const timer = setTimeout(() => { this.timers.delete(botId); this.launch(botId); }, retryAfterMs); timer.unref(); this.timers.set(botId, timer);
+      const timer = setTimeout(() => { this.timers.delete(botId); void this.launch(botId); }, retryAfterMs); timer.unref(); this.timers.set(botId, timer);
     };
     child.on("error", error => {
       // IPC send/kill errors can occur while the process is still alive. Keep
@@ -561,7 +582,7 @@ export class BotManager {
     if (this.deleted.has(botId) || !await this.owns(botId)) throw new HubError("bot_deleted", 410);
     if (this.stopping) return { ok: false, error: "hub_stopping" };
     const timer = this.timers.get(botId); if (timer) clearTimeout(timer); this.timers.delete(botId); this.failures.delete(botId);
-    const launched = this.launch(botId);
+    const launched = await this.launch(botId);
     // launch() already logged the reason and re-armed its retry. A damaged
     // settings file is the owner's to repair; it is not a stopping Hub.
     if (!launched) return { ok: false, error: !this.stopping && !this.draining && this.settingsBlocked.has(botId) ? "engine_settings_unavailable" : "hub_stopping" };
@@ -599,12 +620,13 @@ export class BotManager {
     clearTimeout(this.drainTimer); this.drainId = undefined;
     this.stopping = true; for (const timer of this.timers.values()) clearTimeout(timer); this.timers.clear();
   }
-  get shutdownComplete(): boolean { return this.stopping && this.children.size === 0; }
+  get shutdownComplete(): boolean { return this.stopping && this.children.size === 0 && this.launching.size === 0; }
   async close(): Promise<void> {
     this.beginShutdown();
     // No discovery cache write may land in the state folder once closing has begun.
     await this.engineSettings.close();
     await this.tail; await this.drainTail;
+    await Promise.allSettled([...this.launching.values()]);
     await Promise.all([...this.children.values()].map((child) => new Promise<void>((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null) { resolve(); return; }
       const timer = setTimeout(() => {
