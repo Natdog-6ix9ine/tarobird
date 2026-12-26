@@ -606,7 +606,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
       await startCompatible(true);
       result = await desktopHost("start", directory, entrypoint).catch((error: unknown) => {
         // The Hub was started but never answered; its log has the reason.
-        if (error instanceof Error && error.message.startsWith("Hub did not become ready")) throw new Error("主机未启动：主机进程没有在 15 秒内就绪。请运行 tarobot logs 查看原因（例如端口被占用），处理后重新运行 tarobot start。", { cause: error });
+        if (error instanceof Error && error.message.startsWith("Hub did not become ready")) throw new Error("主机未启动：主机进程已退出，或没有及时就绪。请运行 tarobot logs 查看原因（例如端口被占用），处理后重新运行 tarobot start。", { cause: error });
         throw error;
       });
       const issue = (result as { startIssue?: DesktopStartIssue }).startIssue;

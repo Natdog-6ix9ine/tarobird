@@ -183,12 +183,14 @@ export async function hubServiceCommand(command: string, directory: string, entr
   await stat(entrypoint).catch(() => { throw new Error("Build TaroBird before starting its Hub service: npm run build"); });
   await mkdir(directory, { recursive: true, mode: 0o700 }); await chmod(directory, 0o700);
   const log = await open(path.join(directory, "hub.log"), "a", 0o600); await log.chmod(0o600);
+  let exited = false;
   try {
     const child = spawn(runtime.executable, [entrypoint, "hub", "run", "--state-dir", directory], { detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd], cwd: path.dirname(entrypoint), env: hostProcessEnvironment({ executable: runtime.executable }) });
-    await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); }); child.unref();
+    await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); }); child.once("exit", () => { exited = true; }); child.unref();
   } finally { await log.close(); }
-  const deadline = Date.now() + 15_000;
-  do { await new Promise((resolve) => setTimeout(resolve, 100)); status = await inspectHubService(directory); } while (!status.running && Date.now() < deadline);
+  // Bots start one after another before the Hub answers: many Bots need more than a minute on a busy computer.
+  const deadline = Date.now() + 180_000;
+  do { await new Promise((resolve) => setTimeout(resolve, 100)); status = await inspectHubService(directory); } while (!status.running && !exited && Date.now() < deadline);
   if (!status.running) throw new Error("Hub did not become ready. Inspect hub service logs.");
   return status;
 }
