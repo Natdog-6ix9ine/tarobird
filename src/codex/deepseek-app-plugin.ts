@@ -4,7 +4,7 @@ import { Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { PROJECT_ROUTER_TOOL } from "../client-protocol/project-ledger.js";
+import { PROJECT_ROUTER_TOOL } from "../client-protocol/project-router-name.js";
 import { NativeAppPipe } from "./native-app-pipe.js";
 import { deepseekGoalUsageDefinition, isDeepSeekContextSource } from "./deepseek-goal-usage.js";
 

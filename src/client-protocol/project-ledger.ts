@@ -1,12 +1,16 @@
 import { z } from "zod";
+import { ASSISTANT_ROUTER_PAYLOADS } from "./assistant.js";
 import { idSchema } from "./id.js";
+export { PROJECT_ROUTER_TOOL } from "./project-router-name.js";
 
 /** Source framework v1: one owner dialog, a planning router and Host-owned records.
  * Only projects created with this marker use the ledger. */
 export const PROJECT_FRAMEWORK = "source-v1" as const;
 export const projectFrameworkSchema = z.literal(PROJECT_FRAMEWORK);
 export const projectRolesSchema = z.strictObject({
-  planning: idSchema, requirement: idSchema, executor: idSchema, creator: idSchema,
+  planning: idSchema, requirement: idSchema, executor: idSchema,
+  /** Only in projects made before the assistant took over the drafting of Bots. */
+  creator: idSchema.optional(),
 });
 export type ProjectRoles = z.infer<typeof projectRolesSchema>;
 
@@ -71,7 +75,7 @@ export function requirementLabel(seq: number): string {
 }
 export const questionLabel = (seq: number, round: number) => `${requirementLabel(seq)} · 第 ${round} 问`;
 
-export const projectRouterRoleSchema = z.enum(["sa", "planning", "requirement"]);
+export const projectRouterRoleSchema = z.enum(["sa", "planning", "requirement", "assistant"]);
 export type ProjectRouterRole = z.infer<typeof projectRouterRoleSchema>;
 
 const empty = z.strictObject({});
@@ -110,6 +114,7 @@ export const PROJECT_ROUTER_PAYLOADS = {
   "decision.record": z.strictObject({ text: text(4000) }),
   "question.prepare": z.strictObject({ text: text(4000), options: z.array(text(400)).max(6).default([]), recommendation: z.string().trim().max(1000).optional() }),
   "spec.propose": z.strictObject({ spec: text(40_000) }),
+  ...ASSISTANT_ROUTER_PAYLOADS,
 } as const;
 export type ProjectRouterOperation = keyof typeof PROJECT_ROUTER_PAYLOADS;
 export const PROJECT_ROUTER_OPERATIONS = Object.keys(PROJECT_ROUTER_PAYLOADS) as [ProjectRouterOperation, ...ProjectRouterOperation[]];
@@ -118,9 +123,9 @@ export const PROJECT_ROUTER_PERMISSIONS: Record<ProjectRouterRole, readonly Proj
   sa: ["status", "report.read", "memory.read", "requirement.submit", "requirement.amend", "requirement.park", "requirement.resume", "answer.submit", "stop.request", "merge.request"],
   planning: ["status", "report.read", "memory.read", "clarify.request", "question.review", "spec.save", "task.dispatch", "task.rework", "task.stop", "decision.record"],
   requirement: ["memory.read", "question.prepare", "spec.propose"],
+  assistant: ["app.status", "bot.propose", "project.propose", "settings.propose"],
 };
 
-export const PROJECT_ROUTER_TOOL = "app_project" as const;
 export const projectRouterRequestSchema = z.strictObject({
   requestId: idSchema, operation: z.enum(PROJECT_ROUTER_OPERATIONS), data: z.record(z.string(), z.unknown()).default({}),
 });

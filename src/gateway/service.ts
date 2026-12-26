@@ -67,6 +67,7 @@ import { workspaceSettings } from "../runtime/workspace-settings.js";
 import { appTurnInstructions, botMessageQuestionInstructions, dispatcherExecutionInstructions, dispatcherInstructions, projectRouterInstructions, projectTurnInstructions, workerExecutionInstructions, type AppInstructionOptions } from "./agent-instructions.js";
 import { mergeTurnInstructions } from "../core/agent-instructions.js";
 import { stripAlreadyDeliveredAppArtifacts, type AppDeliveryReceipt } from "./app-delivery.js";
+import { ASSISTANT_REQUEST_ID } from "../client-protocol/assistant.js";
 import { boundedReportText, groupDiscussionInstructions, groupDiscussionReference, isGroupDiscussionPrompt, parseGroupStance } from "./group-discussion.js";
 import { createGroupDiscussionEventHandler } from "./group-discussion-output.js";
 import { antigravitySupportsSwarm, resolveAntigravityExecutable } from "../codex/antigravity-acp-support.js";
@@ -77,10 +78,11 @@ export interface GatewayServiceOptions extends GatewayTransportOptions { bridge:
 const SWARM_PROBE_NEGATIVE_TTL_MS = 60_000;
 const SWARM_COMMANDS_RACE_MS = 250;
 
-/** A built-in router Bot of a "source-v1" project keeps this role in every
+/** The assistant and the built-in router Bots of a "source-v1" project keep this role in every
  * conversation; the answer is final once the project is saved. */
 async function readProjectRouterRole(db: HubDatabase, botId: string): Promise<{ role?: ProjectRouterRole; final: boolean }> {
   const bot = await db.get<{ owner_id: string; request_id: string }>("SELECT owner_id,request_id FROM managed_bots WHERE bot_id=?", [botId]);
+  if (bot?.request_id === ASSISTANT_REQUEST_ID) return { role: "assistant", final: true };
   const [, kind, id] = /^(super|planning|requirement)_(prj_[a-f0-9]{32})$/.exec(bot?.request_id ?? "") ?? [];
   if (!bot || !id) return { final: !!bot };
   if (kind !== "super") return { role: kind as ProjectRouterRole, final: true };

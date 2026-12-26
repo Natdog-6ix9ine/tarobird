@@ -14,6 +14,15 @@ const HINTS: Record<string, string> = {
   project_task_bot_invalid: "botId must be the id of a Bot listed under workers in status, and only write and read tasks can use it. Leave it out for the general executor.",
   project_task_state_conflict: "Only a write or read task that is done, failed or waiting for a decision can be returned. A merge is never returned or dispatched: when the owner says to continue, the Host runs it again.",
   project_task_merging: "This task is part of a merge the owner approved and that is running now. Wait until it has ended, then return the task.",
+  assistant_notice_turn: "This message is a request from a project's planning, not from the owner. Only write the draft in your reply; nothing can be proposed in this turn.",
+  assistant_too_many_pending: "Too many cards already wait for the owner. Ask the owner to answer them first.",
+  assistant_change_empty: "This is already how it is set. Tell the owner that nothing needs to change.",
+  project_not_found: "No project has this id. Take the id from app.status.",
+  project_roles_not_set: "The defaults of the project posts are not set yet, so there is nothing to change. The owner sets them in the App on the Bot page.",
+  workspace_unavailable: "A folder does not exist on this computer or is not an absolute path. Ask the owner for the right path. You cannot create folders.",
+  bot_engine_unavailable: "This engine is not ready on this computer. app.status lists the available ones.",
+  model_unavailable: "This engine does not have this model. Read app.status with the engine to see its models.",
+  bot_effort_incompatible: "This model does not support this effort. Read app.status with the engine to see the efforts, or leave effort out.",
 };
 const failure = (error: string, hint = HINTS[error]) => ({ text: JSON.stringify({ error, ...(hint ? { hint } : {}) }), isError: true });
 

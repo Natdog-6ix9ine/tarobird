@@ -147,6 +147,11 @@ const ROUTER_TURN_RULES: Record<ProjectRouterRole, string> = {
 };
 
 export function projectRouterInstructions(role: ProjectRouterRole, fromHost: boolean): string {
+  if (role === "assistant") return [
+    "本轮你只有 app_project 这一个工具，不能读写文件或执行命令。",
+    fromHost ? "这条消息是某个工程的规划通过 Host 发来的，不是主人打的字：只按要求在回复里写出 Bot 草稿，不要提出任何卡片。"
+      : "提出卡片只表示卡片已经发给主人；主人点了确认，Host 才会去办。工具失败就如实说明。用主人使用的语言回复。",
+  ].join("\n");
   return [
     role === "requirement" ? "本轮你可以用 app_project 和只读工具（read、read_image、glob、grep）。没有其他工具，也不能改文件或执行命令。"
       : "本轮你只有 app_project 这一个工具，不能读写文件或执行命令。",
