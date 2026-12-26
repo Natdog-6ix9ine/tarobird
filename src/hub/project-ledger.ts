@@ -336,6 +336,10 @@ export class ProjectLedger {
         const requirement = await this.requirement(projectId, requirementId);
         const park = operation === "requirement.park";
         const open = ["planning", "clarifying", "ready"].includes(requirement.status);
+        if (!park && !["parked", "cancelled"].includes(requirement.status) && await this.retryMerge(requirementId)) {
+          this.ownerText(context, project);
+          return changed({ requirement });
+        }
         // "Continue" also wakes a requirement that stopped without being parked. One that waits for an answer needs the answer instead.
         if (park ? !open : requirement.status !== "parked" && (!open
           || await this.db.get("SELECT 1 FROM sa2_questions WHERE requirement_id=? AND status='asked'", [requirementId]))) return conflict("project_requirement_state_conflict");
@@ -444,18 +448,19 @@ export class ProjectLedger {
         return changed({ tasks: queued });
       }
       case "task.rework": {
-        const { expectedRevision, taskId, goal, acceptance } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
+        const { expectedRevision, taskId, title, goal, acceptance } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         if (expectedRevision !== rev.revision) return { ok: false, code: "stale_revision", revision: rev.revision, state: await this.overview(projectId, bound?.id) };
         if (!bound || !["ready", "dispatched", "done"].includes(bound.status)) return conflict("project_requirement_state_conflict");
         const task = await this.task(projectId, taskId);
         if (task.requirementId !== bound.id) return missing("project_task_not_found");
         if (task.kind === "merge" || !["done", "needs_decision", "failed"].includes(task.status)) return conflict("project_task_state_conflict");
         const merging = await this.db.get(`SELECT 1 FROM sa2_merge_approvals a JOIN sa2_tasks m ON m.approval_id=a.id
-          WHERE m.status NOT IN ('done','failed','cancelled') AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [taskId]);
+          WHERE m.status IN ('queued','working','waiting_owner') AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [taskId]);
         if (merging) return conflict("project_task_merging");
-        const reworked = await this.db.run(`UPDATE sa2_tasks SET status='queued',goal=?,acceptance=?,attempts=0,round=round+1,reworks=reworks+1,
-          verified=0,input_message_id=NULL,updated_at=? WHERE id=? AND reworks<?`, [goal, acceptance, time, taskId, PROJECT_TASK_MAX_REWORKS]);
+        const reworked = await this.db.run(`UPDATE sa2_tasks SET status='queued',title=?,goal=?,acceptance=?,attempts=0,round=round+1,reworks=reworks+1,
+          verified=0,input_message_id=NULL,updated_at=? WHERE id=? AND reworks<?`, [title ?? task.title, goal, acceptance, time, taskId, PROJECT_TASK_MAX_REWORKS]);
         if (!reworked.changes) return conflict("project_task_rework_limit");
+        await this.dropStuckMerges(projectId, "EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)", taskId);
         for (const { id } of await this.db.all<{ id: string }>(`SELECT id FROM sa2_merge_approvals a WHERE project_id=? AND accepted_at IS NULL AND cancelled_at IS NULL
           AND EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value=?)`, [projectId, taskId])) await this.cancelApproval(id);
         await this.updateRequirement(bound.id, "dispatched");
@@ -556,6 +561,24 @@ export class ProjectLedger {
     return tasks;
   }
 
+  /** Merges that wait for the owner end when their work changes or a new merge covers them. */
+  private async dropStuckMerges(projectId: string, matches: string, value: string) {
+    const stuck = await this.db.all<{ id: string; requirement_id: string }>(`SELECT m.id,m.requirement_id FROM sa2_tasks m JOIN sa2_merge_approvals a ON a.id=m.approval_id
+      WHERE m.project_id=? AND m.kind='merge' AND m.status='needs_decision' AND ${matches}`, [projectId, value]);
+    for (const { id, requirement_id } of stuck) {
+      await this.db.run("UPDATE sa2_tasks SET status='cancelled',updated_at=? WHERE id=?", [this.now(), id]);
+      await this.finishRequirement(requirement_id);
+    }
+  }
+
+  /** The owner's approval stays valid for a merge that got stuck: returning one of its tasks cancels it. */
+  private async retryMerge(requirementId: string) {
+    const retried = await this.db.run(`UPDATE sa2_tasks SET status='queued',attempts=0,round=round+1,input_message_id=NULL,updated_at=?
+      WHERE kind='merge' AND status='needs_decision' AND approval_id IN (SELECT a.id FROM sa2_merge_approvals a,json_each(a.task_ids_json) ids
+        JOIN sa2_tasks source ON source.id=ids.value WHERE source.requirement_id=?)`, [this.now(), requirementId]);
+    return retried.changes > 0;
+  }
+
   /** Work that was returned and changed after its merge counts as unmerged again. */
   private async isMerged(taskId: string): Promise<boolean> {
     const own = await this.db.get(`SELECT 1 FROM sa2_tasks m JOIN sa2_merge_approvals a ON a.id=m.approval_id
@@ -631,6 +654,7 @@ export class ProjectLedger {
     const requirement = await this.requirement(project.id, tasks[0]!.requirementId);
     await this.queueTask(project, requirement, { kind: "merge", title: `合并：${tasks.map(task => task.title).join("、")}`.slice(0, 120),
       goal: `集成已批准的任务：${approval.taskIds.join("、")}`, acceptance: "集成结果重新测试通过后，才更新主分支。" }, approvalId);
+    await this.dropStuckMerges(project.id, "NOT EXISTS(SELECT 1 FROM json_each(a.task_ids_json) WHERE value NOT IN (SELECT value FROM json_each(?)))", JSON.stringify(approval.taskIds));
     await this.db.run("UPDATE sa2_merge_approvals SET accepted_at=? WHERE id=?", [this.now(), approvalId]);
   }
 
@@ -818,9 +842,15 @@ export class ProjectLedger {
     try {
       await this.turnTransaction(async events => {
         if (await this.db.get("SELECT 1 FROM sa2_questions WHERE project_id=? AND status='asked'", [project.id])) return;
-        const { question_slot: slot } = (await this.db.get<{ question_slot: string | null }>("SELECT question_slot FROM sa2_projects WHERE project_id=?", [project.id]))!;
-        const head = slot ? await this.requirement(project.id, slot) : await this.db.get<Requirement>(`SELECT ${requirementColumns} FROM sa2_requirements
-          WHERE project_id=? AND status IN ('planning','clarifying') ORDER BY seq LIMIT 1`, [project.id]);
+        let { question_slot: slot } = (await this.db.get<{ question_slot: string | null }>("SELECT question_slot FROM sa2_projects WHERE project_id=?", [project.id]))!;
+        if (slot && await this.isStalled(await this.requirement(project.id, slot))) {
+          await this.db.run("UPDATE sa2_projects SET question_slot=NULL WHERE project_id=?", [project.id]);
+          slot = null;
+        }
+        let head = slot ? await this.requirement(project.id, slot) : undefined;
+        // Questions keep the order of the requirements, but one that stopped until the owner says "continue" does not hold up the others.
+        if (!slot) for (const open of await this.db.all<Requirement>(`SELECT ${requirementColumns} FROM sa2_requirements
+          WHERE project_id=? AND status IN ('planning','clarifying') ORDER BY seq`, [project.id])) if (!await this.isStalled(open)) { head = open; break; }
         if (!head || head.status !== "clarifying") return;
         const row = await this.db.get<RequirementQuestion & { reviewRevision: number }>(`SELECT ${questionColumns},review_revision AS reviewRevision
           FROM sa2_questions WHERE requirement_id=? AND status='prepared' ORDER BY round LIMIT 1`, [head.id]);
@@ -919,21 +949,25 @@ export class ProjectLedger {
       const prepared = await this.db.serial(async () => {
         const task = await this.workingTask(snapshot.id);
         if (!sameAttempt(task)) return;
-        return { task, requirement: await this.requirement(project.id, task.requirementId), branches: task.kind === "merge" ? await this.mergeBranches(task) : [],
+        return { task, requirement: await this.requirement(project.id, task.requirementId), sources: task.kind === "merge" ? await this.mergeTasks(task) : [],
           base: task.basedOn ? await this.task(project.id, task.basedOn) : undefined };
       });
       if (!prepared) return;
-      const { task, requirement, branches, base } = prepared;
+      const { task, requirement, sources, base } = prepared;
       if (task.stopRequested) return await finish("cancelled");
       let place: Partial<Pick<ProjectTask, "branch" | "worktree" | "baseCommit">> = task;
       let text = `${task.title}\n\n目标：\n${task.goal}\n\n验收标准：\n${task.acceptance}`;
       if (task.kind === "merge") {
+        const branches = sources.map(source => source.branch!);
         const integrated = await this.options.git.integrate({ project, task, branches });
         if (integrated.status === "already_merged") return await finish("done", `这些改动已经在 ${integrated.baseBranch} 分支里。`);
         place = { worktree: integrated.worktree, baseCommit: integrated.baseCommit };
         text = `${task.title}\n\n当前工作目录是集成目录，里面正在把 ${branches.join("、")} 合并到 ${integrated.baseBranch}。\n\n`
           + (integrated.status === "conflict" ? `先解决这些文件的冲突，保留双方的意图，不留冲突标记：\n${integrated.conflictingFiles.map(name => `- ${name}`).join("\n")}\n\n` : "")
-          + "运行工程已有的测试和构建；没有测试就实际运行或检查受影响的功能。集成引起的失败就在这里修好。不要运行 git commit、merge 或 push，Host 会提交。\n\n"
+          + `主人已经批准的内容如下，以目标和验收标准为准，标题可能是旧的：\n\n${sources.map(source =>
+            `### ${source.title}（${source.branch}）\n目标：${clip(source.goal, 1500)}\n验收标准：${clip(source.acceptance, 1000)}`).join("\n\n")}\n\n`
+          + "只为解决冲突和修好集成引起的失败而改文件，其他内容一律保持原样；觉得内容不对就写进报告，不要自己改。\n\n"
+          + "运行工程已有的测试和构建；没有测试就实际运行或检查受影响的功能。不要运行 git commit、merge 或 push，Host 会提交。\n\n"
           + "报告做了哪些检查和结果。最后单独一行写「集成结果：通过」或「集成结果：不通过」。";
       } else if (task.kind === "write") {
         if (!task.worktree) place = await this.options.git.prepare({ project, requirement, task, ...(base ? { basedOn: base.branch! } : {}) });
@@ -965,12 +999,12 @@ export class ProjectLedger {
     } finally { this.active.delete(snapshot.id); }
   }
 
-  private async mergeBranches(task: WorkingTask) {
+  private async mergeTasks(task: WorkingTask) {
     const approval = task.approvalId ? await this.approval(task.projectId, task.approvalId) : undefined;
     if (!approval?.acceptedAt || approval.cancelledAt !== undefined) return conflict("project_merge_approval_required");
-    const branches = [];
-    for (const id of approval.taskIds) branches.push((await this.task(task.projectId, id)).branch!);
-    return branches;
+    const sources = [];
+    for (const id of approval.taskIds) sources.push(await this.task(task.projectId, id));
+    return sources;
   }
 
   /** A router turn can end without its tool call: an interrupted run, or a model that forgot. Without this the requirement would wait forever. */
@@ -983,10 +1017,7 @@ export class ProjectLedger {
       AND NOT EXISTS(SELECT 1 FROM sa2_tasks WHERE requirement_id=r.id AND status IN ('queued','working','waiting_owner'))`, [project.id]));
     for (const { id } of waiting) await this.turnTransaction(async events => {
       const requirement = await this.requirement(project.id, id);
-      const inputs = await this.db.all<{ id: string; conversation_id: string; bot_id: string; status: string; blocks_json: string }>(
-        `SELECT m.id,m.conversation_id,m.blocks_json,d.bot_id,d.status FROM messages m JOIN deliveries d ON d.message_id=m.id
-          WHERE m.conversation_id IN (?,?) ORDER BY m.rowid DESC LIMIT ?`,
-        [requirement.planningConversationId!, requirement.requirementConversationId ?? null, MAX_NUDGES + 1]);
+      const inputs = await this.routerInputs(requirement, MAX_NUDGES + 1);
       for (const input of inputs) {
         if (input.status === "pending" || await this.activeReplies({ conversationId: input.conversation_id, botId: input.bot_id, inputMessageId: input.id })) return;
       }
@@ -999,6 +1030,19 @@ export class ProjectLedger {
       }
       await this.sendToBot(project, source, last.conversation_id, last.bot_id, `sa2_nudge_${last.id}`, NUDGE, events);
     }).catch(error => { if (!(error instanceof HubError && retryableNotice.has(error.code))) throw error; });
+  }
+
+  private routerInputs(requirement: Requirement, limit: number) {
+    return this.db.all<{ id: string; conversation_id: string; bot_id: string; status: string; blocks_json: string }>(
+      `SELECT m.id,m.conversation_id,m.blocks_json,d.bot_id,d.status FROM messages m JOIN deliveries d ON d.message_id=m.id
+        WHERE m.conversation_id IN (?,?) ORDER BY m.rowid DESC LIMIT ?`,
+      [requirement.planningConversationId!, requirement.requirementConversationId ?? null, limit]);
+  }
+
+  /** The owner was told that it stopped, and nothing was sent to its routers since. */
+  private async isStalled(requirement: Requirement) {
+    const [last] = await this.routerInputs(requirement, 1);
+    return !!last && !!await this.db.get("SELECT 1 FROM sa2_notices WHERE id=?", [`stalled_${last.id}`]);
   }
 
   private async activeReplies(task: Pick<ProjectTask, "conversationId" | "botId" | "inputMessageId">) {
@@ -1084,7 +1128,7 @@ export class ProjectLedger {
   }
 
   private async concludeMerge(project: SourceProject, { task, detail }: Ended, as: (outcome: Outcome, note: string) => Ended): Promise<Ended> {
-    const branches = await this.db.serial(() => this.mergeBranches(task));
+    const branches = (await this.db.serial(() => this.mergeTasks(task))).map(source => source.branch!);
     const integrated = await this.options.git.integrate({ project, task, branches });
     if (integrated.status === "already_merged") return as("done", `已合并到 ${integrated.baseBranch} 分支。`);
     if (integrated.status === "conflict") return as("retry", `还有冲突没有解决：${integrated.conflictingFiles.join("、")}`);
@@ -1127,7 +1171,7 @@ export class ProjectLedger {
       const { seq } = await this.requirement(task.projectId, task.requirementId);
       const key = `${task.id}_${task.round}_${task.attempts}`;
       const caption = status === "needs_decision" ? `任务需要你决定（已尝试 ${task.attempts} 次）` : status === "done" ? task.kind === "create_bot" ? "Bot 草案待你确认" : "任务完成" : "任务已停止";
-      const next = status === "needs_decision" ? "\n\n告诉我怎么处理就行，比如修改要求、重试或停止。" : status !== "done" ? "" : task.kind === "write" ? "\n\n要合并到主分支，直接告诉我。" : task.kind === "create_bot" ? "\n\n你确认创建以后，直接告诉我要它做什么。" : "";
+      const next = status === "needs_decision" && task.kind === "merge" ? "\n\n处理好以后回复“继续”，就会重新合并。" : status === "needs_decision" ? "\n\n告诉我怎么处理就行，比如修改要求、重试或停止。" : status !== "done" ? "" : task.kind === "write" ? "\n\n要合并到主分支，直接告诉我。" : task.kind === "create_bot" ? "\n\n你确认创建以后，直接告诉我要它做什么。" : "";
       await this.notice(task.projectId, `result_${key}`, "owner", `${requirementLabel(seq)} · ${caption}：${task.title}${result ? `\n\n${result}` : ""}${next}`);
       if (status !== "cancelled") await this.notice(task.projectId, `outcome_${key}`, "planning",
         `任务 ${task.id}「${task.title}」${status !== "done" ? "没有完成，正在等主人决定" : task.kind === "create_bot" ? "的草案已经交给主人确认，Bot 还没有创建" : "已完成"}。\n\n${result ?? ""}\n\n`

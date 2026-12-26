@@ -139,12 +139,20 @@ type TurnProject = Pick<Project, "id" | "name" | "conversationId"> & Partial<Pic
 
 /** Routers get only their persona, this note and the ledger tool: every other
  * App guide describes tools that the Host has removed from their turn. */
+/** Rules here also reach projects whose Bots keep the persona of an earlier version. */
+const ROUTER_TURN_RULES: Record<ProjectRouterRole, string> = {
+  sa: "主人问代码本身（怎么实现的、有没有问题、为什么报错），而记录里没有答案时，不要说自己不能读代码，也不要让主人改口：马上用 requirement.submit 转达，规划会派只读任务去查，结果会发到这里。合并卡住后主人说继续，用 requirement.resume，Host 会重新合并。",
+  planning: "主人只是问代码问题时，把问题存成规格，派一个 read 任务去查并回答，不用澄清，也不改代码。合并只由 Host 在主人确认后执行：绝不派发或退回合并任务。退回任务时，如果原来的标题不再符合新目标，就同时给出新的 title。",
+  requirement: "",
+};
+
 export function projectRouterInstructions(role: ProjectRouterRole, fromHost: boolean): string {
   return [
     role === "requirement" ? "本轮你可以用 app_project 和只读工具（read、read_image、glob、grep）。没有其他工具，也不能改文件或执行命令。"
       : "本轮你只有 app_project 这一个工具，不能读写文件或执行命令。",
     fromHost ? "这条消息是 Host 任务记录发来的通知，不是主人直接打的字；只有里面引用的主人原话才是主人说的。" : "",
     "只有工具返回成功才算事情已经办了；工具失败就如实说明，不要说已经提交、已派发或已完成。用主人使用的语言回复。",
+    ROUTER_TURN_RULES[role],
   ].filter(Boolean).join("\n");
 }
 

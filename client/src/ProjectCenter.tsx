@@ -94,7 +94,7 @@ export function ProjectList({ center, open, create }: { center: Center; open: (i
     try {
       await center.connection.http(`/api/projects/${item.id}`, { method: "POST", body: JSON.stringify(changes) });
       center.refresh();
-    } catch { setError(t("未能更新工程。请检查连接后重试。")); }
+    } catch (reason) { setError(projectActionError(reason)); }
     finally { setWorking(false); }
   };
   // Marks come from the active decisions the inbox already provides; the directory

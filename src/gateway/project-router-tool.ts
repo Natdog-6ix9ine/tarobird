@@ -12,8 +12,21 @@ const HINTS: Record<string, string> = {
   project_task_base_invalid: "basedOn must be the id of a write task that has not failed or been cancelled, and only a write task can use it.",
   project_task_bot_unconfirmed: "A requirement that creates a Bot holds only that create_bot task until the owner says more. The Bot does not exist until the owner confirms it. Do not give its work to another Bot: just end your turn.",
   project_task_bot_invalid: "botId must be the id of a Bot listed under workers in status, and only write and read tasks can use it. Leave it out for the general executor.",
+  project_task_state_conflict: "Only a write or read task that is done, failed or waiting for a decision can be returned. A merge is never returned or dispatched: when the owner says to continue, the Host runs it again.",
+  project_task_merging: "This task is part of a merge the owner approved and that is running now. Wait until it has ended, then return the task.",
 };
 const failure = (error: string, hint = HINTS[error]) => ({ text: JSON.stringify({ error, ...(hint ? { hint } : {}) }), isError: true });
+
+const issues = (error: z.ZodError, root: string) =>
+  error.issues.slice(0, 5).map(issue => `${issue.path.join(".") || root}: ${issue.message}`).join("; ").slice(0, 500);
+
+/** Some models put requestId and operation inside data. No payload has these names, so the meaning is clear. */
+function liftEnvelope(input: unknown): unknown {
+  const { data, ...outer } = (input ?? {}) as Record<string, unknown>;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return input;
+  const { requestId, operation, ...payload } = data as Record<string, unknown>;
+  return { ...(requestId === undefined ? {} : { requestId }), ...(operation === undefined ? {} : { operation }), ...outer, data: payload };
+}
 
 export function createProjectRouterTools(input: {
   role: ProjectRouterRole;
@@ -52,13 +65,13 @@ export function createProjectRouterTools(input: {
       const signal = AbortSignal.any([input.signal, call.abortSignal]);
       if (signal.aborted) return failure("turn_ended");
       if (call.name !== PROJECT_ROUTER_TOOL) return failure("project_router_tool_denied");
-      const parsed = projectRouterRequestSchema.safeParse(call.arguments);
-      if (!parsed.success) return failure("project_router_invalid_request");
+      const parsed = projectRouterRequestSchema.safeParse(liftEnvelope(call.arguments));
+      if (!parsed.success) return failure("project_router_invalid_request",
+        `${issues(parsed.error, "arguments")}. Put requestId, operation and data side by side at the top level; data holds only the payload of the operation.`);
       const { operation } = parsed.data;
       if (!operations.includes(operation)) return failure("project_router_operation_denied");
       const data = PROJECT_ROUTER_PAYLOADS[operation].safeParse(parsed.data.data);
-      if (!data.success) return failure("project_router_invalid_data",
-        data.error.issues.slice(0, 5).map(issue => `${issue.path.join(".") || "data"}: ${issue.message}`).join("; ").slice(0, 500));
+      if (!data.success) return failure("project_router_invalid_data", issues(data.error, "data"));
       try { return { text: JSON.stringify(await input.channel.projectRouter({ ...parsed.data, data: data.data }, signal)) }; }
       catch (error) { return failure(error instanceof Error ? error.message : "project_router_failed"); }
     }),

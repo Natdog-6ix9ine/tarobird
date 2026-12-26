@@ -406,6 +406,12 @@ export class Projects {
   edit(owner: string, id: string, changes: ProjectEdit, guard: TransactionGuard) {
     return this.store.db.transaction(async () => {
       const project = await this.getInTransaction(owner, id, guard);
+      // The built-in Bots of an archived project may have been deleted; without them it cannot work again.
+      if (project.archived && "archived" in changes && !changes.archived && project.roles) {
+        for (const botId of [project.botId, project.executorId, project.reviewerId, ...Object.values(project.roles)]) {
+          if (botId && !await this.store.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL", [botId])) throw new HubError("project_bots_deleted", 409);
+        }
+      }
       return this.write(owner, { ...project, ...changes });
     });
   }

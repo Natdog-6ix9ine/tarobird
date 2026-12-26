@@ -129,6 +129,36 @@ it("takes an added Bot out of the project, but never a built-in one", async () =
   }
 }, 60_000);
 
+it("keeps the built-in Bots of a project until it is archived, and does not restore a project without them", async () => {
+  const env = await startProjectHub("project-delete-bot-");
+  const { root, hub, token, call } = env;
+  try {
+    const folder = path.join(root, "work"); await mkdir(folder);
+    const project = await createFixture(hub, "owner", { name: "Keep", requestId: "keep", folders: [folder] });
+    const remove = async (id: string) => {
+      const { name } = (await hub.store.db.get<{ name: string }>("SELECT name FROM bots WHERE id=?", [id]))!;
+      const response = await fetch(`${hub.url}/api/bots/${id}`, { method: "DELETE", body: JSON.stringify({ expectedName: name, confirm: true }),
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+      return { status: response.status, body: await response.json() };
+    };
+    const builtIn = [...new Set([project.botId, project.reviewerId!, ...Object.values(project.roles!)])];
+    for (const id of builtIn) expect(await remove(id)).toMatchObject({ status: 409, body: { error: "bot_used_by_project" } });
+    const added = projectSchema.parse(await call(`/${project.id}/bots`, { action: "create", name: "翻译员", requestId: "translate", approval: false }));
+    expect((await remove(added.workers!.find(item => item.name === "翻译员")!.id)).status).toBe(200);
+
+    await call(`/${project.id}`, { archived: true });
+    expect(await call(`/${project.id}`, { archived: false })).toMatchObject({ archived: false });
+    await call(`/${project.id}`, { archived: true });
+    expect((await remove(project.roles!.executor)).status).toBe(200);
+    expect(await call(`/${project.id}`, { archived: false }, 409)).toMatchObject({ error: "project_bots_deleted" });
+    expect((await call("")).items).toMatchObject([{ id: project.id, archived: true }]);
+  } finally {
+    await hub.close();
+    vi.restoreAllMocks();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 it("sets the defaults, creates a project from them and records later changes over HTTP", async () => {
   const { root, hub, token, call } = await startProjectHub("project-roles-http-");
   const request = async (route: string, method: string, body?: unknown, headers: Record<string, string> = {}) => {

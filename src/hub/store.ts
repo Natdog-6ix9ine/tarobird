@@ -259,6 +259,10 @@ export class HubStore {
       // A lost response can be retried; the tombstone also blocks replayed creates.
       if (bot.deleted_at) return { conversations: [], events: [] as HubEvent[] };
       if (bot.name !== expectedName) throw new HubError("bot_name_conflict", 409);
+      // A project cannot work without its built-in Bots. Archive the project first.
+      if (await this.db.get(`SELECT 1 FROM meta p WHERE p.key GLOB 'projects:v1:*' AND COALESCE(json_extract(p.value,'$.archived'),0)=0
+        AND (? IN (json_extract(p.value,'$.botId'),json_extract(p.value,'$.executorId'),json_extract(p.value,'$.reviewerId'))
+          OR EXISTS(SELECT 1 FROM json_each(p.value,'$.roles') WHERE value=?))`, [botId, botId])) throw new HubError("bot_used_by_project", 409);
       await this.db.run("UPDATE bots SET deleted_at=?,online=0 WHERE id=?", [Date.now(), botId]);
       await this.db.run("UPDATE deliveries SET status='failed' WHERE bot_id=? AND status='pending'", [botId]);
       await this.db.run("UPDATE action_deliveries SET status='complete',result_json=? WHERE bot_id=? AND status='pending'", [JSON.stringify({ ok: false, error: "bot_deleted" }), botId]);

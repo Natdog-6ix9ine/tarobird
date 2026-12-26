@@ -50,17 +50,23 @@ it("uses the frozen gateway turn, validates payloads and refuses calls after can
   });
   try {
     const invoke = (args: unknown, name = "app_project") => tools.call({ name, arguments: args, callId: "call", sessionId: "session", abortSignal: new AbortController().signal });
-    expect(await invoke({ ...request, conversationId: "forged" })).toEqual({ isError: true, text: '{"error":"project_router_invalid_request"}' });
+    expect(await invoke({ ...request, conversationId: "forged" })).toMatchObject({ isError: true, text: expect.stringMatching(/project_router_invalid_request.*conversationId/) });
+    expect(await invoke({ operation: "status", data: {} })).toMatchObject({ isError: true, text: expect.stringMatching(/project_router_invalid_request.*requestId.*top level/) });
     expect(await invoke({ ...request, operation: "merge.request", data: { taskIds: ["task"] } })).toMatchObject({ isError: true, text: '{"error":"project_router_operation_denied"}' });
     expect(await invoke({ ...request, data: { contextMessageId: "forged" } })).toMatchObject({ isError: true, text: expect.stringMatching(/project_router_invalid_data.*contextMessageId/) });
     expect(await invoke(request, "app_send_file")).toMatchObject({ isError: true });
     expect(requestLive).not.toHaveBeenCalled();
     expect(await invoke(request)).toEqual({ text: '{"revision":4}' });
     expect(requestLive).toHaveBeenCalledExactlyOnceWith("project.router", { conversationId: conversation.id, contextMessageId: message.id, request }, expect.any(AbortSignal));
+    // A model that nests the envelope inside data means the same call, and gains nothing by it.
+    expect(await invoke({ data: { requestId: request.requestId, operation: "status" } })).toEqual({ text: '{"revision":4}' });
+    expect(requestLive).toHaveBeenLastCalledWith("project.router", { conversationId: conversation.id, contextMessageId: message.id, request }, expect.any(AbortSignal));
+    expect(await invoke({ data: { ...request, operation: "merge.request", taskIds: ["task"] } })).toMatchObject({ isError: true, text: '{"error":"project_router_operation_denied"}' });
+    expect(await invoke({ operation: "status", data: { ...request, contextMessageId: "forged" } })).toMatchObject({ isError: true, text: expect.stringMatching(/project_router_invalid_data.*contextMessageId/) });
     controller.abort();
     expect(requestLive.mock.calls[0]?.[2]?.aborted).toBe(true);
     expect(await invoke(request)).toMatchObject({ isError: true, text: '{"error":"turn_ended"}' });
-    expect(requestLive).toHaveBeenCalledTimes(1);
+    expect(requestLive).toHaveBeenCalledTimes(2);
   } finally { await vi.waitFor(() => expect(channel.isConversationProcessing(conversation.id)).toBe(false)); }
 });
 

@@ -21,6 +21,7 @@ export function DeleteBotControl({ connection, bot, deleted }: { connection: Hub
     try { await connection.deleteBot(confirming); if (alive.current) deleted(); }
     catch (cause) {
       if (alive.current) setError(cause instanceof HubHttpError && cause.message === "bot_name_conflict" ? t("Bot 名称已在其他设备修改，请取消并重新确认。")
+        : cause instanceof HubHttpError && cause.message === "bot_used_by_project" ? t("这个 Bot 是某个工程的内置岗位，工程离不开它。要删除，请先归档那个工程。")
         : cause instanceof HubHttpError && cause.message === "bot_stop_unconfirmed" ? t("Bot 已停用，但尚未确认进程退出。请重试以完成停止。")
         : cause instanceof HubHttpError && cause.status === 403 ? t("仅拥有者可删除 Bot")
         : t("未能确认删除结果，请检查连接后重试。重复确认不会重复删除。"));

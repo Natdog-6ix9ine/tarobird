@@ -539,6 +539,63 @@ it("closes a declined merge without creating work, and reports a merge that git 
   expect((await ownerNotices()).at(-1)).toMatch(/未提交的改动会被覆盖[\s\S]*- src\/a\.ts/);
 });
 
+async function stuckMerge() {
+  const work = await finishedWrite();
+  await call("sa", home, await ownerText("Merge it"), "merge.request", { taskIds: [work.task.id] });
+  await decide(true);
+  await ledger.sweep();
+  vi.mocked(git.finish).mockResolvedValueOnce({ status: "rejected", reason: "uncommitted_changes_would_be_overwritten", overlappingFiles: ["src/a.ts"] });
+  await reply((await state(work.submitted.context)).tasks[1]!, "complete", "集成结果：通过");
+  await ledger.sweep();
+  const merges = async () => (await state(work.submitted.context)).tasks.filter(task => task.kind === "merge");
+  expect(await merges()).toMatchObject([{ status: "needs_decision" }]);
+  return { ...work, merges };
+}
+
+it("runs a stuck merge again when the owner says continue, under the same approval", async () => {
+  const { submitted, merges } = await stuckMerge();
+  expect((await ownerNotices()).at(-1)).toContain("回复“继续”，就会重新合并");
+  const resume = async (context: string) => call("sa", home, context, "requirement.resume", { requirementId: submitted.saved.id });
+  await expect(resume(await ownerText("Forged", true))).rejects.toThrow("project_owner_message_required");
+  expect(await resume(await ownerText("继续"))).toMatchObject({ ok: true });
+  await ledger.sweep();
+  const [merge] = await merges();
+  expect(merge).toMatchObject({ status: "working", attempts: 1, round: 2 });
+  await reply(merge!, "complete", "集成结果：通过");
+  await ledger.sweep();
+  expect(await merges()).toMatchObject([{ status: "done" }]);
+  expect(git.finish).toHaveBeenCalledTimes(2);
+  expect(await store.db.get("SELECT 1 FROM sa2_cards WHERE state='pending'")).toBeUndefined();
+});
+
+it("replaces a stuck merge when the owner approves a new one", async () => {
+  const { task, merges } = await stuckMerge();
+  await call("sa", home, await ownerText("Merge it again"), "merge.request", { taskIds: [task.id] });
+  expect(await merges()).toMatchObject([{ status: "needs_decision" }]);
+  await decide(true);
+  expect(await merges()).toMatchObject([{ status: "cancelled" }, { status: "queued" }]);
+});
+
+it("ends a stuck merge when its work is returned, and tells the merge what was approved in the end", async () => {
+  const { submitted, task, merges } = await stuckMerge();
+  await submitted.planning("task.rework", { expectedRevision: (await state(submitted.context)).revision, taskId: task.id,
+    title: "Mode is beta", goal: "Set the mode to beta", acceptance: "The file says beta" });
+  expect(await merges()).toMatchObject([{ status: "cancelled" }]);
+  await call("sa", home, await ownerText("Continue"), "requirement.resume", { requirementId: submitted.saved.id }).catch(() => undefined);
+  expect(await merges()).toMatchObject([{ status: "cancelled" }]);
+  await ledger.sweep();
+  await reply((await state(submitted.context)).tasks[0]!, "complete", "Now beta");
+  await ledger.sweep();
+  await call("sa", home, await ownerText("Merge it"), "merge.request", { taskIds: [task.id] });
+  await decide(true);
+  await ledger.sweep();
+  const merge = (await merges())[1]!;
+  expect(merge.title).toBe("合并：Mode is beta");
+  const sent = await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [merge.inputMessageId!]);
+  expect(sent?.blocks_json).toContain("目标：Set the mode to beta");
+  expect(sent?.blocks_json).toContain("其他内容一律保持原样");
+});
+
 it("returns work to the same task and conversation, limits returns, and resets the limit on new owner words", async () => {
   const { submitted, task } = await finishedWrite();
   await call("sa", home, await ownerText("Merge it"), "merge.request", { taskIds: [task.id] });
@@ -631,6 +688,26 @@ it("reminds a router whose turn ended without progress, then tells the owner onc
   await ledger.sweep();
   expect(await latestInput("planner", conversation)).not.toBe(stalled);
   expect((await state(submitted.context)).requirements[0]).toMatchObject({ status: "planning" });
+});
+
+it("does not let a stopped requirement hold up the questions of the next one", async () => {
+  const first = await submit("Stops");
+  const second = await submit("Goes on");
+  const ask = await second.clarify();
+  await ask("Which colour?");
+  const asked = async () => (await ownerNotices()).filter(text => text.includes("Which colour?")).length;
+  await ledger.sweep();
+  expect(await asked()).toBe(0);
+  const conversation = first.saved.planningConversationId!;
+  for (let turn = 0; turn < 4; turn++) {
+    const input = await latestInput("planner", conversation);
+    await store.acknowledgeDelivery("planner", input);
+    await store.publishBotMessage("planner", { conversationId: conversation, replyTo: input, status: "complete", blocks: [{ type: "text", text: "I will do it" }] });
+    await ledger.sweep();
+  }
+  expect((await ownerNotices()).filter(text => text.includes("停住了"))).toHaveLength(1);
+  await ledger.sweep();
+  expect(await asked()).toBe(1);
 });
 
 it("asks for the answer instead of waking a requirement that waits for its owner", async () => {

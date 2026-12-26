@@ -12,5 +12,6 @@ export function projectActionError(reason: unknown): string {
   if (reason instanceof HubHttpError && reason.code === "project_roles_conflict") return t("设置刚刚在别处改过，已读取最新内容，请再确认一次。");
   if (reason instanceof HubHttpError && reason.code === "project_roles_not_set") return t("请先为工程岗位选择引擎和模型。");
   if (reason instanceof HubHttpError && reason.code === "project_human_decision_required") return t("这项设置只能由你本人在已配对的桌面或手机 App 中修改。");
+  if (reason instanceof HubHttpError && reason.code === "project_bots_deleted") return t("这个工程的内置 Bot 已被删除，不能再恢复。历史对话和文件都还在。");
   return t("操作未确认。请检查连接，再重试原操作。");
 }
