@@ -166,7 +166,7 @@ describe("project list", () => {
     await click(container.querySelector(".prj-more")!);
     await click(button("归档", dom.document.querySelector('[role="group"][aria-label="工程操作"]')!)!);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(container.querySelector(".prj-error")?.textContent).toContain("未能更新工程");
+    expect(container.querySelector(".prj-error")?.textContent).toContain("操作未确认");
     expect(dom.document.querySelector('[role="group"][aria-label="工程操作"]')).toBeNull();
 
     await act(async () => { root!.unmount(); root = undefined; });

@@ -20,7 +20,7 @@ async function pair(page: Page, hub: HubServer) {
 async function openSettings(page: Page, chat: string, name: string) {
   if (page.viewportSize()!.width <= 760) {
     await mobileHome(page).getByRole("navigation").getByRole("button", { name: "Bot", exact: true }).click();
-    await mobileHome(page).getByRole("button", { name: `${name} 的 Bot 设置`, exact: true }).click();
+    await mobileHome(page).getByRole("button", { name: `设置 ${name}`, exact: true }).click();
   } else {
     await openHistoryChat(page, chat);
     await openBotSettings(page);
