@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-export const PROJECT_REVIEW_TIMEOUT_MS = 120_000;
+// Usually 10 to 20 seconds, but almost two minutes were seen on a busy computer.
+export const PROJECT_REVIEW_TIMEOUT_MS = 300_000;
 export const GUARDIAN_MAX_PROMPT_BYTES = 48 * 1024;
 
 export const guardianRiskLevelSchema = z.enum(["low", "medium", "high", "critical"]);

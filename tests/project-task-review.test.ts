@@ -298,11 +298,28 @@ it.each(["before review", "during review"])("lets the owner decide %s", async wh
   expect(await store.db.get("SELECT COUNT(*) AS total FROM action_deliveries")).toEqual({ total: 1 });
 });
 
-it("expires the review and never uses a late verdict", async () => {
+it("asks the owner when no answer came in time, and never uses one that comes afterwards", async () => {
   await review();
+  const answer = response;
+  response = { ...answer, status: "pending" };
+  expect(await review(undefined, 100 + PROJECT_REVIEW_TIMEOUT_MS)).toEqual({ state: "pending" });
   expect(await review(undefined, 101 + PROJECT_REVIEW_TIMEOUT_MS)).toMatchObject({ state: "owner", reason: expect.stringContaining("timed out") });
+  response = answer;
   expect(await review()).toMatchObject({ state: "owner" });
-  expect(waitHandoff).not.toHaveBeenCalled();
+  expect(await store.pendingActions(task.botId)).toEqual([]);
+});
+
+it("does not ask again when the time is over and the request never went out", async () => {
+  await review();
+  waitHandoff.mockRejectedValueOnce(new HubError("agent_handoff_not_found", 404));
+  expect(await review(undefined, 101 + PROJECT_REVIEW_TIMEOUT_MS)).toMatchObject({ state: "owner", reason: expect.stringContaining("timed out") });
+  expect(handoff).toHaveBeenCalledTimes(1);
+});
+
+it("uses an answer that is there, even when it is read after the time limit", async () => {
+  await review();
+  expect(await review(undefined, 101 + PROJECT_REVIEW_TIMEOUT_MS)).toMatchObject({ state: "pending" });
+  expect(await store.pendingActions(task.botId)).toHaveLength(1);
 });
 
 it("does not trust a completed verdict when reviewer activity cannot be verified", async () => {

@@ -227,7 +227,8 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
   };
   if (saved.state === "allow_queued" || saved.state === "reconciling") return deliverQueued();
   if (saved.state !== "pending_review") return outcome(saved);
-  if (now - saved.startedAt > PROJECT_REVIEW_TIMEOUT_MS) return defer("The approval Bot timed out.");
+  const overdue = now - saved.startedAt > PROJECT_REVIEW_TIMEOUT_MS;
+  const timedOut = "The approval Bot timed out.";
 
   const guard = async () => {
     const card = (await current())?.state === "pending_review" && await liveTaskDecisionCardInTransaction(store, saved, stateDir);
@@ -252,6 +253,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
       response = await messages.waitHandoff(owner, project.conversationId, identity, guardHandoff, true);
     } catch (error) {
       if (!(error instanceof HubError && error.code === "agent_handoff_not_found")) throw error;
+      if (overdue) return defer(timedOut);
       const worker = await db.serial(() => resolveWorkerSnapshot(store, owner, task.botId, stateDir));
       if (!worker || worker.digest !== saved.workerDigest || !card.evidence || card.evidence.secretDetected) return defer(stale);
       const prompt = taskPrompt(input, saved.task.worktree, worker.permission, worker.engine, card.evidence);
@@ -259,7 +261,8 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
       return await requestReview(prompt.text);
     }
     if (response.attention) return defer("The approval Bot itself needs an owner decision.");
-    if (response.status === "pending") return pending;
+    // An answer that arrived counts, even when it is read late.
+    if (response.status === "pending") return overdue ? defer(timedOut) : pending;
     const checked = await inspectHandoffActivity(store, owner, project.conversationId, project.botId, saved.reviewRequestId, messages, guardHandoff, saved.reviewerId);
     if (!checked.ok) return defer(checked.reason);
     const parsed = response.status === "completed" && !response.truncated ? parseProjectVerdict(response.text) : undefined;
