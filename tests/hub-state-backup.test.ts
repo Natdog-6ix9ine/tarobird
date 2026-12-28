@@ -332,7 +332,7 @@ it("preserves schema-24 assistance receipts, parent session and remaining allowa
     }; } finally { await db.close(); }
   };
   const expected = await readLedger(source), original = await readFile(path.join(source, "hub.sqlite"));
-  expect(expected.schema).toEqual({ value: "29" });
+  expect(expected.schema).toEqual({ value: "30" });
   await backupHubState(source, bundle);
   expect(await readFile(path.join(source, "hub.sqlite"))).toEqual(original);
   await hideSource();

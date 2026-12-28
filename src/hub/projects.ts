@@ -12,6 +12,7 @@ import {
 import { replaceBotPersona, withBotInstructions, writeBotInstructions } from "../runtime/bot-instructions.js";
 import { defaultPermission } from "../state/permission-options.js";
 import { readValidatedConfigFile, type InstanceEngine } from "../state/instance-config.js";
+import { assistantBotId } from "./assistant-identity.js";
 import type { BotManager } from "./bot-manager.js";
 import { REVIEWER_BOT_PERSONA } from "./guardian-policy.js";
 import { resolveInteractiveDecisionDeviceInTransaction } from "./local-controller.js";
@@ -34,7 +35,6 @@ const ROLE_DEFS = [
   { role: "planning", requestId: "planning_", name: () => "规划" },
   { role: "requirement", requestId: "requirement_", name: () => "需求" },
   { role: "executor", requestId: "executor_", name: () => "通用执行" },
-  { role: "creator", requestId: "creator_", name: () => "创建" },
 ] as const;
 
 export const projectPermission = (role: ProjectBotRole, engine: InstanceEngine) =>
@@ -155,11 +155,10 @@ export class Projects {
     }
     if (new Set(folders.map(folder => process.platform === "win32" ? folder.toLowerCase() : folder)).size !== folders.length) throw new HubError("project_duplicate_folder", 400);
 
-    const effective = (post: Exclude<ProjectBotRole, "creator">) => tweaks[post] ?? defaults.posts[post];
-    const executor = effective("executor");
+    const effective = (post: ProjectBotRole) => tweaks[post] ?? defaults.posts[post];
     const requested: Record<ProjectBotRole, ProjectRoleSettings> = {
       sa: effective("sa"), reviewer: effective("reviewer"), planning: effective("planning"),
-      requirement: effective("requirement"), executor, creator: executor,
+      requirement: effective("requirement"), executor: effective("executor"),
     };
     const catalogs: Partial<Record<InstanceEngine, EngineCatalog>> = {};
     const checked = await createRoleSettingsCheck(manager.engineCatalog ? {
@@ -194,8 +193,8 @@ export class Projects {
       return settled.map(result => (result as PromiseFulfilledResult<{ id: string }>).value);
     };
     const created = manager.runCreationBatch ? await manager.runCreationBatch(createAll) : await createAll();
-    const [bot, reviewer, rolePlanning, roleRequirement, roleExecutor, roleCreator] = created;
-    const roleBots = { planning: rolePlanning!, requirement: roleRequirement!, executor: roleExecutor!, creator: roleCreator! };
+    const [bot, reviewer, rolePlanning, roleRequirement, roleExecutor] = created;
+    const roleBots = { planning: rolePlanning!, requirement: roleRequirement!, executor: roleExecutor! };
     const personas = projectFrameworkPersonas();
     const instructions = new Map<string, string>();
     instructions.set(bot!.id, personas.sa);
@@ -203,7 +202,6 @@ export class Projects {
     instructions.set(roleBots.planning.id, personas.planning);
     instructions.set(roleBots.requirement.id, personas.requirement);
     instructions.set(roleBots.executor.id, personas.executor);
-    instructions.set(roleBots.creator.id, personas.creator);
     await Promise.all([...instructions].map(([botId, persona]) =>
       withBotInstructions(path.join(hostRoot, "bots", botId), async (file, document) => {
         if (!document.trim()) await writeBotInstructions(file, replaceBotPersona(document, persona));
@@ -223,7 +221,7 @@ export class Projects {
       const project = projectSchema.parse({ id, name: input.name, engine: resolved.sa.engine, folders, memory, botId: bot!.id,
         conversationId: conversation.id, createdAt: Date.now(), pinned: false, archived: false, autoExecute: true, policyGeneration: 1,
         framework: PROJECT_FRAMEWORK,
-        roles: { planning: roleBots.planning.id, requirement: roleBots.requirement.id, executor: roleBots.executor.id, creator: roleBots.creator.id },
+        roles: { planning: roleBots.planning.id, requirement: roleBots.requirement.id, executor: roleBots.executor.id },
         workers: [{ id: reviewer!.id, name: "审批员", approval: false }],
         reviewerId: reviewer!.id, tweaks: checkedTweaks, ...approvalFields });
       await this.store.db.run("INSERT INTO meta(key,value) VALUES(?,?)", [key, JSON.stringify(project)]);
@@ -247,7 +245,7 @@ export class Projects {
   }
 
   private async reusableInTransaction(owner: string, project: Project, includeLoans = false, requestedId?: string) {
-    const reserved = new Set<string>();
+    const reserved = new Set<string>([assistantBotId(owner)]);
     const loans = new Map<string, NonNullable<ProjectWorker["loan"]>>();
     for (const item of await workflowProjects(this.store, owner)) {
       reserved.add(item.botId);

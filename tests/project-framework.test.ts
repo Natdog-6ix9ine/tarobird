@@ -82,7 +82,7 @@ const createProject = (input: CreateProject, defaults: ProjectRoleDefaults | nul
   manager: BotManager = hub!["botManager"]!) => hub!.projects.create("owner", input, defaults, manager, guard);
 
 it("shares the project Bot role and locked engine contract", () => {
-  expect(PROJECT_BOT_ROLES).toEqual(["sa", "reviewer", "planning", "requirement", "executor", "creator"]);
+  expect(PROJECT_BOT_ROLES).toEqual(["sa", "reviewer", "planning", "requirement", "executor"]);
   expect(PROJECT_LOCKED_ENGINES).toEqual(["deepseek", "claude"]);
   for (const role of ["sa", "reviewer", "planning", "requirement"] as const) {
     expect(projectRoleAllowsEngine(role, "deepseek")).toBe(true);
@@ -91,7 +91,6 @@ it("shares the project Bot role and locked engine contract", () => {
   }
   for (const engine of ["codex", "claude", "kimi", "deepseek", "antigravity", "pi", "omp"]) {
     expect(projectRoleAllowsEngine("executor", engine)).toBe(true);
-    expect(projectRoleAllowsEngine("creator", engine)).toBe(true);
   }
   const parsed = createProjectSchema.parse({
     requestId: "contract", name: "Contract", folders: [workspace], tweaks: { executor: { engine: "codex" } },
@@ -124,7 +123,6 @@ it("creates a source framework project with deepseek built-in Bots, roles and Ch
     planning: botIdFor("owner", `planning_${projectId}`),
     requirement: botIdFor("owner", `requirement_${projectId}`),
     executor: botIdFor("owner", `executor_${projectId}`),
-    creator: botIdFor("owner", `creator_${projectId}`),
   });
   // Only the reviewer is a workflow worker; role Bots live in `roles`, not `workers`.
   expect(project.workers).toEqual([{ id: project.reviewerId, name: "审批员", approval: false }]);
@@ -133,7 +131,7 @@ it("creates a source framework project with deepseek built-in Bots, roles and Ch
   expect(catalogCalls.filter(call => call.id === "deepseek")[0]!.request).toMatchObject({ refresh: true, patient: true });
 
   const bots = await hub!.store.bots("owner");
-  expect(bots).toHaveLength(6);
+  expect(bots).toHaveLength(5);
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   const expected = new Map<string, string>([
     [project.botId, `${project.name} · SuperAgent`],
@@ -141,17 +139,16 @@ it("creates a source framework project with deepseek built-in Bots, roles and Ch
     [project.roles!.planning, "规划"],
     [project.roles!.requirement, "需求"],
     [project.roles!.executor, "通用执行"],
-    [project.roles!.creator, "创建"],
   ]);
   for (const [id, name] of expected) {
     expect(byId.get(id)).toMatchObject({ name, engine: "deepseek", model: "natdog/deepseek-v4.1-flash" });
   }
   const permissions = await hub!.store.db.all<{ specification_json: string }>("SELECT specification_json FROM managed_bots");
-  expect(permissions).toHaveLength(6);
+  expect(permissions).toHaveLength(5);
   expect(permissions.map(row => JSON.parse(row.specification_json).permission).sort()).toEqual(
-    ["bypass", "normal", "normal", "normal", "normal", "normal"],
+    ["bypass", "normal", "normal", "normal", "normal"],
   );
-  for (const role of ["sa", "planning", "requirement", "executor", "creator"] as const) {
+  for (const role of ["sa", "planning", "requirement", "executor"] as const) {
     const persona = PROJECT_FRAMEWORK_PERSONAS[role];
     const botId = role === "sa" ? project.botId : project.roles![role];
     expect(await readFile(botInstructionsPath(path.join(stateDir, "bots", botId)), "utf8")).toContain(persona);
@@ -169,31 +166,29 @@ it("creates a source framework project with deepseek built-in Bots, roles and Ch
   expect(PROJECT_FRAMEWORK_PERSONAS.executor).toContain("验收标准");
   expect(PROJECT_FRAMEWORK_PERSONAS.executor).not.toContain("绝不合并、推送");
   expect(PROJECT_FRAMEWORK_PERSONAS.executor).not.toContain("sandbox_permissions");
-  expect(PROJECT_FRAMEWORK_PERSONAS.creator).toContain("绝不直接创建");
-  expect(PROJECT_FRAMEWORK_PERSONAS.creator).not.toContain('"engine":"deepseek"');
 
   // Retrying the same request returns the stored project unchanged and reads nothing more.
   const beforeRetry = catalogCalls.length;
   const retried = await createProject(request("roles_project"));
   expect(retried).toEqual(project);
   expect(catalogCalls).toHaveLength(beforeRetry);
-  expect(await hub!.store.bots("owner")).toHaveLength(6);
+  expect(await hub!.store.bots("owner")).toHaveLength(5);
   // Reusing a requestId with other tweaks is a conflict, not a silent retry.
   await expect(createProject(request("roles_project", "Framework", {
     executor: { engine: "codex", model: "", effort: "" },
   }))).rejects.toMatchObject({ code: "idempotency_conflict", status: 409 });
-  expect(await hub!.store.bots("owner")).toHaveLength(6);
+  expect(await hub!.store.bots("owner")).toHaveLength(5);
 });
 
-it("creates a Claude project with six Claude Bots, role permissions and Claude personas", async () => {
+it("creates a Claude project with five Claude Bots, role permissions and Claude personas", async () => {
   const project = await createProject(request("claude_project", "Claude Project"), projectDefaults("claude"));
   const bots = await hub!.store.bots("owner");
-  expect(bots).toHaveLength(6);
+  expect(bots).toHaveLength(5);
   for (const bot of bots) expect(bot).toMatchObject({ engine: "claude", model: "" });
   expect(catalogCalls).toEqual([]);
   const rolePermissions = await Promise.all([
     ["sa", project.botId], ["reviewer", project.reviewerId!], ["planning", project.roles!.planning],
-    ["requirement", project.roles!.requirement], ["executor", project.roles!.executor], ["creator", project.roles!.creator],
+    ["requirement", project.roles!.requirement], ["executor", project.roles!.executor],
   ].map(async ([role, id]) => [role, (await hub!.store.db.get<{ specification_json: string }>(
     "SELECT specification_json FROM managed_bots WHERE bot_id=?", [id],
   ))!.specification_json]));
@@ -205,11 +200,8 @@ it("creates a Claude project with six Claude Bots, role permissions and Claude p
     expect(spec.permission).toBe(role === "sa" ? "bypass" : role === "executor" ? "claude-accept-edits" : "normal");
   }
   const personas = projectFrameworkPersonas();
-  expect(personas.creator).not.toContain('"engine":"claude"');
-  expect(personas.creator).toContain("包含 name、engine、model、effort、permission、persona");
   expect(personas.executor).not.toContain("运行命令需要批准");
   expect(await readFile(botInstructionsPath(path.join(stateDir, "bots", project.roles!.executor)), "utf8")).toContain(personas.executor);
-  expect(await readFile(botInstructionsPath(path.join(stateDir, "bots", project.roles!.creator)), "utf8")).toContain(personas.creator);
 });
 
 it("creates mixed engines from defaults and per-post tweaks and reads each needed catalogue once", async () => {
@@ -227,7 +219,6 @@ it("creates mixed engines from defaults and per-post tweaks and reads each neede
   expect(byId.get(project.roles!.planning)).toMatchObject({ engine: "claude", model: "claude-opus-5-5[1m]", effort: "high" });
   expect(byId.get(project.roles!.requirement)).toMatchObject({ engine: "claude", model: "" });
   expect(byId.get(project.roles!.executor)).toMatchObject({ engine: "codex", model: "" });
-  expect(byId.get(project.roles!.creator)).toMatchObject({ engine: "codex", model: "" });
   expect(project.tweaks).toEqual({
     planning: { engine: "claude", model: "claude-opus-5-5[1m]", effort: "high" },
     executor: { engine: "codex", model: "", effort: "" },
@@ -243,15 +234,13 @@ it("creates mixed engines from defaults and per-post tweaks and reads each neede
   expect(catalogCalls.filter(call => call.id === "codex")).toHaveLength(0);
   const permissions = await Promise.all(Object.entries({
     sa: project.botId, reviewer: project.reviewerId!, planning: project.roles!.planning,
-    requirement: project.roles!.requirement, executor: project.roles!.executor, creator: project.roles!.creator,
+    requirement: project.roles!.requirement, executor: project.roles!.executor,
   }).map(async ([role, id]) => [role, JSON.parse((await hub!.store.db.get<{ specification_json: string }>(
     "SELECT specification_json FROM managed_bots WHERE bot_id=?", [id],
   ))!.specification_json).permission]));
   expect(Object.fromEntries(permissions)).toEqual({
-    sa: "bypass", reviewer: "normal", planning: "normal", requirement: "normal", executor: "normal", creator: "normal",
+    sa: "bypass", reviewer: "normal", planning: "normal", requirement: "normal", executor: "normal",
   });
-  const creatorPersona = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.roles!.creator)), "utf8");
-  expect(creatorPersona).not.toContain('"engine":"codex"');
   const executorPersona = await readFile(botInstructionsPath(path.join(stateDir, "bots", project.roles!.executor)), "utf8");
   expect(executorPersona).not.toContain("申请在沙箱外把同一条命令原样重跑一次");
   expect(executorPersona).not.toContain("sandbox_permissions");
@@ -268,7 +257,7 @@ it("keeps approval off without an approval Bot binding but still creates the bui
   expect(project.reviewerId).toBe(botIdFor("owner", `reviewer_${project.id}`));
   expect(project.workers).toEqual([{ id: project.reviewerId, name: "审批员", approval: false }]);
   expect(project.tweaks).toEqual({ approval: { mode: "off", policy: "" } });
-  expect(await hub!.store.bots("owner")).toHaveLength(6);
+  expect(await hub!.store.bots("owner")).toHaveLength(5);
   expect((await hub!.store.bots("owner")).some(bot => bot.id === project.reviewerId)).toBe(true);
   await expect(createProject(request("approval_off", "Approval Off", {
     approval: { mode: "off", policy: "changed" },
@@ -295,7 +284,7 @@ it("refuses codex as SuperAgent before creating anything", async () => {
     sa: { engine: "codex", model: "", effort: "" },
   }), projectDefaults("claude"))).rejects.toMatchObject({ code: "project_role_engine_unsupported", status: 409 });
   expect(await hub!.store.bots("owner")).toEqual([]);
-  // Creator is not locked, but SA and reviewer still must be deepseek or claude.
+  // The executor is not locked, but SA and reviewer still must be deepseek or claude.
   await expect(createProject(request("kimi_reviewer", "Kimi Reviewer", {
     reviewer: { engine: "kimi", model: "", effort: "" },
   }), projectDefaults("claude"))).rejects.toMatchObject({ code: "project_role_engine_unsupported", status: 409 });
@@ -305,7 +294,7 @@ it("refuses codex as SuperAgent before creating anything", async () => {
   expect(await hub!.store.bots("owner")).toEqual([]);
 });
 
-it("allows codex as executor with the normal permission and uses its settings for the creator", async () => {
+it("allows codex as executor with the normal permission", async () => {
   const project = await createProject(request("codex_executor", "Codex Executor", {
     executor: { engine: "codex", model: "", effort: "high" },
   }), projectDefaults("claude"));
@@ -313,10 +302,6 @@ it("allows codex as executor with the normal permission and uses its settings fo
     "SELECT specification_json FROM managed_bots WHERE bot_id=?", [project.roles!.executor],
   );
   expect(JSON.parse(executor!.specification_json)).toMatchObject({ engine: "codex", model: "", effort: "high", permission: "normal" });
-  const creator = await hub!.store.db.get<{ specification_json: string }>(
-    "SELECT specification_json FROM managed_bots WHERE bot_id=?", [project.roles!.creator],
-  );
-  expect(JSON.parse(creator!.specification_json)).toMatchObject({ engine: "codex", model: "", effort: "high", permission: "normal" });
 });
 
 it("validates catalogue and explicit models before creating anything", async () => {
@@ -348,7 +333,7 @@ it("validates catalogue and explicit models before creating anything", async () 
 
 it("resumes an interrupted creation at every Bot step without duplicates", async () => {
   const manager = hub!["botManager"]!;
-  for (const [index, cut] of [1, 2, 3, 4, 5, 6].entries()) {
+  for (const [index, cut] of [1, 2, 3, 4, 5].entries()) {
     const input = request(`interrupted_${cut}`, `Cut ${cut}`);
     const original = manager.create.bind(manager);
     let calls = 0, interrupted = false;
@@ -362,9 +347,8 @@ it("resumes an interrupted creation at every Bot step without duplicates", async
     const project = await createProject(input);
     expect(project.framework).toBe("source-v1");
     expect(project.roles?.planning).toBeTruthy();
-    expect(await hub!.store.bots("owner")).toHaveLength((index + 1) * 6);
+    expect(await hub!.store.bots("owner")).toHaveLength((index + 1) * 5);
     expect((await hub!.store.bots("owner")).filter(bot => bot.name === "规划")).toHaveLength(index + 1);
-    expect((await hub!.store.bots("owner")).filter(bot => bot.name === "创建")).toHaveLength(index + 1);
   }
 }, 30_000);
 
@@ -392,7 +376,7 @@ it("keeps the same project when the defaults changed and rejects another request
   const before = catalogCalls.length;
   expect(await createProject(input, projectDefaults("claude"))).toEqual(project);
   expect(catalogCalls).toHaveLength(before);
-  expect(await hub!.store.bots("owner")).toHaveLength(6);
+  expect(await hub!.store.bots("owner")).toHaveLength(5);
   await expect(createProject(request("stable_request", "Changed"), projectDefaults()))
     .rejects.toMatchObject({ code: "idempotency_conflict", status: 409 });
   const otherFolder = path.join(root, "other");
@@ -416,7 +400,7 @@ it("does not offer role Bots or the built-in reviewer for reuse or lending in ot
     source.reviewerId!,
     target.reviewerId!,
   ];
-  expect(new Set(roleIds).size).toBe(10);
+  expect(new Set(roleIds).size).toBe(8);
 
   const reusable = await hub!.projects.reusable("owner", target.id, guard);
   expect(reusable.map(item => item.id)).toContain(general.id);
@@ -521,7 +505,7 @@ it("reads one catalogue per engine and creates Bots concurrently with a delayed 
   await createProject(request("delayed_manager", "Delayed"), projectDefaults(), fake as never);
   const elapsed = performance.now() - started;
   expect(reads).toEqual(["deepseek"]);
-  expect(maxActive).toBe(6);
+  expect(maxActive).toBe(5);
   console.info(`delayed manager measurement: catalogue reads=${reads.length}, max concurrent creations=${maxActive}, elapsed=${Math.round(elapsed)}ms (sequential lower bound ${120 + 6 * 60}ms)`);
 });
 
@@ -543,7 +527,6 @@ it("sends task rules and the creator example from the current settings instead o
   expect(PROJECT_FRAMEWORK_PERSONAS.executor).not.toContain(deepseek);
   expect(PROJECT_FRAMEWORK_PERSONAS.executor).not.toContain("sandbox_permissions");
   expect(PROJECT_FRAMEWORK_PERSONAS.executor).not.toContain("运行命令需要批准");
-  expect(PROJECT_FRAMEWORK_PERSONAS.creator).not.toContain('"engine"');
   expect(projectCreatorExample("codex", "gpt-6-astra")).toContain('"engine":"codex","model":"gpt-6-astra"');
   expect(projectCreatorExample("claude", "")).toContain('"engine":"claude","model":""');
 });

@@ -659,7 +659,7 @@ describe("Hub Agent Bus workspaces", () => {
   });
 
   it("marks the database as schema 29 so an older Hub refuses it instead of misreading run inputs", async () => {
-    expect(await hub.store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
+    expect(await hub.store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "30" });
     // A runtime package declaring the previous range cannot open this state.
     const old = path.join(root, "old-runtime");
     await rm(old, { recursive: true, force: true });

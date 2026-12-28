@@ -51,11 +51,14 @@ import { ProjectRoles, readProjectRoleDefaults } from "./project-roles.js";
 import { createRoleSettingsCheck } from "./project-role-check.js";
 import { BotRoleApplier } from "./bot-role-applier.js";
 import { projectRolesCommandSchema } from "../client-protocol/project-roles.js";
+import { ASSISTANT_REQUEST_ID, assistantCommandSchema } from "../client-protocol/assistant.js";
+import { Assistant, ASSISTANT_MESSAGE_PREFIX } from "./assistant.js";
 import { LEDGER_MESSAGE_PREFIX, ProjectLedger, type LedgerTaskCard } from "./project-ledger.js";
 import { projectLedgerGit } from "./project-ledger-git.js";
 import { reviewTaskCard, type TaskReviewResult } from "./project-task-review.js";
 import { projectRouterRequestSchema } from "../client-protocol/project-ledger.js";
-import { PROJECTS_CAPABILITY, PROJECT_HUMAN_DECISION_ERROR, createProjectSchema, projectEditSchema, projectBotCommandSchema } from "../client-protocol/projects.js";
+import { PROJECTS_CAPABILITY, PROJECT_HUMAN_DECISION_ERROR, createProjectSchema, projectEditSchema, projectBotCommandSchema, type CreateProject, type Project } from "../client-protocol/projects.js";
+import type { ProjectRoleSettings } from "../client-protocol/project-role-settings.js";
 import { STEER_CALL_TIMEOUT_MS, STEER_RECONCILE_TIMEOUT_MS, STEER_STATUS_TIMEOUT_MS, botMessageSteeringProofTarget } from "./bot-message-steering.js";
 import { BOT_MESSAGE_STEER_CAPABILITY, botMessageSteeringCommandSchema } from "../client-protocol/bot-message-delivery.js";
 import { HubAgentBuses } from "./agent-bus.js";
@@ -180,7 +183,7 @@ import { HubAttachments } from "./attachments.js";
 import { HubAuth, hashSecret, parsePublicKey, type AuthSession } from "./auth.js";
 import { assertSafeBind, isLocalNetworkAddress, isLoopback, isTailscaleAddress, NATIVE_ORIGINS, type ListenerExposure } from "./network.js";
 import { generatedFile } from "./generated-files.js";
-import { HubError, HubStore, newId } from "./store.js";
+import { HubError, HubStore, newId, type TransactionGuard } from "./store.js";
 import { NOTIFICATION_OPTION_KEYS, notificationPreferencesSchema, pushSubscriptionSchema, pushRotationSchema } from "../client-protocol/push.js";
 import { allowedApnsTopics, assertApnsTopicAllowed, createPushSender, validatePushDestination, type PushConfig } from "./push/providers.js";
 import { PushWorker } from "./push/worker.js";
@@ -319,6 +322,7 @@ export class HubServer {
   private readonly connections = new Set<Socket>();
   private botManager?: BotManager;
   private projectRoles?: ProjectRoles;
+  private assistant?: Assistant;
   private roleApplier?: BotRoleApplier;
   private hostDrainControl: Promise<void> = Promise.resolve();
   private hostDrainLease?: { id: string; expiresAt: number; timer: ReturnType<typeof setTimeout> };
@@ -974,9 +978,19 @@ export class HubServer {
             await running.broadcastConversation(conversation, client => client.conversationIds.has(id));
           },
         });
-        hub.projectRoles = new ProjectRoles({ store, check: createRoleSettingsCheck(hub.botManager), applier: hub.roleApplier });
+        const check = createRoleSettingsCheck(hub.botManager);
+        hub.projectRoles = new ProjectRoles({ store, check, applier: hub.roleApplier });
+        hub.assistant = new Assistant({
+          store, stateDir: options.stateDir, bots: hub.botManager, check, applier: hub.roleApplier, roles: hub.projectRoles,
+          createProject: (owner, input, guard) => running.createProject(owner, input, guard),
+          conversationCreated: (owner, conversation) => {
+            running.trackTask(running.broadcastConversation(conversation, client => client.session?.userId === owner, () => ({}), true));
+          },
+          cardsChanged: owner => running.notifyInboxChanged(owner),
+        });
         await hub.botManager.restore();
         hub.trackTask(hub.projectRoles.resume().catch(() => options.onWarning?.("project_roles_resume_failed")));
+        hub.trackTask(hub.assistant.resume().catch(() => options.onWarning?.("assistant_resume_failed")));
       }
       hub.pushWorker.start();
       hub.dispatch.start();
@@ -1075,8 +1089,20 @@ export class HubServer {
       host: messageHostId(this.auth.publicKey), store: this.store, messages: this.botMessages, stateDir: this.options.stateDir,
       deliver: botId => this.dispatchActions(botId), now: Date.now() });
   }
+  private async createProject(userId: string, input: CreateProject, guard: TransactionGuard): Promise<Project> {
+    if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
+    const defaults = await this.store.db.serial(() => readProjectRoleDefaults(this.store, userId));
+    const project = await this.projects.create(userId, input, defaults, this.botManager, guard);
+    if (defaults) await this.projectRoles?.projectCreated(userId, project.id, defaults);
+    const conversation = await this.store.conversationForMember(userId, project.conversationId);
+    await this.broadcastConversation(conversation, client => client.session?.userId === userId, () => ({}), true);
+    return project;
+  }
   private ledgerSweepAt = 0;
   private ledgerSweeping = 0;
+  private async recordBotSettings(userId: string, botId: string, settings: ProjectRoleSettings): Promise<void> {
+    if (!await this.assistant?.recordBotSettings(userId, botId, settings)) await this.projectRoles?.recordBotSettings(userId, botId, settings);
+  }
   /** A long Git operation in one task must not hold up other work, so a slow
    * sweep may be overtaken. The ledger itself keeps each task single-flight. */
   private sweepLedger(): void {
@@ -1887,8 +1913,10 @@ export class HubServer {
         // The Host itself asked. Nothing is delivered to the Bot named on the card.
         if (actionValue?.cctb_lark !== "approval" || typeof actionValue.requestId !== "string"
           || actorRecord.role !== "owner" || !actorRecord.deviceId) throw new HubError("action_unavailable", 409);
-        ledgerDelivery = (await this.projectLedger.decideCardInTransaction({ cardId: message.id, requestId: actionValue.requestId,
-          allow: actionValue.decision === "allow_once", actor: actorRecord, events: retryEvents })).deliverTo;
+        const decision = { cardId: message.id, requestId: actionValue.requestId, allow: actionValue.decision === "allow_once", actor: actorRecord, events: retryEvents };
+        if (!message.id.startsWith(ASSISTANT_MESSAGE_PREFIX)) ledgerDelivery = (await this.projectLedger.decideCardInTransaction(decision)).deliverTo;
+        else if (this.assistant) await this.assistant.decideCardInTransaction(decision);
+        else throw new HubError("action_unavailable", 409);
         return;
       }
       const deliveryId = await this.store.enqueueActionInTransaction(userId, frame.clientActionId, canonicalFrame, message.authorId, frame.conversationId, {
@@ -1956,6 +1984,8 @@ export class HubServer {
       if (message.id.startsWith(LEDGER_MESSAGE_PREFIX)) {
         await this.store.audit("project.ledger_card_decided", deviceId ?? userId, { messageId: message.id });
         this.notifyInboxChanged(userId);
+        if (this.assistant && message.id.startsWith(ASSISTANT_MESSAGE_PREFIX))
+          this.trackTask(this.assistant.execute(message.id).catch(() => this.options.onWarning?.("assistant_card_failed")));
         if (ledgerDelivery) void this.dispatchActions(ledgerDelivery).catch(() => this.options.onWarning?.("action_dispatch_failed"));
       }
       return { alreadyExisted: false };
@@ -2520,7 +2550,10 @@ export class HubServer {
       const connection = this.bots.get(botId);
       if (!connection || connection.ws !== socket || !connection.ready || this.stopping
         || !await this.liveRunSource(botId, conversationId, contextMessageId, connection)) throw new HubError("bot_forbidden", 403);
-      return this.projectLedger.route(botId, conversationId, contextMessageId, request);
+      const assistant = await this.store.db.serial(() => this.store.db.get("SELECT 1 FROM managed_bots WHERE bot_id=? AND request_id=?", [botId, ASSISTANT_REQUEST_ID]));
+      if (!assistant) return this.projectLedger.route(botId, conversationId, contextMessageId, request);
+      if (!this.assistant) throw new HubError("project_router_forbidden", 403);
+      return this.assistant.route(botId, conversationId, contextMessageId, request);
     }
     if (method === "pi.session.authorize") {
       const input = z.object({ conversationId: idSchema, userId: idSchema }).strict().parse(params);
@@ -3293,20 +3326,23 @@ export class HubServer {
           { deviceId: session.deviceId, botProvenance: requestHasBotProvenance(req.headers, url, body) }));
         return;
       }
+      if (route === "/api/assistant" && (req.method === "GET" || req.method === "POST")) {
+        await requireOwner();
+        if (!this.assistant) throw new HubError("bot_creation_unavailable", 503);
+        if (req.method === "GET") { await reply(200, await this.assistant.state(userId, validateResourceInQueue)); return; }
+        const body = await this.jsonBody(req);
+        await reply(200, await this.assistant.command(userId, assistantCommandSchema.parse(body), validateResourceInQueue,
+          { deviceId: session.deviceId, botProvenance: requestHasBotProvenance(req.headers, url, body) }));
+        return;
+      }
       const projectRoute = /^\/api\/projects(?:\/(prj_[a-f0-9]{32})(\/bots)?)?$/.exec(route);
       if (projectRoute && (req.method === "GET" || req.method === "POST")) {
         await requireOwner();
         const projectId = projectRoute[1];
         if (!projectId) {
           if (req.method === "GET") { await reply(200, await this.projects.list(userId, validateResourceInQueue)); return; }
-          if (!this.botManager) throw new HubError("bot_creation_unavailable", 503);
           const input = createProjectSchema.parse(await this.jsonBody(req, 128 * 1024));
-          const defaults = await this.store.db.serial(() => readProjectRoleDefaults(this.store, userId));
-          const project = await this.projects.create(userId, input, defaults, this.botManager, validateResourceInQueue);
-          if (defaults) await this.projectRoles?.projectCreated(userId, project.id, defaults);
-          const conversation = await this.store.conversationForMember(userId, project.conversationId);
-          await this.broadcastConversation(conversation, client => client.session?.userId === userId, () => ({}), true);
-          await reply(201, project); return;
+          await reply(201, await this.createProject(userId, input, validateResourceInQueue)); return;
         }
         if (!projectRoute[2]) {
           await reply(200, req.method === "GET" ? await this.projects.get(userId, projectId, validateResourceInQueue)
@@ -4363,7 +4399,7 @@ export class HubServer {
           await this.store.botStatus(botId, { engine, model: value, effort }); await this.broadcastBotStatus(botId);
           if (req.method === "PUT") {
             await this.store.audit("bot.model_updated", session.deviceId, { botId, model: value, effort });
-            await this.projectRoles?.recordBotSettings(userId, botId, { engine, model: value, effort });
+            await this.recordBotSettings(userId, botId, { engine, model: value, effort });
           }
           await reply(200, result.settings);
         });
@@ -4387,7 +4423,7 @@ export class HubServer {
           await this.broadcastBotStatus(botId);
           if (req.method === "PUT") {
             await this.store.audit("bot.effort_updated", session.deviceId, { botId, effort: value });
-            await this.projectRoles?.recordBotSettings(userId, botId, { engine, model, effort: value });
+            await this.recordBotSettings(userId, botId, { engine, model, effort: value });
           }
           await reply(200, result.settings);
         });

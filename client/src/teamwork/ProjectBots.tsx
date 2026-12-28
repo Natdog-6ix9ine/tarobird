@@ -20,7 +20,6 @@ export function projectRoleTitle(role: ProjectBotRole): string {
     case "planning": return t("规划");
     case "requirement": return t("需求");
     case "executor": return t("通用执行");
-    case "creator": return t("创建");
     case "reviewer": return t("审批员");
   }
 }
@@ -31,13 +30,12 @@ export function projectRoleDescription(role: ProjectBotRole): string {
     case "planning": return t("拆分和派发任务");
     case "requirement": return t("逐个澄清问题");
     case "executor": return t("写代码、跑测试");
-    case "creator": return t("起草新 Bot");
     case "reviewer": return t("审核执行 Bot 的权限请求");
   }
 }
 
 /** All visible Bots of a project: the five posts first, then Bots added later.
- * The hidden creator Bot is never listed. `project.roles` holds the source-v1
+ * The creator Bot of an older project is never listed. `project.roles` holds the source-v1
  * role Bots; old projects without `roles` simply show the Bots they have. */
 export function projectBots(project: Project, bots: readonly Bot[]): ProjectBotEntry[] {
   const botById = new Map(bots.map(bot => [bot.id, bot]));

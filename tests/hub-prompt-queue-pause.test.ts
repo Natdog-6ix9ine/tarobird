@@ -111,7 +111,7 @@ describe('durable per-message queue pause (#104)', () => {
         await change({ type: 'pause', messageId: a.id });
         expect((await store.db.get<{
             value: string;
-        }>("SELECT value FROM meta WHERE key='schema_version'"))?.value).toBe('29');
+        }>("SELECT value FROM meta WHERE key='schema_version'"))?.value).toBe('30');
         const old = path.join(dir, 'old-runtime');
         await mkdir(old);
         await writeFile(path.join(old, 'package.json'), JSON.stringify({ tarobotHostUpdate: { format: 1, minHubSchema: 1, maxHubSchema: 24 } }));

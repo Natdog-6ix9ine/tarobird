@@ -132,7 +132,7 @@ it("starts empty, sets up once and refuses commands before setup", async () => {
   expect(result.history.map(entry => entry.target).sort()).toEqual(["executor", "planning", "requirement", "reviewer", "sa"]);
   expect(result.history.every(entry => entry.before === null && entry.project === undefined && entry.revertOf === undefined)).toBe(true);
   expect(checkCalls).toHaveLength(1);
-  expect(checkCalls[0]!.map(request => request.role)).toEqual(["sa", "planning", "requirement", "executor", "reviewer", "creator"]);
+  expect(checkCalls[0]!.map(request => request.role)).toEqual(["sa", "planning", "requirement", "executor", "reviewer"]);
   expect(await readProjectRoleDefaults(store, OWNER)).toEqual(result.defaults);
   await expectHubError(setup(ds("other")), "project_roles_conflict", 409);
   expect((await state()).revision).toBe(1);
@@ -186,7 +186,7 @@ it("updates the SA engine and conversation, and hands executor settings to the c
   const executorNext = claude("executor-model", "high");
   const afterExecutor = await run({ action: "default", revision: 2, post: "executor", settings: executorNext });
   expect(checkCalls).toHaveLength(1);
-  expect(checkCalls[0]!.map(request => request.role)).toEqual(["executor", "creator"]);
+  expect(checkCalls[0]!.map(request => request.role)).toEqual(["executor"]);
   const executorDesired = { ...executorNext, permission: "claude-accept-edits" };
   expect(applier.callsFor(botOf("p", "executor")).at(-1)!.desired).toEqual(executorDesired);
   expect(applier.callsFor(botOf("p", "creator")).at(-1)!.desired).toEqual(executorDesired);

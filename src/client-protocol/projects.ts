@@ -24,12 +24,12 @@ export const projectObserveSchema = z.strictObject({
   lastRunAt: z.number().int().nonnegative().optional(),
 });
 
-export const PROJECT_BOT_ROLES = ["sa", "reviewer", "planning", "requirement", "executor", "creator"] as const;
+export const PROJECT_BOT_ROLES = ["sa", "reviewer", "planning", "requirement", "executor"] as const;
 export type ProjectBotRole = (typeof PROJECT_BOT_ROLES)[number];
-/** Engines the Host can lock down; executor and creator may use any engine. */
+/** Engines the Host can lock down; the executor may use any engine. */
 export const PROJECT_LOCKED_ENGINES = ["deepseek", "claude"] as const;
 export const projectRoleAllowsEngine = (role: ProjectBotRole, engine: string): boolean =>
-  role === "executor" || role === "creator" || (PROJECT_LOCKED_ENGINES as readonly string[]).includes(engine);
+  role === "executor" || (PROJECT_LOCKED_ENGINES as readonly string[]).includes(engine);
 
 const directory = z.string().trim().min(1).max(4096);
 const workerSchema = z.strictObject({

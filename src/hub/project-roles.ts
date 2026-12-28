@@ -404,15 +404,13 @@ export class ProjectRoles {
   }
 
   private async checkPost(post: ProjectPost, settings: ProjectRoleSettings): Promise<ProjectRoleSettings> {
-    const requests: RoleSettingsRequest[] = [{ role: post, settings }];
-    if (post === "executor") requests.push({ role: "creator", settings });
-    const [resolved] = await this.checkSettings(requests);
+    const [resolved] = await this.checkSettings([{ role: post, settings }]);
     return resolved!;
   }
 
   private async prepare(command: ProjectRolesCommand, record: RoleRecord, projects: Project[]): Promise<Prepared> {
     if (command.action === "setup") {
-      const requests: RoleSettingsRequest[] = [...PROJECT_POSTS, "creator" as const].map(role => ({ role, settings: command.settings }));
+      const requests: RoleSettingsRequest[] = PROJECT_POSTS.map(role => ({ role, settings: command.settings }));
       const resolved = await this.checkSettings(requests);
       const posts = {} as ProjectRoleDefaults["posts"];
       PROJECT_POSTS.forEach((post, index) => { posts[post] = resolved[index]!; });

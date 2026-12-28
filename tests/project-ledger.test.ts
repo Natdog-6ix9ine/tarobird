@@ -10,6 +10,7 @@ import { projectCreatorExample, projectTaskRules } from "../src/hub/project-fram
 import { ProjectGitError } from "../src/hub/project-git.js";
 import { ledgerCard } from "../src/hub/project-ledger-cards.js";
 import type { ProjectLedgerGit } from "../src/hub/project-ledger-git.js";
+import { assistantBotId } from "../src/hub/assistant-identity.js";
 import { ProjectLedger, type ProjectLedgerOptions } from "../src/hub/project-ledger.js";
 import { HubStore } from "../src/hub/store.js";
 
@@ -718,6 +719,26 @@ it("asks for the answer instead of waking a requirement that waits for its owner
     .rejects.toMatchObject({ code: "project_requirement_state_conflict" });
 });
 
+it("lets the assistant draft a Bot in a hidden chat without the project folder, and says so when there is none", async () => {
+  await store.db.run("UPDATE meta SET value=json_remove(value,'$.roles.creator') WHERE key GLOB 'projects:v1:*'");
+  const assistant = assistantBotId("owner");
+  const submitted = await submit("New Bot");
+  await submitted.planning("spec.save", { spec: "A reviewer Bot" });
+  await submitted.planning("task.dispatch", { expectedRevision: (await state(submitted.context)).revision, tasks: [{ ...workItem("read"), kind: "create_bot" }] });
+  await ledger.sweep();
+  const current = async () => (await state(submitted.context)).tasks[0]!;
+  expect(await current()).toMatchObject({ status: "needs_decision", botId: assistant, result: expect.stringContaining("还没有设置助理") });
+
+  await store.db.run("INSERT INTO bots(id,name,secret_hash,engine,model,effort) VALUES(?,'助理','fixture','deepseek','','')", [assistant]);
+  await submitted.planning("task.rework", { expectedRevision: (await state(submitted.context)).revision, taskId: (await current()).id, goal: "Draft it", acceptance: "A draft" });
+  await ledger.sweep();
+  const task = await current();
+  expect(task).toMatchObject({ status: "working", botId: assistant });
+  const chat = await store.db.get<{ hidden: number; workspace_path: string | null }>("SELECT hidden,workspace_path FROM conversations WHERE id=?", [task.conversationId!]);
+  expect(chat!.hidden).toBe(1);
+  expect(chat!.workspace_path).not.toBe(root);
+});
+
 it("hands a finished Bot draft to the owner exactly once and retries a missing draft", async () => {
   const submitted = await submit("New Bot");
   await submitted.planning("spec.save", { spec: "A reviewer Bot" });
@@ -841,7 +862,7 @@ it("does not opt an old project into the ledger or bump its schema version", asy
   await expect(call("sa", home, input, "status")).rejects.toThrow("source_project_not_found");
   await ledger.sweep();
   expect(await latestInput("sa", home)).toBe(input);
-  expect(await store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
+  expect(await store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "30" });
   expect(await store.db.get("SELECT 1 FROM sa2_projects")).toBeUndefined();
 });
 

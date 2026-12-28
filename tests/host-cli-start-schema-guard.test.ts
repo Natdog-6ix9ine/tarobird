@@ -93,7 +93,7 @@ it("opens a v27 cross-host group without rebuilding it and adds the v28 remote d
 
   const db = await HubDatabase.open(directory);
   try {
-    expect(await db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
+    expect(await db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "30" });
     expect(await db.get("SELECT * FROM group_discussion_settings")).toEqual({
       group_id: "group", mode: "designated", order_json: '["remote"]', max_rounds: 3, updated_by: "owner", updated_at: 2,
     });

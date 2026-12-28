@@ -29,6 +29,7 @@ import { conversationExecutionSchema } from "../client-protocol/conversation-eng
 import { MAX_FRAME_BYTES, idSchema, blocksText, isSilentBotMessage, conversationOriginSchema, conversationSchema, eventSchema, messageSchema, type Block, type CardElement, type ClientFrame, type Conversation, type HubEvent, type Json, type Message } from "../client-protocol/index.js";
 import type { SnapshotFrame } from "../client-protocol/snapshot.js";
 import { enqueueEventPush } from "./push/model.js";
+import { assistantBotId } from "./assistant-identity.js";
 import { HubDatabase, type SqlValue } from "./database.js";
 import { clientReplayHeadSql, replayHeadSql } from "./event-history-sql.js";
 import { MessageActivityIndex, readConversationActivity, type MessageActivity } from "./message-activity.js";
@@ -259,6 +260,7 @@ export class HubStore {
       // A lost response can be retried; the tombstone also blocks replayed creates.
       if (bot.deleted_at) return { conversations: [], events: [] as HubEvent[] };
       if (bot.name !== expectedName) throw new HubError("bot_name_conflict", 409);
+      if (botId === assistantBotId(userId)) throw new HubError("assistant_bot_fixed", 409);
       // A project cannot work without its built-in Bots. Archive the project first.
       if (await this.db.get(`SELECT 1 FROM meta p WHERE p.key GLOB 'projects:v1:*' AND COALESCE(json_extract(p.value,'$.archived'),0)=0
         AND (? IN (json_extract(p.value,'$.botId'),json_extract(p.value,'$.executorId'),json_extract(p.value,'$.reviewerId'))

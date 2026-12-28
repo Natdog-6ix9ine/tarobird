@@ -1174,7 +1174,7 @@ it("fixes planner edge cases, plan idempotency, idle ask-mode probe suppression,
   expect(afterRevoke.grants).toEqual([]);
 
   // Database schema version is bumped to 29.
-  expect(await a.store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
+  expect(await a.store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "30" });
 });
 
 it.each([

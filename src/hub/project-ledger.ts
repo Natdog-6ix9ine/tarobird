@@ -12,6 +12,7 @@ import {
   type ProjectRouterRequest, type ProjectRouterRole, type ProjectTask, type Requirement, type RequirementQuestion,
 } from "../client-protocol/project-ledger.js";
 import { isRunActive, nativeRun, runSummarySchema } from "../client-protocol/run.js";
+import { assistantBotId } from "./assistant-identity.js";
 import { botReplyText } from "./bot-messages.js";
 import { projectCreatorExample, projectTaskRules } from "./project-framework-personas.js";
 import { ProjectGitError } from "./project-git.js";
@@ -293,6 +294,7 @@ export class ProjectLedger {
     const changed = async (fields: Partial<ProjectRouterResult> = {}, decision = false): Promise<ProjectRouterResult> =>
       ({ ok: true, revision: await this.bump(projectId, decision), ...fields });
     switch (operation) {
+      default: throw new HubError("project_router_forbidden", 403);
       case "status":
         PROJECT_ROUTER_PAYLOADS[operation].parse(data);
         return { ok: true, revision: rev.revision, state: await this.overview(projectId, bound?.id) };
@@ -543,7 +545,8 @@ export class ProjectLedger {
 
   private async queueTask(project: SourceProject, requirement: Requirement, task: Pick<ProjectTask, "kind" | "title" | "goal" | "acceptance" | "basedOn" | "botId">, approvalId?: string) {
     const id = newId("sa2_task"), now = this.now();
-    const botId = task.kind === "create_bot" ? project.roles.creator : task.botId ?? project.roles.executor;
+    // Only projects from before the assistant have their own creator Bot.
+    const botId = task.kind === "create_bot" ? project.roles.creator ?? assistantBotId(project.ownerId) : task.botId ?? project.roles.executor;
     await this.db.run(`INSERT INTO sa2_tasks(id,project_id,requirement_id,kind,title,goal,acceptance,status,bot_id,based_on,approval_id,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?)`, [id, project.id, requirement.id, task.kind, task.title, task.goal, task.acceptance, botId, task.basedOn ?? null, approvalId ?? null, now, now]);
     return this.task(project.id, id);
@@ -955,6 +958,9 @@ export class ProjectLedger {
       if (!prepared) return;
       const { task, requirement, sources, base } = prepared;
       if (task.stopRequested) return await finish("cancelled");
+      const assistant = task.botId === assistantBotId(project.ownerId);
+      if (assistant && !await this.db.serial(() => this.db.get("SELECT 1 FROM bots WHERE id=? AND deleted_at IS NULL", [task.botId!])))
+        return await finish("decision", "还没有设置助理，新 Bot 的草案由它来写。请先在左侧打开「助理」，选好引擎和模型，再回来说“重试”。");
       let place: Partial<Pick<ProjectTask, "branch" | "worktree" | "baseCommit">> = task;
       let text = `${task.title}\n\n目标：\n${task.goal}\n\n验收标准：\n${task.acceptance}`;
       if (task.kind === "merge") {
@@ -988,7 +994,8 @@ export class ProjectLedger {
         const fresh = await this.workingTask(task.id);
         if (!sameAttempt(fresh)) return;
         if (fresh.stopRequested) return this.finishTask(fresh, "cancelled");
-        const conversation = task.conversationId ?? await this.hidden(project, task.botId!, task.title, `sa2_work_${task.id}`, place.worktree ?? project.folders[0]);
+        const conversation = task.conversationId ?? await this.hidden(project, task.botId!, task.title, `sa2_work_${task.id}`,
+          assistant ? undefined : place.worktree ?? project.folders[0]);
         const inputId = await this.sendToBot(project, source, conversation, task.botId!, `sa2_run_${task.id}_${task.round}_${task.attempts}`, text, events);
         await this.db.run(`UPDATE sa2_tasks SET conversation_id=?,input_message_id=?,branch=?,worktree=?,base_commit=?,updated_at=? WHERE id=?`,
           [conversation, inputId, place.branch ?? null, place.worktree ?? null, place.baseCommit ?? null, this.now(), task.id]);

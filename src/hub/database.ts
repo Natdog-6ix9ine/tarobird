@@ -50,7 +50,7 @@ export class HubDatabase {
       await result.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA journal_size_limit=8388608;");
       await result.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       const version = await result.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'");
-      if (version && !["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"].includes(version.value)) throw new Error("unsupported_hub_schema_version");
+      if (version && !["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30"].includes(version.value)) throw new Error("unsupported_hub_schema_version");
       await result.transaction(async () => {
         await result.exec(SCHEMA);
         if (version && Number(version.value) < 27) {
@@ -234,7 +234,8 @@ export class HubDatabase {
         // 26: native history operations keep durable admission fences that old Hosts must not ignore.
         // 27: designated group reply mode and cross-host per-session group tables.
         // 28: cross-host Superagent dispatch writes per-node settings and remote attempt fields into strict JSON columns, plus durable remote stop intents.
-        await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','29')");
+        // 30: the assistant Bot. An older Host would start it without its limits.
+        await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','30')");
       });
       return result;
     } catch (error) { await result.close().catch(() => undefined); throw error; }
@@ -543,6 +544,15 @@ CREATE TABLE IF NOT EXISTS sa2_cards (
  UNIQUE(source_message_id,request_id)
 );
 CREATE INDEX IF NOT EXISTS sa2_pending_cards ON sa2_cards(project_id) WHERE state='pending';
+-- What the assistant proposed. id is the message id of the card; an accepted
+-- card is a durable order that the Host finishes, also after a restart.
+CREATE TABLE IF NOT EXISTS assistant_cards (
+ id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id), conversation_id TEXT NOT NULL,
+ request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, payload_json TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'pending', device_id TEXT, result TEXT, created_at INTEGER NOT NULL,
+ UNIQUE(owner_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS assistant_open_cards ON assistant_cards(owner_id,state) WHERE state IN ('pending','accepted');
 -- Ticket settlement checks one input's replies repeatedly, not the worker
 -- conversation's full history. Keep the result order in the same small range.
 CREATE INDEX IF NOT EXISTS messages_bot_replies ON messages(conversation_id,reply_to,author_id,created_at,id) WHERE author_type='bot' AND status!='deleted';
