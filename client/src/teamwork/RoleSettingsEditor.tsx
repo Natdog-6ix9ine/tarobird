@@ -18,6 +18,8 @@ export type RoleSettingsEditorProps = {
   connection: HubConnection;
   /** The posts the value is for; an engine one of them cannot use is disabled with the reason. */
   posts: readonly ProjectPost[];
+  /** Named in that reason instead of the posts. */
+  postsLabel?: string;
   value: ProjectRoleSettings | undefined;
   /** undefined while nothing valid is chosen. */
   onChange: (value: ProjectRoleSettings | undefined) => void;
@@ -46,7 +48,7 @@ function settingsKey(value: ProjectRoleSettings): string {
   return `${value.engine}\u0000${value.model}\u0000${value.effort}`;
 }
 
-export function RoleSettingsEditor({ connection, posts, value, onChange, disabled }: RoleSettingsEditorProps) {
+export function RoleSettingsEditor({ connection, posts, postsLabel, value, onChange, disabled }: RoleSettingsEditorProps) {
   const snapshot = useRoleCatalog(connection);
   const { status, catalog, retry } = snapshot;
   const [raw, setRaw] = useState<RawSelection>(() => fromValue(value));
@@ -88,7 +90,7 @@ export function RoleSettingsEditor({ connection, posts, value, onChange, disable
 
   const forbiddenNamesFor = (engineId: string) => {
     const forbidden = [...new Set(posts.filter(post => !projectRoleAllowsEngine(post, engineId)))];
-    return forbidden.length ? formatList(forbidden.map(projectRoleTitle)) : "";
+    return forbidden.length ? postsLabel ?? formatList(forbidden.map(projectRoleTitle)) : "";
   };
   const engineOptionLabel = (item: BotCatalog["engines"][number]) => {
     const name = engineName(item.id);

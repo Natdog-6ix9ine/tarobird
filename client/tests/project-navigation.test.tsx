@@ -260,7 +260,7 @@ describe("project sidebar navigation", () => {
   it("keeps a neutral skeleton while the mode is unknown", () => {
     const html = renderToStaticMarkup(<ProjectTabsSkeleton/>);
     expect(html).toContain("prj-tabs-pending");
-    expect(html.match(/<button/g)).toHaveLength(4);
+    expect(html.match(/<button/g)).toHaveLength(5);
     expect(html).toContain("aria-busy=\"true\"");
   });
 });

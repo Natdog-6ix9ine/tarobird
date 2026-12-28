@@ -6,6 +6,7 @@ import type { ProjectRoleSettings } from "../../src/client-protocol/project-role
 import {
   PROJECT_POSTS, type ProjectApproval, type ProjectPost, type ProjectRolesProject, type ProjectRolesState,
 } from "../../src/client-protocol/project-roles.js";
+import type { AssistantState } from "../../src/client-protocol/assistant.js";
 import type { Project } from "../../src/client-protocol/projects.js";
 import type { Bot, HubConnection } from "../src/connection.js";
 import { HubHttpError } from "../src/http-error.js";
@@ -185,13 +186,21 @@ function makeHub(options: {
   projects?: Project[];
   projectsEnabled?: boolean;
   roles?: ProjectRolesState;
+  assistant?: AssistantState;
   onCommand?: RolesHandler;
 } = {}) {
   let roles = options.roles;
+  let assistant: AssistantState = options.assistant ?? { botId: null, conversationId: null, settings: null, waiting: false };
   const calls: { url: string; method: string; body?: Record<string, unknown> }[] = [];
   const http = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
     const method = init?.method ?? "GET";
     if (url === "/api/projects") return { items: options.projects ?? [] };
+    if (url === "/api/assistant") {
+      if (method === "GET") return assistant;
+      const command = JSON.parse(init!.body!) as Record<string, unknown>;
+      calls.push({ url, method, body: command });
+      return assistant = { ...assistant, settings: command.settings as ProjectRoleSettings, waiting: true };
+    }
     if (url === "/api/project-roles" && method === "GET") {
       if (!roles) throw new Error("no roles state");
       return roles;
@@ -221,6 +230,7 @@ const render = async (hosts: BotsPageHost[], actions: Partial<{
   openBotSettings: (hostId: string, botId: string) => void;
   openProjectSettings: (hostId: string, projectId: string) => void;
   createBot: (hostId: string) => void;
+  openAssistant: (hostId: string) => void;
   close: () => void;
 }> = {}) => {
   const props = {
@@ -228,6 +238,7 @@ const render = async (hosts: BotsPageHost[], actions: Partial<{
     openBotSettings: actions.openBotSettings ?? vi.fn(),
     openProjectSettings: actions.openProjectSettings ?? vi.fn(),
     createBot: actions.createBot ?? vi.fn(),
+    openAssistant: actions.openAssistant ?? vi.fn(),
     close: actions.close ?? vi.fn(),
   };
   await act(async () => root.render(createElement(BotsPage, props)));
@@ -237,6 +248,30 @@ const render = async (hosts: BotsPageHost[], actions: Partial<{
 
 const buttonByText = (scope: ParentNode, text: string) =>
   [...scope.querySelectorAll("button")].find(button => button.textContent === text) as HTMLButtonElement | undefined;
+
+it("lists the assistant once, above the posts, and changes only its engine and model", async () => {
+  const hub = makeHub({
+    bots: [bot("bot_assistant", { name: "助理" }), bot("bot_solo", { name: "Solo" })],
+    roles: { revision: 1, defaults: makeDefaults(), projects: [], history: [] },
+    assistant: { botId: "bot_assistant", conversationId: "chat", settings: settings(), waiting: false },
+  });
+  const { openAssistant } = await render([hub.host]);
+  expect(container.querySelector(".bots-page-totals")?.textContent).toBe("1 台设备 · 7 个 Bot · 2 在线");
+  expect([...container.querySelectorAll(".bots-personal-name")].map(node => node.textContent)).toEqual(["Solo"]);
+  expect([...container.querySelectorAll(".bots-group")][0]?.getAttribute("aria-label")).toBe("助理");
+  const group = container.querySelector(".bots-assistant")!;
+  await act(async () => buttonByText(group, "打开对话")!.click());
+  expect(openAssistant).toHaveBeenCalledWith("hostA");
+
+  await act(async () => (group.querySelector(".bots-post-toggle") as HTMLButtonElement).click());
+  expect(buttonByText(group, "保存")!.hasAttribute("disabled")).toBe(true);
+  await act(async () => (group.querySelector('[data-testid="role-set"]') as HTMLButtonElement).click());
+  await act(async () => buttonByText(group, "保存")!.click());
+  await flush();
+  expect(hub.calls).toEqual([{ url: "/api/assistant", method: "POST", body: { action: "settings", settings: settings("claude", "sonnet", "high") } }]);
+  expect(group.querySelector(".bots-post-panel")).toBeNull();
+  expect(group.textContent).toContain("等当前任务结束后生效");
+});
 
 it("shows totals, device filter, posts once and hides background Bots", async () => {
   const directory = directoryProject("prj_lab", "Lab", { shared: ["bot_helper"] });
@@ -389,7 +424,7 @@ it("keeps the input on a conflict and saves again with the new revision", async 
   await flush();
 
   expect(container.querySelector('[data-testid="role-value"]')?.textContent).toBe("claude/sonnet/high");
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe("设置刚刚在别处改过，已读取最新内容，请再确认一次。");
+  expect(saRow.querySelector('[role="alert"]')?.textContent).toBe("设置刚刚在别处改过，已读取最新内容，请再确认一次。");
   expect(saRow.querySelector(".bots-post-panel")).toBeTruthy();
   expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("DeepSeek · pro · medium");
   expect(calls[0]?.body).toMatchObject({ action: "default", post: "sa", revision: 1 });
@@ -401,7 +436,7 @@ it("keeps the input on a conflict and saves again with the new revision", async 
   expect(calls[1]?.body).toEqual({
     action: "default", post: "sa", settings: { engine: "claude", model: "sonnet", effort: "high" }, revision: 2,
   });
-  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(saRow.querySelector('[role="alert"]')).toBeNull();
   expect(saRow.querySelector(".bots-post-summary")?.textContent).toBe("Claude Code · sonnet · high");
 });
 

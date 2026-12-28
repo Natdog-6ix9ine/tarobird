@@ -340,8 +340,10 @@ export function AdhdBoard({ navigationRejected, busNavigation, compact, agentBus
   const projectViews = useContext(ProjectViewContext);
   const pickerSearch = <label className="search-box adhd-picker-search"><Search size={16}/><input ref={search} aria-label={projectHosts.length ? t("搜索工程") : t("筛选面板对话")} placeholder={projectHosts.length ? t("搜索工程") : t("搜索对话或 Bot")} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button className="icon-button" aria-label={t("清除筛选")} onClick={() => setQuery("")}><X size={14}/></button>}</label>;
   const skipButton = <button className="adhd-skip" tabIndex={0} onClick={() => (grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .composer textarea:not(:disabled)") ?? grid.current?.querySelector<HTMLElement>(".adhd-card:not([hidden]) .adhd-grip") ?? search.current)?.focus()}>{t("跳到对话面板")}</button>;
+  const assistantConnection = projectHosts.find(({ host }) => host.id === activeHostId)?.connection;
   const projectPicker = projectHosts.length ? (
     <ProjectNav active="adhd" blocked={locked || saving || !!pendingLeave} reason={locked ? blockedTip : undefined}
+      assistant={tools.openAssistant && assistantConnection && { connection: assistantConnection, open: () => guard(() => tools.openAssistant!(activeHostId)) }}
       onBots={() => leave(false, "bots")} onProjects={() => leave(false, "projects")}
       onNewProject={tools.createProject ? () => guard(() => tools.createProject!(activeHostId)) : undefined}
       onHistory={() => leave(false, "history")} onOverview={() => leave(true)} onAdhd={() => {}}

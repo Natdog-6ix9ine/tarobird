@@ -11,6 +11,8 @@ import { engineName } from "../EnginePicker.js";
 import { HubHttpError } from "../http-error.js";
 import { localeIntlTag, t, useLocale } from "../i18n.js";
 import { ApprovalEditor } from "./ApprovalEditor.js";
+import { useAssistant, type AssistantCenter } from "./assistant.js";
+import { AssistantSettingsEditor } from "./AssistantViews.js";
 import { projectRoleDescription, projectRoleTitle } from "./ProjectBots.js";
 import { useProjectDirectory } from "./ProjectDirectory.js";
 import { projectActionError } from "./project-errors.js";
@@ -36,6 +38,8 @@ export type BotsPageProps = {
   openBotSettings: (hostId: string, botId: string) => void;
   openProjectSettings: (hostId: string, projectId: string) => void;
   createBot: (hostId: string) => void;
+  /** Opens the assistant's chat, or its first choice. */
+  openAssistant: (hostId: string) => void;
   close: () => void;
 };
 
@@ -45,6 +49,7 @@ type DeviceActions = {
   openBotSettings: (hostId: string, botId: string) => void;
   openProjectSettings: (hostId: string, projectId: string) => void;
   createBot: (hostId: string) => void;
+  openAssistant: (hostId: string) => void;
 };
 type DeviceProps = DeviceActions & {
   host: BotsPageHost;
@@ -52,7 +57,7 @@ type DeviceProps = DeviceActions & {
   onCounts: (hostId: string, bots: number, online: number) => void;
 };
 
-export function BotsPage({ hosts, openBotSettings, openProjectSettings, createBot, close }: BotsPageProps) {
+export function BotsPage({ hosts, openBotSettings, openProjectSettings, createBot, openAssistant, close }: BotsPageProps) {
   useLocale();
   const [counts, setCounts] = useState<Record<string, DeviceCounts>>({});
   const [selected, setSelected] = useState("all");
@@ -84,7 +89,7 @@ export function BotsPage({ hosts, openBotSettings, openProjectSettings, createBo
     <div className="bots-devices">
       {hosts.map(host => <div key={host.id} className="bots-device" hidden={active !== "all" && active !== host.id}>
         <HostSection host={host} showLabel={hosts.length > 1} onCounts={report}
-          openBotSettings={openBotSettings} openProjectSettings={openProjectSettings} createBot={createBot}/>
+          openBotSettings={openBotSettings} openProjectSettings={openProjectSettings} createBot={createBot} openAssistant={openAssistant}/>
       </div>)}
     </div>
   </section>;
@@ -99,12 +104,14 @@ function HostSection(props: DeviceProps) {
 function ConnectedDevice({ host, connection, ...props }: DeviceProps & { connection: HubConnection }) {
   const roles = useProjectRoles(connection, host.projects);
   const directory = useProjectDirectory(connection, host.projects);
-  return <DeviceView {...props} host={host} connection={connection} roles={roles} projects={directory.items}
+  const assistant = useAssistant(connection, host.projects);
+  return <DeviceView {...props} host={host} connection={connection} assistant={assistant} roles={roles} projects={directory.items}
     projectsRead={directory.loaded ? "done" : !host.online ? "offline" : directory.failed ? "failed" : "loading"} retryProjects={() => void directory.directory?.refresh()}/>;
 }
 
-function DeviceView({ host, connection, roles, projects, projectsRead, retryProjects, showLabel, onCounts, openBotSettings, openProjectSettings, createBot }: DeviceProps & {
+function DeviceView({ host, connection, assistant, roles, projects, projectsRead, retryProjects, showLabel, onCounts, openBotSettings, openProjectSettings, createBot, openAssistant }: DeviceProps & {
   connection?: HubConnection;
+  assistant?: AssistantCenter;
   roles?: ProjectRolesCenter;
   projects: readonly Project[];
   projectsRead: ProjectsRead;
@@ -112,7 +119,11 @@ function DeviceView({ host, connection, roles, projects, projectsRead, retryProj
 }) {
   const state = roles?.state;
   const background = backgroundBotIds(projects, state);
-  const read = host.projects ? projectsRead : "done";
+  const assistantId = assistant?.state?.botId;
+  if (assistantId) background.add(assistantId);
+  // The assistant is read separately; until then it would look like one of the owner's Bots.
+  const assistantPending = !!assistant && host.online && !assistant.state && !assistant.failed && !assistant.unsupported;
+  const read = !host.projects ? "done" : projectsRead === "done" && assistantPending ? "loading" : projectsRead;
   // Without the projects nobody can tell the owner's Bots from the built-in ones. An offline device still shows its last list.
   const personalBots = read === "loading" || read === "failed" ? [] : host.bots.filter(bot => !bot.deletedAt && bot.role !== "worker" && !background.has(bot.id));
   const onlineIds = new Set(host.bots.filter(bot => !bot.deletedAt && bot.online).map(bot => bot.id));
@@ -120,8 +131,8 @@ function DeviceView({ host, connection, roles, projects, projectsRead, retryProj
   const postsOnline = host.online && host.projects
     ? PROJECT_POSTS.filter(post => [...postIds[post]].some(id => onlineIds.has(id))).length
     : 0;
-  const onlineCount = host.online ? personalBots.filter(bot => bot.online).length + postsOnline : 0;
-  const botCount = (host.projects ? PROJECT_POSTS.length : 0) + personalBots.length;
+  const onlineCount = host.online ? personalBots.filter(bot => bot.online).length + postsOnline + (assistantId && onlineIds.has(assistantId) ? 1 : 0) : 0;
+  const botCount = (host.projects ? PROJECT_POSTS.length : 0) + personalBots.length + (assistantId ? 1 : 0);
   useEffect(() => { onCounts(host.id, botCount, onlineCount); }, [onCounts, host.id, botCount, onlineCount]);
   const disabled = !host.online;
   return <section className="bots-host" aria-label={showLabel ? host.name : undefined}>
@@ -129,10 +140,55 @@ function DeviceView({ host, connection, roles, projects, projectsRead, retryProj
       <h2>{host.name}</h2>
       {!host.online && <span className="bots-host-offline">{t("离线")}</span>}
     </header>}
+    {connection && assistant && host.projects && !assistant.unsupported && <AssistantGroup connection={connection} assistant={assistant} online={host.online} open={() => openAssistant(host.id)}/>}
     {host.projects && <RolesGroup host={host} connection={connection} roles={roles} disabled={disabled} openProjectSettings={openProjectSettings}/>}
     <PersonalBotsGroup host={host} bots={personalBots} projects={projects} read={read} retry={retryProjects} disabled={disabled}
       openBotSettings={openBotSettings} createBot={createBot}/>
     {host.projects && state && <ChangeHistory roles={roles!} disabled={disabled}/>}
+  </section>;
+}
+
+/** The built-in assistant: only its engine and model can be changed. */
+function AssistantGroup({ connection, assistant, online, open }: { connection: HubConnection; assistant: AssistantCenter; online: boolean; open: () => void }) {
+  const { state, failed, store } = assistant, saved = state?.settings ?? undefined;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<ProjectRoleSettings>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const toggle = () => { setDraft(saved); setError(""); setEditing(value => !value); };
+  const save = async () => {
+    if (!draft || busy || !store) return;
+    setBusy(true); setError("");
+    try { await store.command({ action: "settings", settings: draft }); setEditing(false); }
+    catch (reason) { setError(projectActionError(reason)); }
+    finally { setBusy(false); }
+  };
+  return <section className="bots-group bots-assistant" aria-label={t("助理")}>
+    <div className="bots-group-head">
+      <h3>{t("助理")}</h3>
+      {state && <button type="button" disabled={!online} onClick={open}>{state.botId ? t("打开对话") : t("设置助理")}</button>}
+    </div>
+    {!state ? (!online ? <p className="muted">{t("离线，无法读取助理设置。")}</p>
+      : failed ? <p role="alert" className="bots-error">{t("读取失败，请重试。")}
+        <button type="button" className="bots-inline-button" onClick={() => void store?.refresh()}>{t("重试")}</button></p>
+      : <p className="muted" role="status">{t("正在读取…")}</p>)
+      : !saved ? <p className="muted">{t("教你用软件、改设置，也帮你建工程和 Bot。选好引擎和模型就能用。")}</p>
+      : <div className="bots-post">
+        <button type="button" className="bots-post-toggle" aria-expanded={editing} onClick={toggle}>
+          <span className="bots-post-name">{t("助理")}</span>
+          <span className="bots-post-desc">{t("教你用软件、改设置，也帮你建工程和 Bot")}</span>
+          <span className="bots-post-summary">{settingsLabel(saved)}</span>
+          {state.waiting && <span className="bots-post-counts">{t("等当前任务结束后生效")}</span>}
+        </button>
+        {editing && <div className="bots-post-panel">
+          <AssistantSettingsEditor connection={connection} value={draft} onChange={setDraft} disabled={!online || busy}/>
+          {error && <p className="bots-error" role="alert">{error}</p>}
+          <div className="bots-post-actions">
+            <button type="button" className="primary" disabled={!online || busy || !draft || sameSettings(draft, saved)} onClick={() => void save()}>{busy ? t("正在保存…") : t("保存")}</button>
+            <button type="button" disabled={busy} onClick={toggle}>{t("取消")}</button>
+          </div>
+        </div>}
+      </div>}
   </section>;
 }
 

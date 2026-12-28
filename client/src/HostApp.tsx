@@ -83,7 +83,7 @@ const CombinedSidebar = lazy(() => import("./CombinedSidebar.js").then(module =>
 const ConversationList = lazy(() => import("./ConversationList.js").then(module => ({ default: module.ConversationList })));
 const LocalReset = lazy(() => import("./LocalReset.js").then(module => ({ default: module.LocalReset })));
 
-export type HostCommand = { serial: number; kind: "archive-selection" | "connection-settings" | "bot-capabilities" | "bot-operations" | "bot-settings" | "select" | "bot" | "project" | "project-settings" | "group" | "direct" | "schedule" | "home"; conversationId?: string; conversationIds?: string[]; messageId?: string; botId?: string; projectId?: string };
+export type HostCommand = { serial: number; kind: "archive-selection" | "connection-settings" | "bot-capabilities" | "bot-operations" | "bot-settings" | "select" | "bot" | "project" | "project-settings" | "assistant" | "group" | "direct" | "schedule" | "home"; conversationId?: string; conversationIds?: string[]; messageId?: string; botId?: string; projectId?: string };
 export type HostDirectory = { conversations: Conversation[]; activity: Record<string, ConversationActivity>; pins: string[]; globalPins?: string[]; bots: Bot[] };
 export type ManagedWorkspace = {
   host: RuntimeHost; active: boolean; command?: HostCommand;
@@ -767,6 +767,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     openBotSettings: (hostId: string, botId: string) => command(hostId, { kind: "bot-settings", botId }),
     openProjectSettings: (hostId: string, projectId: string) => command(hostId, { kind: "project-settings", projectId }),
     createBot: (hostId: string) => { setAdhd(false); command(hostId, { kind: "bot" }); },
+    openAssistant: (hostId: string) => command(hostId, { kind: "assistant" }),
   };
   const hosts = allHosts.filter(entry => !networkHostBlocked(entry, localHostKey));
   const viewingHistory = (entry: ConnectedHost) => historyHostId === entry.host.id && networkHostBlocked(entry, localHostKey);
@@ -1089,7 +1090,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     <div hidden={networkPageVisible} style={{ display: networkPageVisible ? "none" : "contents" }}>
     {!!localStartupError && !resumeLocal && <div className="host-error" role="alert">{localStartupError}{localStopped && <LocalHostStartButton control={localStartControl}/>}<button onClick={() => setLocalStartupError("")}>{t("关闭")}</button>{localStopped && <LocalHostStartError control={localStartControl}/>}</div>}
     {!!error && <div className="host-error" role="alert">{error}<button onClick={() => setError("")}>{t("关闭")}</button></div>}
-    {adhd && !pairingVisible && <Suspense fallback={<div className="loading-screen">{t("正在读取面板…")}</div>}><AdhdBoard navigationRejected={serial => setWorkbenchFileRequest(old => old?.serial === serial ? undefined : old)} busNavigation={busNavigation} compact={!adhdBoard} agentBus={desktopBoard} activeHostId={activeId} navigation={boardNavigation} registry={registry} preferences={preferences} updatePreferences={setPreferences} Workspace={Workspace} sidebarControls={controls} tools={{ manageHosts: openNetwork, manageConnections: openConnections, createBot: hostId => { setAdhd(false); command(hostId, { kind: "bot" }); }, createProject: hostId => { setAdhd(false); command(hostId, { kind: "project" }); } }} renderConversations={options => navigation(activeId, { ...(directories[activeId] ?? { conversations: [], bots: [], pins: [], activity: {} }), selected: selected[activeId] ?? "" }, options)}
+    {adhd && !pairingVisible && <Suspense fallback={<div className="loading-screen">{t("正在读取面板…")}</div>}><AdhdBoard navigationRejected={serial => setWorkbenchFileRequest(old => old?.serial === serial ? undefined : old)} busNavigation={busNavigation} compact={!adhdBoard} agentBus={desktopBoard} activeHostId={activeId} navigation={boardNavigation} registry={registry} preferences={preferences} updatePreferences={setPreferences} Workspace={Workspace} sidebarControls={controls} tools={{ manageHosts: openNetwork, manageConnections: openConnections, createBot: hostId => { setAdhd(false); command(hostId, { kind: "bot" }); }, createProject: hostId => { setAdhd(false); command(hostId, { kind: "project" }); }, openAssistant: hostId => { setAdhd(false); command(hostId, { kind: "assistant" }); } }} renderConversations={options => navigation(activeId, { ...(directories[activeId] ?? { conversations: [], bots: [], pins: [], activity: {} }), selected: selected[activeId] ?? "" }, options)}
       hosts={allHosts.map(entry => ({ ...entry, directory: directories[entry.host.id]?.registration === entry.host.registrationId ? directories[entry.host.id] : undefined, blocked: networkHostBlocked(entry, localHostKey), local: isDesktop() && entry.host.publicKey === localHostKey }))}
       exit={exitBoard} open={(hostId, conversationId) => { setAdhd(false); command(hostId, { kind: "select", conversationId }); }}/></Suspense>}
     {overviewBoardOpen && (() => {
@@ -1101,6 +1102,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
       const mode = projectNavigationMode(watchEntry?.connection);
       return <div className="overview-shell"><Sidebar shown active><div className="brand"><BrandName/></div>
         {mode === "projects" ? <ProjectNav active={projectViews.active} adhdBlocked={workspaceLocked} reason={t("请先完成各对话的发送、上传或录音。")}
+          assistant={watchEntry?.connection && { connection: watchEntry.connection, open: () => { overviewControl?.close(); command(activeId, { kind: "assistant" }); } }}
           onBots={() => projectViews.choose("bots")} onProjects={() => projectViews.choose("projects")}
           onNewProject={() => { overviewControl?.close(); setProjectSection("projects"); command(activeId, { kind: "project" }); }}
           onHistory={() => projectViews.choose("history")} onOverview={() => {}} onAdhd={() => projectViews.choose("adhd")}

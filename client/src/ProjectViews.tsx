@@ -2,6 +2,7 @@ import { createContext, useContext, useId, useRef, useState, type ReactNode } fr
 import { Bot as BotIcon, ChevronRight, Folder, Plus } from "lucide-react";
 import type { HubConnection } from "./connection.js";
 import { t } from "./i18n.js";
+import { AssistantNavItem, type AssistantNavigation } from "./teamwork/AssistantViews.js";
 
 /** "legacy" only after a ready frame confirmed no `projects.v1` (or a non-owner / read-only
  * connection). The capability is sticky across disconnects and hydrated from the last ready,
@@ -34,7 +35,7 @@ export const ProjectViewContext = createContext<Navigation | undefined>(undefine
 /** Neutral placeholder while the navigation mode is not yet confirmed. */
 export function ProjectTabsSkeleton() {
   return <div className="prj-nav prj-tabs-pending" role="group" aria-label={t("切换视图")} aria-busy="true">
-    {[0, 1, 2, 3].map(index => <button key={index} type="button" disabled tabIndex={-1} aria-hidden="true"><span className="prj-tab-placeholder"/></button>)}
+    {[0, 1, 2, 3, 4].map(index => <button key={index} type="button" disabled tabIndex={-1} aria-hidden="true"><span className="prj-tab-placeholder"/></button>)}
   </div>;
 }
 
@@ -46,6 +47,7 @@ export type ProjectNavProps = {
   adhdBlocked?: boolean;
   reason?: string;
   children?: ReactNode;
+  assistant?: AssistantNavigation;
   onBots: () => void;
   onProjects: () => void;
   onNewProject?: () => void;
@@ -59,8 +61,8 @@ export type ProjectNavProps = {
 
 const MORE_KEY = "tarobird.project-more.v1";
 
-/** Desktop project sidebar: Bot, 工程 with its list, then a remembered 更多 disclosure. */
-export function ProjectNav({ active, blocked, adhdBlocked, reason, children, onBots, onProjects, onNewProject, onHistory, onOverview, onAdhd, adhd = false, overview = false, newProjectReason }: ProjectNavProps) {
+/** Desktop project sidebar: 助理, Bot, 工程 with its list, then a remembered 更多 disclosure. */
+export function ProjectNav({ active, blocked, adhdBlocked, reason, children, assistant, onBots, onProjects, onNewProject, onHistory, onOverview, onAdhd, adhd = false, overview = false, newProjectReason }: ProjectNavProps) {
   const moreId = useId(), moreToggle = useRef<HTMLButtonElement>(null);
   const [moreOpen, setMoreOpen] = useState(() => {
     try { return localStorage.getItem(MORE_KEY) === "open"; } catch { return false; }
@@ -84,11 +86,12 @@ export function ProjectNav({ active, blocked, adhdBlocked, reason, children, onB
     moreToggle.current?.focus({ preventScroll: true });
   };
   return <div className="prj-nav" role="group" aria-label={t("切换视图")}>
+    {assistant && <AssistantNavItem {...assistant} disabled={!!blocked && !assistant.current} title={reason}/>}
     <button type="button" className="prj-nav-item" aria-current={active === "bots" ? "page" : undefined} disabled={disabled("bots")} title={title("bots")} onClick={() => { if (active !== "bots") onBots(); }}>
       <BotIcon size={16} aria-hidden="true"/><span>{t("Bot")}</span>
     </button>
     <div className="prj-projects-head">
-      <button type="button" className="prj-nav-item prj-projects-button" aria-current={active === "projects" ? "page" : undefined} disabled={disabled("projects")} title={title("projects")} onClick={() => { if (active !== "projects") onProjects(); }}>
+      <button type="button" className="prj-nav-item prj-projects-button" aria-current={active === "projects" && !assistant?.current ? "page" : undefined} disabled={disabled("projects")} title={title("projects")} onClick={() => { if (active !== "projects" || assistant?.current) onProjects(); }}>
         <Folder size={16} aria-hidden="true"/><span>{t("工程")}</span>
       </button>
       <button type="button" className="icon-button prj-add" aria-label={t("新建工程")} title={newProjectReason ?? t("新建工程")} disabled={!onNewProject || !!blocked} onClick={onNewProject}><Plus size={16} aria-hidden="true"/></button>

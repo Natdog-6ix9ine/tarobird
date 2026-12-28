@@ -22,13 +22,17 @@ export function useProjects(connection: HubConnection, enabled: boolean, selecte
   const { directory, items, loaded, failed } = useProjectDirectory(connection, enabled);
   const [page, setPage] = useState<"create" | "detail">();
   const current = items.find(item => item.conversationId === selected);
+  const last = useRef<string | undefined>(undefined);
+  if (current) last.current = current.id;
+  /** Where 工程 leads from the assistant's chat: the project that was open last, else the first one. */
+  const recent = items.find(item => item.id === last.current && !item.archived) ?? items.find(item => !item.archived);
   const refresh = () => { if (live) void directory?.refresh(); };
   const updateProject = (project: Project) => directory?.accept(project);
   useEffect(() => { if (!enabled) setPage(undefined); }, [connection, enabled]);
   // Back online: refresh the directory that stayed visible while offline.
   const wasLive = useRef(live);
   useEffect(() => { if (enabled && live && !wasLive.current) void directory?.refresh(); wasLive.current = live; }, [directory, enabled, live]);
-  return { enabled, live, items, current, page, setPage, failed, loaded, refresh, updateProject, connection };
+  return { enabled, live, items, current, recent, page, setPage, failed, loaded, refresh, updateProject, connection };
 }
 
 type Center = ReturnType<typeof useProjects>;
@@ -140,7 +144,7 @@ function BotHistory({ center, chats, open }: { center: Center; chats: Conversati
   </div>;
 }
 
-export function ProjectNavigation({ center, chats, open, children, adhd, pending }: { center: Center; chats: Conversation[]; open: (id: string) => void; children: ReactNode; adhd?: NavigationAction; pending?: PendingNavigation }) {
+export function ProjectNavigation({ center, chats, open, children, adhd, assistant, pending }: { center: Center; /** The assistant's chat on this device. */ assistant?: { current: boolean; open: () => void }; chats: Conversation[]; open: (id: string) => void; children: ReactNode; adhd?: NavigationAction; pending?: PendingNavigation }) {
   const navigation = useContext(ProjectViewContext);
   if (!center.enabled && pending) return <><ProjectTabsSkeleton/>{pending === "show" ? children : <div className="prj-list prj-pending" aria-busy="true"/>}</>;
   if (!center.enabled) return <><InboxActions adhd={adhd?.open} blocked={adhd?.disabled}/>{children}</>;
@@ -154,8 +158,13 @@ export function ProjectNavigation({ center, chats, open, children, adhd, pending
     active={active}
     adhdBlocked={adhd?.disabled}
     reason={t("请先完成各对话的发送、上传或录音。")}
+    assistant={assistant && { connection: center.connection, open: assistant.open, current: assistant.current && active === "projects" }}
     onBots={() => choose("bots")}
-    onProjects={() => choose("projects")}
+    onProjects={() => {
+      if (!assistant?.current || active !== "projects") choose("projects");
+      else if (center.recent) openProject(center.recent.conversationId);
+      else center.setPage("create");
+    }}
     onNewProject={() => center.setPage("create")}
     onHistory={() => choose("history")}
     onOverview={() => { choose("overview"); }}
