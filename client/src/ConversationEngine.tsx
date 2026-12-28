@@ -31,7 +31,7 @@ export function ConversationEngineBadge({ conversation, bot }: { conversation: C
   return <span className="conversation-engine-badge" data-conversation-engine={engine} title={label} aria-label={label} role="img">{icon ? <img src={icon} alt=""/> : engineName(engine)}</span>;
 }
 
-export function ConversationModelControl({ connection, conversation, bot, editable, online = false, owner = false, onChange }: { connection: HubConnection; conversation: Conversation; bot: Bot; editable: boolean; online?: boolean; owner?: boolean; onChange: (conversation: Conversation) => void }) {
+export function ConversationModelControl({ connection, conversation, bot, editable, online = false, owner = false, fixedPermission = false, onChange }: { connection: HubConnection; conversation: Conversation; bot: Bot; editable: boolean; online?: boolean; owner?: boolean; /** The Host fixes what this Bot may do. */ fixedPermission?: boolean; onChange: (conversation: Conversation) => void }) {
   useLocale();
   const engine = conversation.execution?.engine;
   const model = conversation.execution?.model ?? "";
@@ -63,7 +63,7 @@ export function ConversationModelControl({ connection, conversation, bot, editab
       {model && !choices.some(choice => choice.id === model) && <option value={model}>{model}</option>}
       {choices.filter(choice => choice.id).map(choice => <option key={choice.id} value={choice.id}>{choice.label ?? choice.id}</option>)}
     </select>
-    {owner && engine && <PermissionControl connection={connection} bots={[bot]} engine={engine} lockEngine online={online} owner={owner} className="conversation-permission-trigger" label={t("调整权限")} summary={<><ShieldCheck size={13} aria-hidden="true"/><span>{t("权限")}</span></>}/>}
+    {owner && engine && !fixedPermission && <PermissionControl connection={connection} bots={[bot]} engine={engine} lockEngine online={online} owner={owner} className="conversation-permission-trigger" label={t("调整权限")} summary={<><ShieldCheck size={13} aria-hidden="true"/><span>{t("权限")}</span></>}/>}
     {error && <span role="status" className="error-text">{t("会话模型不可用。")}</span>}
   </span>;
 }

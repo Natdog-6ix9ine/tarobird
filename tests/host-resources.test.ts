@@ -414,7 +414,7 @@ describe("HubHostResources attribution, isolation, bounds, desktop detection, an
 
       await verifyIndexedPlan(hub);
 
-      // Reopening an existing store automatically creates the index without bumping schema_version past the latest (29).
+      // Reopening an existing store automatically creates the index without bumping schema_version past the latest (30).
       expect((await hub.store.db.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'"))?.value).toBe("30");
       await hub.store.db.exec("DROP INDEX messages_active_bot_turns");
       await hub.close();
