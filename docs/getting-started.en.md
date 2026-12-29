@@ -30,6 +30,15 @@ npm run build
 npm run build --prefix client
 ```
 
+On Windows, `bin/tarobot-host-launcher.exe` is Git-ignored and must be built separately with Rust; without it some tests fail:
+
+```sh
+node scripts/build-host-launcher.mjs --output bin
+```
+
+Committing also needs Gitleaks 8.30.1 (the version CI uses), a GitHub noreply commit email and `npm run privacy:setup`.
+Finally run `npm run check:setup`: it only reads, and lists each missing step with the command that fixes it.
+
 The root install and App builds contain no Feishu/Lark SDK or Telegram Bot
 transport. See [adapter retirement](adapter-retirement-2026-10-21.md) for retained
 historical-data compatibility.

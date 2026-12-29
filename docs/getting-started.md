@@ -26,6 +26,15 @@ npm run build
 npm run build --prefix client
 ```
 
+Windows 上的 `bin/tarobot-host-launcher.exe` 在 Git 忽略列表内，需要用 Rust 单独编译；缺少它时部分测试会失败：
+
+```sh
+node scripts/build-host-launcher.mjs --output bin
+```
+
+提交代码还需要与 CI 一致的 Gitleaks 8.30.1、GitHub noreply 提交邮箱，以及 `npm run privacy:setup`。
+最后运行 `npm run check:setup`：它只读检查以上步骤，列出缺少项及修复命令，不修改任何文件。
+
 根目录安装与 App 构建不包含旧飞书 SDK；旧通道需显式安装独立适配器。
 构建产物和依赖均在 Git 忽略列表内。
 
