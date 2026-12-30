@@ -347,7 +347,7 @@ it("asks the reviewer once more when its verdict lacks a field, then uses the se
   expect(await review()).toEqual({ state: "pending" });
   expect(handoff).toHaveBeenCalledTimes(2);
   expect(handoff.mock.calls[1]![2].requestId).not.toBe(handoff.mock.calls[0]![2].requestId);
-  expect(handoff.mock.calls[1]![2].text).toContain("all four fields");
+  expect(handoff.mock.calls[1]![2].text).toContain('it had no "outcome". Judge the action again and return exactly one raw JSON object with all four fields');
   expect(await store.pendingActions(task.botId)).toEqual([]);
   response = { status: "completed", text: allow };
   await review();

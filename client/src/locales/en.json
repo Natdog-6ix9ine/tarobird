@@ -7888,6 +7888,7 @@
   "记忆文件夹": "Memory folder",
   "修改所有工程的默认设置": "Change the default settings for all projects",
   "工程操作": "Project actions",
+  "正在做的任务会停下，恢复工程后接着做": "Running tasks stop, and continue when you restore the project",
   "工程操作：{0}": "Project actions: {0}",
   "更多": "More",
   "可以加入任意工程": "Can join any project",

@@ -88,7 +88,9 @@ const approvalColumns = `id,task_ids_json AS taskIds,original_text AS originalTe
 type WorkingTask = ProjectTask & { stopRequested: number; approvalId: string | null };
 type StopIntent = { id: string; ownerId: string; botId?: string; conversationId?: string; inputMessageId?: string };
 type Notice = { id: string; project_id: string; requirement_id: string | null; target: "owner" | "planning"; body: string };
-type Outcome = "done" | "cancelled" | "retry" | "decision";
+/** How long the words of the owner wait for the end of the SA's turn. */
+const INTAKE_WAIT_MS = 120_000;
+type Outcome = "done" | "cancelled" | "retry" | "decision" | "progress";
 type Ended = { task: WorkingTask; outcome: Outcome; detail: string };
 type LedgerCard = { id: string; project_id: string; kind: "merge" | "approval"; task_id: string | null; approval_id: string | null;
   source_message_id: string | null; request_id: string | null; state: string };
@@ -125,14 +127,14 @@ export class ProjectLedger {
   private get db() { return this.store.db; }
   private now() { return this.options.clock?.() ?? Date.now(); }
 
-  private async project(owner: string, selector: { id: string } | { conversationId: string }): Promise<SourceProject> {
+  private async project(owner: string, selector: { id: string } | { conversationId: string }, archived = false): Promise<SourceProject> {
     const prefix = projectPrefix(owner);
     const row = "id" in selector
       ? await this.db.get<{ value: string }>("SELECT value FROM meta WHERE key=?", [prefix + selector.id])
       : await this.db.get<{ value: string }>(`SELECT value FROM meta WHERE key GLOB ? AND json_extract(value,'$.conversationId')=?
         AND json_extract(value,'$.framework')=?`, [prefix + "*", selector.conversationId, PROJECT_FRAMEWORK]);
     const project = row ? definition.safeParse(JSON.parse(row.value)).data : undefined;
-    if (!project || project.archived) return missing("source_project_not_found");
+    if (!project || project.archived !== archived) return missing("source_project_not_found");
     await this.store.requireMember(owner, project.conversationId);
     return { ...project, ownerId: owner };
   }
@@ -317,7 +319,7 @@ export class ProjectLedger {
         const conversation = await this.hidden(project, project.roles.planning, title, `sa2_plan_${id}`);
         await this.db.run(`INSERT INTO sa2_requirements(id,project_id,seq,title,original_text,status,planning_conversation_id,created_at,updated_at)
           VALUES(?,?,?,?,?,'planning',?,?,?)`, [id, projectId, seq, title, originalText, conversation, time, time]);
-        await this.notice(projectId, `intake_${id}`, "planning", originalText, id);
+        await this.notice(projectId, `intake_${id}_${contextMessageId}`, "planning", originalText, id);
         return changed({ requirement: await this.requirement(projectId, id) });
       }
       case "requirement.amend": {
@@ -354,10 +356,11 @@ export class ProjectLedger {
       }
       case "clarify.request": {
         const { focus } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        const requirement = this.editable(bound);
+        const requirement = await this.plannable(bound);
         const conversation = requirement.requirementConversationId ?? await this.hidden(project, project.roles.requirement, requirement.title, `sa2_clarify_${requirement.id}`, project.folders[0]);
         await this.db.run("UPDATE sa2_requirements SET status='clarifying',requirement_conversation_id=?,updated_at=? WHERE id=?", [conversation, time, requirement.id]);
-        await this.sendToBot(project, source!, conversation, project.roles.requirement, newId("sa2_focus"), `${focus}\n\n${requirement.originalText}`, events);
+        await this.sendToBot(project, source!, conversation, project.roles.requirement, newId("sa2_focus"),
+          `${focus}\n\n${await this.scopeNote(requirement, await this.intakeContext(requirement.id))}${requirement.originalText}`, events);
         return changed({ requirement: await this.requirement(projectId, requirement.id) });
       }
       case "question.prepare": {
@@ -410,7 +413,7 @@ export class ProjectLedger {
       }
       case "spec.save": {
         const { spec } = PROJECT_ROUTER_PAYLOADS[operation].parse(data);
-        const requirement = this.editable(bound);
+        const requirement = await this.plannable(bound);
         await this.db.run("UPDATE sa2_requirements SET status='ready',spec=?,updated_at=? WHERE id=?", [spec, time, requirement.id]);
         await this.withdraw(requirement.id);
         await this.dropReviewNotices(requirement.id);
@@ -511,6 +514,13 @@ export class ProjectLedger {
   private editable(requirement?: Requirement) {
     if (!requirement || !["planning", "clarifying", "ready"].includes(requirement.status)) return conflict("project_requirement_state_conflict");
     return requirement;
+  }
+
+  /** An investigation only prepares the work: planning may still ask the owner or revise the spec after it, without new words from the owner. */
+  private async plannable(requirement?: Requirement) {
+    if (requirement && ["dispatched", "done"].includes(requirement.status)
+      && !await this.db.get("SELECT 1 FROM sa2_tasks WHERE requirement_id=? AND kind!='read' AND status NOT IN ('failed','cancelled')", [requirement.id])) return requirement;
+    return this.editable(requirement);
   }
 
   private async updateRequirement(id: string, status: Requirement["status"]) {
@@ -756,19 +766,21 @@ export class ProjectLedger {
   private async stopTask(project: SourceProject, task: ProjectTask, events: HubEvent[], stops: StopIntent[]) {
     if (["working", "waiting_owner"].includes(task.status)) {
       await this.db.run("UPDATE sa2_tasks SET stop_requested=1,updated_at=? WHERE id=?", [this.now(), task.id]);
-      if (task.inputMessageId && task.botId && task.conversationId) {
-        const cancelled = await this.db.run(`UPDATE deliveries SET status='cancelled'
-          WHERE message_id=? AND bot_id=? AND status='pending' AND dispatched=0`, [task.inputMessageId, task.botId]);
-        if (cancelled.changes) {
-          events.push(await this.store.queueEventInTransaction(task.conversationId, task.botId));
-          return;
-        }
-      }
+      if (await this.cancelUndispatched(task, events)) return;
       stops.push({ ...task, ownerId: project.ownerId });
     } else if (["queued", "needs_decision"].includes(task.status)) {
       await this.db.run("UPDATE sa2_tasks SET status='cancelled',updated_at=? WHERE id=?", [this.now(), task.id]);
       await this.finishRequirement(task.requirementId);
     }
+  }
+
+  /** An input that no Bot has received yet is simply withdrawn. */
+  private async cancelUndispatched(task: ProjectTask, events: HubEvent[]) {
+    if (!task.inputMessageId || !task.botId || !task.conversationId) return false;
+    const cancelled = await this.db.run(`UPDATE deliveries SET status='cancelled'
+      WHERE message_id=? AND bot_id=? AND status='pending' AND dispatched=0`, [task.inputMessageId, task.botId]);
+    if (cancelled.changes) events.push(await this.store.queueEventInTransaction(task.conversationId, task.botId));
+    return cancelled.changes > 0;
   }
 
   private async stopRequirement(project: SourceProject, requirementId: string, events: HubEvent[], stops: StopIntent[]) {
@@ -797,6 +809,27 @@ export class ProjectLedger {
   private async notice(projectId: string, id: string, target: Notice["target"], body: string, requirementId?: string) {
     return this.db.run("INSERT OR IGNORE INTO sa2_notices(id,project_id,target,requirement_id,body) VALUES(?,?,?,?,?)",
       [id, projectId, target, requirementId ?? null, body]);
+  }
+
+  /** The owner's message that a notice passes on, if it does. */
+  private noticeContext({ id, requirement_id: requirementId }: Pick<Notice, "id" | "requirement_id">) {
+    const prefix = ["intake", "amend"].map(kind => `${kind}_${requirementId}_`).find(start => id.startsWith(start));
+    return prefix && id.slice(prefix.length);
+  }
+
+  private async intakeContext(requirementId: string) {
+    const intake = await this.db.get<Notice>("SELECT * FROM sa2_notices WHERE requirement_id=? AND id GLOB 'intake_*'", [requirementId]);
+    return intake && this.noticeContext(intake);
+  }
+
+  /** One message can hold several requirements, and every planner gets all of it: say which part is whose. */
+  private async scopeNote(requirement: Requirement, context?: string) {
+    if (!context) return "";
+    const others = await this.db.all<{ seq: number; title: string }>(`SELECT DISTINCT r.seq,r.title FROM sa2_notices n JOIN sa2_requirements r ON r.id=n.requirement_id
+      WHERE r.project_id=? AND r.id!=? AND n.id IN ('intake_'||r.id||'_'||?,'amend_'||r.id||'_'||?) ORDER BY r.seq`, [requirement.projectId, requirement.id, context, context]);
+    if (!others.length) return "";
+    return `主人的这条消息里有几件事，已经分成几个需求。你只负责「${requirement.title}」这一件；下面这些由各自的需求去做，不要写进规格，也不要派发：\n${
+      others.map(({ seq, title }) => `- ${requirementLabel(seq)}「${title}」`).join("\n")}\n\n`;
   }
 
   private async turnTransaction<T>(operation: (events: HubEvent[]) => Promise<T>) {
@@ -829,8 +862,12 @@ export class ProjectLedger {
           else {
             const requirement = await this.requirement(project.id, notice.requirement_id!);
             if (requirement.status === "parked") return;
+            // Until the SA's turn ends it can still submit more from the same message.
+            const context = this.noticeContext(notice);
+            if (context && await this.db.get("SELECT 1 FROM messages WHERE conversation_id=? AND author_id=? AND reply_to=? AND status IN ('pending','streaming') AND created_at>?",
+              [project.conversationId, project.botId, context, this.now() - INTAKE_WAIT_MS])) return;
             if (requirement.status !== "cancelled") await this.sendToBot(project, source, requirement.planningConversationId!, project.roles.planning,
-              noticeKey(notice.id), `[${requirementLabel(requirement.seq)}「${requirement.title}」 ${requirement.id}]\n\n${notice.body}`, events);
+              noticeKey(notice.id), `[${requirementLabel(requirement.seq)}「${requirement.title}」 ${requirement.id}]\n\n${await this.scopeNote(requirement, context)}${notice.body}`, events);
           }
           await this.db.run("UPDATE sa2_notices SET delivered_at=? WHERE id=?", [this.now(), notice.id]);
           await this.bump(project.id);
@@ -888,10 +925,15 @@ export class ProjectLedger {
     if (!projects.length) return;
     const source = await this.options.source();
     await Promise.all(projects.map(async row => {
-      const project = await this.db.serial(() => this.project(row.owner_id, { id: row.project_id })).catch(error => {
+      const find = (archived: boolean) => this.db.serial(() => this.project(row.owner_id, { id: row.project_id }, archived)).catch(error => {
         if (!(error instanceof HubError && ["source_project_not_found", "conversation_forbidden"].includes(error.code))) throw error;
       });
-      if (!project) return;
+      const project = await find(false);
+      if (!project) {
+        const archived = await find(true);
+        if (archived) await this.pauseArchived(archived);
+        return;
+      }
       const turns = await this.db.serial(() => this.db.all<{ id: string }>("SELECT id FROM sa2_tasks WHERE project_id=? AND status IN ('working','waiting_owner') AND input_message_id IS NOT NULL", [project.id]));
       const settling = turns.map(({ id }) => this.settle(project, id));
       await Promise.all(settling);
@@ -903,6 +945,34 @@ export class ProjectLedger {
       await Promise.all([this.writeMemory(project), ...tasks.map(task => this.start(project, task, source))]);
       await this.flushPendingNotices(project, source);
     }));
+  }
+
+  /** Archiving puts work away: running turns stop, and their tasks go back in the queue so that they continue when the project is restored. */
+  private async pauseArchived(project: SourceProject) {
+    const tasks = await this.db.serial(() => this.db.all<{ id: string; stopping: number }>(
+      `SELECT id,stop_requested AS stopping FROM sa2_tasks WHERE project_id=? AND status IN ${live} AND input_message_id IS NOT NULL`, [project.id]));
+    await Promise.all(tasks.map(({ id, stopping }) => stopping ? this.settle(project, id) : this.pauseTask(project, id)));
+    if (tasks.length) await this.closeStaleCards(project);
+  }
+
+  private async pauseTask(project: SourceProject, id: string) {
+    if (this.active.has(id)) return;
+    this.active.add(id);
+    try {
+      const running = await this.turnTransaction(async events => {
+        const turn = await this.endedTurn(id);
+        // Work that is complete stays as it is and is settled when the project is restored.
+        if (!turn || turn.stop || turn.ended?.outcome === "done") return;
+        if (turn.running) {
+          const task = (await this.workingTask(id))!;
+          return await this.cancelUndispatched(task, events) ? undefined : task;
+        }
+        // This try does not count. A new round keeps the next input apart from the one that was stopped.
+        await this.db.run("UPDATE sa2_tasks SET status='queued',attempts=MAX(attempts-1,0),round=round+1,input_message_id=NULL,updated_at=? WHERE id=?", [this.now(), id]);
+        await this.bump(project.id);
+      });
+      if (running) await this.stopTurn({ ...running, ownerId: project.ownerId });
+    } finally { this.active.delete(id); }
   }
 
   private async workingTask(id: string) {
@@ -1138,7 +1208,9 @@ export class ProjectLedger {
     const branches = (await this.db.serial(() => this.mergeTasks(task))).map(source => source.branch!);
     const integrated = await this.options.git.integrate({ project, task, branches });
     if (integrated.status === "already_merged") return as("done", `已合并到 ${integrated.baseBranch} 分支。`);
-    if (integrated.status === "conflict") return as("retry", `还有冲突没有解决：${integrated.conflictingFiles.join("、")}`);
+    if (integrated.status === "conflict") return integrated.progressed
+      ? as("progress", `上一处冲突已经解决。接着合并 ${integrated.conflictingBranch}，它也有冲突：${integrated.conflictingFiles.join("、")}`)
+      : as("retry", `还有冲突没有解决：${integrated.conflictingFiles.join("、")}`);
     if ([...detail.matchAll(MERGE_VERDICT)].at(-1)?.[1] !== "通过") return as("retry", "集成后的检查没有通过，或者没有写明结论。");
     if (integrated.baseCommit !== task.baseCommit) return as("retry", gitReason("base_moved"));
     if ((await this.db.serial(() => this.workingTask(task.id)))?.stopRequested) return { task, outcome: "cancelled", detail };
@@ -1169,10 +1241,12 @@ export class ProjectLedger {
   }
 
   private async finishTask(task: WorkingTask, outcome: Outcome, detail?: string) {
-    const status = outcome === "decision" ? "needs_decision" : outcome === "retry" ? task.attempts >= PROJECT_TASK_MAX_ATTEMPTS ? "needs_decision" : "queued" : outcome;
+    // A merge that solved one conflict and met the next one is not failing: it gets fresh tries.
+    const progress = outcome === "progress";
+    const status = progress ? "queued" : outcome === "decision" ? "needs_decision" : outcome === "retry" ? task.attempts >= PROJECT_TASK_MAX_ATTEMPTS ? "needs_decision" : "queued" : outcome;
     const label = `${PROJECT_UNVERIFIED_LABEL}\n\n`;
     const result = outcome === "done" && task.kind !== "create_bot" ? `${label}${(detail ?? "").slice(-(20_000 - label.length))}` : detail?.slice(-20_000);
-    await this.db.run(`UPDATE sa2_tasks SET status=?,result=?,stop_requested=0,updated_at=?${status === "queued" ? ",input_message_id=NULL" : ""} WHERE id=?`,
+    await this.db.run(`UPDATE sa2_tasks SET status=?,result=?,stop_requested=0,updated_at=?${status === "queued" ? ",input_message_id=NULL" : ""}${progress ? ",attempts=0,round=round+1" : ""} WHERE id=?`,
       [status, result || null, this.now(), task.id]);
     if (status !== "queued") {
       const { seq } = await this.requirement(task.projectId, task.requirementId);
@@ -1182,7 +1256,7 @@ export class ProjectLedger {
       await this.notice(task.projectId, `result_${key}`, "owner", `${requirementLabel(seq)} · ${caption}：${task.title}${result ? `\n\n${result}` : ""}${next}`);
       if (status !== "cancelled") await this.notice(task.projectId, `outcome_${key}`, "planning",
         `任务 ${task.id}「${task.title}」${status !== "done" ? "没有完成，正在等主人决定" : task.kind === "create_bot" ? "的草案已经交给主人确认，Bot 还没有创建" : "已完成"}。\n\n${result ?? ""}\n\n`
-        + (status === "done" && task.kind === "create_bot" ? "草案符合主人的要求就直接结束，不要派发别的任务。主人确认创建以后，会自己说要它做什么。" : status === "done" ? "结果满足规格就不用再做什么，直接结束。确实缺了规格里的内容，才用 task.rework 退回；后续依赖它的任务可以现在派发。" : "主人已收到通知，等主人的话转过来再处理。"), task.requirementId);
+        + (status === "done" && task.kind === "create_bot" ? "草案符合主人的要求就直接结束，不要派发别的任务。主人确认创建以后，会自己说要它做什么。" : status === "done" && task.kind === "read" ? "主人只是想知道结果，就直接结束。主人要的是改动，那这次调查只是第一步，现在接着推进：需要主人决定的事用 clarify.request 交给需求 Bot 去问，已经清楚的就用 task.dispatch 派发。" : status === "done" ? "结果满足规格就不用再做什么，直接结束。确实缺了规格里的内容，才用 task.rework 退回；后续依赖它的任务可以现在派发。" : "主人已收到通知，等主人的话转过来再处理。"), task.requirementId);
     }
     await this.finishRequirement(task.requirementId);
     await this.bump(task.projectId);

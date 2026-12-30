@@ -515,6 +515,29 @@ describe("project-git", () => {
     expect(await integrate(input)).toEqual({ status: "already_merged", baseBranch: branchName, baseCommit: fixed.mergeCommit });
   }, T);
 
+  it("says when one conflict was solved and the next branch conflicts as well", async () => {
+    const root = await tempRoot();
+    const folder = path.join(root, "repo");
+    const worktreeRoot = path.join(root, "worktrees");
+    await initRepo(folder, { "file.txt": "base\n" });
+    const branches: string[] = [];
+    for (const [index, name] of ["one", "two", "three"].entries()) {
+      const task = await prepareTask({ folder, worktreeRoot, seq: index + 1, shortId: name });
+      await commitFile(task.worktree, "file.txt", `${name}\n`);
+      branches.push(task.branch);
+    }
+    const input = { folder, worktreeRoot, mergeId: "steps", branches };
+    const first = await integrate(input);
+    if (first.status !== "conflict") throw new Error("expected a conflict");
+    expect(first).toMatchObject({ conflictingBranch: branches[1] });
+    expect(first).not.toHaveProperty("progressed");
+    await writeFile(path.join(first.worktree, "file.txt"), "one and two\n");
+    expect(await integrate(input)).toMatchObject({ status: "conflict", conflictingBranch: branches[2], progressed: true });
+    expect(await integrate(input)).not.toHaveProperty("progressed");
+    await writeFile(path.join(first.worktree, "file.txt"), "all three\n");
+    expect(await integrate(input)).toMatchObject({ status: "ready" });
+  }, T);
+
   it("refuses untouched binary conflicts and explicitly discards only the requested merge", async () => {
     const root = await tempRoot();
     const folder = path.join(root, "repo");

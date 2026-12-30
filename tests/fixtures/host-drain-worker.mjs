@@ -13,7 +13,7 @@ const peer = http.createServer((_request, response) => { busy = true; pendingRep
 await new Promise(resolve => peer.listen(0, '127.0.0.1', resolve));
 const frames = [];
 const send = value => ws.send(JSON.stringify({ v: 1, ...value }));
-ws.on('open', () => send({ type: 'instance.hello', botId, secret, engine: 'codex', model: '', effort: '' }));
+ws.on('open', () => send({ type: 'instance.hello', botId, secret, engine: 'codex', model: '', effort: '', capabilities: ['bot-messages.v1'] }));
 ws.on('message', raw => {
   const frame = JSON.parse(raw.toString()); frames.push(frame); process.send?.({ type: 'fixture.frame', frame });
   if (frame.type === 'instance.call') send({ type: 'instance.result', id: frame.id, result: { ok: true, result: null } });

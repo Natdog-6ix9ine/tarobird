@@ -281,6 +281,32 @@ it("tells each planning conversation which requirement is its own", async () => 
   expect(await state(first.context)).not.toHaveProperty("yourRequirementId");
 });
 
+it("tells every planner which part of one message is its own, once the SA has submitted all of it", async () => {
+  const context = await ownerText("Add max and min");
+  await store.acknowledgeDelivery("sa", context);
+  const say = (status: "streaming" | "complete", id?: string) => store.publishBotMessage("sa", { id, conversationId: home, replyTo: context, status, blocks: [{ type: "text", text: "Passing it on" }] });
+  const { id } = await say("streaming");
+  const add = async (title: string) => (await call("sa", home, context, "requirement.submit", { title })).requirement!;
+  const max = await add("Max"), min = await add("Min");
+  await ledger.sweep();
+  expect(await store.db.all("SELECT 1 FROM messages WHERE conversation_id=?", [max.planningConversationId!])).toEqual([]);
+  await say("complete", id);
+  await ledger.sweep();
+  const text = async (bot: string, conversation: string) =>
+    (await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [await latestInput(bot, conversation)]))!.blocks_json;
+  for (const [own, other] of [[max, "需求 B「Min」"], [min, "需求 A「Max」"]] as const) {
+    const words = await text("planner", own.planningConversationId!);
+    expect(words).toContain(`你只负责「${own.title}」`);
+    expect(words).toContain(`- ${other}`);
+    expect(words).toContain("Add max and min");
+  }
+  const planner = max.planningConversationId!;
+  const asked = (await call("planner", planner, await latestInput("planner", planner), "clarify.request", { focus: "Ask" })).requirement!;
+  expect(await text("requirements", asked.requirementConversationId!)).toContain("- 需求 B「Min」");
+  const single = await submit("Only one thing");
+  expect(await text("planner", single.saved.planningConversationId!)).not.toContain("你只负责");
+});
+
 it("holds a task until the task it builds on is done, starts from that branch, and names carried work in the merge card", async () => {
   const first = await submit("Foundation");
   const [base] = (await dispatch(first, [workItem("write", 1)])).tasks!;
@@ -522,6 +548,55 @@ async function finishedWrite(title = "Write work") {
   await ledger.sweep();
   return { submitted, task: (await state(submitted.context)).tasks.find(item => item.id === task.id)! };
 }
+
+it("lets planning ask the owner and go on after an investigation, but not after finished changes", async () => {
+  const submitted = await submit("Make it better");
+  await dispatch(submitted, [workItem("read")]);
+  await ledger.sweep();
+  await reply((await state(submitted.context)).tasks[0]!, "complete", "Three things could be better");
+  await ledger.sweep(); await ledger.sweep();
+  expect((await state(submitted.context)).requirements[0]?.status).toBe("done");
+  const told = await store.db.get<{ blocks_json: string }>("SELECT blocks_json FROM messages WHERE id=?", [await latestInput("planner", submitted.saved.planningConversationId!)]);
+  expect(told?.blocks_json).toContain("clarify.request");
+  const question = await (await submitted.clarify())("Which one first?");
+  await ledger.sweep();
+  expect((await ownerNotices()).at(-1)).toContain("Which one first?");
+  await call("sa", home, await ownerText("The first"), "answer.submit", { requirementId: question.requirementId });
+  await dispatch(submitted, [workItem("write", 2)]);
+  await ledger.sweep();
+  const write = (await state(submitted.context)).tasks[1]!;
+  expect(write).toMatchObject({ kind: "write", status: "working" });
+  await expect(submitted.clarify()).rejects.toThrow("project_requirement_state_conflict");
+  await reply(write, "complete", "Changed the file");
+  await ledger.sweep(); await ledger.sweep();
+  await expect(submitted.clarify()).rejects.toThrow("project_requirement_state_conflict");
+});
+
+it("gives a merge fresh tries whenever it solved one conflict and met the next one", async () => {
+  const { submitted, task } = await finishedWrite();
+  await call("sa", home, await ownerText("Merge it"), "merge.request", { taskIds: [task.id] });
+  await decide(true);
+  const conflict = { status: "conflict" as const, worktree: path.join(root, "merge"), baseBranch: "main", baseCommit: base, conflictingFiles: ["src/a.ts"], conflictingBranch: "sa2/x" };
+  // integrate() runs when a try starts and again when it ends.
+  let progressed = false;
+  vi.mocked(git.integrate).mockImplementation(async () => ({ ...conflict, ...(progressed ? { progressed } : {}) }) as never);
+  const merge = async () => (await state(submitted.context)).tasks[1]!;
+  await ledger.sweep();
+  for (let solved = 1; solved <= 4; solved++) {
+    progressed = true;
+    await reply(await merge(), "complete", "Solved this one");
+    vi.mocked(git.integrate).mockImplementationOnce(async () => { progressed = false; return { ...conflict, progressed: true }; });
+    await ledger.sweep();
+    expect(await merge()).toMatchObject({ status: "working", attempts: 1, round: solved + 1 });
+  }
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(await merge()).toMatchObject({ status: "working", attempts: attempt });
+    await reply(await merge(), "complete", "Not solved");
+    await ledger.sweep();
+  }
+  expect(await merge()).toMatchObject({ status: "needs_decision", attempts: 3, round: 5 });
+  expect(git.finish).not.toHaveBeenCalled();
+});
 
 it("closes a declined merge without creating work, and reports a merge that git refuses", async () => {
   const { submitted, task } = await finishedWrite();
@@ -817,6 +892,40 @@ it("keeps an undeliverable result through restart and publishes it once after un
   await ledger.sweep();
   expect((await state(submitted.context)).tasks[0]).toMatchObject({ status: "done" });
   expect(await ownerNotices()).toEqual([expect.stringContaining("Durable result")]);
+});
+
+async function archive(archived: boolean) {
+  await store.db.run("UPDATE meta SET value=json_set(value,'$.archived',json(?)) WHERE key GLOB 'projects:v1:*'", [String(archived)]);
+}
+
+it("stops running work when the project is archived and continues it in the same place when it is restored", async () => {
+  const submitted = await submit("Pause work");
+  await dispatch(submitted, [workItem("write", 1), workItem("write", 2), workItem("read", 3)]);
+  await ledger.sweep();
+  const [running, unseen, finished] = (await state(submitted.context)).tasks;
+  const response = await reply(running!, "streaming", "Half way");
+  await reply(finished!, "complete", "Complete before the pause");
+  await archive(true);
+  await ledger.sweep(); await ledger.sweep();
+  expect(options.stop).toHaveBeenCalledWith("owner", running!.botId, running!.conversationId, running!.inputMessageId);
+  expect(vi.mocked(options.stop).mock.calls.every(([, , , input]) => input === running!.inputMessageId)).toBe(true);
+  expect((await ledger["state"]("fixture")).tasks).toMatchObject([
+    { status: "working", inputMessageId: running!.inputMessageId }, { status: "queued", attempts: 0 }, { status: "working", inputMessageId: finished!.inputMessageId },
+  ]);
+  await reply(running!, "error", "Stopped", response);
+  await ledger.sweep(); await ledger.sweep();
+  expect((await ledger["state"]("fixture")).tasks.map(task => task.status)).toEqual(["queued", "queued", "working"]);
+  expect(await ownerNotices()).toEqual([]);
+
+  await archive(false);
+  await ledger.sweep(); await ledger.sweep();
+  const after = (await state(submitted.context)).tasks;
+  expect(after).toMatchObject([
+    { status: "working", attempts: 1, conversationId: running!.conversationId, branch: running!.branch },
+    { status: "working", attempts: 1, conversationId: unseen!.conversationId, branch: unseen!.branch }, { status: "done" },
+  ]);
+  expect(after[0]!.inputMessageId).not.toBe(running!.inputMessageId);
+  expect(await ownerNotices()).toEqual([expect.stringContaining("Complete before the pause")]);
 });
 
 it("runs one approved merge at a time and keeps other task slots available", async () => {

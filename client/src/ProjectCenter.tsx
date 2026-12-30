@@ -83,7 +83,7 @@ function ProjectRow({ item, center, open, working, edit, attention }: {
     <DesktopMenuPortalContext.Provider value={true}><DesktopMenu id={menuId} label={t("工程操作")} open={menuOpen} close={() => setMenuOpen(false)} trigger={triggerRef} placement="down-end" className="prj-item-menu">
       {!archived && <button onClick={action(() => { open(item.conversationId); center.setPage("detail"); })}><Settings size={15} aria-hidden="true"/><span className="desktop-menu-label">{t("工程设置")}</span></button>}
       {!archived && <button disabled={working || !center.live} onClick={action(() => { void edit(item, { pinned: !item.pinned }); })}><Pin size={15} aria-hidden="true"/><span className="desktop-menu-label">{item.pinned ? t("取消置顶") : t("置顶")}</span></button>}
-      <button disabled={working || !center.live} onClick={action(() => { void edit(item, { archived: !archived }); })}><Archive size={15} aria-hidden="true"/><span className="desktop-menu-label">{archived ? t("恢复") : t("归档")}</span></button>
+      <button disabled={working || !center.live} title={archived ? undefined : t("正在做的任务会停下，恢复工程后接着做")} onClick={action(() => { void edit(item, { archived: !archived }); })}><Archive size={15} aria-hidden="true"/><span className="desktop-menu-label">{archived ? t("恢复") : t("归档")}</span></button>
     </DesktopMenu></DesktopMenuPortalContext.Provider>
   </div>;
 }

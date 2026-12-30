@@ -2207,16 +2207,18 @@ export class HubServer {
     // One slow socket must not block other Bots. Each Bot still claims/sends in
     // order, and every accepted dispatch remains part of shutdown's task set.
     const work = (this.dispatchTails.get(id) ?? Promise.resolve()).then(async () => {
-      if (this.stopping || this.hostDrainStatus().draining) return;
+      if (this.stopping) return;
+      // While the Host drains, only approval requests go out: the running task that waits for one could not end otherwise.
+      const draining = this.hostDrainStatus().draining;
       const connection = this.bots.get(id); if (!connection) return;
       const queue = new HubPromptQueue(this.store);
-      const active = () => !this.stopping && !this.hostDrainStatus().draining && this.bots.get(id) === connection && connection.ready && connection.ws.readyState === WebSocket.OPEN;
+      const active = () => !this.stopping && (draining || !this.hostDrainStatus().draining) && this.bots.get(id) === connection && connection.ready && connection.ws.readyState === WebSocket.OPEN;
       let messages: Message[];
       const pull = connection.queuePull && connection.queueCapable ? { ready: new Set<string>() } : undefined;
       // An older worker fails each Agent Bus input in the claim transaction
       // instead of holding its conversation or receiving the prompt as chat.
-      try { messages = await queue.claim(id, connection.queueCapable, connection.replayQueue, active, connection.botMessages, connection.agentBus || (ids => this.agentBuses.rejectForWorkerInTransaction(id, ids)),
-        connection.groupDiscussion || (ids => this.groupDiscussions.rejectForWorkerInTransaction(id, ids)), pull, connection.conversationEngines ? undefined : connection.engine ?? ""); }
+      try { messages = await queue.claim(id, connection.queueCapable, connection.replayQueue && !draining, active, connection.botMessages, connection.agentBus || (ids => this.agentBuses.rejectForWorkerInTransaction(id, ids)),
+        connection.groupDiscussion || (ids => this.groupDiscussions.rejectForWorkerInTransaction(id, ids)), pull, connection.conversationEngines ? undefined : connection.engine ?? "", draining); }
       catch {
         // The transaction may have rolled back, or its commit may be uncertain.
         // Reattachment retries from durable state and does not need a new prompt.
@@ -2225,7 +2227,7 @@ export class HubServer {
         this.options.onWarning?.("queue_dispatch_failed"); return;
       }
       if (!active()) { if (messages.length) connection.replayQueue = true; return; }
-      connection.replayQueue = false;
+      if (!draining) connection.replayQueue = false;
       try {
         for (const conversationId of pull?.ready ?? []) {
           if (!active()) break;
@@ -2597,10 +2599,11 @@ export class HubServer {
       const { conversationId } = z.object({ conversationId: idSchema }).strict().parse(params);
       const connection = this.bots.get(botId);
       if (!connection?.queuePull || !connection.queueCapable) throw new HubError("queue_unsupported", 409);
-      const active = () => !this.stopping && !this.hostDrainStatus().draining && this.bots.get(botId) === connection && connection.ready && connection.ws.readyState === WebSocket.OPEN;
+      const draining = this.hostDrainStatus().draining;
+      const active = () => !this.stopping && (draining || !this.hostDrainStatus().draining) && this.bots.get(botId) === connection && connection.ready && connection.ws.readyState === WebSocket.OPEN;
       const queue = new HubPromptQueue(this.store);
       for (;;) {
-        const message = await queue.take(botId, conversationId, active, connection.botMessages, connection.conversationEngines ? undefined : connection.engine ?? "");
+        const message = await queue.take(botId, conversationId, active, connection.botMessages, connection.conversationEngines ? undefined : connection.engine ?? "", draining);
         if (!message) return null;
         const conversation = await this.store.conversationForBot(botId, conversationId);
         if (!this.workerSupportsConversation(connection, conversation)) {

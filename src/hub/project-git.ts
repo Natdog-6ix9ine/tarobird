@@ -45,7 +45,8 @@ export type DiscardMergeInput = { folder: string; worktreeRoot: string; mergeId:
 export type IntegrateInput = DiscardMergeInput & { branches: string[] };
 export type IntegratedMerge =
   | { status: "ready"; worktree: string; baseBranch: string; baseCommit: string; mergeCommit: string; mergedBranches: string[] }
-  | { status: "conflict"; worktree: string; baseBranch: string; baseCommit: string; conflictingFiles: string[]; conflictingBranch: string }
+  | { status: "conflict"; worktree: string; baseBranch: string; baseCommit: string; conflictingFiles: string[]; conflictingBranch: string;
+      /** This call finished an earlier conflict before it met this one. */ progressed?: true }
   | { status: "already_merged"; baseBranch: string; baseCommit: string };
 
 /** `mergeCommit` is the commit that was tested and approved; anything else is refused. */
@@ -825,8 +826,9 @@ export async function integrate(input: IntegrateInput): Promise<IntegratedMerge>
       metadata.checkedOut = true;
       await writeMetadata(receipt, metadata);
     }
-    const conflict = (conflictingFiles: string[], conflictingBranch: string): IntegratedMerge =>
-      ({ status: "conflict", worktree: target, baseBranch, baseCommit, conflictingFiles, conflictingBranch });
+    const solving = !!metadata.pending?.conflicts?.length && !!(await mergeHead(worktree));
+    const conflict = (conflictingFiles: string[], conflictingBranch: string, progressed = false): IntegratedMerge =>
+      ({ status: "conflict", worktree: target, baseBranch, baseCommit, conflictingFiles, conflictingBranch, ...(progressed ? { progressed } : {}) });
     const remaining = await resumePendingMerge(worktree, receipt, metadata);
     if (remaining.length > 0) return conflict(remaining, metadata.pending!.branch);
     await commitChanges(worktree, "Apply integration test fixes");
@@ -842,7 +844,7 @@ export async function integrate(input: IntegrateInput): Promise<IntegratedMerge>
         throw new ProjectGitError("merge_state_invalid", "Git did not record the expected pending merge");
       }
       const conflictingFiles = await resumePendingMerge(worktree, receipt, metadata);
-      if (conflictingFiles.length > 0) return conflict(conflictingFiles, tip.branch);
+      if (conflictingFiles.length > 0) return conflict(conflictingFiles, tip.branch, solving);
     }
     const mergeCommit = await currentHead(worktree);
     if (!mergeCommit) throw new ProjectGitError("no_commits", "Integration worktree has no HEAD commit");

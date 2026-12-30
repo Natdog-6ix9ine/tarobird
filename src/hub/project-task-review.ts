@@ -8,6 +8,7 @@ import {
   liveTaskDecisionCardInTransaction, readDurableCardDecisionInTransaction, readTaskToolCardInTransaction,
   PROJECT_CARD_DELIVERY_TIMEOUT_MS, resolveWorkerSnapshot, sha256, withoutOwnPath, writeDurableCardDecisionInTransaction, type DurableCardDecision,
 } from "./project-review.js";
+import { TASK_REVIEW_REQUEST_PREFIX } from "./prompt-queue.js";
 import type { HubStore } from "./store.js";
 
 export type TaskReviewResult =
@@ -118,7 +119,12 @@ function withinWorktree(worktree: string, cwd: unknown): boolean {
 
 /** A reply that already leans against the command goes to the owner and is never asked again. */
 const leansAgainst = /\b(?:deny|escalate)\b|"risk_level"\s*:\s*"(?:high|critical)"/i;
-const REPEAT_NOTE = "\n\nYour previous reply was not usable. Judge the action again and return exactly one raw JSON object with all four fields: risk_level, user_authorization, outcome, rationale.";
+const verdictFields = ["risk_level", "user_authorization", "outcome", "rationale"];
+const repeatNote = (reply: string) => {
+  const missing = verdictFields.filter(field => !reply.includes(`"${field}"`)).map(field => `"${field}"`).join(", ");
+  return `\n\nYour previous reply was not usable${missing && `: it had no ${missing}`}. Judge the action again and return exactly one raw JSON object with all four fields, in this order: ${
+    verdictFields.join(", ")}. "outcome" is your decision: "allow", "deny" or "escalate".`;
+};
 
 const active = new WeakMap<HubStore, Set<string>>();
 
@@ -186,7 +192,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
       evidenceDigest: evidence.evidenceDigest, messageId, messageVersion: card.version,
       policyGeneration: project.policyGeneration ?? 0, reviewerId: reviewer.id, bot: reviewer.name,
       approvalMode: "auto", workerDigest: worker.digest, state: "pending_review",
-      reviewRequestId: `handoff_review_task_${sha256([task.conversationId, card.value.requestId])}`, startedAt: now, updatedAt: now,
+      reviewRequestId: `${TASK_REVIEW_REQUEST_PREFIX}${sha256([task.conversationId, card.value.requestId])}`, startedAt: now, updatedAt: now,
     };
     if (await readDurableCardDecisionInTransaction(db, saved.conversationId, saved.logicalRequestId)
       || !await liveTaskDecisionCardInTransaction(store, saved, stateDir)) return ownerResult(stale);
@@ -279,7 +285,7 @@ async function advanceReview(input: TaskReviewInput): Promise<TaskReviewResult> 
         await writeDurableCardDecisionInTransaction(db, { ...saved, reviewRequestId: requestId, reviewRepeated: true, updatedAt: now });
         return true;
       });
-      return repeated ? await requestReview(prompt.text + REPEAT_NOTE, requestId) : defer(stale);
+      return repeated ? await requestReview(prompt.text + repeatNote(response.text), requestId) : defer(stale);
     }
     // "Reads no credentials" is a normal reason. Such a text is not repeated to the owner, but the decision stands.
     const verdict = hasSecretLikeContent(withoutOwnPath(JSON.stringify(parsed.reason), saved.task.worktree))

@@ -7,7 +7,7 @@ import { workbenchContextSchema, workbenchOpenerOnly } from "../client-protocol/
 import { conversationExecutionSchema } from "../client-protocol/conversation-engine.js";
 import { HubError, type HubStore, type TransactionGuard } from "./store.js";
 
-type Delivery = { message_id: string; bot_id: string; conversation_id: string; queue_position: number; dispatched: number; queue_paused: number; targets: number; has_workbench?: number };
+type Delivery = { message_id: string; bot_id: string; conversation_id: string; queue_position: number; dispatched: number; queue_paused: number; targets: number; has_workbench?: number; review: number };
 type QueueConversation = { type: string; parent_id: string | null; execution_json: string | null };
 function canClaimConversationEngine(conversation: QueueConversation | undefined, legacyEngine: string | undefined) {
   if (legacyEngine === undefined || !conversation?.execution_json) return true;
@@ -19,6 +19,9 @@ function canClaimConversationEngine(conversation: QueueConversation | undefined,
 const commandText = (text: string) => /^\/[a-z][\w.-]*(?:@[a-z0-9_][\w.-]*)?(?=\s|$)/i.test(text.trim());
 const command = (message: Message) => !message.botSource && !message.forwardedFrom && commandText(blocksText(message.blocks));
 export const supportsPromptQueueEngine = (engine: string): boolean => (PROMPT_QUEUE_ENGINES as readonly string[]).includes(engine);
+
+/** Requests to the approval Bot. A running task waits for the answer, so they are delivered even while the Host drains. */
+export const TASK_REVIEW_REQUEST_PREFIX = "handoff_review_task_";
 
 /** Owns only inputs not yet handed to a Gateway. Claim and edits share the same
  * write transaction, so a started/uncertain delivery can never become editable. */
@@ -39,7 +42,8 @@ export class HubPromptQueue {
     });
   }
   private rows(botId: string, conversationId?: string): Promise<Delivery[]> {
-    return this.store.db.all<Delivery>(`SELECT d.*,m.conversation_id,CASE WHEN m.workbench_receipt_json IS NOT NULL THEN 1 ELSE 0 END AS has_workbench,(SELECT COUNT(*) FROM deliveries x WHERE x.message_id=d.message_id) AS targets
+    return this.store.db.all<Delivery>(`SELECT d.*,m.conversation_id,CASE WHEN m.workbench_receipt_json IS NOT NULL THEN 1 ELSE 0 END AS has_workbench,
+      COALESCE(json_extract(m.bot_source_json,'$.requestId') GLOB '${TASK_REVIEW_REQUEST_PREFIX}*',0) AS review,(SELECT COUNT(*) FROM deliveries x WHERE x.message_id=d.message_id) AS targets
       FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE d.bot_id=? AND d.status='pending' AND m.status!='deleted'
       ${conversationId ? "AND m.conversation_id=?" : ""} ORDER BY d.queue_position,m.created_at,m.rowid`, conversationId ? [botId, conversationId] : [botId]);
   }
@@ -294,7 +298,7 @@ export class HubPromptQueue {
    * caller's function settles those inputs in this transaction; without one
    * they are only withheld. Either way they are never dispatched as chat. */
   async claim(botId: string, queueCapable: boolean, replay: boolean, active: () => boolean = () => true, botMessages = true, agentBus: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true,
-    groupDiscussion: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true, pull?: { ready: Set<string> }, legacyEngine?: string): Promise<Message[]> {
+    groupDiscussion: boolean | ((messageIds: string[]) => Promise<HubEvent[]>) = true, pull?: { ready: Set<string> }, legacyEngine?: string, reviewsOnly = false): Promise<Message[]> {
     const result = await this.store.db.transaction(async () => {
       if (!active()) return { messages: [], events: [] };
       await this.settleInaccessibleInTransaction(botId);
@@ -324,6 +328,7 @@ export class HubPromptQueue {
         // Hold before decoding/command flushing, including legacy workers.
         // Already dispatched deliveries retain their recovery semantics.
         if (row.queue_paused && !row.dispatched) continue;
+        if (reviewsOnly && !row.review && !row.dispatched) continue;
         // A reconnect must not replay a ticket the owner already stopped.
         // Resolve the one ticket through this conversation's indexed ID; never
         // scan all ticket history on the shared dispatch queue.
@@ -396,7 +401,7 @@ export class HubPromptQueue {
   /** Called only from a live worker holding the shared conversation execution
    * slot. Choosing the head and fencing it share the edit/reorder transaction.
    * A lost response stays fenced and is recovered by ordinary delivery replay. */
-  async take(botId: string, conversationId: string, active: () => boolean, botMessages = true, legacyEngine?: string): Promise<Message | undefined> {
+  async take(botId: string, conversationId: string, active: () => boolean, botMessages = true, legacyEngine?: string, reviewsOnly = false): Promise<Message | undefined> {
     const result = await this.store.db.transaction(async () => {
       if (!active() || await this.store.historyFencedInTransaction(conversationId)) return;
       await this.store.requireBot(botId, conversationId);
@@ -406,7 +411,7 @@ export class HubPromptQueue {
       if (conversation?.type !== "direct" || conversation.parent_id || members?.count !== 1) return;
       const rows = await this.rows(botId, conversationId);
       if (rows.some(row => row.dispatched || row.targets !== 1)) return;
-      const row = rows.find(row => !row.queue_paused); if (!row) return;
+      const row = rows.find(row => !row.queue_paused && (!reviewsOnly || row.review)); if (!row) return;
       const message = await this.store.queuedMessageInTransaction(row.message_id);
       // Controls and Bus inputs keep their existing dedicated dispatch path.
       if (command(message) || message.botSource && !botMessages || await this.agentBusInput(message.id)) return;

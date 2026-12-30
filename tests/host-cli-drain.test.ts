@@ -52,6 +52,22 @@ it("drains existing work without forcing it and restores queued messages exactly
   expect(frames.filter(frame => frame.type === "instance.message" && frame.message?.id === first.id)).toHaveLength(delivered);
 });
 
+it("still delivers approval requests while draining, and nothing else", async () => {
+  const bot = await create(), conversation = await hub.store.createConversation("owner", [bot], "review", "review");
+  await hub.drainHost();
+  const send = async (clientMsgId: string, requestId?: string) => (await hub.store.sendMessage("owner", { conversationId: conversation.id, clientMsgId, text: clientMsgId, attachments: [],
+    ...(requestId ? { botSource: { hostId: "host", hostName: "Host", botId: "worker", botName: "Worker", requestId, hops: 1 } } : {}) })).message.id;
+  const ordinary = await send("ordinary"), other = await send("other", "handoff_other"), review = await send("review", "handoff_review_task_fixture");
+  const sent = () => frames.filter(frame => frame.type === "instance.message").map(frame => frame.message?.id);
+  await vi.waitFor(() => expect(sent()).toEqual([review]));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(sent()).toEqual([review]);
+  children[0]!.send({ type: "fixture.ack", messageId: review });
+  await vi.waitFor(async () => expect(await hub.store.pendingForBot(bot)).toHaveLength(2));
+  await hub.cancelHostDrain();
+  await vi.waitFor(() => expect(sent()).toEqual(expect.arrayContaining([ordinary, other])));
+});
+
 it("serializes an immediately cancelled drain before restoring worker admission", async () => {
   await create(); const child = children[0]!;
   const draining = hub.drainHost(), cancelled = hub.cancelHostDrain();

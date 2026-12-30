@@ -139,6 +139,23 @@ describe("durable host prompt queue", () => {
     expect((await take(replacement, other.id)).error).toBe("bot_forbidden");
   });
 
+  it("offers only approval requests to a pulling worker while the Host drains", async () => {
+    const queue = new HubPromptQueue(hub.store);
+    const send = async (clientMsgId: string, requestId?: string) => (await hub.store.sendMessage("owner", { conversationId: chatId, clientMsgId, text: clientMsgId, attachments: [],
+      ...(requestId ? { botSource: { hostId: "host", hostName: "Host", botId: "worker", botName: "Worker", requestId, hops: 1 } } : {}) })).message.id;
+    const ordinary = await send("ordinary");
+    const claim = async () => { const ready = new Set<string>(); expect(await queue.claim("bot", true, false, () => true, true, true, true, { ready }, undefined, true)).toEqual([]); return [...ready]; };
+    const take = (reviewsOnly: boolean) => queue.take("bot", chatId, () => true, true, undefined, reviewsOnly);
+    expect(await claim()).toEqual([]);
+    expect(await take(true)).toBeUndefined();
+    const review = await send("review", "handoff_review_task_fixture");
+    expect(await claim()).toEqual([chatId]);
+    expect((await take(true))?.id).toBe(review);
+    expect(await claim()).toEqual([]);
+    await hub.store.acknowledgeDelivery("bot", review);
+    expect(await take(true)).toBeUndefined();
+    expect((await take(false))?.id).toBe(ordinary);
+  });
   it("dispatches exactly one, edits and reorders authoritative pending inputs, keeps files/replies, and never executes a cancelled prompt", async () => {
     const peer = await worker(); const a = await send("First"); await waitSent(peer, 1);
     await hub.store.db.run("INSERT INTO attachments VALUES('attachment',?,'owner',?,3,'application/pdf','file.pdf','attachment.blob',1,?)", [chatId, "a".repeat(64), Date.now()]);
